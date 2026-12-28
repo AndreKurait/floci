@@ -14,6 +14,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -97,7 +98,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             }
             double now = now();
             ObjectNode settings = Gen3Settings.ofNewApp(request);
-            Gen3App app = new Gen3App(name, regionResolver.buildArn(SERVICE, region, "app/" + name), now, now,
+            Gen3App app = new Gen3App(name, regionResolver.buildArn(SERVICE, region,
+                    AmplifyGen3ResourceType.APP.resource(name)), now, now,
                     settings, tags, Map.of());
             for (String type : List.of(Gen3Settings.PRODUCTION, Gen3Settings.PREVIEW)) {
                 app = app.withEnvironment(defaultEnvironment(app, type, defaults.get(type),
@@ -229,7 +231,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                                         Map<String, String> tags, String region) {
         double now = now();
         return new Gen3Environment(name,
-                regionResolver.buildArn(SERVICE, region, "app/" + app.name() + "/environment/" + name), type, now, now,
+                regionResolver.buildArn(SERVICE, region, AmplifyGen3ResourceType.APP.resource(app.name())
+                        + AmplifyGen3ResourceType.ENVIRONMENT.resource(name)), type, now, now,
                 settings, tags, Map.of());
     }
 
@@ -250,7 +253,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     private String logGroupArn(String appName, String environmentName, String region) {
-        return regionResolver.buildArn("logs", region, "log-group:" + logGroup(appName, environmentName));
+        return regionResolver.buildArn("logs", region,
+                CloudWatchLogsResourceType.LOG_GROUP.resource(logGroup(appName, environmentName)));
     }
 
     // ------------------------------------------------------------- variables
@@ -356,8 +360,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        Tagged tagged = tagged(region, arn);
-        return tagged.environment() == null ? tagged.app().tags() : tagged.environment().tags();
+        return tagged(region, arn).tags();
     }
 
     @Override
@@ -388,21 +391,37 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
+    /** The tags of the app or environment {@code arn} names, in the account it names, empty when there is none. */
+    Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return tagged(arn, name -> apps.getForAccount(parsed.accountId(), key(parsed.region(), name)))
+                .map(Tagged::tags).orElse(Map.of());
+    }
+
     private record Tagged(Gen3App app, Gen3Environment environment) {
+
+        private Map<String, String> tags() {
+            return environment == null ? app.tags() : environment.tags();
+        }
     }
 
     private Tagged tagged(String region, String arn) {
+        return tagged(arn, name -> apps.get(key(region, name)))
+                .orElseThrow(() -> notFound("Resource was not found"));
+    }
+
+    private static Optional<Tagged> tagged(String arn, Function<String, Optional<Gen3App>> stored) {
         String[] path = AwsArnUtils.parse(arn).resource().split("/");
         if (path.length == 2 || path.length == 4) {
-            Optional<Gen3App> app = apps.get(key(region, path[1]));
+            Optional<Gen3App> app = stored.apply(path[1]);
             Gen3Environment environment = path.length == 2 ? null
                     : app.map(found -> found.environments().get(path[3])).orElse(null);
             String named = environment != null ? environment.arn() : app.map(Gen3App::arn).orElse(null);
             if (arn.equals(named)) {
-                return new Tagged(app.orElseThrow(), environment);
+                return Optional.of(new Tagged(app.orElseThrow(), environment));
             }
         }
-        throw notFound("Resource was not found");
+        return Optional.empty();
     }
 
     private static Map<String, String> tags(JsonNode request) {

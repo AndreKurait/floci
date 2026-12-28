@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -60,8 +61,7 @@ public class LambdaEventInvokeController {
                                                  String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             FunctionEventInvokeConfig cfg = lambdaService.inNamedAccount(region, functionName,
                     () -> lambdaService.putEventInvokeConfig(region, functionName, qualifier, request));
             return Response.ok(cfg).build();
@@ -80,8 +80,7 @@ public class LambdaEventInvokeController {
                                                     String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             FunctionEventInvokeConfig cfg = lambdaService.inNamedAccount(region, functionName,
                     () -> lambdaService.updateEventInvokeConfig(region, functionName, qualifier, request));
             return Response.ok(cfg).build();
@@ -119,7 +118,7 @@ public class LambdaEventInvokeController {
     public Response listFunctionEventInvokeConfigs(@Context HttpHeaders headers,
                                                    @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        List<FunctionEventInvokeConfig> configs = lambdaService.inNamedAccountOfFunction(region, functionName,
+        List<FunctionEventInvokeConfig> configs = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.listEventInvokeConfigs(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("FunctionEventInvokeConfigs");

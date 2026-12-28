@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -60,8 +61,7 @@ public class LambdaConcurrencyController {
                                            String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             if (!request.containsKey("ReservedConcurrentExecutions")
                     || request.get("ReservedConcurrentExecutions") == null) {
                 throw new AwsException("InvalidParameterValueException",
@@ -80,7 +80,7 @@ public class LambdaConcurrencyController {
                 throw new AwsException("InvalidParameterValueException",
                         "ReservedConcurrentExecutions is out of range", 400);
             }
-            LambdaFunction fn = lambdaService.inNamedAccountOfFunction(region, functionName,
+            LambdaFunction fn = lambdaService.inNamedAccount(region, functionName,
                     () -> lambdaService.putFunctionConcurrency(region, functionName, (int) longValue));
             ObjectNode root = objectMapper.createObjectNode();
             root.put("ReservedConcurrentExecutions", fn.getReservedConcurrentExecutions());
@@ -97,7 +97,7 @@ public class LambdaConcurrencyController {
     public Response getFunctionConcurrency(@Context HttpHeaders headers,
                                            @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        Integer reserved = lambdaService.inNamedAccountOfFunction(region, functionName,
+        Integer reserved = lambdaService.inNamedAccount(region, functionName,
                 () -> lambdaService.getFunctionConcurrency(region, functionName));
         ObjectNode root = objectMapper.createObjectNode();
         if (reserved != null) {
@@ -111,7 +111,7 @@ public class LambdaConcurrencyController {
     public Response deleteFunctionConcurrency(@Context HttpHeaders headers,
                                               @PathParam("functionName") String functionName) {
         String region = regionResolver.resolveRegion(headers);
-        lambdaService.runInNamedAccountOfFunction(region, functionName,
+        lambdaService.runInNamedAccount(region, functionName,
                 () -> lambdaService.deleteFunctionConcurrency(region, functionName));
         return Response.noContent().build();
     }

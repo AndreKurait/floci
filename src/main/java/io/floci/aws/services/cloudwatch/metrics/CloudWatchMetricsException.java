@@ -13,7 +13,7 @@ import io.floci.aws.core.common.AwsException;
  * Keeping {@link #getErrorCode()} as the Query code and overriding {@link #jsonType()}
  * reproduces both surfaces.
  */
-class CloudWatchMetricsException extends AwsException {
+public class CloudWatchMetricsException extends AwsException {
 
     private final String jsonType;
 
@@ -30,7 +30,7 @@ class CloudWatchMetricsException extends AwsException {
         return missingParameterMessage("At least one MetricDatum object must be present in the request.");
     }
 
-    static CloudWatchMetricsException missingParameterMessage(String message) {
+    public static CloudWatchMetricsException missingParameterMessage(String message) {
         return new CloudWatchMetricsException("MissingParameter", "MissingRequiredParameterException", message, 400);
     }
 
@@ -39,7 +39,7 @@ class CloudWatchMetricsException extends AwsException {
                 + ".StatisticValues are mutually exclusive and you have specified both.");
     }
 
-    static CloudWatchMetricsException invalidParameterValue(String message) {
+    public static CloudWatchMetricsException invalidParameterValue(String message) {
         return new CloudWatchMetricsException("InvalidParameterValue", "InvalidParameterValueException", message, 400);
     }
 
@@ -58,11 +58,11 @@ class CloudWatchMetricsException extends AwsException {
                 message, 400);
     }
 
-    static CloudWatchMetricsException invalidNextToken(String message) {
+    public static CloudWatchMetricsException invalidNextToken(String message) {
         return new CloudWatchMetricsException("InvalidNextToken", "InvalidNextToken", message, 400);
     }
 
-    static CloudWatchMetricsException limitExceeded(String message) {
+    public static CloudWatchMetricsException limitExceeded(String message) {
         return new CloudWatchMetricsException("LimitExceededException", "LimitExceededException", message, 400);
     }
 

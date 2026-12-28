@@ -9,151 +9,171 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.function.BiPredicate;
 
 /**
- * Recursive evaluator for the AWS Cost Explorer {@code Expression} filter shape:
- * {@code {And, Or, Not, Dimensions, Tags, CostCategories}}.
+ * Recursive evaluator for the AWS Cost Explorer {@code Expression} shape, of a request's filter and of a cost
+ * category's rule: {@code {And, Or, Not, Dimensions, Tags, CostCategories, ProductAttributes}}.
  * <p>
  * MatchOptions supported:
  * <ul>
  *   <li>{@code EQUALS} — exact equality (default)</li>
- *   <li>{@code CASE_SENSITIVE} — paired with EQUALS, AWS treats it as the default</li>
- *   <li>{@code CASE_INSENSITIVE} — case-insensitive equality</li>
+ *   <li>{@code ABSENT} — a tag or a cost category that the line has no value for</li>
+ *   <li>{@code STARTS_WITH}, {@code ENDS_WITH}, {@code CONTAINS} — a part of the value</li>
+ *   <li>{@code CASE_SENSITIVE} — paired with the others, AWS treats it as the default</li>
+ *   <li>{@code CASE_INSENSITIVE} — ignores case</li>
  * </ul>
- * Other AWS match options (e.g. {@code STARTS_WITH}, {@code GREATER_THAN_OR_EQUAL})
- * are accepted in the request but treated as EQUALS for now; full coverage can land
- * in a follow-up PR.
  */
 final class FilterExpressionEvaluator {
 
-    private static final String ABSENT = "ABSENT";
+    static final List<String> ROOTS =
+            List.of("And", "Or", "Not", "Dimensions", "Tags", "CostCategories", "ProductAttributes");
 
-    /** Refuses a filter with a condition that lacks what it matches by, whether or not there is a cost to match. */
+    /** What AWS names an account's own costs, those of other sellers aside. */
+    private static final String BILLING_ENTITY = "AWS";
+
+    /** Refuses an expression that lacks what it matches by, whether or not there is a cost to match. */
     static void check(JsonNode expression) {
         if (expression == null) {
             return;
         }
-        expression.path("And").forEach(FilterExpressionEvaluator::check);
-        expression.path("Or").forEach(FilterExpressionEvaluator::check);
-        if (expression.path("Not").isObject()) {
-            check(expression.get("Not"));
+        List<String> roots = roots(expression);
+        if (roots.size() > 1) {
+            throw moreThanOneRoot();
         }
-        for (String keyed : List.of("Dimensions", "Tags")) {
-            JsonNode condition = expression.path(keyed);
-            if (!condition.isEmpty() && JsonNodes.asText(condition.path("Key"), "").isEmpty()) {
-                throw new AwsException("ValidationException", keyed + " filter requires a Key.", 400);
+        for (String root : roots) {
+            JsonNode operand = expression.path(root);
+            switch (root) {
+                case "And", "Or" -> operand.forEach(FilterExpressionEvaluator::check);
+                case "Not" -> check(operand);
+                case "Dimensions", "Tags", "CostCategories" -> checkCondition(root, operand);
+                default -> { }
             }
-        }
-        JsonNode costCategories = expression.path("CostCategories");
-        if (costCategories.isEmpty()) {
-            return;
-        }
-        boolean valued = !readValues(costCategories.path("Values")).isEmpty();
-        boolean absent = readValues(costCategories.path("MatchOptions")).contains(ABSENT);
-        if (absent && valued) {
-            throw new AwsException("ValidationException",
-                    "CostCategories filter must not specify Values with the ABSENT match option.", 400);
-        }
-        if (!absent && (!valued || JsonNodes.asText(costCategories.path("Key"), "").isEmpty())) {
-            throw new AwsException("ValidationException", "CostCategories filter requires a Key and Values.", 400);
         }
     }
 
-    /** Whether {@code line} meets a filter {@link #check} let through. */
-    static boolean matches(JsonNode expression, UsageLine line, CostCategoryLookup categories) {
+    private static void checkCondition(String root, JsonNode condition) {
+        boolean keyed = !JsonNodes.asText(condition.path("Key"), "").isEmpty();
+        if (!"Dimensions".equals(root) && isAbsent(condition)) {
+            if (!readValues(condition.path("Values")).isEmpty()) {
+                throw new AwsException("ValidationException",
+                        root + " filter must not specify Values with the ABSENT match option.", 400);
+            }
+        } else if ("CostCategories".equals(root)) {
+            if (!keyed || condition.path("Values").isEmpty()) {
+                throw new AwsException("ValidationException", "CostCategories filter requires a Key and Values.", 400);
+            }
+        } else if (!keyed) {
+            throw new AwsException("ValidationException", root + " filter requires a Key.", 400);
+        }
+    }
+
+    /** Whether {@code line} meets an expression that {@link #check} or {@link CostCategoryRules} let through. */
+    static boolean matches(JsonNode expression, UsageLine line, CostCategoryValues categories) {
         if (expression == null || expression.isNull() || expression.isMissingNode()) {
             return true;
         }
-        JsonNode and = expression.path("And");
-        if (and.isArray() && !and.isEmpty()) {
-            for (JsonNode child : and) {
-                if (!matches(child, line, categories)) {
-                    return false;
-                }
-            }
+        List<String> roots = roots(expression);
+        if (roots.isEmpty()) {
             return true;
         }
-        JsonNode or = expression.path("Or");
-        if (or.isArray() && !or.isEmpty()) {
-            for (JsonNode child : or) {
-                if (matches(child, line, categories)) {
-                    return true;
+        JsonNode operand = expression.path(roots.getFirst());
+        return switch (roots.getFirst()) {
+            case "And" -> {
+                for (JsonNode child : operand) {
+                    if (!matches(child, line, categories)) {
+                        yield false;
+                    }
                 }
+                yield true;
             }
-            return false;
-        }
-        JsonNode not = expression.path("Not");
-        if (not.isObject() && !not.isEmpty()) {
-            return !matches(not, line, categories);
-        }
-        JsonNode dimensions = expression.path("Dimensions");
-        if (dimensions.isObject() && !dimensions.isEmpty()) {
-            return matchDimensions(dimensions, line);
-        }
-        JsonNode tags = expression.path("Tags");
-        if (tags.isObject() && !tags.isEmpty()) {
-            return matchTags(tags, line);
-        }
-        JsonNode costCategories = expression.path("CostCategories");
-        if (costCategories.isObject() && !costCategories.isEmpty()) {
-            return matchCostCategories(costCategories, line, categories);
-        }
-        JsonNode attributes = expression.path("ProductAttributes");
-        if (attributes.isObject() && !attributes.isEmpty()) {
-            // Floci's usage carries no product attributes.
-            return readValues(attributes.path("MatchOptions")).contains(ABSENT);
-        }
-        return true;
+            case "Or" -> {
+                for (JsonNode child : operand) {
+                    if (matches(child, line, categories)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case "Not" -> !matches(operand, line, categories);
+            case "Dimensions" -> matchDimensions(operand, line, categories);
+            case "Tags" -> matchTags(operand, line);
+            case "CostCategories" -> matchCostCategories(operand, line, categories);
+            // AWS has product attributes of Amazon Bedrock's costs only, and Floci's costs have none.
+            default -> readValues(operand.path("MatchOptions")).contains("ABSENT")
+                    && "AmazonBedrock".equals(line.service());
+        };
     }
 
-    private static boolean matchDimensions(JsonNode node, UsageLine line) {
-        String key = JsonNodes.asText(node.path("Key"));
-        Set<String> values = readValues(node.path("Values"));
-        Set<String> matchOptions = readValues(node.path("MatchOptions"));
-        String actual = dimensionValue(key, line);
-        return valueMatches(actual, values, matchOptions);
+    /** The operators an expression has, an empty one aside. */
+    static List<String> roots(JsonNode expression) {
+        return ROOTS.stream().filter(root -> expression.path(root).isContainer() && !expression.path(root).isEmpty())
+                .toList();
+    }
+
+    static AwsException moreThanOneRoot() {
+        return new AwsException("ValidationException", "Expression has more than one roots. Only one root operator is "
+                + "allowed for each expression: And, Or, Not, Dimensions, Tags, CostCategories", 400);
+    }
+
+    private static boolean matchDimensions(JsonNode node, UsageLine line, CostCategoryValues categories) {
+        String key = JsonNodes.asText(node.path("Key"), "");
+        String actual = "LINKED_ACCOUNT_NAME".equals(key) ? categories.accountName(line) : dimensionValue(key, line);
+        return valueMatches(actual, node);
     }
 
     private static boolean matchTags(JsonNode node, UsageLine line) {
-        String key = JsonNodes.asText(node.path("Key"));
-        Set<String> values = readValues(node.path("Values"));
-        Set<String> matchOptions = readValues(node.path("MatchOptions"));
-        String actual = line.tags() == null ? null : line.tags().get(key);
-        return valueMatches(actual, values, matchOptions);
-    }
-
-    /**
-     * {@code ABSENT} takes a category's name or, without one, matches what no category categorizes; every other match
-     * needs both a name and values.
-     */
-    private static boolean matchCostCategories(JsonNode node, UsageLine line, CostCategoryLookup categories) {
         String key = JsonNodes.asText(node.path("Key"), "");
-        Set<String> values = readValues(node.path("Values"));
-        Set<String> matchOptions = readValues(node.path("MatchOptions"));
         if (key.isEmpty()) {
-            return categories.categorizing(line).isEmpty();
+            return isAbsent(node) && (line.tags() == null || line.tags().isEmpty());
         }
-        return valueMatches(categories.value(key, line), values, matchOptions);
+        String actual = line.tags() == null ? null : line.tags().get(key);
+        return isAbsent(node) ? actual == null : valueMatches(actual, node);
     }
 
-    private static boolean valueMatches(String actual, Set<String> values, Set<String> matchOptions) {
-        if (matchOptions.contains(ABSENT)) {
-            return actual == null;
+    private static boolean matchCostCategories(JsonNode node, UsageLine line, CostCategoryValues categories) {
+        String key = JsonNodes.asText(node.path("Key"), "");
+        if (isAbsent(node)) {
+            return key.isEmpty() ? categories.of(line).isEmpty() : categories.value(key, line) == null;
         }
+        JsonNode values = node.path("Values");
+        String actual = categories.value(key, line);
+        // An empty value is that of the group of costs without one.
+        return actual == null ? values.valueStream().anyMatch(value -> JsonNodes.asText(value, "").isEmpty())
+                : !readValues(values).isEmpty() && valueMatches(actual, node);
+    }
+
+    /** Whether the condition is for lines without a value; it names none then. */
+    private static boolean isAbsent(JsonNode node) {
+        return readValues(node.path("MatchOptions")).contains("ABSENT");
+    }
+
+    private static boolean valueMatches(String actual, JsonNode node) {
+        Set<String> values = readValues(node.path("Values"));
         if (values.isEmpty()) {
             return actual != null;
         }
         if (actual == null) {
             return false;
         }
-        boolean caseInsensitive = matchOptions.contains("CASE_INSENSITIVE");
-        String text = caseInsensitive ? actual.toLowerCase(Locale.ROOT) : actual;
-        BiPredicate<String, String> match = matchOptions.contains("CONTAINS") ? String::contains
-                : matchOptions.contains("STARTS_WITH") ? String::startsWith
-                : matchOptions.contains("ENDS_WITH") ? String::endsWith : String::equals;
-        return values.stream().map(value -> caseInsensitive ? value.toLowerCase(Locale.ROOT) : value)
-                .anyMatch(value -> match.test(text, value));
+        Set<String> options = readValues(node.path("MatchOptions"));
+        boolean ignoresCase = options.contains("CASE_INSENSITIVE");
+        String subject = ignoresCase ? actual.toLowerCase(Locale.ROOT) : actual;
+        for (String value : values) {
+            if (valueMatches(subject, ignoresCase ? value.toLowerCase(Locale.ROOT) : value, options)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean valueMatches(String actual, String value, Set<String> options) {
+        if (options.contains("CONTAINS")) {
+            return actual.contains(value);
+        }
+        if (options.contains("STARTS_WITH")) {
+            return actual.startsWith(value);
+        }
+        return options.contains("ENDS_WITH") ? actual.endsWith(value) : actual.equals(value);
     }
 
     /** Maps a Cost Explorer dimension name to the equivalent {@link UsageLine} field. */
@@ -166,13 +186,12 @@ final class FilterExpressionEvaluator {
             case "RECORD_TYPE" -> line.recordType();
             case "LINKED_ACCOUNT", "PAYER_ACCOUNT", "LINKED_ACCOUNT_NAME" -> line.linkedAccountId();
             case "RESOURCE_ID" -> line.resourceId();
-            // Floci sells nothing of the Marketplace.
-            case "BILLING_ENTITY" -> "AWS";
+            case "BILLING_ENTITY" -> BILLING_ENTITY;
             default -> null;
         };
     }
 
-    private static Set<String> readValues(JsonNode arr) {
+    static Set<String> readValues(JsonNode arr) {
         Set<String> out = new HashSet<>();
         if (arr.isArray()) {
             for (JsonNode v : arr) {

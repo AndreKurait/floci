@@ -62,6 +62,14 @@ the signing region, so a caller that signs under a different Region sees the sam
 accelerators. Only the account partitions the state. `EndpointGroupRegion` is stored as
 given and is unrelated to the signing region.
 
+## Tags
+
+AWS documents tags for accelerators and cross-account attachments
+([Tagging in AWS Global Accelerator](https://docs.aws.amazon.com/global-accelerator/latest/dg/tagging-in-global-accelerator.html)).
+Floci also keeps them on listeners and endpoint groups. Under IAM enforcement `TagResource`,
+`UntagResource` and `ListTagsForResource` are checked on the ARN the request names, so a policy
+statement on a listener's or an endpoint group's ARN, or on its tags, applies to them.
+
 ## State and Health
 
 `Accelerator.Status` is `DEPLOYED` and every `EndpointDescription.HealthState` is `HEALTHY`
@@ -127,6 +135,17 @@ provisioned it.
 | `EndpointGroup.ThresholdCount` | `3` |
 | `EndpointConfiguration.Weight` | `128` |
 | `EndpointConfiguration.ClientIPPreservationEnabled` | `true` for an Application Load Balancer endpoint, `false` otherwise |
+
+## CloudFormation
+
+A stack creates, updates and deletes
+[`AWS::GlobalAccelerator::Accelerator`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-accelerator.html),
+[`Listener`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-listener.html) and
+[`EndpointGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-globalaccelerator-endpointgroup.html).
+A setting that a later template drops takes its default above; `IpAddresses`, `IpAddressType` and the flow logs'
+bucket and prefix stay. A stack disables its accelerator to delete it, and one that cannot be deleted, as it has a
+listener from elsewhere, stays enabled. `AttachmentArn` of an endpoint is ignored, and
+`AWS::GlobalAccelerator::CrossAccountAttachment` is a stub.
 
 ## Configuration
 

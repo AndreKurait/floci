@@ -3,6 +3,8 @@ package io.floci.aws.services.autoscaling;
 import com.cronutils.model.CronType;
 import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.parser.CronParser;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -17,16 +19,22 @@ import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
+import io.floci.aws.services.autoscaling.model.AvailabilityZoneImpairmentPolicy;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLifecyclePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshReplacement;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
+import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
+import io.floci.aws.services.autoscaling.model.LaunchLifecycleAction;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
+import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
 import io.floci.aws.services.autoscaling.model.ScheduledAction;
 import io.floci.aws.services.autoscaling.model.WarmPoolConfiguration;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -43,17 +51,21 @@ import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -79,6 +91,117 @@ public class AutoScalingService implements PassedRoleLookup {
     /** The tag Auto Scaling puts on every instance it launches or attaches, valued with the group's name. */
     static final String GROUP_NAME_TAG = "aws:autoscaling:groupName";
 
+    static boolean isPendingLaunch(String state) {
+        return "Pending".equals(state) || "Pending:Wait".equals(state) || "Pending:Proceed".equals(state);
+    }
+
+    /** How long a request waits for its instances at most: less than an SDK waits for an answer. */
+    private static final Duration INSTANCES_WAIT = Duration.ofSeconds(25);
+    private static final Duration INSTANCES_POLL = Duration.ofMillis(50);
+
+    private static final Set<String> DETACHABLE_STATES = Set.of("InService", "Standby", "Pending:Retained",
+            "Terminating:Retained", "Warmed:Pending:Retained", "Warmed:Terminating:Retained");
+
+    private final Event<AutoScalingGroupChanged> groupChanges;
+    private final ElbV2Service elbV2Service;
+    private final int maxCapacityReservationIds;
+    private final List<String> multipleCapacityReservationScopes;
+    private final Clock clock;
+    // Not final: only the CDI constructor has the configuration.
+    private boolean forceDeleteAwaitsInstances;
+    private boolean updateAwaitsInstances;
+
+    public AutoScalingService() {
+        this((Event<AutoScalingGroupChanged>) null, null);
+    }
+
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges) {
+        this(groupChanges, null);
+    }
+
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                       EmulatorConfig config, ElbClassicService elbClassicService) {
+        this(groupChanges, elbV2Service, config, elbClassicService, null);
+    }
+
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                       EmulatorConfig config, ElbClassicService elbClassicService,
+                       AutoScalingEventPublisher eventPublisher) {
+        this(groupChanges, elbV2Service, config, elbClassicService, eventPublisher, null);
+    }
+
+    @Inject
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                       EmulatorConfig config, ElbClassicService elbClassicService,
+                       AutoScalingEventPublisher eventPublisher, AutoScalingLifecycleNotifier lifecycleNotifier) {
+        this(groupChanges, elbV2Service, config.services().autoscaling().maxCapacityReservationIds(),
+                config.services().autoscaling().multipleCapacityReservationScopes().orElse(List.of()),
+                elbClassicService, Clock.systemUTC(), eventPublisher, lifecycleNotifier);
+        this.forceDeleteAwaitsInstances = config.services().autoscaling().forceDeleteAwaitsInstances();
+        this.updateAwaitsInstances = config.services().autoscaling().updateAwaitsInstances();
+    }
+
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service) {
+        this(groupChanges, elbV2Service, 1);
+    }
+
+    AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                       int maxCapacityReservationIds) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, List.of());
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                              int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, multipleCapacityReservationScopes, null);
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                               int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
+                               ElbClassicService elbClassicService) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, multipleCapacityReservationScopes,
+                elbClassicService, Clock.systemUTC());
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                               int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
+                               ElbClassicService elbClassicService, Clock clock) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, multipleCapacityReservationScopes,
+                elbClassicService, clock, null);
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                               int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
+                               ElbClassicService elbClassicService, Clock clock,
+                               AutoScalingEventPublisher eventPublisher) {
+        this(groupChanges, elbV2Service, maxCapacityReservationIds, multipleCapacityReservationScopes,
+                elbClassicService, clock, eventPublisher, null);
+    }
+
+    private AutoScalingService(Event<AutoScalingGroupChanged> groupChanges, ElbV2Service elbV2Service,
+                               int maxCapacityReservationIds, List<String> multipleCapacityReservationScopes,
+                               ElbClassicService elbClassicService, Clock clock,
+                               AutoScalingEventPublisher eventPublisher,
+                               AutoScalingLifecycleNotifier lifecycleNotifier) {
+        this.eventPublisher = eventPublisher;
+        this.lifecycleNotifier = lifecycleNotifier;
+        if (maxCapacityReservationIds < 1) {
+            throw new IllegalArgumentException("floci.services.autoscaling.max-capacity-reservation-ids must be positive");
+        }
+        this.clock = clock;
+        this.elbClassicService = elbClassicService;
+        this.groupChanges = groupChanges;
+        this.elbV2Service = elbV2Service;
+        this.maxCapacityReservationIds = maxCapacityReservationIds;
+        this.multipleCapacityReservationScopes = multipleCapacityReservationScopes.stream().map(String::trim).toList();
+    }
+
+    private void requestReconciliation(AutoScalingGroup group) {
+        if (groupChanges != null) {
+            groupChanges.fire(new AutoScalingGroupChanged(
+                    regionResolver.getAccountId(), group.getRegion(), group.getAutoScalingGroupName()));
+        }
+    }
+
     private static final Logger LOG = Logger.getLogger(AutoScalingService.class);
     private static final String FULLY_FORMED_LAUNCH_TEMPLATE = "You must use a valid fully-formed launch template. ";
     static final String MISSING_LAUNCH_TEMPLATE_IMAGE_ID_MESSAGE =
@@ -88,6 +211,14 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String INVALID_LAUNCH_CONFIGURATION_PARAMETERS_MESSAGE =
             "Valid requests must contain either the InstanceID parameter "
                     + "or both the ImageId and InstanceType parameters.";
+    static final List<String> METRIC_AGGREGATION_TYPES = List.of("Minimum", "Maximum", "Average");
+    static final List<String> PREDICTIVE_MODES = List.of("ForecastAndScale", "ForecastOnly");
+    static final List<String> PREDICTIVE_BREACH_BEHAVIORS = List.of("HonorMaxCapacity", "IncreaseMaxCapacity");
+    static final Set<String> PLACEMENT_TENANCIES = Set.of("default", "dedicated");
+    static final String INVALID_PLACEMENT_TENANCY_MESSAGE =
+            "The specified value for PlacementTenancy is not valid. Valid values are: default, dedicated.";
+    static final String CLASSIC_LINK_SECURITY_GROUPS_REQUIRED_MESSAGE =
+            "ClassicLinkVPCSecurityGroups must be specified when ClassicLinkVPCId is specified.";
     static final Set<String> DESIRED_CAPACITY_TYPES = Set.of("units", "vcpu", "memory-mib");
     static final int MIN_MAX_INSTANCE_LIFETIME_SECONDS = 86400;
     static final String INVALID_DESIRED_CAPACITY_TYPE_MESSAGE =
@@ -121,6 +252,18 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String INVALID_CAPACITY_DISTRIBUTION_STRATEGY_MESSAGE =
             "The specified value for CapacityDistributionStrategy is not valid. Valid values are: "
                     + "balanced-only, balanced-best-effort, reservations-then-balanced.";
+    static final Set<String> DELETION_PROTECTION_VALUES =
+            Set.of("none", "prevent-force-deletion", "prevent-all-deletion");
+    static final String INVALID_DELETION_PROTECTION_MESSAGE =
+            "The specified value for DeletionProtection is not valid. Valid values are: "
+                    + "none, prevent-force-deletion, prevent-all-deletion.";
+    static final Set<String> IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIORS = Set.of("ReplaceUnhealthy", "IgnoreUnhealthy");
+    static final String INVALID_IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIOR_MESSAGE =
+            "The specified value for ImpairedZoneHealthCheckBehavior is not valid. Valid values are: "
+                    + "ReplaceUnhealthy, IgnoreUnhealthy.";
+    static final Set<String> TERMINATE_HOOK_ABANDON_VALUES = Set.of("retain", "terminate");
+    static final String INVALID_TERMINATE_HOOK_ABANDON_MESSAGE =
+            "The specified value for TerminateHookAbandon is not valid. Valid values are: retain, terminate.";
     static final Set<String> CAPACITY_RESERVATION_PREFERENCES =
             Set.of("capacity-reservations-only", "capacity-reservations-first", "none", "default");
     static final String INVALID_CAPACITY_RESERVATION_PREFERENCE_MESSAGE =
@@ -173,17 +316,17 @@ public class AutoScalingService implements PassedRoleLookup {
     @Inject
     Ec2Service ec2Service;
 
-    private final ElbV2Service elbV2Service;
     private final ElbClassicService elbClassicService;
+    private final AutoScalingEventPublisher eventPublisher;
+    private final AutoScalingLifecycleNotifier lifecycleNotifier;
 
-    @Inject
     public AutoScalingService(ElbV2Service elbV2Service, ElbClassicService elbClassicService) {
-        this.elbV2Service = elbV2Service;
-        this.elbClassicService = elbClassicService;
+        this(null, elbV2Service, 1, List.of(), elbClassicService);
     }
 
-    AutoScalingService() {
-        this(null, null);
+    /** With the clock every timestamp and lifecycle action deadline is read from. */
+    AutoScalingService(ElbV2Service elbV2Service, ElbClassicService elbClassicService, Clock clock) {
+        this(null, elbV2Service, 1, List.of(), elbClassicService, clock);
     }
 
     // region :: name → resource
@@ -192,6 +335,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private final Map<String, Object> groupLocks = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<AutoScalingGroup> groupsStore;
     private Map<String, LifecycleHook> hooks = new ConcurrentHashMap<>();
+    private Map<String, NotificationConfiguration> notificationConfigurations = new ConcurrentHashMap<>();
     Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
     private Map<String, ScalingActivity> activities = new ConcurrentHashMap<>();
     private Map<String, InstanceRefresh> instanceRefreshes = new ConcurrentHashMap<>();
@@ -214,6 +358,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 new TypeReference<Map<String, AutoScalingGroup>>() {});
         this.groups = new StorageBackedMap<>(groupsStore);
         this.hooks = storageBacked("autoscaling-lifecycle-hooks.json", new TypeReference<Map<String, LifecycleHook>>() {});
+        this.notificationConfigurations = storageBacked("autoscaling-notification-configurations.json",
+                new TypeReference<Map<String, NotificationConfiguration>>() {});
         this.policies = storageBacked("autoscaling-policies.json", new TypeReference<Map<String, ScalingPolicy>>() {});
         this.activities = storageBacked("autoscaling-activities.json", new TypeReference<Map<String, ScalingActivity>>() {});
         this.instanceRefreshes = storageBacked("autoscaling-instance-refreshes.json", new TypeReference<Map<String, InstanceRefresh>>() {});
@@ -256,7 +402,23 @@ public class AutoScalingService implements PassedRoleLookup {
                                                           Boolean instanceMonitoringEnabled,
                                                           List<LaunchConfigurationBlockDeviceMapping> blockDeviceMappings,
                                                           LaunchTemplateData.MetadataOptions metadataOptions) {
+        return createLaunchConfiguration(region, name, instanceId, imageId, instanceType, keyName,
+                securityGroups, userData, iamInstanceProfile, associatePublicIpAddress,
+                instanceMonitoringEnabled, blockDeviceMappings, metadataOptions,
+                LaunchConfigurationOptions.none());
+    }
+
+    public LaunchConfiguration createLaunchConfiguration(String region, String name, String instanceId,
+                                                          String imageId, String instanceType, String keyName,
+                                                          List<String> securityGroups, String userData,
+                                                          String iamInstanceProfile, Boolean associatePublicIpAddress,
+                                                          Boolean instanceMonitoringEnabled,
+                                                          List<LaunchConfigurationBlockDeviceMapping> blockDeviceMappings,
+                                                          LaunchTemplateData.MetadataOptions metadataOptions,
+                                                          LaunchConfigurationOptions options) {
         validateMetadataOptions(metadataOptions);
+        LaunchConfigurationOptions stored = options != null ? options : LaunchConfigurationOptions.none();
+        validateLaunchConfigurationOptions(stored);
         String key = lcKey(region, name);
         if (launchConfigs.containsKey(key)) {
             throw new AwsException("AlreadyExists",
@@ -300,13 +462,14 @@ public class AutoScalingService implements PassedRoleLookup {
                 }
             }
         }
-        Ec2UserDataDecoder.decode(userData);
         resolveLaunchConfigurationProfile(iamInstanceProfile);
+        Ec2UserDataDecoder.decode(userData);
         LaunchConfiguration lc = new LaunchConfiguration();
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        "launchConfiguration:" + UUID.randomUUID() + ":launchConfigurationName/" + name).toString());
+                        AutoScalingResourceType.LAUNCH_CONFIGURATION.resource(
+                                UUID.randomUUID() + AutoScalingArnSegment.LAUNCH_CONFIGURATION_NAME.resource(name))).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -320,10 +483,53 @@ public class AutoScalingService implements PassedRoleLookup {
         // structure from Describe, unlike AssociatePublicIpAddress whose absence is meaningful.
         lc.setInstanceMonitoringEnabled(instanceMonitoringEnabled != null ? instanceMonitoringEnabled : Boolean.TRUE);
         lc.setBlockDeviceMappings(blockDeviceMappings != null ? new ArrayList<>(blockDeviceMappings) : new ArrayList<>());
-        lc.setCreatedTime(Instant.now());
+        lc.setClassicLinkVpcId(stored.classicLinkVpcId());
+        lc.setClassicLinkVpcSecurityGroups(stored.classicLinkVpcSecurityGroups() != null
+                ? new ArrayList<>(stored.classicLinkVpcSecurityGroups()) : new ArrayList<>());
+        lc.setEbsOptimized(stored.ebsOptimized());
+        lc.setKernelId(stored.kernelId());
+        lc.setRamDiskId(stored.ramDiskId());
+        lc.setPlacementTenancy(stored.placementTenancy());
+        lc.setSpotPrice(stored.spotPrice());
+        lc.setCreatedTime(clock.instant());
         lc.setRegion(region);
         launchConfigs.put(key, lc);
         return lc;
+    }
+
+    /**
+     * Refuses launch configuration settings outside the Auto Scaling model before anything is stored:
+     * a string member of 1 to 255 characters (64 for the tenancy), a tenancy of {@code default} or
+     * {@code dedicated}, and ClassicLink security groups whenever a ClassicLink VPC is named.
+     */
+    private static void validateLaunchConfigurationOptions(LaunchConfigurationOptions options) {
+        List<String> violations = new ArrayList<>();
+        addLengthViolation(violations, "classicLinkVPCId", options.classicLinkVpcId(), 255);
+        addLengthViolation(violations, "kernelId", options.kernelId(), 255);
+        addLengthViolation(violations, "ramdiskId", options.ramDiskId(), 255);
+        addLengthViolation(violations, "spotPrice", options.spotPrice(), 255);
+        addLengthViolation(violations, "placementTenancy", options.placementTenancy(), 64);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+        if (options.placementTenancy() != null && !PLACEMENT_TENANCIES.contains(options.placementTenancy())) {
+            throw new AwsException("ValidationError", INVALID_PLACEMENT_TENANCY_MESSAGE, 400);
+        }
+        boolean hasGroups = options.classicLinkVpcSecurityGroups() != null
+                && !options.classicLinkVpcSecurityGroups().isEmpty();
+        if (notBlank(options.classicLinkVpcId()) && !hasGroups) {
+            throw new AwsException("ValidationError", CLASSIC_LINK_SECURITY_GROUPS_REQUIRED_MESSAGE, 400);
+        }
+    }
+
+    private static void addLengthViolation(List<String> violations, String member, String value, int max) {
+        if (value == null) {
+            return;
+        }
+        String violation = SmithyValidationErrors.lengthOutOfRange(member, value, 1, max);
+        if (violation != null) {
+            violations.add(violation);
+        }
     }
 
     /**
@@ -504,51 +710,56 @@ public class AutoScalingService implements PassedRoleLookup {
                                                     AsgOptionalFields optionalFields) {
         synchronized (lockFor(region)) {
             String key = asgKey(region, name);
-            if (groups.containsKey(key)) {
-                throw new AwsException("AlreadyExists",
-                        "Auto Scaling group '" + name + "' already exists.", 400);
-            }
-            validateLaunchSource(launchConfigName, instanceId, launchTemplateId, launchTemplateName,
-                    mixedInstancesPolicy);
-            if (launchConfigName == null && instanceId == null && launchTemplateId == null
-                    && launchTemplateName == null && mixedInstancesPolicy == null) {
-                throw new AwsException("ValidationError",
-                        "Valid requests must contain either LaunchTemplate, LaunchConfigurationName, "
-                                + "InstanceId or MixedInstancesPolicy parameter.", 400);
-            }
-            validateEffectiveLaunchImage(region, launchConfigName, launchTemplateId, launchTemplateName,
-                    launchTemplateVersion, mixedInstancesPolicy);
-            validateOptionalFields(optionalFields);
-            validateDesiredCapacityType(
-                    optionalFields != null ? optionalFields.desiredCapacityType() : null,
-                    mixedInstancesPolicy);
-            Instance source = instanceId != null && ec2Service != null
-                    ? requireEligibleSourceInstance(region, instanceId) : null;
-            boolean namesPlacement = !isEmptyList(availabilityZones) || !isEmptyList(subnetIds);
-            List<String> groupZones = source != null && !namesPlacement ? zoneOf(source) : availabilityZones;
-            List<String> groupSubnets = source != null && !namesPlacement ? subnetOf(source) : subnetIds;
-            List<String> zones = resolveAvailabilityZones(region, groupZones, groupSubnets);
+            synchronized (lockFor(key)) {
+                if (groups.containsKey(key)) {
+                    throw new AwsException("AlreadyExists",
+                            "Auto Scaling group '" + name + "' already exists.", 400);
+                }
+                validateLaunchSource(launchConfigName, instanceId, launchTemplateId, launchTemplateName,
+                        mixedInstancesPolicy);
+                if (launchConfigName == null && instanceId == null && launchTemplateId == null
+                        && launchTemplateName == null && mixedInstancesPolicy == null) {
+                    throw new AwsException("ValidationError",
+                            "Valid requests must contain either LaunchTemplate, LaunchConfigurationName, "
+                                    + "InstanceId or MixedInstancesPolicy parameter.", 400);
+                }
+                validateEffectiveLaunchImage(region, launchConfigName, launchTemplateId, launchTemplateName,
+                        launchTemplateVersion, mixedInstancesPolicy);
+                validateOptionalFields(optionalFields, region);
+                validateDesiredCapacityType(
+                        optionalFields != null ? optionalFields.desiredCapacityType() : null,
+                        mixedInstancesPolicy);
+                Instance source = instanceId != null && ec2Service != null
+                        ? requireEligibleSourceInstance(region, instanceId) : null;
+                List<String> namedZones = withZoneIds(region, availabilityZones,
+                        optionalFields != null ? optionalFields.availabilityZoneIds() : null);
+                boolean namesPlacement = !isEmptyList(namedZones) || !isEmptyList(subnetIds);
+                List<String> groupZones = source != null && !namesPlacement ? zoneOf(source) : namedZones;
+                List<String> groupSubnets = source != null && !namesPlacement ? subnetOf(source) : subnetIds;
+                List<String> zones = resolveAvailabilityZones(region, groupZones, groupSubnets);
 
-            if (instanceId != null) {
-                createLaunchConfiguration(region, name, instanceId, null, null, null, null, null, null, null);
+                if (instanceId != null) {
+                    createLaunchConfiguration(region, name, instanceId, null, null, null, null, null, null, null);
+                }
+                AutoScalingGroup asg = newGroup(region, name, minSize, maxSize, desiredCapacity,
+                        zones, groupSubnets, terminationPolicies, tags, tagPropagateAtLaunch);
+                asg.setLaunchConfigurationName(instanceId != null ? name : launchConfigName);
+                asg.setLaunchTemplateId(launchTemplateId);
+                asg.setLaunchTemplateName(launchTemplateName);
+                asg.setLaunchTemplateVersion(launchTemplateVersion);
+                asg.setMixedInstancesPolicy(mixedInstancesPolicy);
+                asg.setDefaultCooldown(defaultCooldown > 0 ? defaultCooldown : 300);
+                asg.setTargetGroupARNs(targetGroupArns != null ? new ArrayList<>(targetGroupArns) : new ArrayList<>());
+                asg.setLoadBalancerNames(lbNames != null ? new ArrayList<>(lbNames) : new ArrayList<>());
+                asg.setHealthCheckType(healthCheckType != null ? healthCheckType : "EC2");
+                asg.setHealthCheckGracePeriod(healthCheckGracePeriod);
+                if (optionalFields != null) {
+                    optionalFields.applyToNewGroup(asg);
+                }
+                groups.put(key, asg);
+                requestReconciliation(asg);
+                return asg;
             }
-            AutoScalingGroup asg = newGroup(region, name, minSize, maxSize, desiredCapacity,
-                    zones, groupSubnets, terminationPolicies, tags, tagPropagateAtLaunch);
-            asg.setLaunchConfigurationName(instanceId != null ? name : launchConfigName);
-            asg.setLaunchTemplateId(launchTemplateId);
-            asg.setLaunchTemplateName(launchTemplateName);
-            asg.setLaunchTemplateVersion(launchTemplateVersion);
-            asg.setMixedInstancesPolicy(mixedInstancesPolicy);
-            asg.setDefaultCooldown(defaultCooldown > 0 ? defaultCooldown : 300);
-            asg.setTargetGroupARNs(targetGroupArns != null ? new ArrayList<>(targetGroupArns) : new ArrayList<>());
-            asg.setLoadBalancerNames(lbNames != null ? new ArrayList<>(lbNames) : new ArrayList<>());
-            asg.setHealthCheckType(healthCheckType != null ? healthCheckType : "EC2");
-            asg.setHealthCheckGracePeriod(healthCheckGracePeriod);
-            if (optionalFields != null) {
-                optionalFields.applyToNewGroup(asg);
-            }
-            groups.put(key, asg);
-            return asg;
         }
     }
 
@@ -562,15 +773,17 @@ public class AutoScalingService implements PassedRoleLookup {
                                       Map<String, Boolean> tagPropagateAtLaunch) {
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setAutoScalingGroupName(name);
+        asg.setMetricsIncarnation(UUID.randomUUID().toString());
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "autoScalingGroup:" + UUID.randomUUID() + ":autoScalingGroupName/" + name).toString());
+                AutoScalingResourceType.AUTO_SCALING_GROUP.resource(
+                        UUID.randomUUID() + AutoScalingArnSegment.AUTO_SCALING_GROUP_NAME.resource(name))).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
         asg.setAvailabilityZones(new ArrayList<>(availabilityZones));
         asg.setSubnetIds(subnetIds != null ? new ArrayList<>(subnetIds) : new ArrayList<>());
         asg.setTerminationPolicies(terminationPolicies != null ? new ArrayList<>(terminationPolicies) : List.of("Default"));
-        asg.setCreatedTime(Instant.now());
+        asg.setCreatedTime(clock.instant());
         asg.setRegion(region);
         if (tags != null) {
             asg.getTags().putAll(tags);
@@ -579,6 +792,28 @@ public class AutoScalingService implements PassedRoleLookup {
             asg.getTagPropagateAtLaunch().putAll(tagPropagateAtLaunch);
         }
         return asg;
+    }
+
+    /**
+     * {@code availabilityZones} and the zones {@code zoneIds} name, which only this region's modelled zones do. A
+     * request that names no zone ids keeps its zones as they are.
+     */
+    private static List<String> withZoneIds(String region, List<String> availabilityZones, List<String> zoneIds) {
+        if (isEmptyList(zoneIds)) {
+            return availabilityZones;
+        }
+        List<String> zones = new ArrayList<>(availabilityZones != null ? availabilityZones : List.of());
+        for (String zoneId : zoneIds) {
+            int index = AvailabilityZoneIds.indexOf(region, zoneId);
+            if (index < 1 || index > Ec2Service.MODELLED_ZONE_COUNT) {
+                throw new AwsException("ValidationError", "Invalid availability zone ID: '" + zoneId + "'.", 400);
+            }
+            String zone = AvailabilityZones.name(region, index);
+            if (!zones.contains(zone)) {
+                zones.add(zone);
+            }
+        }
+        return zones;
     }
 
     public void updateAutoScalingGroup(String region, String name,
@@ -603,7 +838,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     throw new AwsException("ValidationError",
                             "LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName.", 400);
                 }
-                validateOptionalFields(optionalFields);
+                validateOptionalFields(optionalFields, region);
                 rejectDesiredConfigurationUpdateDuringActiveRefresh(region, name,
                         launchConfigName, launchTemplateId, launchTemplateName, launchTemplateVersion, mixedInstancesPolicy);
                 LaunchIdentity effectiveIdentity = effectiveLaunchIdentity(asg, launchConfigName,
@@ -617,9 +852,10 @@ public class AutoScalingService implements PassedRoleLookup {
                 validateDesiredCapacityType(
                         effectiveDesiredCapacityType(asg, optionalFields),
                         effectiveIdentity.mixedInstancesPolicy());
-                List<String> updatedZones = availabilityZones;
+                List<String> updatedZones = withZoneIds(region, availabilityZones,
+                        optionalFields != null ? optionalFields.availabilityZoneIds() : null);
                 if (subnetIds != null && !subnetIds.isEmpty()) {
-                    updatedZones = resolveAvailabilityZones(region, availabilityZones, subnetIds);
+                    updatedZones = resolveAvailabilityZones(region, updatedZones, subnetIds);
                 }
                 if (launchConfigName != null) {
                     asg.setLaunchConfigurationName(launchConfigName);
@@ -655,6 +891,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     optionalFields.applyToExistingGroup(asg);
                 }
                 groups.put(key, asg);
+                requestReconciliation(asg);
             }
         }
     }
@@ -738,14 +975,68 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
-        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete));
+    /**
+     * With {@code floci.services.autoscaling.update-awaits-instances}, waits until every instance of the group is in
+     * service, or in standby, and there are as many in service as desired. Only a request waits for that: a stack goes
+     * on without it, as on AWS.
+     */
+    void awaitUpdatedInstances(String region, String name) {
+        if (!updateAwaitsInstances) {
+            return;
+        }
+        String key = asgKey(region, name);
+        long deadline = System.nanoTime() + INSTANCES_WAIT.toNanos();
+        try {
+            while (!hasDesiredInstances(key) && System.nanoTime() < deadline) {
+                Thread.sleep(INSTANCES_POLL);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
-    private void deleteGroup(String region, String name, boolean forceDelete) {
+    private boolean hasDesiredInstances(String key) {
+        synchronized (lockFor(key)) {
+            AutoScalingGroup group = groups.get(key);
+            if (group == null || group.getSuspendedProcesses().contains("Launch")
+                    || group.getSuspendedProcesses().contains("Terminate")) {
+                // Nothing brings it to that number.
+                return true;
+            }
+            List<String> states = group.getInstances().stream().map(AsgInstance::getLifecycleState).toList();
+            return states.stream().filter("InService"::equals).count() == group.getDesiredCapacity()
+                    && states.stream().allMatch(state -> "InService".equals(state) || "Standby".equals(state));
+        }
+    }
+
+    public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
+        List<String> terminating = new ArrayList<>();
+        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
+        if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
+            // The group is gone and its lock free, so this holds up nothing but the answer.
+            ec2Service.awaitFreedInterfaces(region, terminating, INSTANCES_WAIT);
+        }
+    }
+
+    /**
+     * DeletionProtection {@code prevent-all-deletion} refuses every delete, and {@code prevent-force-deletion}
+     * refuses one with ForceDelete, until the group is updated to {@code none}.
+     */
+    private static void rejectProtectedDeletion(AutoScalingGroup asg, boolean forceDelete) {
+        String protection = asg.getDeletionProtection();
+        if ("prevent-all-deletion".equals(protection) || (forceDelete && "prevent-force-deletion".equals(protection))) {
+            throw new AwsException("ValidationError", "Auto Scaling group '" + asg.getAutoScalingGroupName()
+                    + "' cannot be deleted: its DeletionProtection is " + protection
+                    + ". Update DeletionProtection to none first.", 400);
+        }
+    }
+
+    /** Adds the instances whose termination it starts to {@code terminating}. */
+    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
+            rejectProtectedDeletion(asg, forceDelete);
             List<AsgInstance> active = asg.getInstances().stream()
                     .filter(i -> !"Terminated".equals(i.getLifecycleState()))
                     .collect(Collectors.toList());
@@ -753,6 +1044,16 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ResourceInUse",
                         "Auto Scaling group '" + name + "' has " + active.size()
                                 + " instance(s). Set ForceDelete=true to delete anyway.", 400);
+            }
+            // The group stays stored, marked as deleting, until its children are gone, so a failed
+            // cleanup can be retried by name, also after a restart.
+            String previousStatus = asg.getStatus();
+            asg.setStatus("Delete in progress");
+            try {
+                groups.put(key, asg);
+            } catch (RuntimeException failure) {
+                asg.setStatus(previousStatus);
+                throw failure;
             }
             if (asg.isEksManaged()) {
                 // The instance is the cluster's node, which EKS owns and the cluster's other node groups share: it
@@ -773,28 +1074,148 @@ public class AutoScalingService implements PassedRoleLookup {
                         .filter(Objects::nonNull)
                         .forEach(instanceId -> {
                             try {
-                                ec2Service.terminateInstances(region, List.of(instanceId));
+                                AutoScalingEventPublisher.Termination termination =
+                                        terminateEc2Instances(asg, ec2Service, List.of(instanceId));
+                                terminating.add(instanceId);
+                                if (termination != null) {
+                                    try {
+                                        ScalingActivity activity = recordActivity(region, name,
+                                                "Terminating EC2 instance: " + instanceId,
+                                                "The Auto Scaling group was deleted.", "Successful");
+                                        termination.activity(List.of(instanceId), activity);
+                                    } catch (RuntimeException failure) {
+                                        LOG.warnv(failure, "Could not record termination event activity for {0}", instanceId);
+                                    }
+                                }
                             }
-                            catch (AwsException ignored) {
+                            catch (AwsException e) {
+                                if (!"InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
+                                    throw e;
+                                }
                                 // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance.
                             }
                         });
             }
-            cancelStandbyMoves(asg.getInstances());
-            groups.remove(key);
+            active.forEach(instance -> completeStandbyActivity(instance, "Cancelled",
+                    "The Auto Scaling group was deleted."));
+            active.forEach(instance -> completeTerminationActivity(instance, "Cancelled",
+                    "The Auto Scaling group was deleted."));
             instanceRefreshes.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
                     && name.equals(e.getValue().getAutoScalingGroupName()));
-        }
-        // clean up associated hooks and policies
-        hooks.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
-                && name.equals(e.getValue().getAutoScalingGroupName()));
-        synchronized (groupItemsLock) {
-            policies.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+            hooks.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
                     && name.equals(e.getValue().getAutoScalingGroupName()));
-            scheduledActions.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
-                    && name.equals(e.getValue().getAutoScalingGroupName()));
+            removeNotificationConfigurations(region, name, null);
+            synchronized (groupItemsLock) {
+                policies.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+                        && name.equals(e.getValue().getAutoScalingGroupName()));
+                scheduledActions.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+                        && name.equals(e.getValue().getAutoScalingGroupName()));
+            }
+            warmPools.remove(warmPoolKey(region, name));
+            groups.remove(key);
         }
-        warmPools.remove(warmPoolKey(region, name));
+    }
+
+    void instanceLaunched(AutoScalingGroup group, Instance instance, ScalingActivity activity) {
+        if (eventPublisher != null) {
+            eventPublisher.launched(group, instance, activity,
+                    notifying(group, AutoScalingLifecycleNotifier.LAUNCH));
+        }
+    }
+
+    AutoScalingEventPublisher.Termination terminateEc2Instances(AutoScalingGroup group, Ec2Service ec2,
+                                                                List<String> instanceIds) {
+        AutoScalingEventPublisher.Termination observer = terminationObserver(group, instanceIds);
+        if (observer == null) {
+            ec2.terminateInstances(group.getRegion(), instanceIds);
+        } else {
+            ec2.terminateInstancesWithCompletion(group.getRegion(), instanceIds, observer);
+        }
+        return observer;
+    }
+
+    AutoScalingEventPublisher.Termination terminationObserver(AutoScalingGroup group, List<String> instanceIds) {
+        return eventPublisher == null ? null
+                : eventPublisher.termination(group, instanceIds, notifying(group, AutoScalingLifecycleNotifier.TERMINATE));
+    }
+
+    /**
+     * What tells the topics the group's configuration names for {@code event} of an instance that really started or
+     * ended, or null when it names none. The topics are the ones the configuration names now, so a group deleted with
+     * its instances still tells the topics it had when they were terminated.
+     */
+    private Consumer<AutoScalingLifecycleNotifier.Scaling> notifying(AutoScalingGroup group, String event) {
+        if (lifecycleNotifier == null) {
+            return null;
+        }
+        List<String> topics;
+        try {
+            topics = topicsFor(group.getRegion(), group.getAutoScalingGroupName(), event);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not read the {0} topics of {1}", event, group.getAutoScalingGroupName());
+            return null;
+        }
+        if (topics.isEmpty()) {
+            return null;
+        }
+        String groupArn = group.getAutoScalingGroupArn();
+        String groupName = group.getAutoScalingGroupName();
+        String serviceRole = group.getServiceLinkedRoleArn();
+        return scaling -> lifecycleNotifier.scaling(groupArn, groupName, serviceRole, topics, scaling);
+    }
+
+    /**
+     * Tells the topics the group's configuration names for {@code event} that the activity {@code activityId} failed,
+     * as it is recorded now, once per instance it concerned and once when it concerned none, as a launch that made
+     * no instance.
+     */
+    void scalingFailed(AutoScalingGroup group, String event, String activityId, List<String> instanceIds) {
+        tell(group, event, activityId, instanceIds);
+    }
+
+    /**
+     * Tells the topics that take the terminate event of {@code instanceIds}, which ended outside the group, once
+     * {@code activityId} records it.
+     */
+    void endedOutside(AutoScalingGroup group, String activityId, List<String> instanceIds) {
+        tell(group, AutoScalingLifecycleNotifier.TERMINATE, activityId, instanceIds);
+    }
+
+    private void tell(AutoScalingGroup group, String event, String activityId, List<String> instanceIds) {
+        if (lifecycleNotifier == null || activityId == null) {
+            return;
+        }
+        try {
+            ScalingActivity activity = activities.get(activityId);
+            if (activity == null) {
+                return;
+            }
+            List<String> topics = topicsFor(group.getRegion(), group.getAutoScalingGroupName(), event);
+            if (topics.isEmpty()) {
+                return;
+            }
+            Instant ended = activity.getEndTime() == null ? clock.instant() : activity.getEndTime();
+            boolean failed = "Failed".equals(activity.getStatusCode());
+            for (String instanceId : instanceIds.isEmpty() ? Collections.singletonList((String) null) : instanceIds) {
+                lifecycleNotifier.scaling(group.getAutoScalingGroupArn(), group.getAutoScalingGroupName(),
+                        group.getServiceLinkedRoleArn(), topics, new AutoScalingLifecycleNotifier.Scaling(event,
+                                activity.getActivityId(), activity.getDescription(), activity.getCause(),
+                                activity.getStartTime(), ended,
+                                // AWS tells of a success before it closes the activity, so it reads as half done.
+                                failed ? activity.getStatusCode() : "InProgress", activity.getStatusMessage(),
+                                failed ? activity.getProgress() : 50, instanceId, null, null));
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not queue the {0} notifications of {1}", event, group.getAutoScalingGroupName());
+        }
+    }
+
+    private List<String> topicsFor(String region, String asgName, String event) {
+        return notificationsOf(region, asgName).stream()
+                .filter(configuration -> event.equals(configuration.getNotificationType()))
+                .map(NotificationConfiguration::getTopicArn)
+                .distinct()
+                .toList();
     }
 
     public List<AutoScalingGroup> describeAutoScalingGroups(String region, List<String> names) {
@@ -859,14 +1280,26 @@ public class AutoScalingService implements PassedRoleLookup {
     void reconcileIfPresent(AutoScalingGroup asg, Runnable reconciliation) {
         String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
         synchronized (lockFor(key)) {
-            if (groups.get(key) == asg) {
+            if (groups.get(key) == asg && !"Delete in progress".equals(asg.getStatus())) {
                 reconciliation.run();
             }
         }
     }
 
+    /** Keep a group's Query response consistent with its reconciler and API mutations. */
+    void withGroupDescriptionLock(AutoScalingGroup asg, Runnable description) {
+        synchronized (lockFor(asgKey(asg.getRegion(), asg.getAutoScalingGroupName()))) {
+            description.run();
+        }
+    }
+
     private Object lockFor(String key) {
         return groupLocks.computeIfAbsent(regionResolver.getAccountId() + "::" + key, ignored -> new Object());
+    }
+
+    Map<String, AccountAwareStorageBackend.AccountEntry<AutoScalingGroup>> repairInventoryPage(
+            String afterRawKey, int limit) {
+        return groupsStore == null ? Map.of() : groupsStore.scanAllAccountEntriesAfter(afterRawKey, limit);
     }
 
     Set<String> autoScalingGroupAccountIds() {
@@ -879,17 +1312,14 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void setDesiredCapacity(String region, String name, int desiredCapacity) {
-        String key = asgKey(region, name);
-        synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireGroup(region, name);
+        updateGroup(region, name, asg -> {
             if (desiredCapacity < asg.getMinSize() || desiredCapacity > asg.getMaxSize()) {
                 throw new AwsException("ValidationError",
                         "New DesiredCapacity=" + desiredCapacity + " must be between MinSize="
                                 + asg.getMinSize() + " and MaxSize=" + asg.getMaxSize() + ".", 400);
             }
             asg.setDesiredCapacity(desiredCapacity);
-            groups.put(key, asg);
-        }
+        });
     }
 
     public void createOrUpdateTags(
@@ -898,17 +1328,23 @@ public class AutoScalingService implements PassedRoleLookup {
             String resourceType,
             Map<String, String> tags,
             Map<String, Boolean> tagPropagateAtLaunch) {
-        AutoScalingGroup asg = requireTaggableGroup(region, resourceId, resourceType);
-        asg.getTags().putAll(tags);
-        asg.getTagPropagateAtLaunch().putAll(tagPropagateAtLaunch);
-        groups.put(asgKey(region, asg.getAutoScalingGroupName()), asg);
+        synchronized (lockFor(asgKey(region, resourceId))) {
+            AutoScalingGroup asg = requireTaggableGroup(region, resourceId, resourceType);
+            asg.getTags().putAll(tags);
+            asg.getTagPropagateAtLaunch().putAll(tagPropagateAtLaunch);
+            groups.put(asgKey(region, asg.getAutoScalingGroupName()), asg);
+            requestReconciliation(asg);
+        }
     }
 
     public void deleteTags(String region, String resourceId, String resourceType, List<String> tagKeys) {
-        AutoScalingGroup asg = requireTaggableGroup(region, resourceId, resourceType);
-        tagKeys.forEach(asg.getTags()::remove);
-        tagKeys.forEach(asg.getTagPropagateAtLaunch()::remove);
-        groups.put(asgKey(region, asg.getAutoScalingGroupName()), asg);
+        synchronized (lockFor(asgKey(region, resourceId))) {
+            AutoScalingGroup asg = requireTaggableGroup(region, resourceId, resourceType);
+            tagKeys.forEach(asg.getTags()::remove);
+            tagKeys.forEach(asg.getTagPropagateAtLaunch()::remove);
+            groups.put(asgKey(region, asg.getAutoScalingGroupName()), asg);
+            requestReconciliation(asg);
+        }
     }
 
     // AWS: values inside one filter are ORed, separate filters are ANDed; only these four
@@ -973,9 +1409,8 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     // An empty list suspends all processes. The reconciler honors Launch and Terminate
-    // for desired-capacity adjustments and owned refresh replacements, and ReplaceUnhealthy
-    // and Terminate for members marked Unhealthy. Other names remain stored state;
-    // InstanceRefresh also pauses its owned replacement work.
+    // for desired-capacity adjustments and owned refresh replacements. Other names remain
+    // stored state; InstanceRefresh also pauses its owned replacement work.
     static final List<String> ALL_SCALING_PROCESSES = List.of(
             "Launch", "Terminate", "AddToLoadBalancer", "AlarmNotification", "AZRebalance",
             "HealthCheck", "InstanceRefresh", "ReplaceUnhealthy", "ScheduledActions");
@@ -988,7 +1423,7 @@ public class AutoScalingService implements PassedRoleLookup {
             AutoScalingGroup.SuspensionState previous = asg.suspensionState();
             Set<String> suspended = new LinkedHashSet<>(previous.processes());
             Map<String, Instant> times = new LinkedHashMap<>(previous.times());
-            Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
             for (String process : toSuspend) {
                 if (suspended.add(process)) {
                     times.put(process, now);
@@ -1015,13 +1450,11 @@ public class AutoScalingService implements PassedRoleLookup {
             times.keySet().retainAll(remaining);
             asg.updateSuspensionState(remaining, times);
             groups.put(key, asg);
+            requestReconciliation(asg);
         }
     }
 
     // ── Instance management ────────────────────────────────────────────────────
-
-    /** An instance as {@code DescribeAutoScalingInstances} reports it: with the name of the group it belongs to. */
-    public record AutoScalingInstanceDetails(String autoScalingGroupName, AsgInstance instance) {}
 
     public List<AutoScalingInstanceDetails> describeAutoScalingInstances(String region, List<String> instanceIds) {
         return describeAutoScalingInstances(region, instanceIds, null);
@@ -1034,13 +1467,137 @@ public class AutoScalingService implements PassedRoleLookup {
                 .filter(Objects::nonNull)
                 .filter(g -> region.equals(g.getRegion()))
                 .flatMap(g -> g.getInstances().stream()
-                        .map(i -> new AutoScalingInstanceDetails(g.getAutoScalingGroupName(), i)))
+                        .map(instance -> new AutoScalingInstanceDetails(g.getAutoScalingGroupName(), instance)))
                 .collect(Collectors.toList());
         if (instanceIds != null && !instanceIds.isEmpty()) {
             Set<String> ids = new HashSet<>(instanceIds);
-            return all.stream().filter(d -> ids.contains(d.instance().getInstanceId())).collect(Collectors.toList());
+            return all.stream().filter(i -> ids.contains(i.instance().getInstanceId())).collect(Collectors.toList());
         }
         return all;
+    }
+
+    public record AutoScalingInstanceDetails(String autoScalingGroupName, AsgInstance instance) {}
+
+    public List<ScalingActivity> enterStandby(String region, String name, List<String> instanceIds,
+                                              boolean shouldDecrementDesiredCapacity) {
+        validateStandbyRequest(name, instanceIds);
+        String key = asgKey(region, name);
+        synchronized (lockFor(key)) {
+            AutoScalingGroup asg = requireGroup(region, name);
+            refuseForEksGroup(asg);
+            List<AsgInstance> moving = membersInState(asg, instanceIds, "InService");
+            int desired = asg.getDesiredCapacity();
+            int newDesired = shouldDecrementDesiredCapacity ? desired - moving.size() : desired;
+            if (newDesired != desired) {
+                requireDesiredCapacityWithinBounds(asg, newDesired,
+                        "To place into standby " + moving.size() + " instances");
+            }
+            if (!moving.isEmpty()) {
+                completeInstanceRefreshIfSettled(region, name, asg);
+            }
+            Instant now = clock.instant();
+            List<ScalingActivity> started = new ArrayList<>();
+            for (AsgInstance instance : moving) {
+                String cause = "At " + now.truncatedTo(ChronoUnit.SECONDS) + " instance " + instance.getInstanceId()
+                        + " was moved to standby in response to a user request"
+                        + (newDesired != desired ? ", shrinking the capacity from " + desired + " to " + newDesired : "")
+                        + ".";
+                started.add(newActivity(region, name, "Moving EC2 instance to Standby: " + instance.getInstanceId(),
+                        cause, "InProgress", 50, now));
+                instance.setLifecycleState("EnteringStandby");
+            }
+            return startStandbyMoves(key, asg, moving, started, newDesired);
+        }
+    }
+
+    /**
+     * ExitStandby. Each instance, which must be in Standby, moves to Pending with a PreInService activity
+     * and desired capacity grows by one for it, refused above MaxSize. The reconciler puts the instance
+     * back in service, registering it with the group's load balancers, once its EC2 instance is running.
+     */
+    public List<ScalingActivity> exitStandby(String region, String name, List<String> instanceIds) {
+        validateStandbyRequest(name, instanceIds);
+        String key = asgKey(region, name);
+        synchronized (lockFor(key)) {
+            AutoScalingGroup asg = requireGroup(region, name);
+            refuseForEksGroup(asg);
+            if (asg.getSuspendedProcesses().contains("Launch")) {
+                throw new AwsException("ValidationError", "Cannot exit standby for AutoScalingGroup " + name
+                        + " while the Launch process is suspended", 400);
+            }
+            List<AsgInstance> moving = membersInState(asg, instanceIds, "Standby");
+            int desired = asg.getDesiredCapacity();
+            int newDesired = desired + moving.size();
+            if (newDesired != desired) {
+                requireDesiredCapacityWithinBounds(asg, newDesired,
+                        "To exit standby " + moving.size() + " instances");
+            }
+            Instant now = clock.instant();
+            List<ScalingActivity> started = new ArrayList<>();
+            for (AsgInstance instance : moving) {
+                String cause = "At " + now.truncatedTo(ChronoUnit.SECONDS) + " instance " + instance.getInstanceId()
+                        + " was moved out of standby in response to a user request, increasing the capacity from "
+                        + desired + " to " + newDesired + ".";
+                started.add(newActivity(region, name, "Moving EC2 instance out of Standby: " + instance.getInstanceId(),
+                        cause, "PreInService", 30, now));
+                instance.setLifecycleState("Pending");
+            }
+            return startStandbyMoves(key, asg, moving, started, newDesired);
+        }
+    }
+
+    private static void validateStandbyRequest(String name, List<String> ids) {
+        String invalid = name == null ? SmithyValidationErrors.notNull("autoScalingGroupName")
+                : SmithyValidationErrors.lengthOutOfRange("autoScalingGroupName", name, 1, 255);
+        if (invalid == null) {
+            invalid = SmithyValidationErrors.sizeOutOfRange("instanceIds", ids == null ? 0 : ids.size(), 0, 20);
+        }
+        if (invalid != null) {
+            throw SmithyValidationErrors.validationError(invalid);
+        }
+    }
+
+    /** Links each moving member to its activity, saves the group, then stores the activities. */
+    private List<ScalingActivity> startStandbyMoves(String key, AutoScalingGroup asg, List<AsgInstance> moving,
+                                                    List<ScalingActivity> started, int newDesired) {
+        for (int index = 0; index < moving.size(); index++) {
+            moving.get(index).setStandbyActivityId(started.get(index).getActivityId());
+        }
+        asg.setDesiredCapacity(newDesired);
+        groups.put(key, asg);
+        List<ScalingActivity> response = new ArrayList<>();
+        for (ScalingActivity activity : started) {
+            activities.put(activity.getActivityId(), activity);
+            response.add(copyOf(activity));
+        }
+        if (!moving.isEmpty()) {
+            requestReconciliation(asg);
+        }
+        return response;
+    }
+
+    public List<ScalingActivity> changeStandby(String region, String name, List<String> instanceIds,
+                                               boolean entering, boolean decrementDesiredCapacity) {
+        return entering ? enterStandby(region, name, instanceIds, decrementDesiredCapacity)
+                : exitStandby(region, name, instanceIds);
+    }
+
+    void completeStandbyActivity(AsgInstance instance, String status, String message) {
+        if (instance.getStandbyActivityId() != null) {
+            completeActivity(instance.getStandbyActivityId(), status, message);
+            instance.setStandbyActivityId(null);
+        }
+    }
+
+    ScalingActivity activityForEvent(String activityId) {
+        return activityId == null ? null : activities.get(activityId);
+    }
+
+    void completeTerminationActivity(AsgInstance instance, String status, String message) {
+        if (instance.getTerminationActivityId() != null) {
+            completeActivity(instance.getTerminationActivityId(), status, message);
+            instance.setTerminationActivityId(null);
+        }
     }
 
     public void setInstanceProtection(String region, String groupName, List<String> instanceIds,
@@ -1048,29 +1605,29 @@ public class AutoScalingService implements PassedRoleLookup {
         if (instanceIds == null || instanceIds.isEmpty()) {
             throw new AwsException("ValidationError", "At least one instance ID is required.", 400);
         }
-        AutoScalingGroup asg = requireGroup(region, groupName);
-        Set<String> requested = new HashSet<>(instanceIds);
-        Set<String> found = asg.getInstances().stream()
-                .map(AsgInstance::getInstanceId)
-                .filter(requested::contains)
-                .collect(Collectors.toSet());
-        if (!found.containsAll(requested)) {
-            String missing = requested.stream()
-                    .filter(id -> !found.contains(id))
-                    .collect(Collectors.joining(", "));
-            throw new AwsException("ValidationError",
-                    "Instance(s) '" + missing + "' is/are not part of Auto Scaling group '" + groupName + "'.", 400);
-        }
-        asg.getInstances().stream()
-                .filter(instance -> requested.contains(instance.getInstanceId()))
-                .forEach(instance -> instance.setProtectedFromScaleIn(protectedFromScaleIn));
-        groups.put(asgKey(region, groupName), asg);
+        updateGroup(region, groupName, asg -> {
+            Set<String> requested = new HashSet<>(instanceIds);
+            Set<String> found = asg.getInstances().stream()
+                    .map(AsgInstance::getInstanceId)
+                    .filter(requested::contains)
+                    .collect(Collectors.toSet());
+            if (!found.containsAll(requested)) {
+                String missing = requested.stream()
+                        .filter(id -> !found.contains(id))
+                        .collect(Collectors.joining(", "));
+                throw new AwsException("ValidationError",
+                        "Instance(s) '" + missing + "' is/are not part of Auto Scaling group '" + groupName + "'.", 400);
+            }
+            asg.getInstances().stream()
+                    .filter(instance -> requested.contains(instance.getInstanceId()))
+                    .forEach(instance -> instance.setProtectedFromScaleIn(protectedFromScaleIn));
+        });
     }
 
     /**
-     * Marks an instance healthy or unhealthy. The reconciler replaces an InService member marked Unhealthy, whatever
-     * its scale-in protection. With {@code shouldRespectGracePeriod}, marking a member Unhealthy during the group's
-     * health check grace period changes nothing.
+     * Marks a member. An unhealthy one is replaced at the group's next reconciliation, which this requests. With
+     * {@code shouldRespectGracePeriod} a member cannot be marked as unhealthy within the group's health check grace
+     * period, which starts when the member comes into service.
      */
     public void setInstanceHealth(String region, String instanceId, String healthStatus,
                                    boolean shouldRespectGracePeriod) {
@@ -1087,23 +1644,70 @@ public class AutoScalingService implements PassedRoleLookup {
                     .filter(instance -> instanceId.equals(instance.getInstanceId()))
                     .findFirst()
                     .filter(instance -> "Healthy".equals(healthStatus) || !shouldRespectGracePeriod
-                            || !inHealthCheckGracePeriod(asg, instance))
-                    .ifPresent(instance -> instance.setHealthStatus(healthStatus));
+                            || !inGracePeriod(asg, instance))
+                    .ifPresentOrElse(instance -> instance.setHealthStatus(healthStatus),
+                            () -> LOG.debugv("ASG {0}: {1} is not marked as unhealthy within its grace period of {2} s",
+                                    asg.getAutoScalingGroupName(), instanceId, asg.getHealthCheckGracePeriod()));
         });
     }
 
     /**
-     * The grace period covers InService members and starts when they enter that state. A member stored without that
-     * time counts as past it.
+     * The grace period covers members in service. One in standby still has the time it last came into service, and a
+     * mark set there waits for its return. A member stored without that time counts as past the period.
      */
-    private static boolean inHealthCheckGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
+    private boolean inGracePeriod(AutoScalingGroup asg, AsgInstance instance) {
         Instant since = instance.getInServiceSince();
         return "InService".equals(instance.getLifecycleState()) && since != null
-                && Instant.now().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
+                && clock.instant().isBefore(since.plusSeconds(asg.getHealthCheckGracePeriod()));
+    }
+
+    /**
+     * Selects every member in service that is marked as unhealthy for termination, so that the group replaces it. As on
+     * AWS, only a suspended ReplaceUnhealthy or Terminate process keeps it, until the process is resumed. Protection
+     * from scale-in does not, and a suspended HealthCheck process only stops the checks that would mark a member.
+     */
+    void selectUnhealthyInstances(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().stream().anyMatch(Set.of("ReplaceUnhealthy", "Terminate")::contains)) {
+            return;
+        }
+        for (AsgInstance instance : List.copyOf(asg.getInstances())) {
+            if ("InService".equals(instance.getLifecycleState()) && "Unhealthy".equals(instance.getHealthStatus())) {
+                selectForTermination(asg, instance);
+                recordTermination(asg, instance, "At " + clock.instant().truncatedTo(ChronoUnit.SECONDS)
+                        + " an instance was taken out of service in response to a user health-check.");
+            }
+        }
+    }
+
+    private void selectForTermination(AutoScalingGroup asg, AsgInstance instance) {
+        InstanceRefresh refresh = activeInstanceRefresh(asg);
+        completeInstanceRefreshIfSettled(asg.getRegion(), asg.getAutoScalingGroupName(), asg);
+        releaseRefreshOwnership(refresh, List.of(instance.getInstanceId()));
+        completeStandbyActivity(instance, "Cancelled", "The instance was selected for termination.");
+        instance.setLifecycleState("Terminating");
+        instance.setScaleInTermination(true);
+    }
+
+    private ScalingActivity recordTermination(AutoScalingGroup asg, AsgInstance instance, String cause) {
+        ScalingActivity activity = recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+                "Terminating EC2 instance: " + instance.getInstanceId(), cause, "InProgress");
+        instance.setTerminationActivityId(activity.getActivityId());
+        return activity;
+    }
+
+    /** Updates the current group atomically with deletion and reconciliation. */
+    private void updateGroup(String region, String name, Consumer<AutoScalingGroup> update) {
+        String key = asgKey(region, name);
+        synchronized (lockFor(key)) {
+            AutoScalingGroup asg = requireGroup(region, name);
+            update.accept(asg);
+            groups.put(key, asg);
+            requestReconciliation(asg);
+        }
     }
 
     /** The group of {@code region} that holds {@code instanceId} as a member, if any. */
-    private Optional<AutoScalingGroup> groupHoldingInstance(String region, String instanceId) {
+    Optional<AutoScalingGroup> groupHoldingInstance(String region, String instanceId) {
         return groups.values().stream()
                 .filter(Objects::nonNull)
                 .filter(group -> region.equals(group.getRegion()) && containsInstance(group, instanceId))
@@ -1124,6 +1728,7 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             update.accept(asg);
             groups.put(key, asg);
+            requestReconciliation(asg);
         }
     }
 
@@ -1157,24 +1762,23 @@ public class AutoScalingService implements PassedRoleLookup {
     static List<Tag> propagatedInstanceTags(AutoScalingGroup asg, List<Tag> templateTags) {
         Map<String, String> tags = new LinkedHashMap<>();
         templateTags.forEach(tag -> tags.put(tag.getKey(), tag.getValue()));
-        asg.getTags().forEach((key, value) -> {
-            if (asg.getTagPropagateAtLaunch().getOrDefault(key, false)) {
-                tags.put(key, value);
-            }
-        });
+        tags.putAll(AutoScalingLaunchRequests.propagated(asg.getTags(), asg.getTagPropagateAtLaunch()));
         tags.put(GROUP_NAME_TAG, asg.getAutoScalingGroupName());
         return tags.entrySet().stream().map(entry -> new Tag(entry.getKey(), entry.getValue())).toList();
     }
 
     public void attachInstances(String region, String name, List<String> instanceIds) {
-        // An instance joins once, however often the request names it.
-        List<String> requested = new ArrayList<>(new LinkedHashSet<>(instanceIds));
-        // The region lock keeps two groups from each attaching the same instance at once.
+        List<String> requested = distinctInstanceIds(instanceIds);
+        // Serialize ownership checks across groups in the same account and region.
         synchronized (lockFor(region)) {
             synchronized (lockFor(asgKey(region, name))) {
                 AutoScalingGroup asg = requireGroup(region, name);
                 refuseForEksGroup(asg);
                 // An instance belongs to one group at a time, so the whole batch fails before any tag changes.
+                if (asg.getSuspendedProcesses().contains("Launch")) {
+                    throw new AwsException("ValidationError", "Cannot attach instances to AutoScalingGroup " + name
+                            + " while the Launch process is suspended", 400);
+                }
                 List<String> conflicts = new ArrayList<>();
                 forEachGroupInRegion(region, group -> {
                     for (AsgInstance member : group.getInstances()) {
@@ -1187,39 +1791,87 @@ public class AutoScalingService implements PassedRoleLookup {
                 if (!conflicts.isEmpty()) {
                     throw new AwsException("ValidationError", conflicts.toString(), 400);
                 }
-                // Attaching does not yet refuse an ID EC2 has no instance for, as AWS does, so such
-                // an ID gets no tags: they would outlive it in EC2's DescribeTags.
-                List<String> existing = requested.stream()
-                        .filter(id -> ec2Service.findInstanceForAccount(regionResolver.getAccountId(), region, id)
-                                .isPresent())
-                        .toList();
-                if (!existing.isEmpty()) {
-                    ec2Service.createSystemTags(region, existing, propagatedInstanceTags(asg, List.of()));
+                long desired = (long) asg.getDesiredCapacity() + requested.size();
+                if (desired > asg.getMaxSize()) {
+                    throw capacityChangeError(asg, requested.size(), "attach");
                 }
+                Map<String, Instance> instances = attachmentInstances(region, asg, requested);
+                ec2Service.createSystemTags(region, requested, propagatedInstanceTags(asg, List.of()));
+                boolean registrationPending = !asg.getTargetGroupARNs().isEmpty()
+                        || !asg.getLoadBalancerNames().isEmpty();
                 for (String id : requested) {
+                    Instance instance = instances.get(id);
                     AsgInstance inst = new AsgInstance();
                     inst.setInstanceId(id);
-                    inst.setLifecycleState("InService");
-                    inst.setInServiceSince(Instant.now());
+                    inst.setLifecycleState(registrationPending ? "Pending" : "InService");
+                    inst.setInServiceSince(registrationPending ? null : clock.instant());
+                    inst.setPendingAttachment(registrationPending);
                     inst.setHealthStatus("Healthy");
-                    inst.setAvailabilityZone(
-                            asg.getAvailabilityZones().isEmpty() ? AvailabilityZones.first(region) : asg.getAvailabilityZones().get(0));
+                    inst.setAvailabilityZone(instance.getPlacement().getAvailabilityZone());
+                    inst.setInstanceType(instance.getInstanceType());
                     inst.setLaunchConfigurationName(asg.getLaunchConfigurationName());
                     inst.setLaunchTemplateId(asg.getLaunchTemplateId());
                     inst.setLaunchTemplateName(asg.getLaunchTemplateName());
                     inst.setLaunchTemplateVersion(asg.getLaunchTemplateVersion());
                     asg.getInstances().add(inst);
                 }
-                // Members in standby do not count toward desired capacity.
-                int counted = (int) asg.getInstances().stream()
-                        .filter(member -> !isStandbyState(member.getLifecycleState()))
-                        .count();
-                if (counted > asg.getDesiredCapacity()) {
-                    asg.setDesiredCapacity(counted);
-                }
+                asg.setDesiredCapacity((int) desired);
                 groups.put(asgKey(region, name), asg);
+                requestReconciliation(asg);
             }
         }
+    }
+
+    private static List<String> distinctInstanceIds(List<String> instanceIds) {
+        if (instanceIds == null || instanceIds.isEmpty()) {
+            throw new AwsException("ValidationError", "Instance ID(s) must be provided", 400);
+        }
+        return new ArrayList<>(new LinkedHashSet<>(instanceIds));
+    }
+
+    private static AwsException capacityChangeError(AutoScalingGroup asg, int count, String action) {
+        return new AwsException("ValidationError", "AutoScalingGroup " + asg.getAutoScalingGroupName()
+                + " has min-size=" + asg.getMinSize() + ", max-size=" + asg.getMaxSize()
+                + ", and desired-size=" + asg.getDesiredCapacity() + ". To " + action + " " + count
+                + " instance" + (count == 1 ? "" : "s")
+                + ", please update the AutoScalingGroup sizes appropriately.", 400);
+    }
+
+    private Map<String, Instance> attachmentInstances(String region, AutoScalingGroup asg, List<String> requested) {
+        List<Instance> instances;
+        try {
+            instances = ec2Service.describeInstances(region, requested, null).stream()
+                    .flatMap(reservation -> reservation.getInstances().stream()).toList();
+        } catch (AwsException e) {
+            if (!Set.of("InvalidInstanceID.NotFound", "InvalidInstanceID.Malformed").contains(e.getErrorCode())) {
+                throw e;
+            }
+            throw new AwsException("ValidationError", "Instance " + requested + " is invalid.", 400);
+        }
+        Map<String, Instance> byId = new LinkedHashMap<>();
+        instances.forEach(instance -> byId.put(instance.getInstanceId(), instance));
+        if (!byId.keySet().containsAll(requested)) {
+            throw new AwsException("ValidationError", "Instance " + requested + " is invalid.", 400);
+        }
+        List<String> zones = asg.getSubnetIds().isEmpty() ? asg.getAvailabilityZones()
+                : ec2Service.describeSubnets(region, asg.getSubnetIds(), null).stream()
+                        .map(Subnet::getAvailabilityZone).distinct().toList();
+        for (String id : requested) {
+            Instance instance = byId.get(id);
+            if (instance.getState() == null || !"running".equals(instance.getState().getName())) {
+                String state = instance.getState() == null ? "null"
+                        : "{Code: " + instance.getState().getCode() + ",Name: " + instance.getState().getName() + "}";
+                throw new AwsException("ValidationError", "Instance " + id + " [" + state
+                        + "] is not in correct state. Instance(s) must be in 'running' state.", 400);
+            }
+            String zone = instance.getPlacement() == null ? null : instance.getPlacement().getAvailabilityZone();
+            if (zone == null || !zones.contains(zone)) {
+                throw new AwsException("ValidationError", "The list of availability zones " + zones
+                        + " for the group " + asg.getAutoScalingGroupName()
+                        + " does not contain the zone occupied by the instance " + id + " [" + zone + "]", 400);
+            }
+        }
+        return byId;
     }
 
     /**
@@ -1365,22 +2017,31 @@ public class AutoScalingService implements PassedRoleLookup {
 
     private void detachMembers(String region, String name, List<String> instanceIds,
                                boolean decrementDesiredCapacity) {
+        List<String> requested = distinctInstanceIds(instanceIds);
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
-            for (AsgInstance member : asg.getInstances()) {
-                // AWS detaches only InService and Standby instances. Floci does not refuse the other states yet,
-                // except for an instance whose standby move is still in progress, whatever its state: it keeps the
-                // move's activity until the reconciler completes or cancels the move.
-                boolean moving = "EnteringStandby".equals(member.getLifecycleState())
-                        || member.getStandbyActivityId() != null;
-                if (moving && instanceIds.contains(member.getInstanceId())) {
-                    throw new AwsException("ValidationError",
-                            "The instance " + member.getInstanceId() + " is not in InService or Standby.", 400);
+            List<String> detached = new ArrayList<>();
+            for (String id : requested) {
+                AsgInstance instance = asg.getInstances().stream().filter(i -> id.equals(i.getInstanceId()))
+                        .findFirst().orElseThrow(() -> new AwsException("ValidationError",
+                                "The instance " + id + " is not part of Auto Scaling group " + name + ".", 400));
+                if ((instance.getLifecycleState() == null || !DETACHABLE_STATES.contains(instance.getLifecycleState()))
+                        && !selectedRefreshOriginalIsRunning(region, asg, instance)) {
+                    throw new AwsException("ValidationError", "The instance " + id
+                            + " is not in InService or Standby or Pending:Retained or Terminating:Retained"
+                            + " or Warmed:Pending:Retained or Warmed:Terminating:Retained.", 400);
                 }
+                if (decrementDesiredCapacity && instance.getLifecycleState().endsWith(":Retained")) {
+                    throw new AwsException("ValidationError",
+                            "ShouldDecrementDesiredCapacity must be false for a retained instance.", 400);
+                }
+                detached.add(id);
             }
-            List<String> detached = asg.getInstances().stream().map(AsgInstance::getInstanceId)
-                    .filter(instanceIds::contains).toList();
+            int desired = asg.getDesiredCapacity() - detached.size();
+            if (decrementDesiredCapacity && desired < asg.getMinSize()) {
+                throw capacityChangeError(asg, detached.size(), "detach");
+            }
             InstanceRefresh refresh = activeInstanceRefresh(asg);
             if (!detached.isEmpty()) {
                 if (asg.isEksManaged()) {
@@ -1396,122 +2057,66 @@ public class AutoScalingService implements PassedRoleLookup {
                 completeInstanceRefreshIfSettled(region, name, asg);
             }
             releaseRefreshOwnership(refresh, detached);
-            asg.getInstances().removeIf(i -> instanceIds.contains(i.getInstanceId()));
+            asg.getInstances().removeIf(i -> detached.contains(i.getInstanceId()));
             if (decrementDesiredCapacity) {
-                int newDesired = Math.max(asg.getMinSize(), asg.getDesiredCapacity() - detached.size());
-                asg.setDesiredCapacity(newDesired);
+                asg.setDesiredCapacity(desired);
             }
             groups.put(key, asg);
+            requestReconciliation(asg);
         }
     }
 
-    public void terminateInstanceInAutoScalingGroup(String region, String instanceId,
-                                                     boolean decrementDesiredCapacity) {
+    private boolean selectedRefreshOriginalIsRunning(String region, AutoScalingGroup asg, AsgInstance instance) {
+        InstanceRefresh refresh = activeInstanceRefresh(asg);
+        if (!"Terminating".equals(instance.getLifecycleState()) || refresh == null
+                || (refresh.getReplacements() != null && refresh.getReplacements().stream().noneMatch(replacement ->
+                instance.getInstanceId().equals(replacement.getOriginalInstanceId())
+                        && "Selected".equals(replacement.getPhase())))) {
+            return false;
+        }
+        // Selection marks the member Terminating before the refresh actually stops its EC2 instance.
+        try {
+            return ec2Service.describeInstances(region, List.of(instance.getInstanceId()), null).stream()
+                    .flatMap(reservation -> reservation.getInstances().stream())
+                    .anyMatch(ec2 -> instance.getInstanceId().equals(ec2.getInstanceId())
+                            && ec2.getState() != null && "running".equals(ec2.getState().getName()));
+        } catch (AwsException e) {
+            if (!"InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("Selected refresh original {0} no longer exists in EC2", instance.getInstanceId());
+            return false;
+        }
+    }
+
+    public ScalingActivity terminateInstanceInAutoScalingGroup(String region, String instanceId,
+                                                                boolean decrementDesiredCapacity) {
+        List<ScalingActivity> started = new ArrayList<>(1);
         updateGroupOfInstance(region, instanceId, asg -> {
             refuseForEksGroup(asg);
-            InstanceRefresh refresh = activeInstanceRefresh(asg);
-            completeInstanceRefreshIfSettled(region, asg.getAutoScalingGroupName(), asg);
-            releaseRefreshOwnership(refresh, List.of(instanceId));
-            asg.getInstances().stream()
-                    .filter(i -> instanceId.equals(i.getInstanceId()))
-                    .findFirst()
-                    .ifPresent(i -> i.setLifecycleState("Terminating"));
+            AsgInstance instance = asg.getInstances().stream()
+                    .filter(member -> instanceId.equals(member.getInstanceId()))
+                    .findFirst().orElseThrow(() -> instanceNotFound(instanceId));
+            if ("Terminating".equals(instance.getLifecycleState())
+                    && !selectedRefreshOriginalIsRunning(region, asg, instance)) {
+                throw new AwsException("ScalingActivityInProgress",
+                        "Instance '" + instanceId + "' is already being terminated.", 400);
+            }
+            selectForTermination(asg, instance);
+            int previousDesired = asg.getDesiredCapacity();
             if (decrementDesiredCapacity) {
-                int newDesired = Math.max(asg.getMinSize(), asg.getDesiredCapacity() - 1);
+                int newDesired = Math.max(asg.getMinSize(), previousDesired - 1);
                 asg.setDesiredCapacity(newDesired);
             }
+            String cause = "At " + clock.instant().truncatedTo(ChronoUnit.SECONDS) + " instance " + instanceId
+                    + " was taken out of service in response to a user request"
+                    + (previousDesired != asg.getDesiredCapacity() ? ", shrinking the capacity from "
+                    + previousDesired + " to " + asg.getDesiredCapacity() : "") + ".";
+            started.add(copyOf(recordTermination(asg, instance, cause)));
         });
+        return started.getFirst();
     }
 
-    /**
-     * EnterStandby. Each instance, which must be InService, moves to EnteringStandby with an InProgress
-     * activity, and the reconciler finishes the move to Standby once it has taken the instance out of the
-     * group's load balancers. Decrementing desired capacity keeps the group from launching replacements and
-     * is refused when it would go below MinSize. The activities returned are copies taken as the moves
-     * start, so the response shows them InProgress even if the reconciler completes them at once.
-     */
-    public List<ScalingActivity> enterStandby(String region, String name, List<String> instanceIds,
-                                              boolean shouldDecrementDesiredCapacity) {
-        String key = asgKey(region, name);
-        synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireGroup(region, name);
-            refuseForEksGroup(asg);
-            List<AsgInstance> moving = membersInState(asg, instanceIds, "InService");
-            int desired = asg.getDesiredCapacity();
-            int newDesired = shouldDecrementDesiredCapacity ? desired - moving.size() : desired;
-            if (newDesired != desired) {
-                requireDesiredCapacityWithinBounds(asg, newDesired,
-                        "To place into standby " + moving.size() + " instances");
-            }
-            if (!moving.isEmpty()) {
-                completeInstanceRefreshIfSettled(region, name, asg);
-            }
-            Instant now = Instant.now();
-            List<ScalingActivity> started = new ArrayList<>();
-            for (AsgInstance instance : moving) {
-                String cause = "At " + now.truncatedTo(ChronoUnit.SECONDS) + " instance " + instance.getInstanceId()
-                        + " was moved to standby in response to a user request"
-                        + (newDesired != desired ? ", shrinking the capacity from " + desired + " to " + newDesired : "")
-                        + ".";
-                started.add(newActivity(region, name, "Moving EC2 instance to Standby: " + instance.getInstanceId(),
-                        cause, "InProgress", 50, now));
-                instance.setLifecycleState("EnteringStandby");
-            }
-            return startStandbyMoves(key, asg, moving, started, newDesired);
-        }
-    }
-
-    /**
-     * ExitStandby. Each instance, which must be in Standby, moves to Pending with a PreInService activity
-     * and desired capacity grows by one for it, refused above MaxSize. The reconciler puts the instance
-     * back in service, registering it with the group's load balancers, once its EC2 instance is running.
-     */
-    public List<ScalingActivity> exitStandby(String region, String name, List<String> instanceIds) {
-        String key = asgKey(region, name);
-        synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireGroup(region, name);
-            refuseForEksGroup(asg);
-            List<AsgInstance> moving = membersInState(asg, instanceIds, "Standby");
-            int desired = asg.getDesiredCapacity();
-            int newDesired = desired + moving.size();
-            if (newDesired != desired) {
-                requireDesiredCapacityWithinBounds(asg, newDesired,
-                        "To exit standby " + moving.size() + " instances");
-            }
-            Instant now = Instant.now();
-            List<ScalingActivity> started = new ArrayList<>();
-            for (AsgInstance instance : moving) {
-                String cause = "At " + now.truncatedTo(ChronoUnit.SECONDS) + " instance " + instance.getInstanceId()
-                        + " was moved out of standby in response to a user request, increasing the capacity from "
-                        + desired + " to " + newDesired + ".";
-                started.add(newActivity(region, name, "Moving EC2 instance out of Standby: " + instance.getInstanceId(),
-                        cause, "PreInService", 30, now));
-                instance.setLifecycleState("Pending");
-            }
-            return startStandbyMoves(key, asg, moving, started, newDesired);
-        }
-    }
-
-    /** Links each moving member to its activity, saves the group, then stores the activities. */
-    private List<ScalingActivity> startStandbyMoves(String key, AutoScalingGroup asg, List<AsgInstance> moving,
-                                                    List<ScalingActivity> started, int newDesired) {
-        for (int index = 0; index < moving.size(); index++) {
-            moving.get(index).setStandbyActivityId(started.get(index).getActivityId());
-        }
-        asg.setDesiredCapacity(newDesired);
-        groups.put(key, asg);
-        List<ScalingActivity> response = new ArrayList<>();
-        for (ScalingActivity activity : started) {
-            activities.put(activity.getActivityId(), activity);
-            response.add(copyOf(activity));
-        }
-        return response;
-    }
-
-    /**
-     * The members an EnterStandby or ExitStandby request names, each once, refused unless every one belongs
-     * to the group and is in {@code requiredState}.
-     */
     private static List<AsgInstance> membersInState(AutoScalingGroup asg, List<String> instanceIds,
                                                     String requiredState) {
         List<String> requested = instanceIds == null ? List.of() : new ArrayList<>(new LinkedHashSet<>(instanceIds));
@@ -1585,7 +2190,7 @@ public class AutoScalingService implements PassedRoleLookup {
                         "An active instance refresh already exists for Auto Scaling group '" + asgName + "'.", 400);
             }
 
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             InstanceRefresh refresh = new InstanceRefresh();
             refresh.setInstanceRefreshId(UUID.randomUUID().toString());
             refresh.setAutoScalingGroupName(asgName);
@@ -1597,6 +2202,9 @@ public class AutoScalingService implements PassedRoleLookup {
 
             applyDesiredConfiguration(asg, refresh);
             List<String> instanceIds = markInstancesForRefresh(asg, refresh);
+            asg.getInstances().stream().filter(instance -> instanceIds.contains(instance.getInstanceId()))
+                    .forEach(instance -> completeStandbyActivity(instance, "Cancelled",
+                            "The instance was selected for an instance refresh."));
             List<InstanceRefreshReplacement> replacements = new ArrayList<>();
             for (String instanceId : instanceIds) {
                 InstanceRefreshReplacement replacement = new InstanceRefreshReplacement();
@@ -1629,6 +2237,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     "Started instance refresh " + refresh.getInstanceRefreshId() + ".",
                     "At " + now + " an instance refresh was started.",
                     "Successful");
+            requestReconciliation(asg);
             return refresh;
         }
     }
@@ -1675,7 +2284,7 @@ public class AutoScalingService implements PassedRoleLookup {
             if (remaining == 0) {
                 refresh.setStatus("Successful");
                 refresh.setStatusReason("Instance refresh completed.");
-                refresh.setEndTime(Instant.now());
+                refresh.setEndTime(clock.instant());
             }
             instanceRefreshes.put(instanceRefreshKey(region, asgName, refresh.getInstanceRefreshId()), refresh);
         }
@@ -1778,6 +2387,10 @@ public class AutoScalingService implements PassedRoleLookup {
         });
     }
 
+    public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType) {
+        return describeTrafficSources(region, name, trafficSourceType, null, null);
+    }
+
     public Map<String, String> describeTrafficSources(String region, String name, String trafficSourceType,
                                                       Integer maxRecords, String nextToken) {
         requireMaxRecordsForNextToken(maxRecords, nextToken);
@@ -1840,6 +2453,26 @@ public class AutoScalingService implements PassedRoleLookup {
                     tags, propagateAtLaunch);
             asg.setEksManaged(true);
             groups.put(key, asg);
+        }
+    }
+
+    /**
+     * Gives the EKS group {@code name} the sizes its node group was updated to. They are only what the group reports:
+     * the cluster's one node stays its instance. Does nothing when there is no EKS group of that name.
+     */
+    public void resizeEksManagedGroup(String region, String name, int minSize, int maxSize, int desiredCapacity) {
+        String key = asgKey(region, name);
+        synchronized (lockFor(region)) {
+            synchronized (lockFor(key)) {
+                AutoScalingGroup asg = groups.get(key);
+                if (asg == null || !asg.isEksManaged()) {
+                    return;
+                }
+                asg.setMinSize(minSize);
+                asg.setMaxSize(maxSize);
+                asg.setDesiredCapacity(desiredCapacity);
+                groups.put(key, asg);
+            }
         }
     }
 
@@ -1953,6 +2586,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 groups.put(key, current);
                 registerWithTargetGroups(elbV2Service, current, attached, inService, false);
                 registerWithClassicLoadBalancers(elbClassicService, current, classicAttached, inService, false);
+                requestReconciliation(current);
             }
         }
     }
@@ -2026,24 +2660,101 @@ public class AutoScalingService implements PassedRoleLookup {
                                   String transition, String notificationTargetArn,
                                   String roleArn, String notificationMetadata,
                                   Integer heartbeatTimeout, String defaultResult) {
-        requireGroup(region, asgName);
-        validateLifecycleHookName(hookName);
-        String key = hookKey(region, asgName, hookName);
-        LifecycleHook hook = hooks.computeIfAbsent(key, k -> new LifecycleHook());
+        // AWS publishes a test notification to the target before it stores the hook, so a target or role that
+        // fails stores nothing. It is sent outside the group's lock, which delivery to SNS or SQS must not hold,
+        // so only a hook with a target to send to is stored in a second step.
+        String groupArn = null;
+        String testedTarget = null;
+        String testedRole = null;
+        synchronized (lockFor(asgKey(region, asgName))) {
+            LifecycleHook current = validatedLifecycleHook(region, asgName, hookName, transition,
+                    heartbeatTimeout, defaultResult);
+            if (lifecycleNotifier != null && (notificationTargetArn != null || roleArn != null)) {
+                testedTarget = notificationTargetArn != null
+                        ? notificationTargetArn : current.getNotificationTargetArn();
+                testedRole = roleArn != null ? roleArn : current.getRoleArn();
+                groupArn = requireGroup(region, asgName).getAutoScalingGroupArn();
+            }
+            if (!AutoScalingLifecycleNotifier.delivers(testedTarget)) {
+                storeLifecycleHook(region, asgName, hookName, current, transition, notificationTargetArn, roleArn,
+                        notificationMetadata, heartbeatTimeout, defaultResult);
+                return;
+            }
+        }
+        lifecycleNotifier.testNotification(groupArn, asgName, testedTarget, testedRole);
+        synchronized (lockFor(asgKey(region, asgName))) {
+            LifecycleHook hook = validatedLifecycleHook(region, asgName, hookName, transition,
+                    heartbeatTimeout, defaultResult);
+            storeLifecycleHook(region, asgName, hookName, hook, transition, notificationTargetArn, roleArn,
+                    notificationMetadata, heartbeatTimeout, defaultResult);
+        }
+    }
+
+    /** Gives a group the hook as it was {@code before} an update. The target gets no test notification again. */
+    public void restoreLifecycleHook(String region, LifecycleHook before) {
+        String asgName = before.getAutoScalingGroupName();
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            hooks.put(hookKey(region, asgName, before.getLifecycleHookName()), before);
+        }
+    }
+
+    private void storeLifecycleHook(String region, String asgName, String hookName, LifecycleHook hook,
+                                    String transition, String notificationTargetArn, String roleArn,
+                                    String notificationMetadata, Integer heartbeatTimeout, String defaultResult) {
         hook.setLifecycleHookName(hookName);
         hook.setAutoScalingGroupName(asgName);
-        hook.setLifecycleTransition(transition);
-        hook.setNotificationTargetArn(notificationTargetArn);
-        hook.setRoleArn(roleArn);
-        hook.setNotificationMetadata(notificationMetadata);
+        if (transition != null) { hook.setLifecycleTransition(transition); }
+        // An empty string removes the target, as the PutLifecycleHook reference describes.
+        if (notificationTargetArn != null) {
+            hook.setNotificationTargetArn(notificationTargetArn.isEmpty() ? null : notificationTargetArn);
+        }
+        if (roleArn != null) { hook.setRoleArn(roleArn); }
+        if (notificationMetadata != null) { hook.setNotificationMetadata(notificationMetadata); }
         if (heartbeatTimeout != null) { hook.setHeartbeatTimeout(heartbeatTimeout); }
         if (defaultResult != null) { hook.setDefaultResult(defaultResult); }
-        hooks.put(key, hook);
+        hook.setGlobalTimeout(Math.min(172800, hook.getHeartbeatTimeout() * 100));
+        hooks.put(hookKey(region, asgName, hookName), hook);
+    }
+
+    /** The stored hook {@code hookName} names, or a new one, once the group exists and the request is valid. */
+    private LifecycleHook validatedLifecycleHook(String region, String asgName, String hookName,
+                                                 String transition, Integer heartbeatTimeout, String defaultResult) {
+        requireGroup(region, asgName);
+        validateLifecycleHookName(hookName);
+        if (heartbeatTimeout != null && (heartbeatTimeout < 30 || heartbeatTimeout > 7200)) {
+            throw new AwsException("ValidationError", "HeartbeatTimeout must be between 30 and 7200 seconds", 400);
+        }
+        if (defaultResult != null && !Set.of("CONTINUE", "ABANDON").contains(defaultResult)) {
+            throw new AwsException("ValidationError", "DefaultResult must be CONTINUE or ABANDON", 400);
+        }
+        LifecycleHook hook = hooks.getOrDefault(hookKey(region, asgName, hookName), new LifecycleHook());
+        if (transition != null && !Set.of("autoscaling:EC2_INSTANCE_LAUNCHING",
+                "autoscaling:EC2_INSTANCE_TERMINATING").contains(transition)) {
+            throw new AwsException("ValidationError", "Invalid LifecycleTransition", 400);
+        }
+        if (transition == null && hook.getLifecycleTransition() == null) {
+            throw new AwsException("ValidationError", "LifecycleTransition is required for a new hook", 400);
+        }
+        return hook;
     }
 
     public void deleteLifecycleHook(String region, String asgName, String hookName) {
         validateLifecycleHookName(hookName);
-        hooks.remove(hookKey(region, asgName, hookName));
+        synchronized (lockFor(asgKey(region, asgName))) {
+            AutoScalingGroup group = requireGroup(region, asgName);
+            for (AsgInstance instance : group.getInstances()) {
+                LaunchLifecycleAction action = instance.getLaunchLifecycleActions().get(hookName);
+                if ("Pending:Wait".equals(instance.getLifecycleState()) && action != null && action.result() == null) {
+                    instance.getLaunchLifecycleActions().put(hookName,
+                            action.complete("ABANDON", "Lifecycle hook deleted"));
+                }
+            }
+            hooks.remove(hookKey(region, asgName, hookName));
+            settleLaunchLifecycleActions(group, clock.instant());
+            saveAutoScalingGroupIfPresent(group);
+            requestReconciliation(group);
+        }
     }
 
     /**
@@ -2060,7 +2771,8 @@ public class AutoScalingService implements PassedRoleLookup {
         // reject a hook created through the normal path — it exists to fail loudly, not silently
         // no-op, if a corrupted or hand-authored physical id ever reaches this delete path.
         validateLifecycleHookName(hookName);
-        List<String> keys = new ArrayList<>();
+        record HookLocation(String region, String groupName) {}
+        List<HookLocation> selected = new ArrayList<>();
         for (Map.Entry<String, LifecycleHook> entry : hooks.entrySet()) {
             LifecycleHook hook = entry.getValue();
             if (hook == null || !hookName.equals(hook.getLifecycleHookName())) {
@@ -2069,15 +2781,20 @@ public class AutoScalingService implements PassedRoleLookup {
             if (region != null && !entry.getKey().startsWith(region + "::")) {
                 continue;
             }
-            keys.add(entry.getKey());
+            selected.add(new HookLocation(entry.getKey().substring(0, entry.getKey().indexOf("::")),
+                    hook.getAutoScalingGroupName()));
         }
-        keys.forEach(hooks::remove);
+        for (HookLocation hook : selected) {
+            deleteLifecycleHook(hook.region(), hook.groupName(), hookName);
+        }
     }
 
     public List<LifecycleHook> describeLifecycleHooks(String region, String asgName, List<String> hookNames) {
         requireGroup(region, asgName);
-        List<LifecycleHook> result = hooks.values().stream()
-                .filter(h -> asgName.equals(h.getAutoScalingGroupName()))
+        List<LifecycleHook> result = hooks.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::")
+                        && asgName.equals(e.getValue().getAutoScalingGroupName()))
+                .map(Map.Entry::getValue)
                 .collect(Collectors.toList());
         if (hookNames != null && !hookNames.isEmpty()) {
             Set<String> names = new HashSet<>(hookNames);
@@ -2086,13 +2803,275 @@ public class AutoScalingService implements PassedRoleLookup {
         return result;
     }
 
+    // ── Notification configurations ────────────────────────────────────────────
+
+    /** The event types PutNotificationConfiguration takes, as the Amazon EC2 Auto Scaling API Reference lists them. */
+    static final List<String> NOTIFICATION_TYPES = List.of(
+            AutoScalingLifecycleNotifier.LAUNCH, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
+            AutoScalingLifecycleNotifier.TERMINATE, AutoScalingLifecycleNotifier.TERMINATE_ERROR,
+            AutoScalingLifecycleNotifier.TEST_NOTIFICATION);
+    /** A group sends to at most this many topics. */
+    static final int MAX_NOTIFICATION_TOPICS = 10;
+
+    /**
+     * Makes {@code types} the event types the group sends to {@code topicArn}, whatever it sent there before. A topic
+     * the group may not publish to is refused as a missing one, so the answer does not tell them apart.
+     */
+    public void putNotificationConfiguration(String region, String asgName, String topicArn, List<String> types) {
+        List<String> violations = new ArrayList<>();
+        if (topicArn == null) {
+            violations.add(SmithyValidationErrors.notNull("topicARN"));
+        } else if (SmithyValidationErrors.lengthOutOfRange("topicARN", topicArn, 1, 255) != null) {
+            violations.add(SmithyValidationErrors.lengthOutOfRange("topicARN", topicArn, 1, 255));
+        }
+        if (types == null || types.isEmpty()) {
+            violations.add(SmithyValidationErrors.notNull("notificationTypes"));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+        AutoScalingGroup group = requireNamedGroup(region, asgName);
+        for (String type : types) {
+            if (!NOTIFICATION_TYPES.contains(type)) {
+                throw new AwsException("ValidationError", "\"" + type + "\" is not a valid Notification Type.", 400);
+            }
+        }
+        if (lifecycleNotifier != null && lifecycleNotifier.refusesTopic(group.getAutoScalingGroupArn(),
+                group.getServiceLinkedRoleArn(), topicArn)) {
+            throw new AwsException("ValidationError", "Invalid TopicARN: " + topicArn, 400);
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            group = requireNamedGroup(region, asgName);
+            Set<String> topics = notificationsOf(region, asgName).stream()
+                    .map(NotificationConfiguration::getTopicArn)
+                    .collect(Collectors.toSet());
+            if (!topics.contains(topicArn) && topics.size() >= MAX_NOTIFICATION_TOPICS) {
+                throw new AwsException("LimitExceeded", "An Auto Scaling group can have at most "
+                        + MAX_NOTIFICATION_TOPICS + " SNS topics.", 400);
+            }
+            storeNotificationTypes(region, asgName, topicArn, types);
+        }
+        if (lifecycleNotifier != null) {
+            lifecycleNotifier.testTopic(group.getAutoScalingGroupArn(), asgName, group.getServiceLinkedRoleArn(),
+                    topicArn);
+        }
+    }
+
+    /**
+     * Puts back what the group sent to each topic of {@code typesByTopic} before a change that is undone, nothing to
+     * one without types. No topic is asked for or told: one deleted since is still what the group named.
+     */
+    public void putBackNotificationConfigurations(String region, String asgName,
+                                                  Map<String, List<String>> typesByTopic) {
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireNamedGroup(region, asgName);
+            typesByTopic.forEach((topicArn, types) -> storeNotificationTypes(region, asgName, topicArn, types));
+        }
+    }
+
+    /** Makes {@code types} all the group sends to {@code topicArn}; the caller holds the group's lock. */
+    private void storeNotificationTypes(String region, String asgName, String topicArn, List<String> types) {
+        removeNotificationConfigurations(region, asgName, topicArn);
+        for (String type : new LinkedHashSet<>(types)) {
+            NotificationConfiguration configuration = new NotificationConfiguration();
+            configuration.setAutoScalingGroupName(asgName);
+            configuration.setTopicArn(topicArn);
+            configuration.setNotificationType(type);
+            notificationConfigurations.put(notificationKey(region, asgName, topicArn, type), configuration);
+        }
+    }
+
+    /** Stops the group sending to {@code topicArn}, which has to be one it sends to. */
+    public void deleteNotificationConfiguration(String region, String asgName, String topicArn) {
+        if (topicArn == null) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("topicARN"));
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            AutoScalingGroup group = requireNamedGroup(region, asgName);
+            if (notificationsOf(region, asgName).stream().noneMatch(kept -> topicArn.equals(kept.getTopicArn()))) {
+                throw new AwsException("ValidationError", "Notification Topic '" + topicArn + "' doesn't exist for '"
+                        + AwsArnUtils.parse(group.getAutoScalingGroupArn()).accountId() + "'", 400);
+            }
+            removeNotificationConfigurations(region, asgName, topicArn);
+        }
+    }
+
+    /** What the named groups send where, one entry per group, topic and event type; every group when none is named. */
+    public PaginatedResult<NotificationConfiguration> describeNotificationConfigurations(String region,
+            List<String> asgNames, Integer maxRecords, String nextToken) {
+        int limit = checkMaxRecords(maxRecords);
+        Set<String> names = asgNames == null ? Set.of() : new HashSet<>(asgNames);
+        List<NotificationConfiguration> matches = notificationConfigurations.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::") && e.getValue() != null)
+                .map(Map.Entry::getValue)
+                .filter(c -> names.isEmpty() || names.contains(c.getAutoScalingGroupName()))
+                .sorted(Comparator.comparing(AutoScalingService::notificationCursor))
+                .toList();
+        return Pagination.paginate(matches, AutoScalingService::notificationCursor, limit, nextToken,
+                "autoscaling-notification-configurations", AutoScalingService::invalidNextToken);
+    }
+
+    /** Drops what the group sends to {@code topicArn}, or everything it sends when no topic is named. */
+    private void removeNotificationConfigurations(String region, String asgName, String topicArn) {
+        notificationConfigurations.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
+                && e.getValue() != null && asgName.equals(e.getValue().getAutoScalingGroupName())
+                && (topicArn == null || topicArn.equals(e.getValue().getTopicArn())));
+    }
+
+    /** What one group sends where, without the paging of the Describe call, as the CloudFormation path reads it. */
+    public List<NotificationConfiguration> notificationsOf(String region, String asgName) {
+        return notificationConfigurations.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::") && e.getValue() != null
+                        && asgName.equals(e.getValue().getAutoScalingGroupName()))
+                .map(Map.Entry::getValue)
+                .sorted(Comparator.comparing(AutoScalingService::notificationCursor))
+                .toList();
+    }
+
+    private static String notificationKey(String region, String asgName, String topicArn, String type) {
+        return region + "::" + asgName + "::" + topicArn + "::" + type;
+    }
+
+    private static String notificationCursor(NotificationConfiguration configuration) {
+        return configuration.getAutoScalingGroupName() + "::" + configuration.getTopicArn() + "::"
+                + configuration.getNotificationType();
+    }
+
     public void completeLifecycleAction(String region, String asgName, String hookName,
                                          String instanceId, String actionResult, String token) {
-        // Stored-only — Phase 2 reconciler observes this via the instance lifecycle state
-        requireGroup(region, asgName);
+        if (actionResult == null || !Set.of("CONTINUE", "ABANDON").contains(actionResult)) {
+            throw new AwsException("ValidationError", "LifecycleActionResult must be CONTINUE or ABANDON", 400);
+        }
+        synchronized (lockFor(asgKey(region, asgName))) {
+            AutoScalingGroup group = requireGroup(region, asgName);
+            AsgInstance instance = findLaunchLifecycleAction(group, hookName, instanceId, token, clock.instant());
+            LaunchLifecycleAction action = instance.getLaunchLifecycleActions().get(hookName);
+            instance.getLaunchLifecycleActions().put(hookName,
+                    action.complete(actionResult, "Lifecycle action completed"));
+            settleLaunchLifecycleActions(group, clock.instant());
+            saveAutoScalingGroupIfPresent(group);
+            requestReconciliation(group);
+        }
+    }
+
+    public void recordLifecycleActionHeartbeat(String region, String asgName, String hookName,
+                                                String instanceId, String token) {
+        synchronized (lockFor(asgKey(region, asgName))) {
+            AutoScalingGroup group = requireGroup(region, asgName);
+            Instant now = clock.instant();
+            AsgInstance instance = findLaunchLifecycleAction(group, hookName, instanceId, token, now);
+            LaunchLifecycleAction action = instance.getLaunchLifecycleActions().get(hookName);
+            instance.getLaunchLifecycleActions().put(hookName, action.heartbeat(now));
+            saveAutoScalingGroupIfPresent(group);
+        }
+    }
+
+    public record LaunchInstance(String instanceId, String lifecycleState, LaunchLifecycleAction action) {}
+
+    /** A managed deployment observes immutable actions under the same lock that completes them. */
+    public List<LaunchInstance> launchInstances(String region, String asgName, String hookName) {
+        synchronized (lockFor(asgKey(region, asgName))) {
+            AutoScalingGroup group = groups.get(asgKey(region, asgName));
+            if (group == null) {
+                return List.of();
+            }
+            List<LaunchInstance> instances = new ArrayList<>();
+            for (AsgInstance instance : group.getInstances()) {
+                LaunchLifecycleAction action = instance.getLaunchLifecycleActions().get(hookName);
+                if (action != null) {
+                    instances.add(new LaunchInstance(instance.getInstanceId(), instance.getLifecycleState(), action));
+                }
+            }
+            return List.copyOf(instances);
+        }
+    }
+
+    private AsgInstance findLaunchLifecycleAction(AutoScalingGroup group, String hookName,
+                                                   String instanceId, String token, Instant now) {
         validateLifecycleHookName(hookName);
         if (token != null) {
             validateLifecycleActionToken(token);
+        }
+        if ((token == null || token.isBlank()) && (instanceId == null || instanceId.isBlank())) {
+            throw new AwsException("ValidationError", "Specify LifecycleActionToken or InstanceId", 400);
+        }
+        for (AsgInstance instance : group.getInstances()) {
+            if (!"Pending:Wait".equals(instance.getLifecycleState())
+                    || (instanceId != null && !instanceId.equals(instance.getInstanceId()))) {
+                continue;
+            }
+            LaunchLifecycleAction action = instance.getLaunchLifecycleActions().get(hookName);
+            if (action != null && action.result() == null && !action.expired(now)
+                    && (token == null || token.equals(action.token()))) {
+                return instance;
+            }
+        }
+        throw new AwsException("ValidationError", "No active Lifecycle Action found for the supplied hook and instance", 400);
+    }
+
+    /** Called under the group lock before a newly running instance can register with a load balancer. */
+    boolean beginLaunchLifecycleActions(AutoScalingGroup group, AsgInstance instance, Instant now) {
+        List<LifecycleHook> launching = describeLifecycleHooks(
+                group.getRegion(), group.getAutoScalingGroupName(), null).stream()
+                .filter(hook -> "autoscaling:EC2_INSTANCE_LAUNCHING".equals(hook.getLifecycleTransition()))
+                .toList();
+        if (launching.isEmpty()) {
+            return false;
+        }
+        for (LifecycleHook hook : launching) {
+            instance.getLaunchLifecycleActions().put(hook.getLifecycleHookName(),
+                    LaunchLifecycleAction.start(hook, now));
+        }
+        instance.setLifecycleState("Pending:Wait");
+        for (LifecycleHook hook : launching) {
+            announceLaunchLifecycleAction(group, instance, hook, now);
+        }
+        return true;
+    }
+
+    /** Queues, without blocking, the target message and the event a launching hook sends once its instance waits. */
+    private void announceLaunchLifecycleAction(AutoScalingGroup group, AsgInstance instance, LifecycleHook hook,
+                                               Instant now) {
+        String token = instance.getLaunchLifecycleActions().get(hook.getLifecycleHookName()).token();
+        if (eventPublisher != null) {
+            eventPublisher.launchLifecycleAction(group, hook, instance.getInstanceId(), token, now);
+        }
+        if (lifecycleNotifier != null) {
+            lifecycleNotifier.launching(group, hook, instance.getInstanceId(), token, now);
+        }
+    }
+
+    /** Resolve all hooks for each waiting instance; a single abandonment prevents admission. */
+    void settleLaunchLifecycleActions(AutoScalingGroup group, Instant now) {
+        boolean changed = false;
+        for (AsgInstance instance : group.getInstances()) {
+            if (!"Pending:Wait".equals(instance.getLifecycleState())
+                    || instance.getLaunchLifecycleActions().isEmpty()) {
+                continue;
+            }
+            changed |= instance.getLaunchLifecycleActions().values().stream()
+                    .anyMatch(action -> action.result() == null && action.expired(now));
+            instance.getLaunchLifecycleActions().replaceAll((name, action) ->
+                    action.result() == null && action.expired(now)
+                            ? action.complete(action.defaultResult(), "Heartbeat Timeout") : action);
+            LaunchLifecycleAction abandoned = instance.getLaunchLifecycleActions().values().stream()
+                    .filter(action -> "ABANDON".equals(action.result())).findFirst().orElse(null);
+            if (abandoned != null) {
+                changed = true;
+                instance.setLifecycleState("Terminating");
+                instance.setScaleInTermination(false);
+                recordActivity(group.getRegion(), group.getAutoScalingGroupName(),
+                        "Launching a new EC2 instance: " + instance.getInstanceId(),
+                        "Lifecycle Action with token " + abandoned.token() + " was abandoned: " + abandoned.reason(),
+                        "Failed");
+            } else if (instance.getLaunchLifecycleActions().values().stream()
+                    .allMatch(action -> "CONTINUE".equals(action.result()))) {
+                changed = true;
+                instance.setLifecycleState("Pending:Proceed");
+            }
+        }
+        if (changed) {
+            saveAutoScalingGroupIfPresent(group);
         }
     }
 
@@ -2135,25 +3114,113 @@ public class AutoScalingService implements PassedRoleLookup {
                                            int scalingAdjustment, int cooldown,
                                            Integer estimatedInstanceWarmup,
                                            ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration) {
-        requireGroup(region, asgName);
-        String key = policyKey(region, asgName, policyName);
-        synchronized (groupItemsLock) {
-            ScalingPolicy policy = policies.computeIfAbsent(key, k -> {
-                ScalingPolicy created = new ScalingPolicy();
-                created.setPolicyArn(groupItemArn(region, "scalingPolicy", asgName, "policyName", policyName));
-                return created;
-            });
-            policy.setPolicyName(policyName);
-            policy.setAutoScalingGroupName(asgName);
-            policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
-            policy.setAdjustmentType(adjustmentType);
-            policy.setScalingAdjustment(scalingAdjustment);
-            policy.setCooldown(cooldown);
-            policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
-            policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
-            policy.setRegion(region);
-            policies.put(key, policy);
-            return policy;
+        return putScalingPolicy(region, asgName, policyName, policyType, adjustmentType, scalingAdjustment,
+                cooldown, estimatedInstanceWarmup, targetTrackingConfiguration, null);
+    }
+
+    /**
+     * PutScalingPolicy with the step, aggregation and predictive members. They replace what the policy
+     * held, as every other member does: a put that leaves them out clears them.
+     */
+    public ScalingPolicy putScalingPolicy(String region, String asgName, String policyName,
+                                           String policyType, String adjustmentType,
+                                           int scalingAdjustment, int cooldown,
+                                           Integer estimatedInstanceWarmup,
+                                           ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration,
+                                           ScalingPolicyOptions options) {
+        ScalingPolicyOptions stored = options != null ? options : ScalingPolicyOptions.none();
+        validateScalingPolicyOptions(stored);
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            String key = policyKey(region, asgName, policyName);
+            synchronized (groupItemsLock) {
+                ScalingPolicy policy = policies.computeIfAbsent(key, k -> {
+                    ScalingPolicy created = new ScalingPolicy();
+                    created.setPolicyArn(groupItemArn(region, AutoScalingResourceType.SCALING_POLICY, asgName,
+                            AutoScalingArnSegment.POLICY_NAME, policyName));
+                    return created;
+                });
+                policy.setPolicyName(policyName);
+                policy.setAutoScalingGroupName(asgName);
+                policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
+                policy.setAdjustmentType(adjustmentType);
+                policy.setScalingAdjustment(scalingAdjustment);
+                policy.setCooldown(cooldown);
+                policy.setMetricAggregationType(stored.metricAggregationType());
+                policy.setMinAdjustmentMagnitude(stored.minAdjustmentMagnitude());
+                policy.setStepAdjustments(stored.stepAdjustments() != null
+                        ? new ArrayList<>(stored.stepAdjustments()) : new ArrayList<>());
+                policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
+                policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
+                policy.setPredictiveScalingConfiguration(stored.predictiveScalingConfiguration());
+                policy.setRegion(region);
+                policies.put(key, policy);
+                return policy;
+            }
+        }
+    }
+
+    /**
+     * Refuses policy members outside the Auto Scaling model before anything is stored: an aggregation
+     * type of Minimum, Maximum or Average, a scaling adjustment on every step, and a predictive
+     * configuration with metric specifications, a known mode and breach behavior and buffers inside
+     * their bounds. Every violation comes in one {@code ValidationError}.
+     */
+    private static void validateScalingPolicyOptions(ScalingPolicyOptions options) {
+        List<String> violations = new ArrayList<>();
+        if (options.metricAggregationType() != null
+                && !METRIC_AGGREGATION_TYPES.contains(options.metricAggregationType())) {
+            violations.add(SmithyValidationErrors.notInEnum(options.metricAggregationType(),
+                    "metricAggregationType", METRIC_AGGREGATION_TYPES));
+        }
+        List<ScalingPolicy.StepAdjustment> steps = options.stepAdjustments();
+        for (int i = 0; steps != null && i < steps.size(); i++) {
+            if (steps.get(i).getScalingAdjustment() == null) {
+                violations.add(SmithyValidationErrors.notNull(
+                        "stepAdjustments." + (i + 1) + ".member.scalingAdjustment"));
+            }
+        }
+        ScalingPolicy.PredictiveScalingConfiguration predictive = options.predictiveScalingConfiguration();
+        if (predictive != null) {
+            addPredictiveViolations(violations, predictive);
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
+        }
+    }
+
+    private static void addPredictiveViolations(List<String> violations,
+                                                ScalingPolicy.PredictiveScalingConfiguration predictive) {
+        String prefix = "predictiveScalingConfiguration.";
+        List<ScalingPolicy.PredictiveScalingMetricSpecification> specifications = predictive.getMetricSpecifications();
+        if (specifications == null || specifications.isEmpty()) {
+            violations.add(SmithyValidationErrors.notNull(prefix + "metricSpecifications"));
+        } else {
+            for (int i = 0; i < specifications.size(); i++) {
+                if (specifications.get(i).getTargetValue() == null) {
+                    violations.add(SmithyValidationErrors.notNull(
+                            prefix + "metricSpecifications." + (i + 1) + ".member.targetValue"));
+                }
+            }
+        }
+        if (predictive.getMode() != null && !PREDICTIVE_MODES.contains(predictive.getMode())) {
+            violations.add(SmithyValidationErrors.notInEnum(predictive.getMode(), prefix + "mode", PREDICTIVE_MODES));
+        }
+        if (predictive.getMaxCapacityBreachBehavior() != null
+                && !PREDICTIVE_BREACH_BEHAVIORS.contains(predictive.getMaxCapacityBreachBehavior())) {
+            violations.add(SmithyValidationErrors.notInEnum(predictive.getMaxCapacityBreachBehavior(),
+                    prefix + "maxCapacityBreachBehavior", PREDICTIVE_BREACH_BEHAVIORS));
+        }
+        if (predictive.getSchedulingBufferTime() != null && predictive.getSchedulingBufferTime() < 0) {
+            violations.add(SmithyValidationErrors.valueTooSmall(prefix + "schedulingBufferTime",
+                    String.valueOf(predictive.getSchedulingBufferTime()), 0));
+        }
+        if (predictive.getMaxCapacityBuffer() != null) {
+            String outOfRange = SmithyValidationErrors.outOfRange(prefix + "maxCapacityBuffer",
+                    predictive.getMaxCapacityBuffer(), 0, 100);
+            if (outOfRange != null) {
+                violations.add(outOfRange);
+            }
         }
     }
 
@@ -2165,14 +3232,9 @@ public class AutoScalingService implements PassedRoleLookup {
         synchronized (groupItemsLock) {
             policies.entrySet().removeIf(e -> {
                 ScalingPolicy p = e.getValue();
-                if (!region.equals(p.getRegion())) {
-                    return false;
-                }
-                if (p.getPolicyArn().equals(policyNameOrArn)) {
-                    return true;
-                }
-                return p.getPolicyName().equals(policyNameOrArn)
-                        && (asgName == null || asgName.equals(p.getAutoScalingGroupName()));
+                return region.equals(p.getRegion())
+                        && (asgName == null || asgName.equals(p.getAutoScalingGroupName()))
+                        && names(p, policyNameOrArn);
             });
         }
     }
@@ -2219,15 +3281,35 @@ public class AutoScalingService implements PassedRoleLookup {
                                                            Integer desiredCapacity) {
         ScheduledActionRequest request = new ScheduledActionRequest(actionName, startTime, endTime, recurrence,
                 timeZone, minSize, maxSize, desiredCapacity);
-        synchronized (groupItemsLock) {
+        // The group's lock too, so a deletion of the group leaves no action behind.
+        synchronized (lockFor(asgKey(region, asgName))) {
             requireScheduledGroup(region, asgName);
             requireValidSchedule(request);
-            if (startsWithAnother(region, asgName, request)) {
-                throw new AwsException("AlreadyExists",
-                        "Scheduled action with this scheduled start time already exists", 400);
+            synchronized (groupItemsLock) {
+                if (startsWithAnother(region, asgName, request)) {
+                    throw new AwsException("AlreadyExists",
+                            "Scheduled action with this scheduled start time already exists", 400);
+                }
+                requireScheduledActionLimit(region, asgName, actionName);
+                return storeScheduledAction(region, asgName, request);
             }
-            requireScheduledActionLimit(region, asgName, actionName);
-            return storeScheduledAction(region, asgName, request);
+        }
+    }
+
+    /**
+     * Writes an action as the group had it, for the rollback of a stack's update. Another action the same update moved
+     * to this one's start time may still have it, and moves back in its turn.
+     */
+    public void restoreScheduledAction(ScheduledAction earlier) {
+        String region = earlier.getRegion();
+        String asgName = earlier.getAutoScalingGroupName();
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireScheduledGroup(region, asgName);
+            synchronized (groupItemsLock) {
+                storeScheduledAction(region, asgName, new ScheduledActionRequest(earlier.getScheduledActionName(),
+                        earlier.getStartTime(), earlier.getEndTime(), earlier.getRecurrence(), earlier.getTimeZone(),
+                        earlier.getMinSize(), earlier.getMaxSize(), earlier.getDesiredCapacity()));
+            }
         }
     }
 
@@ -2238,23 +3320,25 @@ public class AutoScalingService implements PassedRoleLookup {
         Map<String, Long> named = requests.stream()
                 .collect(Collectors.groupingBy(ScheduledActionRequest::name, Collectors.counting()));
         List<FailedScheduledAction> failed = new ArrayList<>();
-        synchronized (groupItemsLock) {
+        synchronized (lockFor(asgKey(region, asgName))) {
             requireScheduledGroup(region, asgName);
-            for (ScheduledActionRequest request : requests) {
-                try {
-                    if (named.get(request.name()) > 1) {
-                        throw new AwsException("ValidationError", "Duplicate scheduled action name", 400);
+            synchronized (groupItemsLock) {
+                for (ScheduledActionRequest request : requests) {
+                    try {
+                        if (named.get(request.name()) > 1) {
+                            throw new AwsException("ValidationError", "Duplicate scheduled action name", 400);
+                        }
+                        requireValidSchedule(request);
+                        if (startsWithAnother(region, asgName, request)) {
+                            throw new AwsException("ValidationError",
+                                    "A future action already exists with the same scheduled start time", 400);
+                        }
+                        requireScheduledActionLimit(region, asgName, request.name());
+                        storeScheduledAction(region, asgName, request);
+                    } catch (AwsException refused) {
+                        failed.add(new FailedScheduledAction(request.name(), refused.getErrorCode(),
+                                refused.getMessage()));
                     }
-                    requireValidSchedule(request);
-                    if (startsWithAnother(region, asgName, request)) {
-                        throw new AwsException("ValidationError",
-                                "A future action already exists with the same scheduled start time", 400);
-                    }
-                    requireScheduledActionLimit(region, asgName, request.name());
-                    storeScheduledAction(region, asgName, request);
-                } catch (AwsException refused) {
-                    failed.add(new FailedScheduledAction(request.name(), refused.getErrorCode(),
-                            refused.getMessage()));
                 }
             }
         }
@@ -2340,8 +3424,8 @@ public class AutoScalingService implements PassedRoleLookup {
         String key = scheduledActionKey(region, asgName, actionName);
         ScheduledAction action = scheduledActions.computeIfAbsent(key, k -> {
             ScheduledAction created = new ScheduledAction();
-            created.setScheduledActionArn(groupItemArn(region, "scheduledUpdateGroupAction", asgName,
-                    "scheduledActionName", actionName));
+            created.setScheduledActionArn(groupItemArn(region, AutoScalingResourceType.SCHEDULED_UPDATE_GROUP_ACTION,
+                    asgName, AutoScalingArnSegment.SCHEDULED_ACTION_NAME, actionName));
             return created;
         });
         action.setScheduledActionName(actionName);
@@ -2365,9 +3449,11 @@ public class AutoScalingService implements PassedRoleLookup {
      * {@code policyName/ScaleIn}. It is minted once, when the policy or action is created, so an update keeps the ARN
      * an alarm or a stack names.
      */
-    private String groupItemArn(String region, String type, String asgName, String nameKey, String name) {
+    private String groupItemArn(String region, AutoScalingResourceType type, String asgName,
+                                AutoScalingArnSegment nameKey, String name) {
         return AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                type + ":" + UUID.randomUUID() + ":autoScalingGroupName/" + asgName + ":" + nameKey + "/" + name)
+                type.prefix() + UUID.randomUUID() + AutoScalingArnSegment.AUTO_SCALING_GROUP_NAME.resource(asgName)
+                        + nameKey.resource(name))
                 .toString();
     }
 
@@ -2421,20 +3507,22 @@ public class AutoScalingService implements PassedRoleLookup {
                                               Integer minSize,
                                               String poolState,
                                               Boolean reuseOnScaleIn) {
-        requireGroup(region, asgName);
-        WarmPoolConfiguration pool = new WarmPoolConfiguration();
-        pool.setAutoScalingGroupName(asgName);
-        pool.setRegion(region);
-        // -1 is the wire model's own documented sentinel for "remove a
-        // previously-set value" - not a literal capacity.
-        pool.setMaxGroupPreparedCapacity(
-                maxGroupPreparedCapacity != null && maxGroupPreparedCapacity != -1
-                        ? maxGroupPreparedCapacity : null);
-        pool.setMinSize(minSize != null ? minSize : 0);
-        pool.setPoolState(poolState != null && !poolState.isBlank() ? poolState : "Stopped");
-        pool.setReuseOnScaleIn(Boolean.TRUE.equals(reuseOnScaleIn));
-        warmPools.put(warmPoolKey(region, asgName), pool);
-        return pool;
+        synchronized (lockFor(asgKey(region, asgName))) {
+            requireGroup(region, asgName);
+            WarmPoolConfiguration pool = new WarmPoolConfiguration();
+            pool.setAutoScalingGroupName(asgName);
+            pool.setRegion(region);
+            // -1 is the wire model's own documented sentinel for "remove a
+            // previously-set value" - not a literal capacity.
+            pool.setMaxGroupPreparedCapacity(
+                    maxGroupPreparedCapacity != null && maxGroupPreparedCapacity != -1
+                            ? maxGroupPreparedCapacity : null);
+            pool.setMinSize(minSize != null ? minSize : 0);
+            pool.setPoolState(poolState != null && !poolState.isBlank() ? poolState : "Stopped");
+            pool.setReuseOnScaleIn(Boolean.TRUE.equals(reuseOnScaleIn));
+            warmPools.put(warmPoolKey(region, asgName), pool);
+            return pool;
+        }
     }
 
     public WarmPoolConfiguration describeWarmPool(String region, String asgName) {
@@ -2444,6 +3532,34 @@ public class AutoScalingService implements PassedRoleLookup {
     // For a caller that already holds the group: a listing still describes a group deleted since it was read.
     WarmPoolConfiguration warmPoolOf(AutoScalingGroup asg) {
         return warmPools.get(warmPoolKey(asg.getRegion(), asg.getAutoScalingGroupName()));
+    }
+
+    /** A group's warm pool, or null; unlike {@link #describeWarmPool} never fails for a group deleted meanwhile. */
+    WarmPoolConfiguration warmPoolOrNull(String region, String asgName) {
+        return warmPools.get(warmPoolKey(region, asgName));
+    }
+
+    /** The stored group, or null when it was deleted since a listing read it. */
+    AutoScalingGroup findGroup(String region, String name) {
+        return groups.get(asgKey(region, name));
+    }
+
+    Optional<LaunchConfiguration> findLaunchConfiguration(String region, String name) {
+        return Optional.ofNullable(launchConfigs.get(lcKey(region, name)));
+    }
+
+    /** The groups in the Region with a scaling policy of that name or ARN, as {@link #deletePolicy} reads it. */
+    List<AutoScalingGroup> groupsWithPolicy(String region, String policyNameOrArn) {
+        return policies.values().stream()
+                .filter(policy -> region.equals(policy.getRegion()) && names(policy, policyNameOrArn))
+                .map(policy -> findGroup(region, policy.getAutoScalingGroupName()))
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+    }
+
+    private static boolean names(ScalingPolicy policy, String policyNameOrArn) {
+        return policy.getPolicyName().equals(policyNameOrArn) || policy.getPolicyArn().equals(policyNameOrArn);
     }
 
     public void deleteWarmPool(String region, String asgName, boolean forceDelete) {
@@ -2480,7 +3596,7 @@ public class AutoScalingService implements PassedRoleLookup {
     public ScalingActivity recordActivity(String region, String asgName, String description,
                                            String cause, String statusCode) {
         ScalingActivity activity = newActivity(region, asgName, description, cause, statusCode,
-                "Successful".equals(statusCode) ? 100 : 0, Instant.now());
+                "Successful".equals(statusCode) ? 100 : 0, clock.instant());
         activities.put(activity.getActivityId(), activity);
         return activity;
     }
@@ -2517,7 +3633,7 @@ public class AutoScalingService implements PassedRoleLookup {
     public void completeActivity(String activityId, String statusCode, String statusMessage) {
         ScalingActivity activity = activities.get(activityId);
         if (activity != null) {
-            activity.setEndTime(Instant.now());
+            activity.setEndTime(clock.instant());
             activity.setStatusCode(statusCode);
             activity.setStatusMessage(statusMessage);
             activity.setProgress(100);
@@ -2529,19 +3645,8 @@ public class AutoScalingService implements PassedRoleLookup {
 
     // ── Internal helpers ───────────────────────────────────────────────────────
 
-    /** Changes a stored group under its lock. A {@code change} that throws is not stored. */
-    AutoScalingGroup updateGroup(String region, String name, Consumer<AutoScalingGroup> change) {
-        String key = asgKey(region, name);
-        synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireNamedGroup(region, name);
-            change.accept(asg);
-            groups.put(key, asg);
-            return asg;
-        }
-    }
-
     /** {@link #requireGroup} with the refusal AWS words for the notification operations. */
-    AutoScalingGroup requireNamedGroup(String region, String name) {
+    private AutoScalingGroup requireNamedGroup(String region, String name) {
         return requireGroup(region, name, "AutoScalingGroup name not found - " + name);
     }
 
@@ -2709,7 +3814,7 @@ public class AutoScalingService implements PassedRoleLookup {
         return overrides != null ? overrides : List.of();
     }
 
-    private static void validateOptionalFields(AsgOptionalFields optionalFields) {
+    private void validateOptionalFields(AsgOptionalFields optionalFields, String region) {
         if (optionalFields == null) {
             return;
         }
@@ -2738,7 +3843,21 @@ public class AutoScalingService implements PassedRoleLookup {
                 && !CAPACITY_DISTRIBUTION_STRATEGIES.contains(azDistribution.getCapacityDistributionStrategy())) {
             throw new AwsException("ValidationError", INVALID_CAPACITY_DISTRIBUTION_STRATEGY_MESSAGE, 400);
         }
-        validateCapacityReservationSpecification(optionalFields.capacityReservationSpecification());
+        validateCapacityReservationSpecification(optionalFields.capacityReservationSpecification(), region);
+        String deletionProtection = optionalFields.deletionProtection();
+        if (deletionProtection != null && !DELETION_PROTECTION_VALUES.contains(deletionProtection)) {
+            throw new AwsException("ValidationError", INVALID_DELETION_PROTECTION_MESSAGE, 400);
+        }
+        AvailabilityZoneImpairmentPolicy impairmentPolicy = optionalFields.availabilityZoneImpairmentPolicy();
+        if (impairmentPolicy != null && impairmentPolicy.getImpairedZoneHealthCheckBehavior() != null
+                && !IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIORS.contains(impairmentPolicy.getImpairedZoneHealthCheckBehavior())) {
+            throw new AwsException("ValidationError", INVALID_IMPAIRED_ZONE_HEALTH_CHECK_BEHAVIOR_MESSAGE, 400);
+        }
+        InstanceLifecyclePolicy lifecyclePolicy = optionalFields.instanceLifecyclePolicy();
+        if (lifecyclePolicy != null && lifecyclePolicy.getTerminateHookAbandon() != null
+                && !TERMINATE_HOOK_ABANDON_VALUES.contains(lifecyclePolicy.getTerminateHookAbandon())) {
+            throw new AwsException("ValidationError", INVALID_TERMINATE_HOOK_ABANDON_MESSAGE, 400);
+        }
     }
 
     /**
@@ -2772,7 +3891,17 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    static void validateCapacityReservationSpecification(CapacityReservationSpecification specification) {
+    void validateCapacityReservationSpecification(CapacityReservationSpecification specification) {
+        validateCapacityReservationSpecification(specification, regionResolver == null ? null : regionResolver.getRegion());
+    }
+
+    void validateCapacityReservationSpecification(CapacityReservationSpecification specification, String region) {
+        int maxCapacityReservationIds = this.maxCapacityReservationIds;
+        if (!multipleCapacityReservationScopes.isEmpty()
+                && (regionResolver == null || !multipleCapacityReservationScopes.contains(
+                        regionResolver.getAccountId() + "/" + region))) {
+            maxCapacityReservationIds = 1;
+        }
         if (specification == null) {
             return;
         }
@@ -2787,9 +3916,13 @@ public class AutoScalingService implements PassedRoleLookup {
                 && !specification.getCapacityReservationResourceGroupArns().isEmpty()) {
             throw new AwsException("ValidationError", MIXED_CAPACITY_RESERVATION_TARGETS_MESSAGE, 400);
         }
-        if (specification.getCapacityReservationIds().size()
-                + specification.getCapacityReservationResourceGroupArns().size() > 1) {
+        if (specification.getCapacityReservationResourceGroupArns().size() > 1) {
             throw new AwsException("ValidationError", MULTIPLE_CAPACITY_RESERVATION_TARGETS_MESSAGE, 400);
+        }
+        if (specification.getCapacityReservationIds().size() > maxCapacityReservationIds) {
+            String message = maxCapacityReservationIds == 1 ? MULTIPLE_CAPACITY_RESERVATION_TARGETS_MESSAGE
+                    : "Specifying more than " + maxCapacityReservationIds + " CapacityReservationIds is not supported.";
+            throw new AwsException("ValidationError", message, 400);
         }
         for (String id : specification.getCapacityReservationIds()) {
             if (id == null || id.isEmpty() || id.length() > 255
@@ -3112,6 +4245,14 @@ public class AutoScalingService implements PassedRoleLookup {
                 replacesTemplate);
     }
 
+    /** The launch template {@code group} launches from once a refresh naming {@code desired} is applied to it. */
+    AutoScalingLaunchRequests.Template refreshedFrom(AutoScalingGroup group,
+                                                     AutoScalingLaunchRequests.Template desired) {
+        DesiredLaunchTemplate launched =
+                desiredLaunchTemplate(group, desired.id(), desired.name(), desired.version());
+        return new AutoScalingLaunchRequests.Template(launched.id(), launched.name(), launched.version(), null);
+    }
+
     /**
      * The instance profile the group launches with once the refresh applies its desired configuration,
      * merged with the group as {@link #applyDesiredConfiguration} merges it, for the {@code iam:PassRole} check.
@@ -3142,7 +4283,7 @@ public class AutoScalingService implements PassedRoleLookup {
 
     private static boolean isRefreshCandidate(AsgInstance instance, AutoScalingGroup asg, boolean skipMatching) {
         String state = instance.getLifecycleState();
-        if (!"Pending".equals(state) && !"InService".equals(state)) {
+        if (!isPendingLaunch(state) && !"InService".equals(state)) {
             return false;
         }
         if (!skipMatching) {
@@ -3163,7 +4304,7 @@ public class AutoScalingService implements PassedRoleLookup {
         int matchingInService = 0;
         for (AsgInstance instance : asg.getInstances()) {
             String state = instance.getLifecycleState();
-            if ("Terminating".equals(state) || "Pending".equals(state)) {
+            if ("Terminating".equals(state) || isPendingLaunch(state)) {
                 remaining++;
                 continue;
             }

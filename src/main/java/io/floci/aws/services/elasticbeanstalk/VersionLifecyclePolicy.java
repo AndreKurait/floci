@@ -39,9 +39,10 @@ final class VersionLifecyclePolicy {
                                                              Instant now) {
         List<BeanstalkApplicationVersion> oldestFirst = older.stream()
                 .sorted(Comparator.comparing(BeanstalkApplicationVersion::getDateCreated)).toList();
+        Instant keptSince = now.minus(KEPT_AFTER_TERMINATION);
         Set<String> inUse = environments.stream()
                 .filter(environment -> !"Terminated".equals(environment.getStatus())
-                        || environment.getDateUpdated().isAfter(now.minus(KEPT_AFTER_TERMINATION)))
+                        || environment.getDateUpdated().isAfter(keptSince))
                 .map(BeanstalkEnvironment::getVersionLabel)
                 .filter(label -> label != null)
                 .collect(Collectors.toSet());
@@ -52,7 +53,9 @@ final class VersionLifecyclePolicy {
                     && oldestFirst.size() - index > lifecycle.maxCount().limit();
             boolean tooOld = applies(lifecycle.maxAge()) && version.getDateCreated()
                     .isBefore(now.minus(Duration.ofDays(lifecycle.maxAge().limit())));
-            if ((tooMany || tooOld) && !inUse.contains(version.getVersionLabel())) {
+            boolean kept = inUse.contains(version.getVersionLabel())
+                    || version.getDeployedUntil() != null && version.getDeployedUntil().isAfter(keptSince);
+            if ((tooMany || tooOld) && !kept) {
                 expired.put(version, tooMany && lifecycle.maxCount().deleteSourceFromS3()
                         || tooOld && lifecycle.maxAge().deleteSourceFromS3());
             }

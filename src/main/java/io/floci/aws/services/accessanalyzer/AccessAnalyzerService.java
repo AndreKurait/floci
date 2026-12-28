@@ -9,8 +9,10 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.accessanalyzer.model.Analyzer;
 import io.floci.aws.services.accessanalyzer.model.ArchiveRule;
 import io.floci.core.lifecycle.Resettable;
@@ -75,7 +77,7 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
         analyzer.setType(type);
         analyzer.setStatus("ACTIVE");
         analyzer.setCreatedAt(now().toString());
-        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, "analyzer/" + name));
+        analyzer.setArn(regionResolver.buildArn("access-analyzer", region, AccessAnalyzerResourceType.ANALYZER.prefix() + name));
         analyzer.setTags(readTags(request.get("tags")));
         if (request.hasNonNull("configuration")) {
             analyzer.setConfiguration(request.get("configuration").deepCopy());
@@ -126,8 +128,9 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
                 && request.get("filter").equals(existing.createdWith())) {
             return;
         }
-        addArchiveRule(analyzer, ruleName, request.get("filter"), clientToken);
-        analyzers.put(storageKey(region, analyzerName), analyzer);
+        Analyzer changed = new Analyzer(analyzer);
+        addArchiveRule(changed, ruleName, request.get("filter"), clientToken);
+        analyzers.put(storageKey(region, analyzerName), changed);
     }
 
     public synchronized ArchiveRule getArchiveRule(String region, String analyzerName, String ruleName) {
@@ -139,7 +142,7 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
     public synchronized void updateArchiveRule(String region, String analyzerName, String ruleName,
                                                JsonNode request) {
         AccessAnalyzerRequestShapes.check("UpdateArchiveRule", request);
-        Analyzer analyzer = requireAnalyzer(region, analyzerName);
+        Analyzer analyzer = new Analyzer(requireAnalyzer(region, analyzerName));
         ArchiveRule changed = requireArchiveRule(analyzer, ruleName)
                 .withFilter(request.get("filter").deepCopy(), now());
         putArchiveRule(analyzer, changed);
@@ -149,7 +152,7 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
     /** Deletes a rule. AWS answers the delete of a rule that is already gone like the first. */
     public synchronized void deleteArchiveRule(String region, String analyzerName, String ruleName) {
         AccessAnalyzerRequestShapes.check("DeleteArchiveRule", named(analyzerName, ruleName));
-        Analyzer analyzer = requireAnalyzer(region, analyzerName);
+        Analyzer analyzer = new Analyzer(requireAnalyzer(region, analyzerName));
         Map<String, ArchiveRule> rules = new LinkedHashMap<>(analyzer.getArchiveRules());
         if (rules.remove(ruleName) != null) {
             analyzer.setArchiveRules(Collections.unmodifiableMap(rules));
@@ -206,21 +209,21 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
         return new LinkedHashMap<>(analyzerOf(region, arn).getTags());
     }
 
-    synchronized void tagAnalyzer(String region, String arn, Map<String, String> added) {
+    public synchronized void tagAnalyzer(String region, String arn, Map<String, String> added) {
         Analyzer analyzer = analyzerOf(region, arn);
         requireValidTags(added);
-        Map<String, String> tags = new LinkedHashMap<>(analyzer.getTags());
-        tags.putAll(added);
-        analyzer.setTags(tags);
-        analyzers.put(storageKey(region, analyzer.getName()), analyzer);
+        setTags(region, analyzer, TagCommits.with(analyzer.getTags(), added));
     }
 
-    synchronized void untagAnalyzer(String region, String arn, List<String> tagKeys) {
+    public synchronized void untagAnalyzer(String region, String arn, List<String> tagKeys) {
         Analyzer analyzer = analyzerOf(region, arn);
-        Map<String, String> tags = new LinkedHashMap<>(analyzer.getTags());
-        tagKeys.forEach(tags::remove);
-        analyzer.setTags(tags);
-        analyzers.put(storageKey(region, analyzer.getName()), analyzer);
+        setTags(region, analyzer, TagCommits.without(analyzer.getTags(), tagKeys));
+    }
+
+    private void setTags(String region, Analyzer analyzer, Map<String, String> tags) {
+        Analyzer changed = new Analyzer(analyzer);
+        changed.setTags(tags);
+        analyzers.put(storageKey(region, changed.getName()), changed);
     }
 
     /** The analyzer of the request's account and Region whose ARN is {@code arn}. */
@@ -233,6 +236,13 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
 
     private Instant now() {
         return clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    }
+
+    /** Gives the analyzer {@code name} the configuration {@code configuration}, or none for null. */
+    public synchronized void configureAnalyzer(String region, String name, JsonNode configuration) {
+        Analyzer analyzer = new Analyzer(getAnalyzer(region, name));
+        analyzer.setConfiguration(configuration);
+        analyzers.put(storageKey(region, name), analyzer);
     }
 
     @Override
@@ -249,7 +259,8 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
     /**
      * The tags of the analyzer whose ARN is {@code arn}, in the request's account, where the handlers read: an ARN of
      * another account names none. Read in place under the Region the ARN names and the analyzer's name, an analyzer
-     * stored before storage was account-aware included, and matched on the whole ARN.
+     * stored before storage was account-aware included, and matched on the whole ARN. A change of an analyzer's tags
+     * stores another analyzer, so the tags of one that is read never change.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -257,11 +268,11 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith("analyzer/")) {
+        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.resource().startsWith(AccessAnalyzerResourceType.ANALYZER.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(analyzers, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring("analyzer/".length())))
+                        storageKey(parsed.region(), parsed.resource().substring(AccessAnalyzerResourceType.ANALYZER.prefix().length())))
                 .filter(analyzer -> arn.equals(analyzer.getArn()))
                 .map(Analyzer::getTags)
                 .orElse(Map.of());
@@ -299,7 +310,8 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
 
     private static void requireValidTags(Map<String, String> tags) {
         tags.forEach((key, value) -> {
-            if (key.isEmpty() || key.length() > 128 || key.startsWith("aws:") || value.length() > 256) {
+            if (key.isEmpty() || key.length() > 128 || key.startsWith("aws:") && !SystemTags.given(key)
+                    || value.length() > 256) {
                 throw AccessAnalyzerRequestShapes.invalid("tags contain an invalid key or value.");
             }
         });
@@ -333,7 +345,7 @@ public class AccessAnalyzerService implements AccountPurgeable, Resettable, Stor
 
     private static AwsException analyzerNotFound(String analyzerName) {
         return new AwsException("ResourceNotFoundException", "Analyzer not found", 404,
-                resourceFields(analyzerName, "analyzer"));
+                resourceFields(analyzerName, AccessAnalyzerResourceType.ANALYZER.stem()));
     }
 
     private static AwsException archiveRuleNotFound(String ruleName) {

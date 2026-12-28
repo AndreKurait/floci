@@ -10,9 +10,10 @@ import java.util.List;
 import java.util.Objects;
 
 /** The option settings of a configuration template or of an environment, whose other name is null. */
-record ConfigurationSettings(String applicationName, String templateName, String environmentName, String description,
-                             String solutionStackName, String platformArn, Instant dateCreated, Instant dateUpdated,
-                             List<ConfigurationOptionSetting> optionSettings) {
+public record ConfigurationSettings(String applicationName, String templateName, String environmentName,
+                                    String description, String solutionStackName, String platformArn,
+                                    Instant dateCreated, Instant dateUpdated,
+                                    List<ConfigurationOptionSetting> optionSettings) {
 
     static ConfigurationSettings of(BeanstalkConfigurationTemplate template) {
         return new ConfigurationSettings(template.applicationName(), template.templateName(), null,

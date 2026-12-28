@@ -11,6 +11,7 @@ import java.math.BigInteger;
 import java.time.Instant;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * Reads a Query request into the JSON the same request has in the other protocols, and writes the XML of a JSON answer.
@@ -20,6 +21,7 @@ import java.util.TreeMap;
 final class CloudWatchQueryJson {
 
     private static final String LIST_MARKER = "member";
+    private static final Pattern INDEX = Pattern.compile("\\d+");
 
     /** The members or, by their number, the elements below a name, and the text of a name with none. */
     private static final class Branch {
@@ -49,7 +51,8 @@ final class CloudWatchQueryJson {
         if (elements != null) {
             Map<BigInteger, Branch> inOrder = new TreeMap<>();
             elements.children.forEach((index, element) -> {
-                if (QueryConstraintCheck.isInteger(index)) {
+                // IAM reads the same names of the lists it decides on: a number with a sign is none.
+                if (INDEX.matcher(index).matches()) {
                     inOrder.put(new BigInteger(index), element);
                 }
             });

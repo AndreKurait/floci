@@ -176,7 +176,8 @@ are complete when the call returns: a user is `CREATED` until it first gets a fa
 `ACTIVE`. Faces are not compared, so `UserMatchThreshold` is accepted and every face meets it.
 A face with a user cannot be deleted; `DeleteUser` and `DisassociateFaces` free it. A repeated
 `ClientRequestToken` gets the same answer: Floci remembers the latest 1,000 until it restarts.
-`SearchUsers` and `SearchUsersByImage` are not implemented. Collections can be tagged; the
+`SearchUsers` and `SearchUsersByImage` are not implemented. Collections can be tagged, and a
+stack changes the tags of its collection; the
 other kinds of resources Rekognition tags do not exist in Floci.
 
 Search is deterministic and does no biometric analysis. A match requires the same image
@@ -194,6 +195,11 @@ They do not reproduce AWS's face recognition model or quality filtering.
 The AWS action contracts are documented in the
 [Rekognition API Reference](https://docs.aws.amazon.com/rekognition/latest/APIReference/API_CreateCollection.html)
 and [face collection guide](https://docs.aws.amazon.com/rekognition/latest/dg/collections.html).
+
+## CloudFormation
+
+A stack makes `AWS::Rekognition::Collection`, whose `Ref` is the collection's ID. Its tags change in place; another
+`CollectionId` makes another collection, and the one before goes with its faces when the update is through.
 
 ## Examples
 

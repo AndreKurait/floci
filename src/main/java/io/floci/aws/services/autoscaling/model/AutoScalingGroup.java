@@ -1,7 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -18,6 +19,8 @@ public class AutoScalingGroup {
 
     private String autoScalingGroupName;
     private String autoScalingGroupArn;
+    // Internal publication ownership; absent on groups stored before metrics publication was supported.
+    private String metricsIncarnation;
     private String launchConfigurationName;
     private String launchTemplateId;
     private String launchTemplateName;
@@ -33,8 +36,11 @@ public class AutoScalingGroup {
     private List<String> targetGroupARNs = new ArrayList<>();
     private String healthCheckType = "EC2";
     private int healthCheckGracePeriod = 0;
-    private List<AsgInstance> instances = new ArrayList<>();
+    /** Changed with the group's lock held, but described and measured without it. */
+    private List<AsgInstance> instances = new CopyOnWriteArrayList<>();
     private List<String> terminationPolicies = new ArrayList<>();
+    // Stored as suspendedProcesses and suspendedProcessTimes.
+    @JsonIgnore
     private volatile SuspensionState suspensionState = new SuspensionState(List.of(), Map.of());
     // AttachTrafficSources (the modern elbv2/vpc-lattice ASG-to-load-balancer wiring API,
     // which aws_autoscaling_traffic_source_attachment uses instead of the older
@@ -57,12 +63,16 @@ public class AutoScalingGroup {
     private InstanceMaintenancePolicy instanceMaintenancePolicy;
     private AvailabilityZoneDistribution availabilityZoneDistribution;
     private CapacityReservationSpecification capacityReservationSpecification;
+    private String placementGroup;
+    private Boolean newInstancesProtectedFromScaleIn;
+    private String deletionProtection;
+    private String context;
+    private List<String> availabilityZoneIds;
+    private AvailabilityZoneImpairmentPolicy availabilityZoneImpairmentPolicy;
+    private InstanceLifecyclePolicy instanceLifecyclePolicy;
     // Set only by EnableMetricsCollection/DisableMetricsCollection. 1Minute is the only granularity
     // the model allows, so the metric names are all that needs storing.
     private List<String> enabledMetrics = new ArrayList<>();
-    // SNS topic ARN -> the notification types it is told of. Replaced whole, so a reader needs no lock.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private volatile Map<String, List<String>> notificationTypesByTopic = Map.of();
     // The group EKS keeps for a managed node group. EKS owns its capacity: Auto Scaling never launches,
     // terminates or replaces its instances, which are the cluster's node.
     private boolean eksManaged;
@@ -74,6 +84,9 @@ public class AutoScalingGroup {
 
     public String getAutoScalingGroupArn() { return autoScalingGroupArn; }
     public void setAutoScalingGroupArn(String v) { this.autoScalingGroupArn = v; }
+
+    public String getMetricsIncarnation() { return metricsIncarnation; }
+    public void setMetricsIncarnation(String v) { metricsIncarnation = v; }
 
     public String getLaunchConfigurationName() { return launchConfigurationName; }
     public void setLaunchConfigurationName(String v) { this.launchConfigurationName = v; }
@@ -121,7 +134,7 @@ public class AutoScalingGroup {
     public void setHealthCheckGracePeriod(int v) { this.healthCheckGracePeriod = v; }
 
     public List<AsgInstance> getInstances() { return instances; }
-    public void setInstances(List<AsgInstance> v) { this.instances = v; }
+    public void setInstances(List<AsgInstance> v) { this.instances = v == null ? null : new CopyOnWriteArrayList<>(v); }
 
     public List<String> getTerminationPolicies() { return terminationPolicies; }
     public void setTerminationPolicies(List<String> v) { this.terminationPolicies = v; }
@@ -191,13 +204,29 @@ public class AutoScalingGroup {
     public CapacityReservationSpecification getCapacityReservationSpecification() { return capacityReservationSpecification; }
     public void setCapacityReservationSpecification(CapacityReservationSpecification v) { this.capacityReservationSpecification = v; }
 
+    public String getPlacementGroup() { return placementGroup; }
+    public void setPlacementGroup(String v) { this.placementGroup = v; }
+
+    public Boolean getNewInstancesProtectedFromScaleIn() { return newInstancesProtectedFromScaleIn; }
+    public void setNewInstancesProtectedFromScaleIn(Boolean v) { this.newInstancesProtectedFromScaleIn = v; }
+
+    public String getDeletionProtection() { return deletionProtection; }
+    public void setDeletionProtection(String v) { this.deletionProtection = v; }
+
+    public String getContext() { return context; }
+    public void setContext(String v) { this.context = v; }
+
+    public List<String> getAvailabilityZoneIds() { return availabilityZoneIds; }
+    public void setAvailabilityZoneIds(List<String> v) { this.availabilityZoneIds = v; }
+
+    public AvailabilityZoneImpairmentPolicy getAvailabilityZoneImpairmentPolicy() { return availabilityZoneImpairmentPolicy; }
+    public void setAvailabilityZoneImpairmentPolicy(AvailabilityZoneImpairmentPolicy v) { this.availabilityZoneImpairmentPolicy = v; }
+
+    public InstanceLifecyclePolicy getInstanceLifecyclePolicy() { return instanceLifecyclePolicy; }
+    public void setInstanceLifecyclePolicy(InstanceLifecyclePolicy v) { this.instanceLifecyclePolicy = v; }
+
     public List<String> getEnabledMetrics() { return enabledMetrics; }
     public void setEnabledMetrics(List<String> v) { this.enabledMetrics = v != null ? new ArrayList<>(v) : new ArrayList<>(); }
-
-    public Map<String, List<String>> getNotificationTypesByTopic() { return notificationTypesByTopic; }
-    public void setNotificationTypesByTopic(Map<String, List<String>> v) {
-        this.notificationTypesByTopic = v == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(v));
-    }
 
     public boolean isEksManaged() { return eksManaged; }
     public void setEksManaged(boolean v) { this.eksManaged = v; }

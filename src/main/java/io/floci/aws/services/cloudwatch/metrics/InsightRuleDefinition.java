@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.JacksonConfig;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.util.Map;
 import java.util.Set;
@@ -14,10 +16,12 @@ import java.util.function.Predicate;
  * are recorded for a body it cannot parse and for a missing key. The words for a key with a value the syntax does not
  * allow follow those.
  */
-final class InsightRuleDefinition {
+public final class InsightRuleDefinition {
 
     private static final String SCHEMA_NAME = "CloudWatchLogRule";
     private static final int SCHEMA_VERSION = 1;
+    private static final ObjectReader JSON = JacksonConfig.jsonMapper().readerFor(JsonNode.class)
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final int MAX_KEYS = 4;
     private static final int MAX_FILTERS = 4;
     private static final int MAX_FILTER_VALUES = 10;
@@ -32,7 +36,7 @@ final class InsightRuleDefinition {
     }
 
     /** The schema of {@code definition} as DescribeInsightRules names it, {@code CloudWatchLogRule/1}. */
-    static String schemaOf(String definition) {
+    public static String schemaOf(String definition) {
         if (definition == null) {
             throw CloudWatchMetricsException.missingParameterMessage(
                     "MISSING_RULE_BODY: The RuleBody parameter must be present.");
@@ -58,8 +62,8 @@ final class InsightRuleDefinition {
 
     private static JsonNode parsed(String definition) {
         try {
-            JsonNode body = JacksonConfig.jsonMapper().readTree(definition);
-            if (body.isObject()) {
+            JsonNode body = JSON.readValue(definition);
+            if (body != null && body.isObject()) {
                 return body;
             }
         } catch (JacksonException malformed) {
@@ -71,7 +75,15 @@ final class InsightRuleDefinition {
     private static void checkLogGroups(JsonNode body) {
         String key = body.has("LogGroupARNs") ? "LogGroupARNs" : "LogGroupNames";
         required(body, key, groups -> isTextList(groups, Integer.MAX_VALUE)
-                && !(body.has("LogGroupARNs") && body.has("LogGroupNames")));
+                && !(body.has("LogGroupARNs") && body.has("LogGroupNames"))
+                && (body.has("LogGroupARNs") || groups.valueStream().allMatch(InsightRuleDefinition::isGroupName)));
+    }
+
+    /** A name, or the start of names before the one {@code *} at its end. */
+    private static boolean isGroupName(JsonNode group) {
+        String name = group.stringValue();
+        int wildcard = name.indexOf('*');
+        return !name.isEmpty() && (wildcard < 0 || wildcard == name.length() - 1);
     }
 
     private static JsonNode required(JsonNode parent, String key, Predicate<JsonNode> allowed) {

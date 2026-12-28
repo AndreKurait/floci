@@ -70,7 +70,7 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
     }
 
     private static final String NAMESPACE = "bcm-pricing-calculator";
-    private static final String WORKLOAD_ESTIMATE = "workload-estimate/";
+    private static final String WORKLOAD_ESTIMATE = BcmPricingCalculatorResourceType.WORKLOAD_ESTIMATE.prefix();
     private static final String RESOURCE_TYPE = "WorkloadEstimate";
     private static final String PREFERENCES = "preferences";
 
@@ -147,26 +147,27 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the workload estimate whose ARN is {@code arn}, in the request's account, where the handlers read: an
-     * ARN of another account names none. A workload estimate records no ARN, so the ARN has to be the one its account
-     * and id give in the request's partition, which has no Region; the estimate is read in place by its id, one stored
-     * before storage was account-aware included.
+     * The tags of the workload estimate whose ARN is {@code arn}, in the account the ARN names, whichever account the
+     * request is made in, so a Deny on the estimate's tags holds for a request of another account too. A workload
+     * estimate records no ARN, so the ARN has to be the one its account and id give in the request's partition, which
+     * has no Region; the estimate is read in place by its id, one stored before storage was account-aware included.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
-        return estimateId(arn)
-                .flatMap(id -> AccountAwareStorageBackend.readInAccount(estimates, regionResolver.getAccountId(), id))
+        String account = AwsArnUtils.isArnFor(arn, NAMESPACE) ? AwsArnUtils.parse(arn).accountId() : "";
+        return account.isBlank() ? Map.of() : estimateId(arn, account)
+                .flatMap(id -> AccountAwareStorageBackend.readInAccount(estimates, account, id))
                 .<Map<String, String>>map(estimate -> new LinkedHashMap<>(estimate.getTags())).orElse(Map.of());
     }
 
-    /** The id in {@code arn} when it is the ARN of a workload estimate of the request's account and partition. */
-    private Optional<String> estimateId(String arn) {
+    /** The id in {@code arn} when it is the ARN of a workload estimate of {@code account} in the request's partition. */
+    private Optional<String> estimateId(String arn, String account) {
         if (!AwsArnUtils.isArnFor(arn, NAMESPACE)) {
             return Optional.empty();
         }
         String resource = AwsArnUtils.parse(arn).resource();
         return resource.startsWith(WORKLOAD_ESTIMATE)
-                && arn.equals(regionResolver.buildGlobalArn(NAMESPACE, regionResolver.getAccountId(), resource))
+                && arn.equals(regionResolver.buildGlobalArn(NAMESPACE, account, resource))
                 ? Optional.of(resource.substring(WORKLOAD_ESTIMATE.length())) : Optional.empty();
     }
 
@@ -196,8 +197,9 @@ public class BcmPricingCalculatorService implements StoredResourceArns {
         estimates.put(estimate.getId(), estimate);
     }
 
+    /** The workload estimate a tag call names: one of another account is not found, as the handlers find none. */
     private WorkloadEstimate tagged(String arn) {
-        return estimateId(arn).flatMap(estimates::get).orElseThrow(() ->
+        return estimateId(arn, regionResolver.getAccountId()).flatMap(estimates::get).orElseThrow(() ->
                 new AwsException("ResourceNotFoundException", "Resource not found", 400));
     }
 

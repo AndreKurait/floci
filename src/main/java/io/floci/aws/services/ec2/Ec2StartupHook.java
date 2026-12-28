@@ -6,7 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 /**
- * Creates {@link Ec2Service}, which restores the instances read back from disk, and seeds the default Region. A bean of
+ * Has {@link Ec2Service} restore the instances read back from disk, then seeds the default Region. A bean of
  * its own rather than the service, so the lifecycle reading its order does not create the service ahead of the storage
  * load.
  *
@@ -35,6 +35,7 @@ public class Ec2StartupHook implements StartupHook {
 
     @Override
     public void onStartup() {
+        service.restoreMetadataRegistrations();
         service.seedDefaultRegionIfEnabled();
     }
 }

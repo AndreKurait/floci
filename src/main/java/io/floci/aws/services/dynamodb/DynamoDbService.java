@@ -2,6 +2,8 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
@@ -16,8 +18,13 @@ import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbCapacityQuotas.Capacity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
@@ -39,6 +46,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -94,6 +102,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.function.UnaryOperator;
@@ -148,6 +157,8 @@ public class DynamoDbService implements AccountPurgeable {
     private final DynamoDbItemLocks itemLocks = new DynamoDbItemLocks();
     // Held from an account quota check until the capacity it allowed is stored.
     private final Object capacityLock = new Object();
+    // Held from a resource policy revision check until the policy it allowed is stored.
+    private final Object resourcePolicyLock = new Object();
     // ClientRequestToken idempotency for TransactWriteItems. AWS retains tokens for
     // ~10 minutes; floci uses the same window. The cache entry stores a fingerprint of
     // the transaction so a replay with the same token but different parameters can be
@@ -197,6 +208,7 @@ public class DynamoDbService implements AccountPurgeable {
     private final long ttlChangeIntervalMs;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
+    private final boolean nativeBackend;
     private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
     // Guarded by the pendingWindows monitor.
     private final List<PendingWindow> suspendedWindows = new ArrayList<>();
@@ -225,8 +237,13 @@ public class DynamoDbService implements AccountPurgeable {
     /** Runs a table state transition once its window is over. */
     @FunctionalInterface
     interface WindowTimer {
+        /**
+         * Ends each window on a virtual thread, which the JDK's shared delay thread starts, so each runs with this
+         * application's class loader rather than the delay thread's, as {@link ApplicationLoaderThreads} explains.
+         */
+        Executor WINDOW_THREADS = ApplicationLoaderThreads.virtual(DynamoDbService.class);
         WindowTimer DELAYED = (delayMs, task) -> CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
-                command -> Thread.ofVirtual().start(command)).execute(task);
+                WINDOW_THREADS).execute(task);
 
         void schedule(long delayMs, Runnable task);
     }
@@ -250,23 +267,27 @@ public class DynamoDbService implements AccountPurgeable {
              storageFactory.create("dynamodb", "dynamodb-backups.json",
                 new TypeReference<Map<String, TableBackup>>() {}),
              storageFactory.create("dynamodb", "dynamodb-point-in-time.json",
-                new TypeReference<Map<String, PointInTimeChange>>() {}),
+                new TypeReference<Map<String, PointInTimeChange>>() {}, WriteProfile.APPEND_HEAVY),
              regionResolver, streamService, kinesisForwarder, s3Service, objectMapper,
              config.services().dynamodb().vectorIndexAllocationSeconds(),
              config.services().dynamodb().vectorIndexBackfillSeconds(),
              config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC(),
              command -> Thread.ofVirtual().start(command),
+             "native".equals(config.services().dynamodb().backend().trim().toLowerCase(Locale.ROOT)),
              new TableStateWindows(config.services().dynamodb().tableCreatingMs(),
-                config.services().dynamodb().tableDeletingMs(),
-                config.services().dynamodb().tableUpdatingMs(),
-                config.services().dynamodb().gsiAllocationMs(),
-                config.services().dynamodb().gsiBackfillMs(),
-                WindowTimer.DELAYED),
+                     config.services().dynamodb().tableDeletingMs(), config.services().dynamodb().tableUpdatingMs(),
+                     config.services().dynamodb().gsiAllocationMs(), config.services().dynamodb().gsiBackfillMs(),
+                     WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
              engine(config));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
+        keepPointInTimeChanges(config.services().dynamodb().maxPointInTimeChanges());
+    }
+
+    void keepPointInTimeChanges(int maxChanges) {
+        pointInTimeRecovery.keepAtMost(maxChanges);
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
@@ -471,6 +492,33 @@ public class DynamoDbService implements AccountPurgeable {
                     TableStateWindows tableStateWindows,
                     long ttlChangeIntervalMs,
                     DynamoDbNativeEngine engine) {
+        this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
+             streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, true,
+             tableStateWindows, ttlChangeIntervalMs, engine);
+    }
+
+    private DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
+                            StorageBackend<String, Map<String, JsonNode>> itemStore,
+                            StorageBackend<String, ExportDescription> exportStore,
+                            StorageBackend<String, ImportTableDescription> importStore,
+                            StorageBackend<String, TableBackup> backupStore,
+                            StorageBackend<String, PointInTimeChange> pointInTimeStore,
+                            RegionResolver regionResolver,
+                            DynamoDbStreamService streamService,
+                            KinesisStreamingForwarder kinesisForwarder,
+                            S3Service s3Service,
+                            ObjectMapper objectMapper,
+                            int vectorIndexAllocationSeconds,
+                            int vectorIndexBackfillSeconds,
+                            int latestRestorableLagSeconds,
+                            Clock clock,
+                            Executor exportExecutor,
+                            boolean nativeBackend,
+                            TableStateWindows tableStateWindows,
+                            long ttlChangeIntervalMs,
+                            DynamoDbNativeEngine engine) {
+        this.nativeBackend = nativeBackend;
         this.engine = engine;
         this.tableStateWindows = tableStateWindows;
         this.ttlChangeIntervalMs = ttlChangeIntervalMs;
@@ -491,12 +539,50 @@ public class DynamoDbService implements AccountPurgeable {
         this.objectMapper = objectMapper != null ? objectMapper : JacksonConfig.jsonMapper();
         this.vectorIndexAllocationSeconds = vectorIndexAllocationSeconds;
         this.vectorIndexBackfillSeconds = vectorIndexBackfillSeconds;
+        registerLegacyOwners();
         Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
         loadPersistedItems(persistedTables);
         rekeyPointInTimeChanges(persistedTables);
         // Before the recovery, which removes the tables that were being deleted, and their counters with them.
         persistedTables.values().forEach(keyUsage::follow);
         recoverInterruptedJobs();
+    }
+
+    /**
+     * A table or export saved before accounts kept their own, under a key with no account prefix, belongs to the
+     * account its ARN names, or the default account's when its ARN names none. A table's items carry no ARN and follow
+     * their table. The imports, backups, bulk operations and point-in-time changes were first created after that, so
+     * none holds a record without an account.
+     */
+    private void registerLegacyOwners() {
+        moveLegacyItemsToTheirTablesOwners();
+        AccountAwareStorageBackend.registerLegacyOwner(tableStore,
+                table -> AwsArnUtils.accountOrDefault(table.getTableArn(), null));
+        AccountAwareStorageBackend.registerLegacyOwner(exportStore,
+                export -> AwsArnUtils.accountOrDefault(export.getExportArn(), null));
+    }
+
+    private void moveLegacyItemsToTheirTablesOwners() {
+        if (!(tableStore instanceof AccountAwareStorageBackend<TableDefinition> tables)
+                || !(itemStore instanceof AccountAwareStorageBackend<Map<String, JsonNode>> items)) {
+            return;
+        }
+        String defaultAccountId = items.defaultAccountId();
+        tables.scanAllAccountsWithRawKeys().forEach((rawKey, table) -> {
+            String owner = AwsArnUtils.accountOrDefault(table.getTableArn(), null);
+            if (AccountAwareStorageBackend.hasAccountPrefix(rawKey) || !AccountResolver.isAccountId(owner)
+                    || owner.equals(defaultAccountId)) {
+                return;
+            }
+            Optional<Map<String, JsonNode>> legacyItems = items.getLegacyForAccount(defaultAccountId, rawKey);
+            if (legacyItems.isEmpty()) {
+                return;
+            }
+            if (tables.getForAccount(owner, rawKey).isEmpty() && items.getForAccount(owner, rawKey).isEmpty()) {
+                items.putForAccount(owner, rawKey, legacyItems.get());
+            }
+            items.deleteRaw(rawKey);
+        });
     }
 
     /** For tests: the token the pending window of a table holds, or null. */
@@ -749,6 +835,23 @@ public class DynamoDbService implements AccountPurgeable {
                                 String region,
                                 String initialStatus,
                                 Runnable lastCheck) {
+        synchronized (tableControlLock(tableName, region)) {
+            return createTableWithControlLock(tableName, keySchema, attributeDefinitions, readCapacity, writeCapacity,
+                    gsis, lsis, vectorIndexes, billingMode, region, initialStatus, lastCheck);
+        }
+    }
+
+    private TableDefinition createTableWithControlLock(String tableName,
+                                List<KeySchemaElement> keySchema,
+                                List<AttributeDefinition> attributeDefinitions,
+                                Long readCapacity, Long writeCapacity,
+                                List<GlobalSecondaryIndex> gsis,
+                                List<LocalSecondaryIndex> lsis,
+                                List<VectorIndexCreate> vectorIndexes,
+                                String billingMode,
+                                String region,
+                                String initialStatus,
+                                Runnable lastCheck) {
         // Enforce at the service boundary: CreateTable persists its input as the
         // canonical table name and derives TableArn from it. An ARN-form input
         // would produce ARN-on-ARN TableArn values. Handler-layer rejection alone
@@ -876,7 +979,9 @@ public class DynamoDbService implements AccountPurgeable {
         }
 
         TableDefinition table = new TableDefinition(tableName, keySchema, attributeDefinitions,
-                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(), "table/" + tableName));
+                regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(),
+                        DynamoDbResourceType.TABLE.prefix() + tableName));
+        table.setCreationDateTime(clock.instant());
         if ("PAY_PER_REQUEST".equals(billingMode)) {
             table.setBillingMode(billingMode);
             table.getProvisionedThroughput().setReadCapacityUnits(0L);
@@ -894,7 +999,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (gsis != null && !gsis.isEmpty()) {
             for (GlobalSecondaryIndex gsi : gsis) {
                 validateGsiKeySchemaArity(gsi);
-                gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
+                gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
             }
             table.setGlobalSecondaryIndexes(new ArrayList<>(gsis));
         }
@@ -913,7 +1018,7 @@ public class DynamoDbService implements AccountPurgeable {
                             + lsi.getIndexName() + " must have a sort key consisting of exactly "
                             + "one scalar attribute", 400);
                 }
-                lsi.setIndexArn(table.getTableArn() + "/index/" + lsi.getIndexName());
+                lsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + lsi.getIndexName());
             }
             table.setLocalSecondaryIndexes(new ArrayList<>(lsis));
         }
@@ -925,7 +1030,7 @@ public class DynamoDbService implements AccountPurgeable {
             List<VectorIndex> created = new ArrayList<>();
             for (VectorIndexCreate create : vectorIndexCreates) {
                 VectorIndex vectorIndex = create.index();
-                vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
+                vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
                 created.add(vectorIndex);
             }
             table.setVectorIndexes(created);
@@ -944,6 +1049,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (!"PAY_PER_REQUEST".equals(billingMode)) {
                 DynamoDbCapacityQuotas.requireNewTableWithinQuotas(table, reservedCapacity(region), region);
             }
+            table.retainWarmThroughput();
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
             DynamoDbTableItems items = engine.newItems();
@@ -1114,7 +1220,7 @@ public class DynamoDbService implements AccountPurgeable {
      * from {@code Backfilling: false} to {@code Backfilling: true}, which is what AWS reports.
      */
     private void settleVectorIndexes(String storageKey, TableDefinition table) {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         if (settleVectorIndexes(storageKey, table, now)) {
             storeAgain(storageKey, table, stored -> settleVectorIndexes(storageKey, stored, now));
         }
@@ -1173,7 +1279,7 @@ public class DynamoDbService implements AccountPurgeable {
      * where AWS reports {@code Backfilling} at all. A settle must have run first.
      */
     public boolean isVectorIndexBackfilling(VectorIndex index) {
-        return reportsVectorIndexBackfilling(index) && !isAllocating(index, Instant.now());
+        return reportsVectorIndexBackfilling(index) && !isAllocating(index, clock.instant());
     }
 
     /** Whether an index added by UpdateTable is still in resource allocation, before its backfill. */
@@ -1532,7 +1638,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private String indexWindowKey(String storageKey, String indexName) {
-        return scopedItemsKey(storageKey) + "/index/" + indexName;
+        return scopedItemsKey(storageKey) + DynamoDbResourceType.INDEX.nestedPrefix() + indexName;
     }
 
     void startIopsWindow(TableDefinition updated, String region) {
@@ -1776,32 +1882,33 @@ public class DynamoDbService implements AccountPurgeable {
                          JsonNode exprAttrNames, JsonNode exprAttrValues,
                          String region, String returnValuesOnConditionCheckFailure) {
         return putItem(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, null);
+                region, returnValuesOnConditionCheckFailure, null, false).oldItem();
     }
 
     /**
      * As above, and {@code existingItemCheck}, when present, receives the stored item (null when
      * absent) under the item's lock and rejects the put by throwing. A check made against an item
-     * read before the lock is taken can be invalidated by a concurrent write.
+     * read before the lock is taken can be invalidated by a concurrent write. The result carries what
+     * the write costs.
      */
-    public JsonNode putItem(String tableName, JsonNode item,
-                         String conditionExpression,
-                         JsonNode exprAttrNames, JsonNode exprAttrValues,
-                         String region, String returnValuesOnConditionCheckFailure,
-                         Consumer<JsonNode> existingItemCheck) {
+    ItemWriteResult putItem(String tableName, JsonNode item,
+                            String conditionExpression,
+                            JsonNode exprAttrNames, JsonNode exprAttrValues,
+                            String region, String returnValuesOnConditionCheckFailure,
+                            Consumer<JsonNode> existingItemCheck) {
+        return putItem(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
+                region, returnValuesOnConditionCheckFailure, existingItemCheck, true);
+    }
+
+    private ItemWriteResult putItem(String tableName, JsonNode item,
+                                    String conditionExpression,
+                                    JsonNode exprAttrNames, JsonNode exprAttrValues,
+                                    String region, String returnValuesOnConditionCheckFailure,
+                                    Consumer<JsonNode> existingItemCheck, boolean charged) {
         String canonicalTableName = canonicalTableName(region, tableName);
         requireActiveTable(regionKey(region, canonicalTableName));
         return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true);
-    }
-
-    private JsonNode putItemInternal(String tableName, JsonNode item,
-                                  String conditionExpression,
-                                  JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                  String region, String returnValuesOnConditionCheckFailure,
-                                  boolean shouldPersist) {
-        return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                               region, returnValuesOnConditionCheckFailure, shouldPersist, null);
+                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true, charged);
     }
 
     private JsonNode putItemInternal(String tableName, JsonNode item,
@@ -1810,11 +1917,12 @@ public class DynamoDbService implements AccountPurgeable {
                                   String region, String returnValuesOnConditionCheckFailure,
                                   boolean shouldPersist,
                                   Consumer<Runnable> deferredStreamEvents) {
-        return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, false);
+        return putItemInternal(tableName, item, conditionExpression, exprAttrNames, exprAttrValues, region,
+                returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, false, false)
+                .oldItem();
     }
 
-    private JsonNode putItemInternal(String tableName, JsonNode item,
+    private ItemWriteResult putItemInternal(String tableName, JsonNode item,
                                   String conditionExpression,
                                   JsonNode exprAttrNames, JsonNode exprAttrValues,
                                   String region, String returnValuesOnConditionCheckFailure,
@@ -1822,7 +1930,8 @@ public class DynamoDbService implements AccountPurgeable {
                                   Consumer<Runnable> deferredStreamEvents,
                                   Map<String, Map<String, JsonNode>> stagedItems,
                                   Consumer<JsonNode> existingItemCheck,
-                                  boolean singleItemWrite) {
+                                  boolean singleItemWrite,
+                                  boolean charged) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
@@ -1878,7 +1987,7 @@ public class DynamoDbService implements AccountPurgeable {
             } else {
                 streamEvent.run();
             }
-            return existing;
+            return writeResult(table, normalizedItem, existing, normalizedItem, charged);
         });
     }
 
@@ -1906,43 +2015,25 @@ public class DynamoDbService implements AccountPurgeable {
                                 String conditionExpression,
                                 JsonNode exprAttrNames, JsonNode exprAttrValues,
                                 String region, String returnValuesOnConditionCheckFailure) {
-        return deleteItem(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, null);
+        return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
+                region, returnValuesOnConditionCheckFailure, true, null, null, null, true, false).oldItem();
     }
 
     /**
      * As above, and {@code existingItemCheck}, when present, receives the stored item (null when
-     * absent) under the item's lock and rejects the delete by throwing.
+     * absent) under the item's lock and rejects the delete by throwing. The result carries what the
+     * delete costs.
      */
-    public JsonNode deleteItem(String tableName, JsonNode key,
-                                String conditionExpression,
-                                JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                String region, String returnValuesOnConditionCheckFailure,
-                                Consumer<JsonNode> existingItemCheck) {
+    ItemWriteResult deleteItem(String tableName, JsonNode key,
+                               String conditionExpression,
+                               JsonNode exprAttrNames, JsonNode exprAttrValues,
+                               String region, String returnValuesOnConditionCheckFailure,
+                               Consumer<JsonNode> existingItemCheck) {
         return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true);
+                region, returnValuesOnConditionCheckFailure, true, null, null, existingItemCheck, true, true);
     }
 
-    private JsonNode deleteItemInternal(String tableName, JsonNode key,
-                                         String conditionExpression,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                         String region, String returnValuesOnConditionCheckFailure,
-                                         boolean shouldPersist) {
-        return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                                  region, returnValuesOnConditionCheckFailure, shouldPersist, null);
-    }
-
-    private JsonNode deleteItemInternal(String tableName, JsonNode key,
-                                         String conditionExpression,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues,
-                                         String region, String returnValuesOnConditionCheckFailure,
-                                         boolean shouldPersist,
-                                         Consumer<Runnable> deferredStreamEvents) {
-        return deleteItemInternal(tableName, key, conditionExpression, exprAttrNames, exprAttrValues,
-                region, returnValuesOnConditionCheckFailure, shouldPersist, deferredStreamEvents, null, null, false);
-    }
-
-    private JsonNode deleteItemInternal(String tableName, JsonNode key,
+    private ItemWriteResult deleteItemInternal(String tableName, JsonNode key,
                                          String conditionExpression,
                                          JsonNode exprAttrNames, JsonNode exprAttrValues,
                                          String region, String returnValuesOnConditionCheckFailure,
@@ -1950,7 +2041,8 @@ public class DynamoDbService implements AccountPurgeable {
                                          Consumer<Runnable> deferredStreamEvents,
                                          Map<String, Map<String, JsonNode>> stagedItems,
                                          Consumer<JsonNode> existingItemCheck,
-                                         boolean singleItemWrite) {
+                                         boolean singleItemWrite,
+                                         boolean charged) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
@@ -1965,7 +2057,9 @@ public class DynamoDbService implements AccountPurgeable {
             if (existingItemCheck != null) {
                 existingItemCheck.accept(items == null ? null : items.get(itemKey));
             }
-            if (items == null) return null;
+            if (items == null) {
+                return writeResult(table, key, null, null, charged);
+            }
 
             if (conditionExpression != null) {
                 JsonNode existing = items.get(itemKey);
@@ -2003,7 +2097,7 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
 
-            return removed;
+            return writeResult(table, key, removed, null, charged);
         });
     }
 
@@ -2027,7 +2121,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     /**
      * As above, and {@code existingItemCheck}, when present, receives the stored item (null when
-     * absent) under the item's lock and rejects the update by throwing.
+     * absent) under the item's lock and rejects the update by throwing. Only this result carries what
+     * the update costs.
      */
     public UpdateResult updateItem(String tableName, JsonNode key, JsonNode attributeUpdates,
                                     String updateExpression,
@@ -2038,7 +2133,7 @@ public class DynamoDbService implements AccountPurgeable {
         return updateItemInternal(tableName, key, attributeUpdates, updateExpression,
                 expressionAttrNames, expressionAttrValues, returnValues,
                 conditionExpression, region, returnValuesOnConditionCheckFailure, true, null, null,
-                UpdateSizeRule.UPDATE_ITEM, existingItemCheck, true);
+                UpdateSizeRule.UPDATE_ITEM, existingItemCheck, true, true);
     }
 
     UpdateResult updateItem(String tableName, JsonNode key, JsonNode attributeUpdates,
@@ -2050,7 +2145,7 @@ public class DynamoDbService implements AccountPurgeable {
         return updateItemInternal(tableName, key, attributeUpdates, updateExpression,
                 expressionAttrNames, expressionAttrValues, returnValues,
                 conditionExpression, region, returnValuesOnConditionCheckFailure, true, null, null, sizeRule,
-                null, true);
+                null, true, false);
     }
 
     private UpdateResult updateItemInternal(String tableName, JsonNode key, JsonNode attributeUpdates,
@@ -2063,7 +2158,8 @@ public class DynamoDbService implements AccountPurgeable {
                                              Map<String, Map<String, JsonNode>> stagedItems,
                                              UpdateSizeRule sizeRule,
                                              Consumer<JsonNode> existingItemCheck,
-                                             boolean singleItemWrite) {
+                                             boolean singleItemWrite,
+                                             boolean charged) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = requireActiveTable(storageKey);
@@ -2125,7 +2221,7 @@ public class DynamoDbService implements AccountPurgeable {
                     String attrName = entry.getKey();
                     touchedPaths.add(List.of(attrName));
                     JsonNode update = entry.getValue();
-                    String action = update.has("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
+                    String action = update.hasNonNull("Action") ? JsonNodes.asText(update.get("Action")) : "PUT";
                     JsonNode value = update.get("Value");
                     if (!"PUT".equals(action) && value != null && item.has(attrName)
                             && !DynamoDbAttributeValueValidator.typeOf(value)
@@ -2229,7 +2325,9 @@ public class DynamoDbService implements AccountPurgeable {
                             && !attributeUpdates.isEmpty()))
                     && item.size() == key.size();
             if (storesNothing) {
-                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item));
+                ItemWriteResult written = writeResult(table, key, existing, null, charged);
+                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item), written.cost(),
+                        written.charges());
             }
 
             if (stagedItems == null) {
@@ -2261,7 +2359,9 @@ public class DynamoDbService implements AccountPurgeable {
                 streamEvent.run();
             }
 
-            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item));
+            ItemWriteResult written = writeResult(table, key, existing, item, charged);
+            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item), written.cost(),
+                    written.charges());
         });
     }
 
@@ -2577,6 +2677,15 @@ public class DynamoDbService implements AccountPurgeable {
     public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems) {}
 
     public BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region) {
+        return batchWriteItem(requestItems, region, null);
+    }
+
+    /**
+     * As above, and {@code written}, when present, receives each write with the table name of the request as soon as
+     * it is done and its lock is released. What it received stays true when a later write fails.
+     */
+    BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region,
+                                    BiConsumer<String, ItemWriteResult> written) {
         requireBatchWriteCount(requestItems);
         // Pre-validate all write requests before applying any mutation to memory or streams
         Map<String, Set<String>> requestedItemKeys = new HashMap<>();
@@ -2626,12 +2735,20 @@ public class DynamoDbService implements AccountPurgeable {
                 for (JsonNode writeRequest : entry.getValue()) {
                     if (writeRequest.hasNonNull("PutRequest")) {
                         JsonNode item = writeRequest.get("PutRequest").get("Item");
-                        putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem);
+                        ItemWriteResult result = putItemInternal(tableName, item, null, null, null, region, "NONE",
+                                persistEachItem, null, null, null, false, written != null);
                         affectedStorageKeys.add(storageKey);
+                        if (written != null) {
+                            written.accept(entry.getKey(), result);
+                        }
                     } else if (writeRequest.hasNonNull("DeleteRequest")) {
                         JsonNode key = writeRequest.get("DeleteRequest").get("Key");
-                        deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem);
+                        ItemWriteResult result = deleteItemInternal(tableName, key, null, null, null, region, "NONE",
+                                persistEachItem, null, null, null, false, written != null);
                         affectedStorageKeys.add(storageKey);
+                        if (written != null) {
+                            written.accept(entry.getKey(), result);
+                        }
                     }
                 }
             }
@@ -2734,6 +2851,7 @@ public class DynamoDbService implements AccountPurgeable {
     private record AppliedTransactWrite(TransactWriteResult result, List<TransactCost> replayCosts) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         requireKnownTransactIndexKeyTypes(transactItems, region);
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
@@ -2808,25 +2926,25 @@ public class DynamoDbService implements AccountPurgeable {
                     String tableName = JsonNodes.asText(put.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     putItemInternal(tableName, put.get("Item"), null, null, null, region, "NONE", false,
-                            pendingStreamEvents::add, staged, null, false);
+                            pendingStreamEvents::add, staged, null, false, false);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Delete")) {
                     JsonNode del = transactItem.get("Delete");
                     String tableName = JsonNodes.asText(del.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     deleteItemInternal(tableName, del.get("Key"), null, null, null, region, "NONE", false,
-                            pendingStreamEvents::add, staged, null, false);
+                            pendingStreamEvents::add, staged, null, false, false);
                     affectedStorageKeys.add(storageKey);
                 } else if (transactItem.has("Update")) {
                     JsonNode upd = transactItem.get("Update");
                     String tableName = JsonNodes.asText(upd.path("TableName"));
                     String storageKey = regionKey(region, canonicalTableName(region, tableName));
                     updateItemInternal(tableName, upd.get("Key"), null,
-                            upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null,
+                            upd.hasNonNull("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null,
                             upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null,
                             upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null,
                             "NONE", null, region, "NONE", false, pendingStreamEvents::add, staged,
-                            UpdateSizeRule.FINISHED_ITEM, null, false);
+                            UpdateSizeRule.FINISHED_ITEM, null, false, false);
                     affectedStorageKeys.add(storageKey);
                 }
             }
@@ -3115,7 +3233,7 @@ public class DynamoDbService implements AccountPurgeable {
     private void requireKnownTransactIndexKeyTypes(List<JsonNode> transactItems, String region) {
         for (int i = 0; i < transactItems.size(); i++) {
             JsonNode update = transactItems.get(i).get("Update");
-            if (update == null || !update.has("UpdateExpression")) {
+            if (update == null || !update.hasNonNull("UpdateExpression")) {
                 continue;
             }
             TableDefinition table = requireActiveTable(
@@ -3126,6 +3244,27 @@ public class DynamoDbService implements AccountPurgeable {
             } catch (KeySchemaMismatchException e) {
                 throw cancelledByMember(transactItems.size(), i, e.getMessage());
             }
+        }
+    }
+
+    private void requireTransactionsSupported(List<JsonNode> transactItems, String region) {
+        for (JsonNode transactItem : transactItems) {
+            for (JsonNode action : transactItem) {
+                String tableName = JsonNodes.asText(action.path("TableName"), null);
+                TableDefinition table = tableName == null ? null : readableTable(tableName, region);
+                if (table != null) {
+                    DynamoDbConsistencyChange.requireSupported(table, "A transaction");
+                }
+            }
+        }
+    }
+
+    private TableDefinition readableTable(String tableName, String region) {
+        try {
+            return findTable(tableName, region).orElse(null);
+        } catch (AwsException e) {
+            // The action that has the name reports it.
+            return null;
         }
     }
 
@@ -3161,7 +3300,7 @@ public class DynamoDbService implements AccountPurgeable {
         buildItemKey(table, key, isPut ? KeySurface.ITEM_BODY : KeySurface.KEY_ARGUMENT);
         if (isPut) {
             validateIndexKeyTypes(table, key, IndexKeyWrite.PUT);
-        } else if (transactItem.has("Update") && target.has("UpdateExpression")) {
+        } else if (transactItem.has("Update") && target.hasNonNull("UpdateExpression")) {
             JsonNode names = target.get("ExpressionAttributeNames");
             DynamoDbItemSize.updateStatementSize(JsonNodes.asText(target.get("UpdateExpression")),
                     path -> parsePath(path, names), target.get("ExpressionAttributeValues"))
@@ -3216,12 +3355,12 @@ public class DynamoDbService implements AccountPurgeable {
             return null;
         }
 
-        String conditionExpression = target.has("ConditionExpression")
+        String conditionExpression = target.hasNonNull("ConditionExpression")
                 ? JsonNodes.asText(target.get("ConditionExpression")) : null;
         if (conditionExpression == null) {
             return null;
         }
-        String returnValuesOnConditionCheckFailure = target.has("ReturnValuesOnConditionCheckFailure")
+        String returnValuesOnConditionCheckFailure = target.hasNonNull("ReturnValuesOnConditionCheckFailure")
                 ? JsonNodes.asText(target.get("ReturnValuesOnConditionCheckFailure")) : null;
 
         String tableName = JsonNodes.asText(target.path("TableName"));
@@ -3324,7 +3463,7 @@ public class DynamoDbService implements AccountPurgeable {
             JsonNode existing = items != null ? items.get(itemKey) : null;
             ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
 
-            String updateExpression = upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
+            String updateExpression = upd.hasNonNull("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
             JsonNode exprAttrValues = upd.has("ExpressionAttributeValues") ? upd.get("ExpressionAttributeValues") : null;
             if (updateExpression != null) {
@@ -3353,6 +3492,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         for (JsonNode transactItem : transactItems) {
             try {
@@ -3441,6 +3581,238 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- UpdateTable ---
 
+
+    private void requireNativeAutoScaling() {
+        if (!nativeBackend) {
+            throw new AwsException("ValidationException",
+                    "DynamoDB auto scaling requires the native backend.", 400);
+        }
+    }
+
+    /** Detached result of one decision made while the selected native capacity is locked. */
+    public record ScalableCapacityDecision(boolean active, long previousCapacity, long capacity) {}
+
+    /** The decision is pure; the caller retains its scalable-target lock through this method. */
+    public ScalableCapacityDecision decideScalableCapacity(String resourceId, String dimension,
+                                                           String region, LongUnaryOperator decision) {
+        requireNativeAutoScaling();
+        if (!Set.of("dynamodb:table:ReadCapacityUnits", "dynamodb:table:WriteCapacityUnits",
+                "dynamodb:index:ReadCapacityUnits", "dynamodb:index:WriteCapacityUnits").contains(dimension)) {
+            throw new AwsException("ValidationException", "Unsupported DynamoDB scalable dimension.", 400);
+        }
+        boolean index = dimension.startsWith("dynamodb:index:");
+        String[] parts = resourceId == null ? new String[0] : resourceId.split("/", -1);
+        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
+                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
+            throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
+        }
+        Objects.requireNonNull(decision);
+        synchronized (tableControlLock(parts[1], region)) {
+            synchronized (capacityLock) {
+                return decideScalableCapacityLocked(resourceId, parts[1], index ? parts[3] : null,
+                        dimension.endsWith("ReadCapacityUnits"), region, decision);
+            }
+        }
+    }
+
+    private ScalableCapacityDecision decideScalableCapacityLocked(String resourceId, String tableName,
+                                                                  String indexName, boolean read, String region,
+                                                                  LongUnaryOperator decision) {
+        String canonicalName = canonicalTableName(region, tableName);
+        String storageKey = regionKey(region, canonicalName);
+        String missing = "DynamoDB " + (indexName == null ? "table" : "index") + " does not exist: " + resourceId;
+        Optional<TableDefinition> local = tableStore.get(storageKey);
+        if (local.isEmpty() && logicalReplicaHome(canonicalName, region).isPresent()) {
+            // A logical replica holds no capacity of its own (see reconcileScalableTargetLocked): nothing to change.
+            return new ScalableCapacityDecision(false, 0, 0);
+        }
+        TableDefinition table = local.orElseThrow(() -> new AwsException("ValidationException", missing, 400));
+        GlobalSecondaryIndex index = indexName == null ? null : table.findGsi(indexName)
+                .orElseThrow(() -> new AwsException("ValidationException", missing, 400));
+        if ("PAY_PER_REQUEST".equals(table.getBillingMode()) || !"ACTIVE".equals(table.getTableStatus())) {
+            // An inactive result has no applicable provisioned capacity; the caller must check active first.
+            return new ScalableCapacityDecision(false, 0, 0);
+        }
+        ProvisionedThroughput throughput = index == null
+                ? table.getProvisionedThroughput() : index.getProvisionedThroughput();
+        long current = read ? throughput.getReadCapacityUnits() : throughput.getWriteCapacityUnits();
+        long desired = decision.applyAsLong(current);
+        if (desired == current) {
+            return new ScalableCapacityDecision(true, current, current);
+        }
+        if (desired <= 0) {
+            throw new AwsException("ValidationException", "DynamoDB provisioned capacity must be positive.", 400);
+        }
+        requireScalableCapacityWithinQuotas(table, index, read, desired, region);
+        long oldWarm = registrationWarm(table, index, read, true);
+        long desiredWarm = Math.max(desired, registrationWarm(table, index, read, false));
+        try {
+            setRegistrationCapacity(throughput, read, desired);
+            setRegistrationWarm(table, index, read, desiredWarm);
+            tableStore.put(storageKey, table);
+        } catch (RuntimeException failure) {
+            setRegistrationCapacity(throughput, read, current);
+            setRegistrationWarm(table, index, read, oldWarm);
+            try {
+                tableStore.put(storageKey, table);
+            } catch (RuntimeException restorationFailure) {
+                failure.addSuppressed(restorationFailure);
+            }
+            throw failure;
+        }
+        return new ScalableCapacityDecision(true, current, desired);
+    }
+
+    /** Reconcile this registration only; this is not a policy-executor capacity adapter. */
+    public void reconcileScalableTarget(String resourceId, String dimension, int min, int max,
+                                       String region, DynamoDbRegistrationTarget publication) {
+        requireNativeAutoScaling();
+        if (!Set.of("dynamodb:table:ReadCapacityUnits", "dynamodb:table:WriteCapacityUnits",
+                "dynamodb:index:ReadCapacityUnits", "dynamodb:index:WriteCapacityUnits").contains(dimension)) {
+            throw new AwsException("ValidationException", "Unsupported DynamoDB scalable dimension.", 400);
+        }
+        boolean index = dimension.startsWith("dynamodb:index:");
+        String[] parts = resourceId.split("/", -1);
+        if (parts.length != (index ? 4 : 2) || !DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts[1].isBlank()
+                || index && (!DynamoDbResourceType.INDEX.segment().equals(parts[2]) || parts[3].isBlank())) {
+            throw new AwsException("ValidationException", "ResourceId does not match the scalable dimension.", 400);
+        }
+        if (min <= 0) {
+            throw new AwsException("ValidationException", "Minimum capacity cannot be less than 1", 400);
+        }
+        if (max <= 0 || min > max) {
+            throw new AwsException("ValidationException",
+                    "DynamoDB capacity bounds must be positive with MinCapacity <= MaxCapacity.", 400);
+        }
+        synchronized (tableControlLock(parts[1], region)) {
+            synchronized (capacityLock) {
+                reconcileScalableTargetLocked(resourceId, parts[1], index ? parts[3] : null,
+                        dimension.endsWith("ReadCapacityUnits"), min, max, region, publication);
+            }
+        }
+    }
+
+    private void reconcileScalableTargetLocked(String resourceId, String tableName, String indexName,
+                                              boolean read, int min, int max, String region,
+                                              DynamoDbRegistrationTarget publication) {
+        String canonicalName = canonicalTableName(region, tableName);
+        String storageKey = regionKey(region, canonicalName);
+        String missing = "DynamoDB " + (indexName == null ? "table" : "index") + " does not exist: " + resourceId;
+        Optional<TableDefinition> local = tableStore.get(storageKey);
+        if (local.isEmpty()) {
+            // A global table's replica is logical here: it has no table of its own in the replica's Region, only a
+            // place in its home table's replica list. Its scalable targets (Application Auto Scaling keeps one set
+            // per replica Region, as DescribeTableReplicaAutoScaling reads them) are checked against that home
+            // table and move no capacity, the one table holding all of it.
+            Optional<TableDefinition> home = logicalReplicaHome(canonicalName, region);
+            if (home.isPresent()) {
+                if (indexName != null) {
+                    home.get().findGsi(indexName)
+                            .orElseThrow(() -> new AwsException("ValidationException", missing, 400));
+                }
+                if ("PAY_PER_REQUEST".equals(home.get().getBillingMode())) {
+                    throw new AwsException("ValidationException",
+                            "Validation failed for scalable target. Reason: PAY_PER_REQUEST table mode is not scalable.", 400);
+                }
+                publication.publish();
+                return;
+            }
+        }
+        TableDefinition table = local.orElseThrow(() -> new AwsException("ValidationException", missing, 400));
+        GlobalSecondaryIndex index = indexName == null ? null : table.findGsi(indexName)
+                .orElseThrow(() -> new AwsException("ValidationException", missing, 400));
+        if ("PAY_PER_REQUEST".equals(table.getBillingMode())) {
+            throw new AwsException("ValidationException",
+                    "Validation failed for scalable target. Reason: PAY_PER_REQUEST table mode is not scalable.", 400);
+        }
+        ProvisionedThroughput throughput = index == null
+                ? table.getProvisionedThroughput() : index.getProvisionedThroughput();
+        long oldCapacity = read ? throughput.getReadCapacityUnits() : throughput.getWriteCapacityUnits();
+        long desired = Math.max(min, Math.min(max, oldCapacity));
+        if (!"ACTIVE".equals(table.getTableStatus()) || desired == oldCapacity) {
+            publication.publish();
+            return;
+        }
+
+        requireScalableCapacityWithinQuotas(table, index, read, desired, region);
+        long oldWarm = registrationWarm(table, index, read, true);
+        long desiredWarm = Math.max(desired, registrationWarm(table, index, read, false));
+        try {
+            setRegistrationCapacity(throughput, read, desired);
+            setRegistrationWarm(table, index, read, desiredWarm);
+            tableStore.put(storageKey, table);
+            publication.publish();
+        } catch (RuntimeException failure) {
+            setRegistrationCapacity(throughput, read, oldCapacity);
+            setRegistrationWarm(table, index, read, oldWarm);
+            try {
+                tableStore.put(storageKey, table);
+            } catch (RuntimeException restorationFailure) {
+                failure.addSuppressed(restorationFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** The table of the caller's account that lists {@code region} as a replica of the same-named table, if any. */
+    private Optional<TableDefinition> logicalReplicaHome(String canonicalName, String region) {
+        String suffix = "::" + canonicalName;
+        return tableStore.scan(key -> key.endsWith(suffix)).stream()
+                .filter(candidate -> canonicalName.equals(candidate.getTableName())
+                        && candidate.getReplicaRegions() != null && candidate.getReplicaRegions().contains(region))
+                .findFirst();
+    }
+
+    private void requireScalableCapacityWithinQuotas(TableDefinition table, GlobalSecondaryIndex index,
+                                                     boolean read, long desired, String region) {
+        Long reads = read ? desired : null;
+        Long writes = read ? null : desired;
+        if (index == null) {
+            DynamoDbCapacityQuotas.requireWithinTableQuota(reads, writes, region);
+            DynamoDbCapacityQuotas.requireUpdateWithinQuotas(table, reads, writes, List.of(), List.of(), List.of(),
+                    reservedCapacity(region), region);
+        } else {
+            DynamoDbCapacityQuotas.requireWithinIndexQuota(index.getIndexName(), reads, writes, region);
+            GsiThroughputUpdate update = new GsiThroughputUpdate(index.getIndexName(),
+                    new Throughput(reads, writes), null, null);
+            DynamoDbCapacityQuotas.requireUpdateWithinQuotas(table, null, null, List.of(), List.of(), List.of(update),
+                    reservedCapacity(region), region);
+        }
+    }
+
+    private static long registrationWarm(TableDefinition table, GlobalSecondaryIndex index, boolean read,
+                                         boolean raw) {
+        if (index == null) {
+            return read ? raw ? table.rawWarmReadUnitsPerSecond() : table.getWarmReadUnitsPerSecond()
+                    : raw ? table.rawWarmWriteUnitsPerSecond() : table.getWarmWriteUnitsPerSecond();
+        }
+        return read ? raw ? index.rawWarmReadUnitsPerSecond() : index.getWarmReadUnitsPerSecond(table.getBillingMode())
+                : raw ? index.rawWarmWriteUnitsPerSecond() : index.getWarmWriteUnitsPerSecond(table.getBillingMode());
+    }
+
+    private static void setRegistrationWarm(TableDefinition table, GlobalSecondaryIndex index,
+                                            boolean read, long value) {
+        if (index == null) {
+            if (read) {
+                table.setWarmReadUnitsPerSecond(value);
+            } else {
+                table.setWarmWriteUnitsPerSecond(value);
+            }
+        } else if (read) {
+            index.setWarmReadUnitsPerSecond(value);
+        } else {
+            index.setWarmWriteUnitsPerSecond(value);
+        }
+    }
+
+    private static void setRegistrationCapacity(ProvisionedThroughput throughput, boolean read, long value) {
+        if (read) {
+            throughput.setReadCapacityUnits(value);
+        } else {
+            throughput.setWriteCapacityUnits(value);
+        }
+    }
+
     public TableDefinition updateTable(String tableName, Long readCapacity, Long writeCapacity, String region) {
         return updateTable(tableName, readCapacity, writeCapacity, List.of(), List.of(), List.of(), region);
     }
@@ -3461,8 +3833,32 @@ public class DynamoDbService implements AccountPurgeable {
                            newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, false);
     }
 
+    public TableDefinition updateTable(String tableName, Long readCapacity, Long writeCapacity,
+                                        List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                                        List<GsiThroughputUpdate> gsiUpdates,
+                                        List<AttributeDefinition> newAttrDefs,
+                                        List<VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                                        String billingMode, String region) {
+        return updateTable(tableName, readCapacity, writeCapacity, gsiCreates, gsiDeletes, gsiUpdates,
+                newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, false);
+    }
+
     /** @param gsiUpdates the index throughput changes, which the caller applies after this returns */
     public TableDefinition updateTable(String tableName, Long readCapacity, Long writeCapacity,
+                                        List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                                        List<GsiThroughputUpdate> gsiUpdates,
+                                        List<AttributeDefinition> newAttrDefs,
+                                        List<VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                                        String billingMode, String region, boolean fromApi) {
+        synchronized (tableControlLock(tableName, region)) {
+            synchronized (capacityLock) {
+                return updateTableWithControlLock(tableName, readCapacity, writeCapacity, gsiCreates, gsiDeletes,
+                        gsiUpdates, newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, fromApi);
+            }
+        }
+    }
+
+    private TableDefinition updateTableWithControlLock(String tableName, Long readCapacity, Long writeCapacity,
                                         List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
                                         List<GsiThroughputUpdate> gsiUpdates,
                                         List<AttributeDefinition> newAttrDefs,
@@ -3525,14 +3921,10 @@ public class DynamoDbService implements AccountPurgeable {
                     gsiDeletes, gsiUpdates, reservedCapacity(region), region);
         }
 
+        table.retainWarmThroughput();
         String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
         boolean billingSwitch = billingMode != null && !billingMode.equals(currentBilling);
         boolean iopsChange = readCapacity != null || writeCapacity != null || billingSwitch;
-        if (iopsChange) {
-            // A table stored without warm throughput derives it from the capacity this change replaces.
-            table.setWarmReadUnitsPerSecond(table.getWarmReadUnitsPerSecond());
-            table.setWarmWriteUnitsPerSecond(table.getWarmWriteUnitsPerSecond());
-        }
         ProvisionedThroughput throughput = table.getProvisionedThroughput();
         if (readCapacity != null) {
             throughput.setPendingReadCapacityUnits(readCapacity);
@@ -3566,7 +3958,8 @@ public class DynamoDbService implements AccountPurgeable {
         boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
         boolean backfill = fromApi && tableStateWindows.gsiBackfillMs() > 0;
         for (GlobalSecondaryIndex gsi : gsiCreates) {
-            gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
+            gsi.retainWarmThroughput(table.getBillingMode());
+            gsi.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + gsi.getIndexName());
             if (allocation || backfill) {
                 gsi.setIndexStatus("CREATING");
                 gsi.setBackfilling(!allocation);
@@ -3583,9 +3976,9 @@ public class DynamoDbService implements AccountPurgeable {
 
         for (VectorIndexCreate create : vectorIndexCreates) {
             VectorIndex vectorIndex = create.index();
-            vectorIndex.setIndexArn(table.getTableArn() + "/index/" + vectorIndex.getIndexName());
+            vectorIndex.setIndexArn(table.getTableArn() + DynamoDbResourceType.INDEX.nestedPrefix() + vectorIndex.getIndexName());
             vectorIndex.setIndexStatus("CREATING");
-            vectorIndex.setCreationStartedAt(Instant.now());
+            vectorIndex.setCreationStartedAt(clock.instant());
             table.getVectorIndexes().add(vectorIndex);
         }
         if (!vectorIndexCreates.isEmpty()) {
@@ -3603,6 +3996,8 @@ public class DynamoDbService implements AccountPurgeable {
             }
         }
         pruneUnusedAttributeDefinitions(table);
+
+        table.retainWarmThroughput();
 
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items != null && !(gsiDeletes.isEmpty() && gsiCreates.isEmpty())
@@ -3830,16 +4225,28 @@ public class DynamoDbService implements AccountPurgeable {
 
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
                                                List<String> removeRegions, List<String> updateRegions, String region) {
+        return applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions,
+                DynamoDbConsistencyChange.NONE, region);
+    }
+
+    public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
+                                               List<String> removeRegions, List<String> updateRegions,
+                                               DynamoDbConsistencyChange consistency, String region) {
+        // The checks that come before the table is looked for keep coming first.
+        validateReplicaRegions(addRegions, region);
+        validateReplicaRegions(removeRegions, region);
+        validateReplicaRegions(updateRegions, region);
         synchronized (tableControlLock(tableName, region)) {
-            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, region);
+            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, consistency,
+                    region);
         }
     }
 
     private TableDefinition applyReplicaUpdatesLocked(String tableName, List<String> addRegions,
                                                       List<String> removeRegions, List<String> updateRegions,
-                                                      String region) {
+                                                      DynamoDbConsistencyChange consistency, String region) {
         TableDefinition table = validateReplicaUpdatesAndGetTable(
-                tableName, addRegions, removeRegions, updateRegions, region);
+                tableName, addRegions, removeRegions, updateRegions, consistency, region);
         List<String> replicas = new ArrayList<>(table.getReplicaRegions());
         if (removeRegions != null) {
             replicas.removeAll(removeRegions);
@@ -3859,6 +4266,7 @@ public class DynamoDbService implements AccountPurgeable {
                 table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
             }
         }
+        consistency.applyTo(table);
         // Adding a replica turns the table into a global table, whose home region is the one the
         // update runs in. Removing the last replica keeps it, only a disassociation clears it. This is
         // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
@@ -3902,6 +4310,7 @@ public class DynamoDbService implements AccountPurgeable {
                 // AWS answers this for a table that is not global.
                 throw new AwsException("InternalFailure", null, 500);
             }
+            DynamoDbConsistencyChange.requireSupported(table, "Disassociation protection");
             table.setDisassociationProtectionEnabled(enabled);
             persistTable(tableName, table, region);
             return table;
@@ -3920,6 +4329,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
                 throw beingUpdated(table);
             }
+            DynamoDbConsistencyChange.requireSupported(table, "Disassociating a replica");
             if (table.isDisassociationProtectionEnabled()) {
                 throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
                         + " in region " + region + " because it has disassociate protection enabled. "
@@ -3948,6 +4358,7 @@ public class DynamoDbService implements AccountPurgeable {
      */
     public TableDefinition createGlobalTable(String globalTableName, List<String> replicaRegions,
                                              String region) {
+        requireKnownReplicationGroup(replicaRegions);
         synchronized (tableControlLock(globalTableName, region)) {
             return createGlobalTableLocked(globalTableName, replicaRegions, region);
         }
@@ -4003,6 +4414,8 @@ public class DynamoDbService implements AccountPurgeable {
      */
     public TableDefinition updateGlobalTable(String globalTableName, List<String> addRegions,
                                              List<String> removeRegions, String region) {
+        requireKnownMembers(addRegions, "replicasToAdd");
+        requireKnownMembers(removeRegions, "replicasToRemove");
         synchronized (tableControlLock(globalTableName, region)) {
             return updateGlobalTableLocked(globalTableName, addRegions, removeRegions, region);
         }
@@ -4052,6 +4465,56 @@ public class DynamoDbService implements AccountPurgeable {
                 .toList();
     }
 
+    private boolean refusesRegion(String region) {
+        return regionResolver != null && regionResolver.refusesRegion(region);
+    }
+
+    /**
+     * UpdateTable names a replica Region no partition publishes: AWS refuses it before it reads the table, in the words
+     * measured on 2026-12-17, whatever the label (a Region AWS publishes that the current global tables do not serve is
+     * a separate refusal, not made here). A deployment that opted into unknown Regions keeps them.
+     */
+    private void requireKnownReplicaRegions(List<String> addRegions) {
+        if (addRegions == null) {
+            return;
+        }
+        for (String replicaRegion : addRegions) {
+            if (replicaRegion != null && !replicaRegion.isBlank() && refusesRegion(replicaRegion)) {
+                throw new AwsException("ValidationException", "Region " + replicaRegion + " is not supported. The latest"
+                        + " version of global tables are only supported in the following regions: ["
+                        + String.join(", ", DynamoDbGlobalTableRegions.CURRENT) + "].", 400);
+            }
+        }
+    }
+
+    /**
+     * CreateGlobalTable's ReplicationGroup member that no partition publishes is a validation error on the member's
+     * enum, numbered from one, as measured on AWS on 2026-12-17. Checked before the table is read.
+     */
+    private void requireKnownReplicationGroup(List<String> replicaRegions) {
+        requireKnownMembers(replicaRegions, "replicationGroup");
+    }
+
+    /**
+     * The {@code member} list of a global-table call names a Region no partition publishes: a validation error on the
+     * member's enum, numbered from one. UpdateGlobalTable's lists are {@code replicasToAdd} and {@code replicasToRemove}
+     * (measured on AWS, us-east-1, 2026-12-17), CreateGlobalTable's {@code replicationGroup}.
+     */
+    private void requireKnownMembers(List<String> replicaRegions, String member) {
+        if (replicaRegions == null) {
+            return;
+        }
+        for (int index = 0; index < replicaRegions.size(); index++) {
+            String replicaRegion = replicaRegions.get(index);
+            if (replicaRegion != null && !replicaRegion.isBlank() && refusesRegion(replicaRegion)) {
+                throw new AwsException("ValidationException", "One or more parameter values were invalid: 1 validation"
+                        + " error detected: Value '" + replicaRegion + "' at '" + member + "." + (index + 1)
+                        + ".member.regionName' failed to satisfy constraint: Member must satisfy enum value set: ["
+                        + String.join(", ", DynamoDbGlobalTableRegions.CREATE_GLOBAL_TABLE_ENUM) + "]", 400);
+            }
+        }
+    }
+
     /**
      * The one replica precondition a single-process emulator can actually test. A global table
      * replicates by reading the stream, so a table without one, or with a view that omits either
@@ -4066,13 +4529,16 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     public void validateReplicaUpdates(String tableName, List<String> addRegions,
-                                       List<String> removeRegions, List<String> updateRegions, String region) {
-        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region);
+                                       List<String> removeRegions, List<String> updateRegions,
+                                       DynamoDbConsistencyChange consistency, String region) {
+        requireKnownReplicaRegions(addRegions);
+        requireKnownReplicaRegions(removeRegions);
+        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, consistency, region);
     }
 
     private TableDefinition validateReplicaUpdatesAndGetTable(
             String tableName, List<String> addRegions, List<String> removeRegions,
-            List<String> updateRegions, String region) {
+            List<String> updateRegions, DynamoDbConsistencyChange consistency, String region) {
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
         validateReplicaRegions(updateRegions, region);
@@ -4088,6 +4554,8 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
         }
+        consistency.requireAllowed(table, addRegions != null ? addRegions : List.of(),
+                removeRegions != null ? removeRegions : List.of(), region);
         return table;
     }
 
@@ -4108,6 +4576,12 @@ public class DynamoDbService implements AccountPurgeable {
     // --- TTL ---
 
     public void updateTimeToLive(String tableName, String ttlAttributeName, boolean enabled, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            updateTimeToLiveLocked(tableName, ttlAttributeName, enabled, region);
+        }
+    }
+
+    private void updateTimeToLiveLocked(String tableName, String ttlAttributeName, boolean enabled, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         synchronized (tableLock(storageKey)) {
@@ -4117,6 +4591,9 @@ public class DynamoDbService implements AccountPurgeable {
                 throw new AwsException("ResourceInUseException",
                         RESOURCE_IN_USE + "Table " + table.getTableName()
                         + " is being deleted", 400);
+            }
+            if (enabled) {
+                DynamoDbConsistencyChange.requireSupported(table, "Time to Live");
             }
             boolean ttlOn = table.isTtlActive();
             if (!ttlOn && !enabled) {
@@ -4320,8 +4797,7 @@ public class DynamoDbService implements AccountPurgeable {
             table.setPointInTimeRecoveryRecoveryPeriodInDays(DEFAULT_RECOVERY_PERIOD_DAYS);
         } else if (enabled && recoveryPeriodInDays != null) {
             // AWS keeps the earliest time when the period grows, until the longer period has passed.
-            table.setPointInTimeRecoveryStartDateTime(
-                    pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest());
+            table.setPointInTimeRecoveryStartDateTime(restoreWindow(storageKey, table).earliest());
         }
         table.setPointInTimeRecoveryEnabled(enabled);
         if (!enabled) {
@@ -4361,20 +4837,25 @@ public class DynamoDbService implements AccountPurgeable {
                     "Point in time recovery is not enabled for table '" + canonicalTableName + "'", 400);
         }
         String accountId = regionResolver.getAccountId();
-        DynamoDbPointInTimeRecovery.RestoreWindow window =
-                pointInTimeRecovery.window(withPointInTimeStart(storageKey, table));
-        Instant time = useLatestRestorableTime ? window.latest() : restoreDateTime;
-        if (time.isBefore(window.earliest()) || clock.instant().isBefore(time)) {
-            throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
-                    + "' must be within EarliestRestorableDateTime '" + window.earliest()
-                    + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
-                    + canonicalTableName + "'", 400);
+        try (DynamoDbPointInTimeRecovery.Reading ignored = pointInTimeRecovery.reading(accountId, storageKey)) {
+            DynamoDbPointInTimeRecovery.RestoreWindow window = restoreWindow(storageKey, table);
+            Instant now = clock.instant();
+            Instant time = restoreDateTime;
+            if (useLatestRestorableTime) {
+                // The window of a table begins with the next second when all of its changes are of this one.
+                time = now.isBefore(window.latest()) ? now : window.latest();
+            } else if (time.isBefore(window.earliest()) || now.isBefore(time)) {
+                throw new AwsException("InvalidRestoreTimeException", "RestoreDateTime '" + time
+                        + "' must be within EarliestRestorableDateTime '" + window.earliest()
+                        + "' and LatestRestorableDateTime '" + window.latest() + "' for table '"
+                        + canonicalTableName + "'", 400);
+            }
+            DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
+            List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
+                    liveItems != null ? liveItems : Map.of(), time,
+                    (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+            return new PointInTimeState(snapshotOf(table), items, time);
         }
-        DynamoDbTableItems liveItems = itemsByTable.get(scopedItemsKey(storageKey));
-        List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey,
-                liveItems != null ? liveItems : Map.of(), time,
-                (itemKey, read) -> withItemLock(storageKey, itemKey, read));
-        return new PointInTimeState(snapshotOf(table), items, time);
     }
 
     /**
@@ -4398,10 +4879,10 @@ public class DynamoDbService implements AccountPurgeable {
         if (!"dynamodb".equals(arn.service()) || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
             throw invalidParameter("Invalid resource Arn: " + sourceTableArn);
         }
-        if (!arn.resource().startsWith("table/")) {
+        if (!arn.resource().startsWith(DynamoDbResourceType.TABLE.prefix())) {
             throw invalidParameter("sourceTableArn is not a valid ARN");
         }
-        String tableName = arn.resource().substring("table/".length());
+        String tableName = arn.resource().substring(DynamoDbResourceType.TABLE.prefix().length());
         if (!DynamoDbTableNames.isValidName(tableName)) {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
         }
@@ -4430,9 +4911,13 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private ContinuousBackups continuousBackups(String storageKey, TableDefinition table) {
-        return new ContinuousBackups(table, table.isPointInTimeRecoveryEnabled()
-                ? pointInTimeRecovery.window(withPointInTimeStart(storageKey, table))
-                : null);
+        return new ContinuousBackups(table,
+                table.isPointInTimeRecoveryEnabled() ? restoreWindow(storageKey, table) : null);
+    }
+
+    private DynamoDbPointInTimeRecovery.RestoreWindow restoreWindow(String storageKey, TableDefinition table) {
+        return pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
+                withPointInTimeStart(storageKey, table));
     }
 
     /** A table that had point-in-time recovery enabled before Floci kept a history starts one now. */
@@ -4456,12 +4941,21 @@ public class DynamoDbService implements AccountPurgeable {
                 .orElseThrow(() -> new AwsException("TableNotFoundException", "Table not found: " + tableName, 400));
     }
 
-    static boolean isExpired(JsonNode item, TableDefinition table) {
+    /**
+     * An item expires once the epoch second its TTL attribute names has passed, unless that second is
+     * more than five years in the past: "To be considered for expiry and deletion, the TTL can't be
+     * more than five years in the past" (DynamoDB Developer Guide, Computing time to live). So an
+     * item whose TTL is 0, as an unset numeric field is often written, is never deleted.
+     */
+    boolean isExpired(JsonNode item, TableDefinition table) {
         if (!table.isTtlActive()) return false;
         JsonNode attr = item.get(table.getTtlAttributeName());
         if (attr == null || !attr.has("N")) return false;
         try {
-            return Long.parseLong(JsonNodes.asText(attr.get("N"))) < Instant.now().getEpochSecond();
+            long ttl = Long.parseLong(JsonNodes.asText(attr.get("N")));
+            Instant now = clock.instant();
+            long oldestConsidered = now.atOffset(ZoneOffset.UTC).minusYears(5).toEpochSecond();
+            return ttl >= oldestConsidered && ttl < now.getEpochSecond();
         } catch (NumberFormatException e) {
             return false;
         }
@@ -4593,27 +5087,29 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- Tag Operations ---
 
+    /**
+     * Gives the table a new map holding its tags and {@code tags}, under the table's control lock, the one every write of
+     * the stored table takes, so no other write stores the new map before this one is committed. A store that refuses
+     * the write leaves the table the tags it had.
+     */
     public void tagResource(String resourceArn, Map<String, String> tags, String region) {
         // Readers take no lock, so the map a table holds is replaced, never changed. The copy is put one entry at a
         // time, as the map always was, so ListTagsOfResource keeps the order it listed.
         synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
-            Map<String, String> updated = new HashMap<>();
-            if (table.getTags() != null) {
-                table.getTags().forEach(updated::put);
-            }
-            tags.forEach(updated::put);
+            Map<String, String> previous = table.getTags();
+            Map<String, String> updated = TagCommits.with(previous, tags);
             DynamoDbTags.requireWithinLimits(updated);
             table.setTags(updated);
-            String storageKey = regionKey(region, table.getTableName());
-            tableStore.put(storageKey, table);
+            TagCommits.put(tableStore, regionKey(region, table.getTableName()), table, previous, table::setTags);
         }
         LOG.debugv("Tagged resource: {0}", resourceArn);
     }
 
     /**
-     * Puts CreateTable's tags on the table it has just stored, under the lock TagResource takes, keeping a tag a
-     * TagResource already put on it in the meantime, as that came later.
+     * Puts CreateTable's tags on the table it has just stored, keeping a tag a TagResource already put on it in the
+     * meantime, as that came later. CreateTable holds the table's control lock, which TagResource takes, so none can
+     * come between the table's storing and this.
      */
     void putCreationTags(TableDefinition table, Map<String, String> tags, String region) {
         synchronized (tableLock(regionKey(region, table.getTableName()))) {
@@ -4626,16 +5122,14 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
+    /** As {@link #tagResource}, without the keys. */
     public void untagResource(String resourceArn, List<String> tagKeys, String region) {
         synchronized (tableLockOf(resourceArn, region)) {
             TableDefinition table = findTableByArn(resourceArn, region);
-            if (table.getTags() != null) {
-                Map<String, String> updated = new HashMap<>();
-                table.getTags().forEach(updated::put);
-                tagKeys.forEach(updated::remove);
-                table.setTags(updated);
-                String storageKey = regionKey(region, table.getTableName());
-                tableStore.put(storageKey, table);
+            Map<String, String> previous = table.getTags();
+            if (previous != null) {
+                table.setTags(TagCommits.without(previous, tagKeys));
+                TagCommits.put(tableStore, regionKey(region, table.getTableName()), table, previous, table::setTags);
             }
         }
         LOG.debugv("Untagged resource: {0}", resourceArn);
@@ -4654,6 +5148,14 @@ public class DynamoDbService implements AccountPurgeable {
      */
     public Map<String, String> storedTags(String arn) {
         return storedTableOf(arn).map(TableDefinition::getTags).orElse(Map.of());
+    }
+
+    /**
+     * The Regions of the replicas of the global table {@code arn} names, its own among them, found as
+     * {@link #storedTags} finds it; none for a plain table or any other ARN.
+     */
+    public List<String> storedReplicaRegions(String arn) {
+        return storedTableOf(arn).map(TableDefinition::regionsWithReplicas).orElse(List.of());
     }
 
     /**
@@ -4686,9 +5188,10 @@ public class DynamoDbService implements AccountPurgeable {
         return storedTableNamedIn(arn)
                 .filter(named -> {
                     String tableArn = named.table().getTableArn();
-                    String index = named.child("index");
+                    String index = named.child(DynamoDbResourceType.INDEX.segment());
                     return tableArn != null && (arn.equals(tableArn) || index != null
-                            && arn.equals(tableArn + "/index/" + index) && named.table().holdsIndex(index));
+                            && arn.equals(tableArn + DynamoDbResourceType.INDEX.nestedPrefix() + index)
+                            && named.table().holdsIndex(index));
                 })
                 .map(NamedTable::table);
     }
@@ -4709,7 +5212,7 @@ public class DynamoDbService implements AccountPurgeable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         List<String> resource = List.of(parsed.resource().split("/", -1));
-        if (resource.size() < 2 || !"table".equals(resource.getFirst())) {
+        if (resource.size() < 2 || !DynamoDbResourceType.TABLE.segment().equals(resource.getFirst())) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(tableStore, parsed.accountId(),
@@ -4767,8 +5270,8 @@ public class DynamoDbService implements AccountPurgeable {
 
         void set(String policy, String revisionId) {
             if (stream == null) {
-                table.setResourcePolicy(policy);
                 table.setResourcePolicyRevisionId(revisionId);
+                table.setResourcePolicy(policy);
                 return;
             }
             stream.setResourcePolicy(new StreamResourcePolicy(policy, revisionId));
@@ -4790,7 +5293,8 @@ public class DynamoDbService implements AccountPurgeable {
             return new PolicySlot(found.orElseThrow(() -> resourceNotFoundException(tableName)), null);
         }
         String streamArn = regionResolver.buildArn("dynamodb", region, regionResolver.getAccountId(),
-                "table/" + tableName + "/stream/" + label);
+                DynamoDbResourceType.TABLE.prefix() + tableName + DynamoDbResourceType.STREAM.nestedPrefix()
+                        + label);
         StreamDescription stream = streamService == null ? null : streamService.findStream(streamArn);
         if (stream == null) {
             throw new AwsException("ResourceNotFoundException",
@@ -4839,10 +5343,57 @@ public class DynamoDbService implements AccountPurgeable {
         }
     }
 
+    /**
+     * Retains the ARN-based service API while applying the current policy validation: a table's own policy only.
+     */
+    public String putResourcePolicy(String resourceArn, String policy, String expectedRevisionId, String region) {
+        DynamoDbResourcePolicies.requirePutConstraints(expectedRevisionId, resourceArn, policy);
+        String tableName = resourcePolicyTableName(resourceArn, region);
+        JsonNode document = resourcePolicyDocument(policy,
+                new DynamoDbResourcePolicies.Target(tableName, null), region);
+        return putResourcePolicy(tableName, document, expectedRevisionId, region);
+    }
+
+    /** Retains the ARN-based service API for callers outside the wire handler; a table's own policy only. */
+    public ResourcePolicyResult getResourcePolicy(String resourceArn, String region) {
+        DynamoDbResourcePolicies.requireConstraints(null, resourceArn);
+        return getResourcePolicy(resourcePolicyTableName(resourceArn, region), resourceArn, region);
+    }
+
+    private String resourcePolicyTableName(String resourceArn, String region) {
+        DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
+        if (target.streamLabel() != null) {
+            throw new AwsException("ValidationException", "Invalid ResourceArn: " + resourceArn, 400);
+        }
+        return target.tableName();
+    }
+
+    /**
+     * As {@link #putResourcePolicy(String, JsonNode, String, String)}: the policy is kept in the form
+     * DynamoDB stores it, so the text itself is not stored.
+     */
+    public String putResourcePolicy(String tableName, String policy, JsonNode document, String expectedRevisionId,
+                                    String region) {
+        return putResourcePolicy(tableName, document, expectedRevisionId, region);
+    }
+
+    public String putResourcePolicy(String tableName, JsonNode document, String expectedRevisionId, String region) {
+        return putResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), document, expectedRevisionId,
+                region);
+    }
+
+    /** The policy of the table or stream {@code target} names, as PutResourcePolicy attaches it. */
     String putResourcePolicy(DynamoDbResourcePolicies.Target target, JsonNode document, String expectedRevisionId,
                              String region) {
         ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
-        synchronized (tableLock(regionKey(region, target.tableName()))) {
+        synchronized (tableControlLock(target.tableName(), region)) {
+            return putResourcePolicyLocked(target, kept, expectedRevisionId, region);
+        }
+    }
+
+    private String putResourcePolicyLocked(DynamoDbResourcePolicies.Target target, ObjectNode kept,
+                                           String expectedRevisionId, String region) {
+        synchronized (resourcePolicyLock) {
             PolicySlot slot = policySlot(target, region);
             if (slot.table() == null) {
                 throw resourceNotFoundException(target.tableName());
@@ -4862,18 +5413,44 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
             String revisionId = Long.toString(revision);
-            slot.set(DynamoDbResourcePolicies.compact(kept), revisionId);
-            tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+            commitResourcePolicy(slot, region, DynamoDbResourcePolicies.compact(kept), revisionId);
             LOG.debugv("Put resource policy: {0}", slot.name());
             return revisionId;
         }
     }
 
-    /** The policy CreateTable was given, whose revision id is the table's creation time on AWS. */
+    /**
+     * The policy CreateTable was given, whose revision id is the table's creation time on AWS. It is committed as
+     * PutResourcePolicy commits one, so a store that refuses it leaves the table without it. CreateTable holds the
+     * table's control lock.
+     */
     void attachCreationPolicy(TableDefinition table, JsonNode document, String region) {
         ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
-        table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
-        table.setResourcePolicyRevisionId(Long.toString(table.getCreationDateTime().toEpochMilli()));
+        synchronized (resourcePolicyLock) {
+            commitResourcePolicy(new PolicySlot(table, null), region, DynamoDbResourcePolicies.compact(kept),
+                    Long.toString(table.getCreationDateTime().toEpochMilli()));
+        }
+    }
+
+    /**
+     * Gives the table or stream its new resource policy and revision id and stores the table; if the store refuses the
+     * write the slot is given the policy and revision id it had back, so what IAM reads is always the policy the store
+     * accepted. Call it holding the table's control lock, the lock every writer of the table's record takes.
+     */
+    private void commitResourcePolicy(PolicySlot slot, String region, String policy, String revisionId) {
+        String previousPolicy = slot.policy();
+        String previousRevisionId = slot.revisionId();
+        slot.set(policy, revisionId);
+        if (slot.table() == null) {
+            // A deleted table's stream keeps its policy itself; no record holds a copy to store.
+            return;
+        }
+        try {
+            tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
+        } catch (RuntimeException | Error failure) {
+            slot.set(previousPolicy, previousRevisionId);
+            throw failure;
+        }
     }
 
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
@@ -4887,11 +5464,16 @@ public class DynamoDbService implements AccountPurgeable {
         return Optional.ofNullable(policySlot(new DynamoDbResourcePolicies.Target(tableName, null), region).policy());
     }
 
+    public ResourcePolicyResult getResourcePolicy(String tableName, String resourceArn, String region) {
+        return getResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), resourceArn, region);
+    }
+
+    /** The policy of the table or stream {@code target} names and its revision id, read together. */
     ResourcePolicyResult getResourcePolicy(DynamoDbResourcePolicies.Target target, String resourceArn,
                                            String region) {
         String stored;
         String revisionId;
-        synchronized (tableLock(regionKey(region, target.tableName()))) {
+        synchronized (tableControlLock(target.tableName(), region)) {
             PolicySlot slot = policySlot(target, region);
             stored = slot.policy();
             revisionId = slot.revisionId();
@@ -4911,28 +5493,58 @@ public class DynamoDbService implements AccountPurgeable {
         return null;
     }
 
-    /** The revision id of the policy removed, or null when none was attached. */
+    /** The revision id of the policy removed, or null when none was attached; a table's own policy by name or ARN. */
+    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
+        if (AwsArnUtils.looksLikeArn(tableName)) {
+            DynamoDbResourcePolicies.requireConstraints(expectedRevisionId, tableName);
+            tableName = resourcePolicyTableName(tableName, region);
+        }
+        return deleteResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), expectedRevisionId, region);
+    }
+
+    /** The revision id of the policy removed from the table or stream {@code target} names, or null when none was. */
     String deleteResourcePolicy(DynamoDbResourcePolicies.Target target, String expectedRevisionId, String region) {
-        synchronized (tableLock(regionKey(region, target.tableName()))) {
-            PolicySlot slot = policySlot(target, region);
-            requirePolicyChangeable(slot);
-            checkExpectedRevision(slot, expectedRevisionId);
-            if (slot.policy() == null) {
-                return null;
+        synchronized (tableControlLock(target.tableName(), region)) {
+            synchronized (resourcePolicyLock) {
+                PolicySlot slot = policySlot(target, region);
+                requirePolicyChangeable(slot);
+                checkExpectedRevision(slot, expectedRevisionId);
+                if (slot.policy() == null) {
+                    return null;
+                }
+                String revisionId = slot.revisionId();
+                commitResourcePolicy(slot, region, null, revisionId);
+                LOG.debugv("Deleted resource policy: {0}", slot.name());
+                return revisionId;
             }
-            String revisionId = slot.revisionId();
-            slot.set(null, revisionId);
-            if (slot.table() != null) {
-                tableStore.put(regionKey(region, slot.table().getTableName()), slot.table());
-            }
-            LOG.debugv("Deleted resource policy: {0}", slot.name());
-            return revisionId;
         }
     }
 
-    /** The revision id of the policy removed from a table, or null when none was attached. */
-    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
-        return deleteResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null), expectedRevisionId, region);
+    /** The policy attached to the stream {@code streamArn} names, empty when it has none. */
+    public Optional<String> streamResourcePolicyOf(String streamArn, String region) {
+        DynamoDbResourcePolicies.Target target = streamPolicyTarget(streamArn, region);
+        synchronized (tableControlLock(target.tableName(), region)) {
+            return Optional.ofNullable(policySlot(target, region).policy());
+        }
+    }
+
+    /** Attaches a policy given as text to the stream {@code streamArn} names, refusing one PutResourcePolicy would. */
+    public String putStreamResourcePolicy(String streamArn, String policy, String region) {
+        DynamoDbResourcePolicies.Target target = streamPolicyTarget(streamArn, region);
+        return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
+    }
+
+    /** The revision id of the policy removed from the stream {@code streamArn} names, or null when none was. */
+    public String deleteStreamResourcePolicy(String streamArn, String region) {
+        return deleteResourcePolicy(streamPolicyTarget(streamArn, region), null, region);
+    }
+
+    private DynamoDbResourcePolicies.Target streamPolicyTarget(String streamArn, String region) {
+        DynamoDbResourcePolicies.Target target = resourcePolicyTarget(streamArn, region);
+        if (target.streamLabel() == null) {
+            throw new AwsException("ValidationException", "Invalid ResourceArn: " + streamArn, 400);
+        }
+        return target;
     }
 
     /** The lock of the table {@code arn} names, under which the caller finds the table again. */
@@ -4951,6 +5563,12 @@ public class DynamoDbService implements AccountPurgeable {
 
     void requireOneAccount(Collection<String> tableNames, String region) {
         DynamoDbTableNames.requireOneAccount(tableNames, region, regionResolver.getAccountId());
+    }
+
+    /** The table call's ARN checks (account first, then the ARN's own Region and shape) against this Region. */
+    void requireTableCallArn(String tableName, String region) {
+        DynamoDbTableNames.requireTableCallArn(tableName, region, regionResolver.partitionForRegion(region),
+                regionResolver.getAccountId());
     }
 
     void requireTableCallAccount(String tableName) {
@@ -5604,7 +6222,45 @@ public class DynamoDbService implements AccountPurgeable {
         return findActiveTable(regionKey(region, canonicalTableName(region, tableName)));
     }
 
-    public record UpdateResult(JsonNode newItem, JsonNode oldItem, List<TouchedPath> touched) {}
+    /** {@code cost} is null and {@code charges} is empty unless the caller asked what the update costs. */
+    public record UpdateResult(JsonNode newItem, JsonNode oldItem, List<TouchedPath> touched,
+                               DynamoDbWriteCapacity.Cost cost, List<DynamoDbKeyCharge> charges) {}
+
+    /** {@code cost} is null and {@code charges} is empty unless the caller asked what the write costs. */
+    record ItemWriteResult(JsonNode oldItem, DynamoDbWriteCapacity.Cost cost, List<DynamoDbKeyCharge> charges) {}
+
+    /** Called while the item's lock is held, so the write is charged for the images it really replaced and stored. */
+    private static ItemWriteResult writeResult(TableDefinition table, JsonNode key, JsonNode oldItem,
+                                               JsonNode newItem, boolean charged) {
+        if (!charged) {
+            return new ItemWriteResult(oldItem, null, List.of());
+        }
+        DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(table, oldItem, newItem);
+        return new ItemWriteResult(oldItem, new DynamoDbWriteCapacity.Cost(cost.table(),
+                Collections.unmodifiableMap(cost.gsi()), Collections.unmodifiableMap(cost.lsi()),
+                Collections.unmodifiableMap(cost.vectorBytes())),
+                List.copyOf(DynamoDbKeyCharge.ofWrite(table, key, oldItem, newItem, cost)));
+    }
+
+    /** What CloudWatch counts for one item operation on one table, added up from the charges of its keys. */
+    DynamoDbCapacityUsage capacityUsage(String region, List<DynamoDbKeyCharge> charges) {
+        double reads = 0;
+        double writes = 0;
+        Map<String, Double> indexReads = new HashMap<>();
+        Map<String, Double> indexWrites = new HashMap<>();
+        for (DynamoDbKeyCharge charge : charges) {
+            if (charge.indexName() != null) {
+                (charge.write() ? indexWrites : indexReads).merge(charge.indexName(), charge.units(), Double::sum);
+            } else if (charge.write()) {
+                writes += charge.units();
+            } else {
+                reads += charge.units();
+            }
+        }
+        TableDefinition table = charges.getFirst().table();
+        return DynamoDbCapacityUsage.of(regionResolver.getAccountId(), region, table.getTableName(), table.getTableId(),
+                clock.instant(), reads, writes, indexReads, indexWrites);
+    }
 
     // One path the update expression acted on, with the value there before and after.
     public record TouchedPath(List<Object> tokens, JsonNode oldValue, JsonNode newValue) {}
@@ -5624,6 +6280,81 @@ public class DynamoDbService implements AccountPurgeable {
                             List<Long> fetchedBytes) {}
     public record QueryResult(List<JsonNode> items, int scannedCount, long scannedBytes, JsonNode lastEvaluatedKey,
                               int readSize, List<Long> fetchedBytes) {}
+
+    record CapacitySnapshot(String accountId, String region, String tableName, String tableId,
+                            String indexName, boolean provisioned, long reads, long writes) {}
+
+    List<CapacitySnapshot> capacitySnapshots() {
+        List<AccountAwareStorageBackend.AccountEntry<TableDefinition>> entries = new ArrayList<>();
+        if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> aware) {
+            entries.addAll(aware.scanAllAccountEntries(key -> true));
+        } else {
+            for (String key : tableStore.keys()) {
+                tableStore.get(key).ifPresent(table -> entries.add(
+                        new AccountAwareStorageBackend.AccountEntry<>(regionResolver.getAccountId(), key, table)));
+            }
+        }
+        List<CapacitySnapshot> snapshots = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<TableDefinition> entry : entries) {
+            String[] parts = entry.key().split("::", 2);
+            if (parts.length != 2) {
+                continue;
+            }
+            String tableId = entry.value().getTableId();
+            RequestScopes.runAs(entry.accountId(), parts[0], () -> {
+                synchronized (tableControlLock(parts[1], parts[0])) {
+                    TableDefinition current = tableStore.get(entry.key()).orElse(null);
+                    if (current == null || tableId == null || !tableId.equals(current.getTableId())
+                            || !capacityAvailable(current)) {
+                        return;
+                    }
+                    boolean provisioned = !"PAY_PER_REQUEST".equals(current.getBillingMode());
+                    ProvisionedThroughput throughput = current.getProvisionedThroughput();
+                    snapshots.add(new CapacitySnapshot(entry.accountId(), parts[0], current.getTableName(), tableId,
+                            null, provisioned, throughput == null ? 0 : throughput.getReadCapacityUnits(),
+                            throughput == null ? 0 : throughput.getWriteCapacityUnits()));
+                    for (GlobalSecondaryIndex index : current.getGlobalSecondaryIndexes()) {
+                        ProvisionedThroughput indexThroughput = index.getProvisionedThroughput();
+                        snapshots.add(new CapacitySnapshot(entry.accountId(), parts[0], current.getTableName(), tableId,
+                                index.getIndexName(), provisioned,
+                                indexThroughput == null ? 0 : indexThroughput.getReadCapacityUnits(),
+                                indexThroughput == null ? 0 : indexThroughput.getWriteCapacityUnits()));
+                    }
+                }
+            });
+        }
+        return List.copyOf(snapshots);
+    }
+
+    /**
+     * Whether the table serves data operations, so its request capacity is published and retried: ACTIVE, and
+     * UPDATING, during which DynamoDB keeps a table and its indexes available for reads and writes
+     * (DescribeTable TableStatus). CREATING, DELETING, ARCHIVING, ARCHIVED and INACCESSIBLE_ENCRYPTION_CREDENTIALS
+     * tables serve none.
+     */
+    private static boolean capacityAvailable(TableDefinition table) {
+        return "ACTIVE".equals(table.getTableStatus()) || "UPDATING".equals(table.getTableStatus());
+    }
+
+    record CapacityOwner(boolean current, Set<String> indexes) {}
+
+    CapacityOwner currentCapacityOwner(DynamoDbCapacityUsage usage) {
+        if (usage.tableId() == null) {
+            return new CapacityOwner(false, Set.of());
+        }
+        return RequestScopes.callAs(usage.accountId(), usage.region(), () -> {
+            synchronized (tableControlLock(usage.tableName(), usage.region())) {
+                TableDefinition current = tableStore.get(regionKey(usage.region(), usage.tableName())).orElse(null);
+                if (current == null || !usage.tableId().equals(current.getTableId())
+                        || !capacityAvailable(current)) {
+                    return new CapacityOwner(false, Set.of());
+                }
+                Set<String> indexes = new HashSet<>();
+                current.getGlobalSecondaryIndexes().forEach(index -> indexes.add(index.getIndexName()));
+                return new CapacityOwner(true, Set.copyOf(indexes));
+            }
+        });
+    }
 
     // --- Export Operations ---
 
@@ -5795,16 +6526,28 @@ public class DynamoDbService implements AccountPurgeable {
                     "Point in time recovery is not enabled for table '" + table.getTableName() + "'", 400);
         }
         Instant readFrom = incrementalExport ? exportFromTime : exportTime;
-        if (readFrom != null
-                && readFrom.isBefore(pointInTimeRecovery.window(withPointInTimeStart(storageKey, table)).earliest())) {
-            throw new AwsException("InvalidExportTimeException", incrementalExport
-                    ? "Export period from time cannot be earlier than the Point in Time Recovery window"
-                    : "Point in Time Recovery is not available for specified export time", 400);
-        }
         Instant time = exportTime != null ? exportTime : startTime;
+        List<JsonNode> snapshot;
+        try (DynamoDbPointInTimeRecovery.Reading ignored =
+                     pointInTimeRecovery.reading(regionResolver.getAccountId(), storageKey)) {
+            if (readFrom != null && readFrom.isBefore(restoreWindow(storageKey, table).earliest())) {
+                throw new AwsException("InvalidExportTimeException", incrementalExport
+                        ? "Export period from time cannot be earlier than the Point in Time Recovery window"
+                        : "Point in Time Recovery is not available for specified export time", 400);
+            }
+            DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
+            Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
+            snapshot = incrementalExport
+                    ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
+                            storageKey, liveItems, exportFromTime, exportToTime,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
+                            "NEW_IMAGE".equals(incremental.viewType()))
+                    : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
+                            (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+        }
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
-        String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId);
+        String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), DynamoDbResourceType.TABLE.prefix() + table.getTableName() + DynamoDbResourceType.EXPORT.nestedPrefix() + exportId);
 
         ExportDescription desc = new ExportDescription();
         desc.setExportArn(exportArn);
@@ -5831,31 +6574,24 @@ public class DynamoDbService implements AccountPurgeable {
             exportStore.put(exportArn, desc);
         }
 
-        DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
-        Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
-        List<JsonNode> snapshot = incrementalExport
-                ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
-                        storageKey, liveItems, exportFromTime, exportToTime,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
-                        "NEW_IMAGE".equals(incremental.viewType()))
-                : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
-                        (itemKey, read) -> withItemLock(storageKey, itemKey, read));
-
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.
         String accountId = regionResolver.getAccountId();
         ExportDescription worker = objectMapper.convertValue(desc, ExportDescription.class);
-        ExportTarget target = new ExportTarget(s3Bucket, regionResolver.partitionForRegion(tableRegion), caller);
-        exportExecutor.execute(() -> RequestScopes.runAs(accountId,
+        ExportTarget target = new ExportTarget(s3Bucket, regionResolver.partitionForRegion(tableRegion), caller,
+                DynamoDbCallerAccess.encryption(s3SseAlgorithm, s3SseKmsKeyId));
+        exportExecutor.execute(() -> RequestScopes.runAs(accountId, region,
                 () -> runExport(worker, snapshot, exportArn, target)));
 
         return desc;
     }
 
     /**
-     * Where an export writes: its bucket, the partition of the bucket's ARN, and the caller each write is decided as.
+     * Where an export writes: its bucket, the partition of the bucket's ARN, the caller each write is decided as, and
+     * how S3 encrypts the files.
      */
-    private record ExportTarget(String bucket, String partition, DynamoDbCallerAccess.Caller caller) {
+    private record ExportTarget(String bucket, String partition, DynamoDbCallerAccess.Caller caller,
+                                PutObjectOptions encryption) {
     }
 
     /**
@@ -5869,33 +6605,18 @@ public class DynamoDbService implements AccountPurgeable {
     private void runExport(ExportDescription desc, List<JsonNode> snapshot, String exportArn, ExportTarget target) {
         try {
             String s3Bucket = target.bucket();
-            String exportId = exportArn.substring(exportArn.lastIndexOf('/') + 1);
+            String exportId = AwsArnUtils.afterLastSlash(exportArn);
             String prefix = desc.getS3Prefix();
             // AWS adds no slash after a prefix that ends with one.
             String exportRoot = (prefix == null ? "" : prefix.endsWith("/") ? prefix : prefix + "/") + "AWSDynamoDB/";
             String exportDir = exportRoot + exportId + "/";
             boolean incremental = desc.getIncrementalExportSpecification() != null;
 
-            try {
-                if (!new DynamoDbS3InputReader(s3Service).ownedByExpectedOwner(s3Bucket, desc.getS3BucketOwner(),
-                        regionResolver.getAccountId())) {
-                    throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
-                }
-                writeExportFile(target, exportDir + "_started", new byte[0]);
-            } catch (AwsException e) {
-                if ("NoSuchBucket".equals(e.getErrorCode())) {
-                    desc.setExportStatus("FAILED");
-                    desc.setFailureCode("S3NoSuchBucket");
-                    desc.setFailureMessage("The specified bucket does not exist: " + s3Bucket);
-                    desc.setEndTime(epochSeconds(clock.instant()));
-                    if (exportStore != null) {
-                        exportStore.put(exportArn, desc);
-                    }
-                    return;
-                }
-                throw e;
+            if (!new DynamoDbS3InputReader(s3Service, target.caller()).ownedByExpectedOwner(s3Bucket,
+                    desc.getS3BucketOwner(), regionResolver.getAccountId())) {
+                throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
             }
-
+            writeExportFile(target, exportDir + "_started", new byte[0]);
             boolean ion = "ION".equals(desc.getExportFormat());
             byte[] gzipData = buildGzipExportData(snapshot, ion, incremental);
             String dataKey = (incremental ? exportRoot : exportDir) + "data/" + exportFileName()
@@ -5924,25 +6645,16 @@ public class DynamoDbService implements AccountPurgeable {
 
         } catch (Exception e) {
             LOG.errorv(e, "Export failed: {0}", exportArn);
+            Optional<DynamoDbS3InputReader.Failure> failure = e instanceof AwsException refusal
+                    ? DynamoDbS3InputReader.bucketFailure(refusal, desc.getS3Bucket()) : Optional.empty();
             desc.setExportStatus("FAILED");
-            desc.setFailureCode(exportFailureCode(e));
-            desc.setFailureMessage(e.getMessage());
+            desc.setFailureCode(failure.map(DynamoDbS3InputReader.Failure::code).orElse("UNKNOWN"));
+            desc.setFailureMessage(failure.map(DynamoDbS3InputReader.Failure::message).orElse(e.getMessage()));
             desc.setEndTime(epochSeconds(clock.instant()));
             if (exportStore != null) {
                 exportStore.put(exportArn, desc);
             }
         }
-    }
-
-    /**
-     * The failure code of an export that failed with {@code e}: {@code S3AccessDenied} for an Amazon S3 request the
-     * exporting caller is refused (S3's {@code AccessDenied}, as {@link DynamoDbCallerAccess} throws it), as AWS's
-     * emulator of DynamoDB records a denied export ending FAILED with "a FailureCode naming the S3 access failure
-     * (S3AccessDenied)", else {@code UNKNOWN}.
-     */
-    static String exportFailureCode(Exception e) {
-        return e instanceof AwsException refused && "AccessDenied".equals(refused.getErrorCode())
-                ? "S3AccessDenied" : "UNKNOWN";
     }
 
     private byte[] buildGzipExportData(List<JsonNode> items, boolean ion, boolean incremental) throws IOException {
@@ -5981,17 +6693,26 @@ public class DynamoDbService implements AccountPurgeable {
 
     /**
      * AWS uploads every export file in one part, so each ETag ends in "-1". The write is the caller's: the requests the
-     * generated table gives the export on the file, and S3's to AWS KMS for the key the bucket writes it under, are
-     * decided first, and a refusal fails the export with the files written before it, as the export page says:
-     * "Revoking these permissions while an export is in progress will result in partial files."
+     * generated table gives the export on the file, with the encryption the export names, and S3's to AWS KMS for the
+     * key it is written under, the export's own or the bucket's, are decided first. A refusal fails the export with the
+     * files written before it, as the export page says: "Revoking these permissions while an export is in progress will
+     * result in partial files."
      */
     private String writeExportFile(ExportTarget target, String key, byte[] data) {
         String bucket = target.bucket();
+        PutObjectOptions encryption = target.encryption();
         String arn = S3ResourceArns.object(target.partition(), bucket, key);
-        target.caller().requireRequestAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, arn);
+        target.caller().requireRequestAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, arn,
+                DynamoDbCallerAccess.S3Request.writing(encryption));
         target.caller().requireRequestKeyAllowed(DynamoDbCallerAccess.EXPORT_OPERATION, arn,
-                () -> s3Service.creationKmsKey(bucket, key, null, null, false, null, Map.of()));
-        String uploadId = s3Service.initiateMultipartUpload(bucket, key, "application/octet-stream").getUploadId();
+                () -> s3Service.creationKmsKey(bucket, key, encryption.getServerSideEncryption(),
+                        encryption.getSseKmsKeyId(), false, encryption.getBucketKeyEnabled(), Map.of()));
+        return target.caller().s3().write(encryption, options -> uploadExportFile(bucket, key, data, options));
+    }
+
+    private String uploadExportFile(String bucket, String key, byte[] data, PutObjectOptions options) {
+        String uploadId = s3Service.initiateMultipartUpload(bucket, key, "application/octet-stream", null, null,
+                options).getUploadId();
         try {
             s3Service.uploadPart(bucket, key, uploadId, 1, data);
             String etag = s3Service.completeMultipartUpload(bucket, key, uploadId, List.of(1), null, null).getETag();
@@ -6498,13 +7219,15 @@ public class DynamoDbService implements AccountPurgeable {
                 && Objects.equals(existing.getTableCreationParameters(), request.get("TableCreationParameters"));
     }
 
+    /** Loads {@code table} from the objects the request names, which are read as {@code caller}. */
     public ImportTableDescription startImport(JsonNode request, TableDefinition table, String region,
                                               DynamoDbCallerAccess.Caller caller) {
         String tableName = table.getTableName();
         String accountId = regionResolver.getAccountId();
         Instant startTime = clock.instant();
         String importArn = regionResolver.buildArn("dynamodb", region, accountId,
-                "table/" + tableName + "/import/" + DynamoDbBackupArns.timedId(startTime));
+                DynamoDbResourceType.TABLE.prefix() + tableName + DynamoDbResourceType.IMPORT.nestedPrefix()
+                        + DynamoDbBackupArns.timedId(startTime));
 
         ImportTableDescription desc = new ImportTableDescription();
         desc.setImportArn(importArn);
@@ -6520,7 +7243,7 @@ public class DynamoDbService implements AccountPurgeable {
         desc.setInputCompressionType(JsonNodes.asText(request.path("InputCompressionType"), "NONE"));
         desc.setTableCreationParameters(request.get("TableCreationParameters"));
         desc.setCloudWatchLogGroupArn(regionResolver.buildArn("logs", region, accountId,
-                "log-group:/aws-dynamodb/imports:*"));
+                CloudWatchLogsResourceType.LOG_GROUP.prefix() + "/aws-dynamodb/imports:*"));
         desc.setStartTime(startTime.getEpochSecond());
         if (importStore != null) {
             importStore.put(importArn, desc);
@@ -6529,7 +7252,7 @@ public class DynamoDbService implements AccountPurgeable {
         // The worker gets its own copy so the object serialized into this response never
         // changes underneath the handler, and the request account so its writes land there.
         ImportTableDescription worker = objectMapper.convertValue(desc, ImportTableDescription.class);
-        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId,
+        Thread.ofVirtual().start(() -> RequestScopes.runAs(accountId, region,
                 () -> runImport(worker, tableName, region, caller)));
         return desc;
     }
@@ -6547,10 +7270,10 @@ public class DynamoDbService implements AccountPurgeable {
         String prefix = JsonNodes.asText(source.path("S3KeyPrefix"), "");
         String bucketOwner = JsonNodes.asText(source.path("S3BucketOwner"), null);
         String partition = regionResolver.partitionForRegion(region);
-        DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service);
+        DynamoDbS3InputReader s3Input = new DynamoDbS3InputReader(s3Service, caller);
         try {
             caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION,
-                    S3ResourceArns.bucket(partition, bucket));
+                    S3ResourceArns.bucket(partition, bucket), DynamoDbCallerAccess.S3Request.listing(prefix));
             List<S3Object> objects = s3Input.list(bucket, prefix, bucketOwner, regionResolver.getAccountId());
             if (objects.isEmpty()) {
                 failImport(desc, "S3NoSuchKey", "No objects found under s3://" + bucket + "/" + prefix);
@@ -6661,6 +7384,12 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private void activateTable(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            activateTableLocked(tableName, region);
+        }
+    }
+
+    private void activateTableLocked(String tableName, String region) {
         String storageKey = regionKey(region, tableName);
         synchronized (tableLock(storageKey)) {
             tableStore.get(storageKey).ifPresent(table -> {
@@ -6678,7 +7407,7 @@ public class DynamoDbService implements AccountPurgeable {
      * worker survives the process. An import also leaves its table stuck in CREATING.
      */
     private void recoverInterruptedJobs() {
-        long now = Instant.now().getEpochSecond();
+        long now = clock.instant().getEpochSecond();
         if (exportStore instanceof AccountAwareStorageBackend<ExportDescription> exports) {
             for (AccountAwareStorageBackend.AccountEntry<ExportDescription> entry : exports.scanAllAccountEntries(k -> true)) {
                 ExportDescription desc = entry.value();
@@ -6762,7 +7491,7 @@ public class DynamoDbService implements AccountPurgeable {
             resources.add(new ExplorerResource(
                     table.getTableArn(), "dynamodb:table", "dynamodb",
                     parsed.region(), parsed.accountId(),
-                    table.getCreationDateTime() != null ? table.getCreationDateTime() : Instant.now(),
+                    table.getCreationDateTime() != null ? table.getCreationDateTime() : clock.instant(),
                     table.getTags() != null ? table.getTags() : Map.of()));
         }
         return resources;

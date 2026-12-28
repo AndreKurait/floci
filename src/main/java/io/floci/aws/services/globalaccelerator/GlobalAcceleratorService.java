@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.AcceleratorAttributes;
 import io.floci.aws.services.globalaccelerator.model.AttachmentResource;
@@ -61,9 +62,9 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
     private static final String STATUS_DEPLOYED = "DEPLOYED";
     private static final String HEALTH_STATE_HEALTHY = "HEALTHY";
-    private static final String LISTENER_SEGMENT = "/listener/";
-    private static final String ENDPOINT_GROUP_SEGMENT = "/endpoint-group/";
-    private static final String ATTACHMENT_SEGMENT = ":" + CrossAccountAttachments.RESOURCE_PREFIX;
+    private static final String LISTENER_SEGMENT = GlobalAcceleratorResourceType.LISTENER.prefix();
+    private static final String ENDPOINT_GROUP_SEGMENT = GlobalAcceleratorResourceType.ENDPOINT_GROUP.prefix();
+    private static final String ATTACHMENT_SEGMENT = ":" + GlobalAcceleratorResourceType.ATTACHMENT.prefix();
     private static final String DNS_SUFFIX = ".awsglobalaccelerator.com";
     private static final String DUAL_STACK_DNS_SUFFIX = ".dualstack.awsglobalaccelerator.com";
 
@@ -117,7 +118,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
         Accelerator accelerator = new Accelerator();
         accelerator.setAcceleratorArn(regionResolver.buildArn("globalaccelerator", "",
-                "accelerator/" + UUID.randomUUID()));
+                GlobalAcceleratorResourceType.ACCELERATOR.prefix() + UUID.randomUUID()));
         accelerator.setName(name);
         accelerator.setIpAddressType(resolvedIpAddressType);
         accelerator.setEnabled(enabled == null || enabled);
@@ -157,7 +158,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         }
         if (ipAddressType != null) {
             accelerator.setIpAddressType(ipAddressType);
-            accelerator.setIpSets(buildIpSets(ipAddressType, ipAddresses != null
+            accelerator.setIpSets(renewedIpSets(accelerator, ipAddressType, ipAddresses != null
                     ? ipAddresses
                     : firstIpv4Addresses(accelerator)));
             if ("DUAL_STACK".equals(ipAddressType)) {
@@ -169,7 +170,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 accelerator.setDualStackDnsName(null);
             }
         } else if (ipAddresses != null && !ipAddresses.isEmpty()) {
-            accelerator.setIpSets(buildIpSets(accelerator.getIpAddressType(), ipAddresses));
+            accelerator.setIpSets(renewedIpSets(accelerator, accelerator.getIpAddressType(), ipAddresses));
         }
         if (enabled != null) {
             accelerator.setEnabled(enabled);
@@ -178,6 +179,13 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         accelerator.setLastModifiedTime(Instant.now().getEpochSecond());
         accelerators.put(acceleratorArn, accelerator);
         return accelerator;
+    }
+
+    /** Puts back what an accelerator was before an update, with the addresses it had. */
+    public void restoreAccelerator(Accelerator accelerator, AcceleratorAttributes attributes) {
+        describeAccelerator(accelerator.getAcceleratorArn());
+        accelerators.put(accelerator.getAcceleratorArn(), accelerator);
+        acceleratorAttributes.put(accelerator.getAcceleratorArn(), attributes);
     }
 
     public void deleteAccelerator(String acceleratorArn) {
@@ -380,6 +388,22 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         return group;
     }
 
+    /**
+     * Puts back what an endpoint group was before an update. What it holds does not name the attachments that let it
+     * have the endpoints of other accounts, so any attachment does; an endpoint none permits any more stays out, as the
+     * end of its attachment takes it from every group.
+     */
+    public synchronized void restoreEndpointGroup(EndpointGroup group) {
+        String arn = group.getEndpointGroupArn();
+        List<String> held = describeEndpointGroup(arn).getEndpointDescriptions().stream()
+                .map(EndpointDescription::getEndpointId).toList();
+        group.setEndpointDescriptions(group.getEndpointDescriptions().stream()
+                .filter(endpoint -> held.contains(endpoint.getEndpointId())
+                        || attachments.isPermitted(acceleratorArnOf(arn), endpoint.getEndpointId()))
+                .toList());
+        endpointGroups.put(arn, group);
+    }
+
     public synchronized void deleteEndpointGroup(String endpointGroupArn) {
         describeEndpointGroup(endpointGroupArn);
         endpointGroups.delete(endpointGroupArn);
@@ -544,8 +568,9 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the accelerator, the listener or the endpoint group whose ARN is {@code arn}, in the request's
-     * account, where the tag handlers read: an ARN of another account names none. The resource is found in place under
+     * The tags of the accelerator, the listener or the endpoint group whose ARN is {@code arn}, in the account the ARN
+     * names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
+     * account too. The resource is found in place under
      * the ARN itself, which it and its tags are stored under, as the tag handlers find it, a resource stored before
      * storage was account-aware included, so tags left for a resource since deleted read nothing. A cross-account
      * attachment's ARN reads nothing, Floci holding none. Tag calls store a new map, so the read is of one whole set.
@@ -555,8 +580,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "globalaccelerator")) {
             return Map.of();
         }
-        String account = regionResolver.getAccountId();
-        if (!AwsArnUtils.parse(arn).accountId().equals(account)) {
+        String account = AwsArnUtils.parse(arn).accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         StorageBackend<String, ?> resources = arn.contains(ENDPOINT_GROUP_SEGMENT) ? endpointGroups
@@ -647,12 +672,12 @@ public class GlobalAcceleratorService implements StoredResourceArns {
             attachments.requirePermitted(JsonNodes.asText(configuration.path("AttachmentArn"), null),
                     acceleratorArnOf(parentArn), endpointId);
             description.setEndpointId(endpointId);
-            description.setWeight(configuration.has("Weight")
+            description.setWeight(configuration.hasNonNull("Weight")
                     ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))
                     : 128);
-            description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
+            description.setClientIpPreservationEnabled(configuration.hasNonNull("ClientIPPreservationEnabled")
                     ? JsonNodes.asBoolean(configuration.get("ClientIPPreservationEnabled"), false)
-                    : endpointId.contains(":loadbalancer/app/"));
+                    : endpointId.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix()));
             description.setHealthState(HEALTH_STATE_HEALTHY);
             descriptions.add(description);
         }
@@ -788,6 +813,15 @@ public class GlobalAcceleratorService implements StoredResourceArns {
             ipv6.setIpAddresses(List.of(randomIpv6(), randomIpv6()));
             ipSets.add(ipv6);
         }
+        return ipSets;
+    }
+
+    /** As {@link #buildIpSets}, with the IPv6 addresses the accelerator has already. */
+    private static List<IpSet> renewedIpSets(Accelerator accelerator, String ipAddressType,
+                                             List<String> requestedIpv4Addresses) {
+        List<IpSet> ipSets = buildIpSets(ipAddressType, requestedIpv4Addresses);
+        accelerator.getIpSets().stream().filter(set -> "IPv6".equals(set.getIpFamily())).findFirst()
+                .ifPresent(held -> ipSets.replaceAll(set -> "IPv6".equals(set.getIpFamily()) ? held : set));
         return ipSets;
     }
 

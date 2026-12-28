@@ -1,13 +1,16 @@
 package io.floci.aws.services.elasticbeanstalk;
 
+import io.floci.aws.core.common.AuthorizedValues;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
+import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironmentTier;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
 import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -32,10 +35,12 @@ public class ElasticBeanstalkQueryHandler {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final ElasticBeanstalkService service;
+    private final RequestContext requestContext;
 
     @Inject
-    ElasticBeanstalkQueryHandler(ElasticBeanstalkService service) {
+    ElasticBeanstalkQueryHandler(ElasticBeanstalkService service, RequestContext requestContext) {
         this.service = service;
+        this.requestContext = requestContext;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -62,6 +67,8 @@ public class ElasticBeanstalkQueryHandler {
                 case "DescribeEnvironments" -> describeEnvironments(p, region);
                 case "UpdateEnvironment" -> updateEnvironment(p, region);
                 case "TerminateEnvironment" -> terminateEnvironment(p, region);
+                case "AssociateEnvironmentOperationsRole" -> associateOperationsRole(p, region);
+                case "DisassociateEnvironmentOperationsRole" -> disassociateOperationsRole(p, region);
                 case "DescribeConfigurationSettings" -> describeConfigurationSettings(p, region);
                 case "CheckDNSAvailability" -> checkDnsAvailability(p, region);
                 case "ListAvailableSolutionStacks" -> listAvailableSolutionStacks();
@@ -141,14 +148,9 @@ public class ElasticBeanstalkQueryHandler {
         BeanstalkEnvironment env = service.createEnvironment(region,
                 p.getFirst("ApplicationName"),
                 p.getFirst("EnvironmentName"),
-                p.getFirst("Description"),
                 p.getFirst("CNAMEPrefix"),
-                p.getFirst("SolutionStackName"),
-                p.getFirst("PlatformArn"),
-                p.getFirst("TemplateName"),
-                p.getFirst("VersionLabel"),
-                parseOptions(p, "OptionSettings"),
-                parseOptions(p, "OptionsToRemove"),
+                p.getFirst("OperationsRole"),
+                environmentRequest(p),
                 parseTags(p, "Tags"));
         return ok(AwsQueryResponse.envelope("CreateEnvironment", NS, environmentInnerXml(env)));
     }
@@ -171,13 +173,7 @@ public class ElasticBeanstalkQueryHandler {
         BeanstalkEnvironment env = service.updateEnvironment(region,
                 p.getFirst("EnvironmentName"),
                 p.getFirst("EnvironmentId"),
-                p.getFirst("Description"),
-                p.getFirst("VersionLabel"),
-                p.getFirst("SolutionStackName"),
-                p.getFirst("PlatformArn"),
-                p.getFirst("TemplateName"),
-                parseOptions(p, "OptionSettings"),
-                parseOptions(p, "OptionsToRemove"));
+                environmentRequest(p));
         return ok(AwsQueryResponse.envelope("UpdateEnvironment", NS, environmentInnerXml(env)));
     }
 
@@ -185,6 +181,20 @@ public class ElasticBeanstalkQueryHandler {
         BeanstalkEnvironment env = service.terminateEnvironment(region,
                 p.getFirst("EnvironmentName"), p.getFirst("EnvironmentId"));
         return ok(AwsQueryResponse.envelope("TerminateEnvironment", NS, environmentInnerXml(env)));
+    }
+
+    private Response associateOperationsRole(MultivaluedMap<String, String> p, String region) {
+        String role = p.getFirst("OperationsRole");
+        if (role == null || role.isBlank()) {
+            throw new AwsException("MissingParameter", "OperationsRole is required.", 400);
+        }
+        service.setOperationsRole(region, p.getFirst("EnvironmentName"), role);
+        return ok(AwsQueryResponse.envelopeEmptyResult("AssociateEnvironmentOperationsRole", NS));
+    }
+
+    private Response disassociateOperationsRole(MultivaluedMap<String, String> p, String region) {
+        service.setOperationsRole(region, p.getFirst("EnvironmentName"), null);
+        return ok(AwsQueryResponse.envelopeEmptyResult("DisassociateEnvironmentOperationsRole", NS));
     }
 
     private Response describeConfigurationSettings(MultivaluedMap<String, String> p, String region) {
@@ -284,10 +294,12 @@ public class ElasticBeanstalkQueryHandler {
         return ok(AwsQueryResponse.envelope("CheckDNSAvailability", NS, result));
     }
 
+    /** The solution stacks there are, or with IAM enforcement on those the caller's policies allow. */
     private Response listAvailableSolutionStacks() {
+        AuthorizedValues authorized = requestContext.getAuthorizedValues();
         XmlBuilder xml = new XmlBuilder()
                 .start("SolutionStacks");
-        for (String stack : service.listAvailableSolutionStacks()) {
+        for (String stack : authorized == null ? service.listAvailableSolutionStacks() : authorized.allowed()) {
             xml.elem("member", stack);
         }
         xml.end("SolutionStacks").start("SolutionStackDetails").end("SolutionStackDetails");
@@ -355,6 +367,7 @@ public class ElasticBeanstalkQueryHandler {
     }
 
     private static String environmentInnerXml(BeanstalkEnvironment env) {
+        BeanstalkEnvironmentTier tier = ElasticBeanstalkService.tierOf(env);
         return new XmlBuilder()
                 .elem("EnvironmentName", env.getEnvironmentName())
                 .elem("EnvironmentId", env.getEnvironmentId())
@@ -374,10 +387,11 @@ public class ElasticBeanstalkQueryHandler {
                 .elem("DateCreated", ISO_FMT.format(env.getDateCreated()))
                 .elem("DateUpdated", ISO_FMT.format(env.getDateUpdated()))
                 .start("Tier")
-                  .elem("Name", "WebServer")
-                  .elem("Type", "Standard")
-                  .elem("Version", "1.0")
+                  .elem("Name", tier.name())
+                  .elem("Type", tier.type())
+                  .elem("Version", tier.version())
                 .end("Tier")
+                .elem("OperationsRole", env.getOperationsRole())
                 .build();
     }
 
@@ -402,6 +416,17 @@ public class ElasticBeanstalkQueryHandler {
             values.add(value);
         }
         return values;
+    }
+
+    private static EnvironmentRequest environmentRequest(MultivaluedMap<String, String> p) {
+        String tier = p.getFirst("Tier.Name");
+        String type = p.getFirst("Tier.Type");
+        String version = p.getFirst("Tier.Version");
+        return new EnvironmentRequest(p.getFirst("Description"), p.getFirst("VersionLabel"), p.getFirst("TemplateName"),
+                p.getFirst("SolutionStackName"), p.getFirst("PlatformArn"),
+                tier == null && type == null && version == null ? null
+                        : BeanstalkEnvironmentTier.of(tier, type, version),
+                parseOptions(p, "OptionSettings"), parseOptions(p, "OptionsToRemove"));
     }
 
     /** The {@code ResourceLifecycleConfig} of a request, null when it gives none. */

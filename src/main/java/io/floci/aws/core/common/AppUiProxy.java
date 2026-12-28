@@ -115,7 +115,7 @@ public class AppUiProxy {
         }
         request.pause();
         // Finding the interface may ask Docker where it is, so off the event loop.
-        vertx.<AppUiRoute>executeBlocking(() -> service.route(hostHeader, request.scheme()), false)
+        vertx.<AppUiRoute>executeBlocking(() -> service.route(hostHeader, RequestTransport.scheme(request)), false)
                 .onComplete(routed -> {
                     if (routed.failed()) {
                         LOG.warnv(routed.cause(), "Application UI request to {0} could not be routed", hostHeader);
@@ -148,7 +148,7 @@ public class AppUiProxy {
         RequestOptions options = new RequestOptions().setMethod(request.method())
                 .setServer(SocketAddress.inetSocketAddress(route.port(), route.host()))
                 .setHost(authority.getHost())
-                .setPort(authority.getPort() > 0 ? authority.getPort() : "https".equals(request.scheme()) ? 443 : 80)
+                .setPort(authority.getPort() > 0 ? authority.getPort() : RequestTransport.isSecure(request) ? 443 : 80)
                 .setURI(request.uri());
         if (route.tls()) {
             options.setSsl(true).setSslOptions(INTERFACE_TLS);

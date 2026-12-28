@@ -30,12 +30,11 @@ import java.util.stream.Stream;
  */
 final class CrossAccountAttachments {
 
-    static final String RESOURCE_PREFIX = "attachment/";
-
     private static final int MAX_PRINCIPALS = 10;
     private static final int MAX_RESOURCES = 500;
     private static final Pattern RESOURCE =
-            Pattern.compile(RESOURCE_PREFIX + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+            Pattern.compile(GlobalAcceleratorResourceType.ATTACHMENT.prefix()
+                    + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
     private final StorageBackend<String, CrossAccountAttachment> attachments;
     private final RegionResolver regionResolver;
@@ -77,7 +76,7 @@ final class CrossAccountAttachments {
     private String arnFor(String token) {
         UUID id = UUID.nameUUIDFromBytes((regionResolver.getPartition() + ":" + regionResolver.getAccountId() + ":"
                 + token).getBytes(StandardCharsets.UTF_8));
-        return regionResolver.buildArn("globalaccelerator", "", RESOURCE_PREFIX + id);
+        return regionResolver.buildArn("globalaccelerator", "", GlobalAcceleratorResourceType.ATTACHMENT.prefix() + id);
     }
 
     CrossAccountAttachment describe(String arn) {
@@ -147,6 +146,18 @@ final class CrossAccountAttachments {
                 .filter(attachment -> attachment.permits(account, acceleratorArn, endpointId))
                 .orElseThrow(() -> denied("Attachment " + attachmentArn + " does not let accelerator "
                         + acceleratorArn + " use endpoint " + endpointId + "."));
+    }
+
+    /**
+     * Whether the caller's accelerator may have an endpoint: one of its own account, or one that an attachment of the
+     * endpoint's account permits.
+     */
+    boolean isPermitted(String acceleratorArn, String endpointId) {
+        String account = regionResolver.getAccountId();
+        String owner = accountOf(endpointId);
+        return owner == null || owner.equals(account)
+                || AccountAwareStorageBackend.readAllInAccount(attachments, owner, this::inPartition).stream()
+                        .anyMatch(attachment -> attachment.permits(account, acceleratorArn, endpointId));
     }
 
     /**

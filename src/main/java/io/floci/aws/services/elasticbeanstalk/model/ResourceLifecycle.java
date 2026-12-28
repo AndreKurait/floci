@@ -11,10 +11,17 @@ public record ResourceLifecycle(String serviceRole, Rule maxCount, Rule maxAge) 
     /** {@code limit} is the {@code MaxCount} or the {@code MaxAgeInDays}; null when the request gave none. */
     @RegisterForReflection
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Rule(boolean enabled, Integer limit, boolean deleteSourceFromS3) {
+    public record Rule(Boolean enabled, Integer limit, Boolean deleteSourceFromS3) {
 
+        /** What a stored rule leaves out is off. */
+        public Rule {
+            enabled = Boolean.TRUE.equals(enabled);
+            deleteSourceFromS3 = Boolean.TRUE.equals(deleteSourceFromS3);
+        }
+
+        /** A limit below 1, which earlier versions of Floci stored, would keep no version, so it deletes none. */
         public boolean applies() {
-            return enabled && limit != null;
+            return enabled && limit != null && limit >= 1;
         }
     }
 

@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -37,6 +38,7 @@ public class AnomalyDetectorService {
     private static final int MAX_PAGE = 100;
 
     private final StorageBackend<String, AnomalyDetector> detectors;
+    private final CloudWatchMetricsService metrics;
     private final RegionResolver regionResolver;
     private final SignedMarkers markers = new SignedMarkers();
 
@@ -60,21 +62,55 @@ public class AnomalyDetectorService {
     }
 
     @Inject
-    public AnomalyDetectorService(StorageFactory storageFactory, RegionResolver regionResolver) {
-        this.detectors = storageFactory.create("cloudwatchmetrics", "cw-anomaly-detectors.json",
+    public AnomalyDetectorService(StorageFactory storageFactory, CloudWatchMetricsService metrics,
+                                  RegionResolver regionResolver) {
+        this.detectors = storageFactory.create("cloudwatchmetrics", "cwanomalydetectors.json",
                 new TypeReference<Map<String, AnomalyDetector>>() {});
+        this.metrics = metrics;
         this.regionResolver = regionResolver;
     }
 
-    /** The detector of one of the two, the other being null. */
+    /** The detector of one of the two, the other being null. One that watches it already keeps its ID. */
     synchronized AnomalyDetector put(Metric metric, List<AlarmMetricDataQuery> queries, Configuration configuration,
                                      Boolean periodicSpikes, String region) {
         requireOneSeries(queries);
         requireRanges(configuration.excludedTimeRanges());
-        AnomalyDetector detector = new AnomalyDetector(idOf(metric, queries), metric, queries, configuration,
-                periodicSpikes);
+        String id = watching(metric, queries, region).map(AnomalyDetector::id).orElseGet(() -> idOf(metric, queries));
+        AnomalyDetector detector = new AnomalyDetector(id, metric, queries, configuration, periodicSpikes);
         detectors.put(key(region, detector.id()), detector);
         return detector;
+    }
+
+    /** As {@link #put}, but empty when a detector watches the same already, which stays as it is. */
+    synchronized Optional<AnomalyDetector> create(Metric metric, List<AlarmMetricDataQuery> queries,
+                                                  Configuration configuration, Boolean periodicSpikes, String region) {
+        return watching(metric, queries, region).isPresent() ? Optional.empty()
+                : Optional.of(put(metric, queries, configuration, periodicSpikes, region));
+    }
+
+    Optional<AnomalyDetector> find(String id, String region) {
+        return detectors.get(key(region, id)).map(this::ofAccount);
+    }
+
+    static boolean isWatching(AnomalyDetector detector, Metric metric, List<AlarmMetricDataQuery> queries) {
+        return idOf(detector.metric(), detector.metricDataQueries()).equals(idOf(metric, queries));
+    }
+
+    /** Looks past the IDs, as an earlier version gave them at random. */
+    private Optional<AnomalyDetector> watching(Metric metric, List<AlarmMetricDataQuery> queries, String region) {
+        return inRegion(region).stream().filter(detector -> isWatching(detector, metric, queries)).findFirst();
+    }
+
+    private List<AnomalyDetector> inRegion(String region) {
+        return detectors.scan(key -> key.startsWith(region + "::")).stream().map(this::ofAccount).toList();
+    }
+
+    /** An earlier version took no metric of another account and stored none with it. */
+    private AnomalyDetector ofAccount(AnomalyDetector detector) {
+        Metric metric = detector.metric();
+        return metric == null || metric.accountId() != null ? detector
+                : new AnomalyDetector(detector.id(), metric.inAccount(regionResolver.getAccountId()), null,
+                        detector.configuration(), detector.periodicSpikes());
     }
 
     PaginatedResult<AnomalyDetector> describe(Filter filter, Integer maxResults, String nextToken, String region) {
@@ -82,24 +118,27 @@ public class AnomalyDetectorService {
             throw CloudWatchMetricsException.invalidParameterValue(
                     "MaxResults must be less than or equal to " + MAX_PAGE + ".");
         }
-        List<AnomalyDetector> found = detectors.scan(key -> key.startsWith(region + "::")).stream()
-                .filter(filter::matches)
-                .toList();
+        List<AnomalyDetector> found = inRegion(region).stream().filter(filter::matches).toList();
         return Pagination.paginate(found, AnomalyDetector::id, maxResults == null ? MAX_PAGE : maxResults, nextToken,
                 markers, regionResolver.getAccountId() + ":" + region + ":" + filter,
                 token -> CloudWatchMetricsException.invalidNextToken("Invalid NextToken"));
     }
 
     synchronized void delete(Metric metric, List<AlarmMetricDataQuery> queries, String region) {
-        delete(idOf(metric, queries), region);
+        delete(watching(metric, queries, region).map(AnomalyDetector::id).orElseGet(() -> idOf(metric, queries)),
+                region);
     }
 
     synchronized void delete(String id, String region) {
         String key = key(region, id);
         if (detectors.get(key).isEmpty()) {
-            throw new AwsException("ResourceNotFoundException", "Anomaly detector not found", 404);
+            throw notFound();
         }
         detectors.delete(key);
+    }
+
+    static AwsException notFound() {
+        return new AwsException("ResourceNotFoundException", "Anomaly detector not found", 404);
     }
 
     /**
@@ -123,7 +162,7 @@ public class AnomalyDetectorService {
         return Digests.md5Hex(text.getBytes(StandardCharsets.UTF_8)).toUpperCase(Locale.ROOT);
     }
 
-    private static void requireOneSeries(List<AlarmMetricDataQuery> queries) {
+    private void requireOneSeries(List<AlarmMetricDataQuery> queries) {
         if (queries == null) {
             return;
         }
@@ -137,6 +176,7 @@ public class AnomalyDetectorService {
             throw CloudWatchMetricsException.validationError(
                     "Exactly one element of the metrics list should return data.");
         }
+        metrics.requireMath(queries);
     }
 
     private static void requireRanges(List<TimeRange> ranges) {

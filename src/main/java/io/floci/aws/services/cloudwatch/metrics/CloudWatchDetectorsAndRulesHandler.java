@@ -1,18 +1,21 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
+import io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation;
+import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.Configuration;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.Metric;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.TimeRange;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
-import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -42,7 +45,7 @@ public class CloudWatchDetectorsAndRulesHandler {
     private static final List<String> METRIC_ATTRIBUTES = List.of("Namespace", "MetricName", "Dimensions", "Stat");
 
     private final AnomalyDetectorService detectors;
-    private final InsightRuleService insightRules;
+    private final CloudWatchInsightRulesService insightRules;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
 
@@ -50,7 +53,8 @@ public class CloudWatchDetectorsAndRulesHandler {
     private record Watched(Metric metric, List<AlarmMetricDataQuery> queries) {}
 
     @Inject
-    public CloudWatchDetectorsAndRulesHandler(AnomalyDetectorService detectors, InsightRuleService insightRules,
+    public CloudWatchDetectorsAndRulesHandler(AnomalyDetectorService detectors,
+                                              CloudWatchInsightRulesService insightRules,
                                               RegionResolver regionResolver, ObjectMapper mapper) {
         this.detectors = detectors;
         this.insightRules = insightRules;
@@ -83,13 +87,50 @@ public class CloudWatchDetectorsAndRulesHandler {
     }
 
     private ObjectNode putAnomalyDetector(JsonNode request, String region) {
+        AnomalyDetector defined = defined(request);
+        AnomalyDetector detector = detectors.put(defined.metric(), defined.metricDataQueries(),
+                defined.configuration(), defined.periodicSpikes(), region);
+        return mapper.createObjectNode().put("AnomalyDetectorId", detector.id());
+    }
+
+    /** The detector a PutAnomalyDetector request defines, without its ID. */
+    private AnomalyDetector defined(JsonNode request) {
         CloudWatchRequestShapes.check("PutAnomalyDetector", request);
         Watched watched = watched(request, "Input missing required parameter.");
         JsonNode spikes = request.path("MetricCharacteristics").path("PeriodicSpikes");
-        AnomalyDetector detector = detectors.put(watched.metric(), watched.queries(),
-                configuration(request.path("Configuration")), spikes.isBoolean() ? spikes.booleanValue() : null,
-                region);
-        return mapper.createObjectNode().put("AnomalyDetectorId", detector.id());
+        return new AnomalyDetector(null, watched.metric(), watched.queries(),
+                configuration(request.path("Configuration")), spikes.isBoolean() ? spikes.booleanValue() : null);
+    }
+
+    /**
+     * The ID of the detector a stack creates with the {@code request} of a PutAnomalyDetector, or empty when a detector
+     * watches the same already. That one stays as it is.
+     */
+    public Optional<String> createDetector(JsonNode request, String region) {
+        AnomalyDetector defined = defined(request);
+        return detectors.create(defined.metric(), defined.metricDataQueries(), defined.configuration(),
+                defined.periodicSpikes(), region).map(AnomalyDetector::id);
+    }
+
+    public void putDetector(JsonNode request, String region) {
+        putAnomalyDetector(request, region);
+    }
+
+    /** Whether the detector with the ID watches what {@code request} says to watch. */
+    public boolean isDetectorOn(String id, JsonNode request, String region) {
+        AnomalyDetector defined = defined(request);
+        return detectors.find(id, region).filter(detector -> AnomalyDetectorService.isWatching(detector,
+                defined.metric(), defined.metricDataQueries())).isPresent();
+    }
+
+    /** The PutAnomalyDetector request that makes the detector with the ID as it is. */
+    public ObjectNode detectorRequest(String id, String region) {
+        return toJson(detectors.find(id, region).orElseThrow(AnomalyDetectorService::notFound))
+                .retain(SINGLE_METRIC, METRIC_MATH, "Configuration", "MetricCharacteristics");
+    }
+
+    public void deleteDetector(String id, String region) {
+        detectors.delete(id, region);
     }
 
     private ObjectNode describeAnomalyDetectors(JsonNode request, String region) {
@@ -115,6 +156,11 @@ public class CloudWatchDetectorsAndRulesHandler {
         CloudWatchRequestShapes.check("DeleteAnomalyDetector", request);
         String id = text(request, "AnomalyDetectorId");
         if (id != null) {
+            if (METRIC_ATTRIBUTES.stream().anyMatch(request::hasNonNull) || request.hasNonNull(SINGLE_METRIC)
+                    || request.hasNonNull(METRIC_MATH)) {
+                throw CloudWatchMetricsException.invalidParameterCombination(
+                        "AnomalyDetectorId cannot be used with the metric of the anomaly detector.");
+            }
             detectors.delete(id, region);
         } else {
             Watched watched = watched(request, "Either an AnomalyDetectorId or a metric definition must be provided "
@@ -213,9 +259,11 @@ public class CloudWatchDetectorsAndRulesHandler {
         CloudWatchRequestShapes.check("PutInsightRule", request);
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : request.path("Tags")) {
-            tags.put(text(tag, "Key"), text(tag, "Value"));
+            if (tags.put(text(tag, "Key"), text(tag, "Value")) != null) {
+                throw CloudWatchMetricsException.invalidParameterValue("Tags require unique keys.");
+            }
         }
-        insightRules.put(text(request, "RuleName"), text(request, "RuleState"), text(request, "RuleDefinition"),
+        insightRules.put(text(request, "RuleName"), text(request, "RuleDefinition"), text(request, "RuleState"),
                 JsonNodes.asBoolean(request.path("ApplyOnTransformedLogs"), false), tags, region);
         return mapper.createObjectNode();
     }
@@ -224,8 +272,8 @@ public class CloudWatchDetectorsAndRulesHandler {
         PaginatedResult<InsightRule> page = insightRules.describe(maxResults(request), nextToken(request), region);
         List<ObjectNode> rules = page.items().stream().map(rule -> mapper.createObjectNode()
                 .put("Name", rule.name())
-                .put("State", rule.enabled() ? "ENABLED" : "DISABLED")
-                .put("Schema", rule.schema())
+                .put("State", rule.state())
+                .put("Schema", InsightRuleEvaluation.schemaOf(rule.definition()))
                 .put("Definition", rule.definition())
                 .put("ManagedRule", false)
                 .put("ApplyOnTransformedLogs", rule.applyOnTransformedLogs())).toList();
@@ -247,11 +295,11 @@ public class CloudWatchDetectorsAndRulesHandler {
         return JsonNodes.asTexts(names);
     }
 
-    private ObjectNode failures(List<InsightRuleService.Failure> failures) {
+    private ObjectNode failures(List<CloudWatchInsightRulesService.Failure> failures) {
         ObjectNode answer = mapper.createObjectNode();
         ArrayNode list = answer.putArray("Failures");
-        for (InsightRuleService.Failure failure : failures) {
-            list.addObject().put("FailureResource", failure.ruleName())
+        for (CloudWatchInsightRulesService.Failure failure : failures) {
+            list.addObject().put("FailureResource", failure.resource())
                     .put("ExceptionType", failure.exceptionType())
                     .put("FailureCode", failure.code())
                     .put("FailureDescription", failure.description());
