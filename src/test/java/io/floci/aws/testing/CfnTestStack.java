@@ -8,11 +8,14 @@ import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * A CloudFormation stack a test creates and updates through the SDK, and the SDK clients the test
@@ -73,6 +76,36 @@ public final class CfnTestStack implements AfterEachCallback {
     /** Updates the stack to {@code template} and waits for {@code expectedStatus}. */
     public Stack update(String template, String expectedStatus) {
         return CfnStackWaits.updateStack(client(CloudFormationClient.builder()), name, template, expectedStatus);
+    }
+
+    /** The same with {@code DisableRollback}, so that a failed update stays as it is. */
+    public Stack updateWithoutRollback(String template, String expectedStatus) {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(name).templateBody(template).disableRollback(true));
+        return CfnStackWaits.awaitStatus(client, name, expectedStatus);
+    }
+
+    /** Takes the stack back from an update that failed without rollback. */
+    public Stack rollBack() {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.rollbackStack(request -> request.stackName(name));
+        return CfnStackWaits.awaitStatus(client, name, "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    /** The physical IDs of the resources of this stack or one nested in it, by their logical IDs. */
+    public Map<String, String> resources(String stackName) {
+        return client(CloudFormationClient.builder()).describeStackResources(request -> request.stackName(stackName))
+                .stackResources().stream()
+                .collect(Collectors.toMap(StackResource::logicalResourceId, StackResource::physicalResourceId));
+    }
+
+    /** Why the last update of the resource failed, as the events of its stack say, or null when none did. */
+    public String reasonOf(String stackName, String logicalId) {
+        return client(CloudFormationClient.builder()).describeStackEvents(request -> request.stackName(stackName))
+                .stackEvents().stream()
+                .filter(event -> logicalId.equals(event.logicalResourceId())
+                        && "UPDATE_FAILED".equals(event.resourceStatusAsString()))
+                .map(StackEvent::resourceStatusReason).findFirst().orElse(null);
     }
 
     /**
