@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -344,6 +345,9 @@ public class CfnResourceDispatcher {
                     // Before the provisioner runs, so nothing is created for a resource the stack
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
+                }
+                if (inStack) {
+                    CfnStackTags.requireTemplateTags(resourceType, properties, engine);
                 }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
                 handlerWork.follows(existingAttributes);

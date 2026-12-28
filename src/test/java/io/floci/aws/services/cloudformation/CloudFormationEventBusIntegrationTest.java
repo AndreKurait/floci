@@ -1101,10 +1101,10 @@ class CloudFormationEventBusIntegrationTest {
         String[][] cases = {
                 {"reserved-lower", """
                         [{"Key":"aws:reserved","Value":"value"}]
-                        """, "reserved aws: prefix"},
+                        """, "aws: prefixed tag key names are not allowed for external use."},
                 {"reserved-upper", """
                         [{"Key":"AWS:reserved","Value":"value"}]
-                        """, "reserved aws: prefix"},
+                        """, "aws: prefixed tag key names are not allowed for external use."},
                 {"invalid-key", """
                         [{"Key":"bad*key","Value":"value"}]
                         """, "Key contains unsupported characters"},

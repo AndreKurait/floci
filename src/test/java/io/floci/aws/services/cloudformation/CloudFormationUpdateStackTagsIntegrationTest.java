@@ -4,6 +4,8 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +56,25 @@ class CloudFormationUpdateStackTagsIntegrationTest {
                     .when().post("/").then().statusCode(200);
             assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
             assertEquals(Map.of("Env", "final", "Team", "latest"), tags(stackName));
+        } finally {
+            cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    /** AWS gave this reason for both a parameter and another service's resource. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"AWS::SSM::Parameter\", \"Properties\": {\"Type\": \"String\", \"Value\": \"v\", \"Tags\": {\"aws:hostile\": \"y\"}}",
+            "\"AWS::SNS::Topic\", \"Properties\": {\"Tags\": [{\"Key\": \"aws:cloudformation:stack-name\", \"Value\": \"y\"}]}"})
+    void aTemplateIsRefusedATagOnlyAwsMayGive(String resource) {
+        String stackName = "cfn-refused-template-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        cfn("CreateStack", stackName).formParam("TemplateBody", "{\"Resources\":{\"Tagged\":{\"Type\":" + resource + "}}}")
+                .when().post("/").then().statusCode(200);
+        try {
+            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals("aws: prefixed tag key names are not allowed for external use.",
+                    CfnStackWaits.failedResourceReason(stackName));
         } finally {
             cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);

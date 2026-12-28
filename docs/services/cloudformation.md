@@ -1831,7 +1831,8 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
   template are held to what the tags of a stack are.
 - A key that begins with `aws:`, in any letter case, and more than
   [50 tags](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStack.html) are refused with
-  `ValidationError`.
+  `ValidationError`. A resource to which the template gives a tag with such a key fails with the same text, whatever its
+  service says to one.
 - A resource of a stack that was made before Floci did this gets the tags with the next update that changes the resource
   or the tags of the stack.
 - With IAM enforcement on they need the [right to tag](#permissions-for-a-stacks-resources), as the template's do.

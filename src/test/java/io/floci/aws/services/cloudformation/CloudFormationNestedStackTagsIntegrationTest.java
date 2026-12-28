@@ -154,12 +154,7 @@ class CloudFormationNestedStackTagsIntegrationTest {
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
         assertEquals(child, nestedStackId(stackName, "ChildStack"));
         assertEquals(Map.of("team", "blue", "owner", "a"), tags(child));
-        String events = cfn("DescribeStackEvents", stackName).when().post("/")
-                .then().statusCode(200).extract().asString();
-        return XmlParser.extractGroups(events, "member").stream()
-                .filter(event -> "ChildStack".equals(event.get("LogicalResourceId"))
-                        && event.get("ResourceStatus").endsWith("_FAILED"))
-                .findFirst().orElseThrow().get("ResourceStatusReason");
+        return CfnStackWaits.failedResourceReason(stackName);
     }
 
     private static String childTemplate(String description, String bucket) {

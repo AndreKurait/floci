@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.TagForm;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CfnStackTagsTest {
@@ -120,6 +122,34 @@ class CfnStackTagsTest {
             """)
     void aTagThatIsNoPlainTextInATemplateIsNotPassedOn(String key, String value) {
         assertEquals(Map.of("Cost", "1"), CfnStackTags.of(TOPIC, Map.of(key, value, "Cost", "1"), null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            TOPIC + "|{\"Tags\": [{\"Key\": \"team\", \"Value\": \"x\"}, {\"Key\": \"aws:team\", \"Value\": \"x\"}]}",
+            TOPIC + "|{\"Tags\": {\"Fn::If\": [\"Yes\", [{\"Key\": {\"Fn::Join\": [\"\", [\"AWS\", \":team\"]]}}], []]}}",
+            "AWS::SSM::Parameter|{\"Tags\": {\"aws:cloudformation:stack-name\": \"other\"}}",
+            "AWS::EC2::CapacityReservation|{\"TagSpecifications\": [{\"ResourceType\": \"capacity-reservation\", "
+                    + "\"Tags\": [{\"Key\": \"aws:team\", \"Value\": \"x\"}]}]}"})
+    void aTemplateCannotGiveATagOnlyAwsMayGive(String type, String properties) {
+        CloudFormationTemplateEngine yes = new CloudFormationTemplateEngine("000000000000", "us-east-1", "stack",
+                "stack-id", Map.of(), Map.of(), Map.of(), Map.of("Yes", true), Map.of(), MAPPER, name -> null,
+                value -> value);
+
+        assertEquals("aws: prefixed tag key names are not allowed for external use.", assertThrows(AwsException.class,
+                () -> CfnStackTags.requireTemplateTags(type, MAPPER.readTree(properties), yes)).getMessage());
+    }
+
+    @Test
+    void anyOtherTagOfATemplateIsLeftToTheService() {
+        for (String properties : List.of("{}", "{\"Tags\": null}", "{\"Tags\": []}",
+                "{\"Tags\": [{\"Key\": \"team\", \"Value\": \"aws:x\"}, {\"Value\": \"aws:x\"}, \"aws:x\"]}",
+                "{\"DisplayName\": \"aws:x\"}")) {
+            CfnStackTags.requireTemplateTags(TOPIC, MAPPER.readTree(properties), engine);
+        }
+        CfnStackTags.requireTemplateTags(TOPIC, null, engine);
+        CfnStackTags.requireTemplateTags("AWS::SNS::Subscription", MAPPER.readTree("{\"Tags\": {\"aws:x\": \"\"}}"),
+                engine);
     }
 
     @Test

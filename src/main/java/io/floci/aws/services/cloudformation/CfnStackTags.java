@@ -17,9 +17,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -38,7 +41,7 @@ import java.util.TreeMap;
  * the time an update or a rollback writes it again. One made before stacks gave their tags has none, and gets them
  * with the next update that changes it or the tags of the stack.
  */
-final class CfnStackTags {
+public final class CfnStackTags {
 
     /** The tags of its stack that a resource was given when it was last written, a JSON object. */
     static final String GIVEN_ATTR = "__FlociStackTags";
@@ -67,13 +70,47 @@ final class CfnStackTags {
      * AWS may give, in any letter case, and more tags than a stack can have.
      */
     static void require(Map<String, String> tags) {
-        if (tags.keySet().stream().anyMatch(ReservedTagKeys::isReserved)) {
-            throw new AwsException("ValidationError",
-                    "aws: prefixed tag key names are not allowed for external use.", 400);
-        }
+        requireKeys(tags.keySet());
         if (tags.size() > MOST) {
             throw new AwsException("ValidationError", "Tags must have length less than or equal to " + MOST, 400);
         }
+    }
+
+    /**
+     * Refuses a resource of {@code type} a tag of the template whose key only AWS may give, which would pass for
+     * CloudFormation's own. It is CloudFormation that answers, before the service is asked: AWS has one text for an SSM
+     * parameter and an AppConfig application, and AppConfig's own answer to such a key is another.
+     */
+    public static void requireTemplateTags(String type, JsonNode properties, CloudFormationTemplateEngine engine) {
+        CfnHandlerPermissions.tags(type).filter(tags -> tags.form() != TagForm.OTHER)
+                .ifPresent(tags -> requireKeys(templateKeys(tags, properties, engine)));
+    }
+
+    private static void requireKeys(Set<String> keys) {
+        if (keys.stream().anyMatch(ReservedTagKeys::isReserved)) {
+            throw new AwsException("ValidationError",
+                    "aws: prefixed tag key names are not allowed for external use.", 400);
+        }
+    }
+
+    /** The keys of the tags the template gives a resource. */
+    private static Set<String> templateKeys(Tags property, JsonNode properties, CloudFormationTemplateEngine engine) {
+        String[] steps = property.property().split("/");
+        JsonNode value = properties == null ? null : shape(properties.get(steps[2]), engine);
+        Set<String> keys = new HashSet<>();
+        if (value == null) {
+            return keys;
+        }
+        for (JsonNode tags : steps.length == 3 ? List.of(value) : value.valueStream()
+                .map(specification -> shape(shape(specification, engine).get(steps[steps.length - 1]), engine)).toList()) {
+            if (tags != null && tags.isObject()) {
+                keys.addAll(tags.propertyNames());
+            } else if (tags != null) {
+                tags.forEach(tag -> keys.add(text(shape(tag, engine).path("Key"), engine)));
+            }
+        }
+        keys.remove(null);
+        return keys;
     }
 
     /** Whether a resource of {@code type} is given the tags of its stack. */
