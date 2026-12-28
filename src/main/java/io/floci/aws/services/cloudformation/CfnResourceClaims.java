@@ -80,7 +80,7 @@ final class CfnResourceClaims {
 
     static Identity identity(String type, String logicalId, JsonNode template, CloudFormationTemplateEngine engine) {
         List<String> pointers = IDENTIFIERS.get(type);
-        if (pointers == null || EXEMPT_TYPES.contains(type)) {
+        if (pointers == null || EXEMPT_TYPES.contains(type) || "AWS::S3::BucketPolicy".equals(type)) {
             return null;
         }
         List<String> values = new ArrayList<>();
