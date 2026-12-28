@@ -6806,6 +6806,132 @@ def test_a_member_documented_as_requiring_what_the_reference_does_not_give_fails
         r.documented_member_companions([document], models)
 
 
+def deployment_document(members: dict[str, dict], other: str = "UpdateDeploymentGroup",
+                        kinds: tuple[str, ...] = ("deploymentgroup",), own: tuple[str, ...] = ("deploymentgroup",),
+                        tagging: bool = False) -> tuple[dict, dict]:
+    """CodeDeploy's reference listing CreateDeployment, on the types `own`, as authorized by `other` too, on the types
+    `kinds`, and botocore's model of its request, holding `members`."""
+    document = {"Name": "codedeploy", "Operations": [{"Name": "CreateDeployment", "SDK": [{"Name": "codedeploy"}],
+                                                      "AuthorizedActions": [{"Service": "codedeploy", "Name": name}
+                                                                            for name in ("CreateDeployment", other)]}],
+                "Actions": [{"Name": "CreateDeployment", "Resources": [{"Name": kind} for kind in own]},
+                            {"Name": other, "Resources": [{"Name": kind} for kind in kinds],
+                             "Annotations": {"Properties": {"IsTaggingOnly": tagging}}}]}
+    model = {"operations": {"CreateDeployment": {"input": {"shape": "CreateDeploymentInput"}}}, "shapes": {
+        "Boolean": {"type": "boolean"}, "String": {"type": "string"},
+        "Priority": {"type": "string", "enum": ["NORMAL", "EXPEDITED"]},
+        "Alarms": {"type": "structure", "members": {"enabled": {"shape": "Boolean", **members.pop("enabled", {})}}},
+        "CreateDeploymentInput": {"type": "structure", "members": {"applicationName": {"shape": "String"}, **members}}}}
+    return document, {"codedeploy": model}
+
+
+ALARMS_DOCUMENTATION = (
+    "<p>Overrides the alarms of the deployment group.</p> <note> <p>If you specify an "
+    "<code>overrideAlarmConfiguration</code>, you need the <code>UpdateDeploymentGroup</code> IAM permission when "
+    "calling <code>CreateDeployment</code>.</p> </note>")
+PRIORITY_DOCUMENTATION = (
+    "<p>To create an <code>EXPEDITED</code> deployment on any deployment group, you need permission for "
+    "<code>codedeploy:StopDeployment</code> on that deployment group, because an expedited deployment can stop a "
+    "waiting deployment.</p>")
+
+
+def member_needs(members: dict[str, dict], **changed) -> list[dict]:
+    """What `member_permission_companions` gives CreateDeployment whose request holds `members`."""
+    document, models = deployment_document(members, **changed)
+    found = r.member_permission_companions([document], models)
+    assert r.companions([document], None, models=models) == found
+    built = anchored()
+    built["companions"] = found
+    assert r.validate(built, []) == []
+    return found.get("codedeploy", {}).get("CreateDeployment", [])
+
+
+def test_a_member_documented_as_needing_a_permission_needs_it_where_the_request_gives_the_member():
+    override = {"shape": "Alarms", "documentation": ALARMS_DOCUMENTATION}
+    needed = {"action": "codedeploy:UpdateDeploymentGroup", "member": "overrideAlarmConfiguration",
+              "types": ["deploymentgroup"], "callerPolicyWhenChained": False}
+    # By its name alone: an override of nothing but a list, or of nothing, is given as well.
+    assert member_needs({"overrideAlarmConfiguration": override}) == [needed]
+    # The structure documented so is another member's too, which the sentence says nothing of.
+    assert member_needs({"alarms": override}) == []
+    # Nor does one say anything that the reference does not list, or lists as tagging, which another table checks.
+    assert member_needs({"overrideAlarmConfiguration": override}, other="StopDeployment") == []
+    assert member_needs({"overrideAlarmConfiguration": override}, tagging=True) == []
+    # An action of types the operation's own is given none of acts on nothing the request names.
+    assert member_needs({"overrideAlarmConfiguration": override}, kinds=("application",)) == []
+    # One another reading gives the operation is left to it.
+    document, models = deployment_document({"overrideAlarmConfiguration": override})
+    assert r.member_permission_companions([document], models, {"codedeploy": {"CreateDeployment": [needed]}}) == {}
+    # A structure within a structure of the request has no reading that tells whether it is given.
+    models["codedeploy"]["shapes"]["Overrides"] = {"type": "structure",
+                                                   "members": {"overrideAlarmConfiguration": override}}
+    models["codedeploy"]["shapes"]["CreateDeploymentInput"]["members"] = {"overrides": {"shape": "Overrides"}}
+    with pytest.raises(ValueError, match="which is read of a member of the request's own only"):
+        r.member_permission_companions([document], models)
+
+
+def test_a_value_documented_as_needing_a_permission_needs_it_where_the_request_sets_the_member_to_it():
+    priority = {"shape": "Priority", "documentation": PRIORITY_DOCUMENTATION}
+    needed = {"action": "codedeploy:StopDeployment", "member": "priority", "values": ["EXPEDITED"],
+              "types": ["deploymentgroup"], "callerPolicyWhenChained": False}
+    assert member_needs({"priority": priority}, other="StopDeployment") == [needed]
+    # An action of no type is needed on the resource the sentence names, and on `*` where it names none.
+    assert member_needs({"priority": priority}, other="StopDeployment", kinds=()) == [needed]
+    anywhere = {**priority, "documentation": PRIORITY_DOCUMENTATION.replace(" on that deployment group", "")}
+    assert member_needs({"priority": anywhere}, other="StopDeployment", kinds=()) == [
+        {"action": "codedeploy:StopDeployment", "member": "priority", "values": ["EXPEDITED"], "anyResource": True,
+         "keys": {}, "callerPolicyWhenChained": False}]
+    # Where the operation has no type either, the action is needed where the operation is.
+    assert member_needs({"priority": anywhere}, other="StopDeployment", kinds=(), own=()) == [
+        {"action": "codedeploy:StopDeployment", "member": "priority", "values": ["EXPEDITED"],
+         "callerPolicyWhenChained": False}]
+    document, models = deployment_document({"priority": {**priority, "shape": "String"}}, other="StopDeployment")
+    with pytest.raises(ValueError, match="EXPEDITED, which is no value of the member's enum"):
+        r.member_permission_companions([document], models)
+
+
+@pytest.mark.parametrize("sentence, value", [
+    ("When this is <code>true</code>, you must have the <code>codedeploy:StopDeployment</code> permission on the "
+     "deployment group to create it.", "true"),
+    ("The <code>codedeploy:StopDeployment</code> permission is required if you set <code>enabled</code> to "
+     "<code>false</code> in order to stop it.", "false"),
+])
+def test_a_flag_documented_as_needing_a_permission_needs_it_where_the_request_sets_it_so(sentence, value):
+    assert member_needs({"overrideAlarmConfiguration": {"shape": "Alarms"},
+                         "enabled": {"documentation": f"<p>{sentence}</p>"}}, other="StopDeployment") == [
+        {"action": "codedeploy:StopDeployment", "member": "overrideAlarmConfiguration.enabled", "values": [value],
+         "types": ["deploymentgroup"], "callerPolicyWhenChained": False}]
+
+
+@pytest.mark.parametrize("sentence", [
+    "To specify <code>description</code>, the calling principal must have permission for the "
+    "<code>codedeploy:StopDeployment</code> action in addition to <code>codedeploy:CreateDeployment</code>.",
+    "To use this field, you must also have the <code>codedeploy:StopDeployment</code> permission on the group.",
+])
+def test_a_member_documented_in_other_words_as_needing_a_permission_needs_it_too(sentence):
+    assert member_needs({"description": {"shape": "String", "documentation": f"<p>{sentence}</p>"}},
+                        other="StopDeployment") == [
+        {"action": "codedeploy:StopDeployment", "member": "description", "types": ["deploymentgroup"],
+         "callerPolicyWhenChained": False}]
+
+
+def test_the_table_needs_the_permissions_the_documentation_of_a_member_asks_for():
+    companions = json.loads(r.OUTPUT.read_text())["companions"]
+    assert {(f"{namespace}:{operation}", companion["action"], companion["member"], *companion.get("values", []))
+            for namespace, operation in (("acm-pca", "IssueCertificate"), ("cloudwatch", "PutCompositeAlarm"),
+                                         ("cloudwatch", "PutMetricAlarm"), ("codedeploy", "CreateDeployment"),
+                                         ("sts", "GetWebIdentityToken"))
+            for companion in companions[namespace][operation]} >= {
+        ("acm-pca:IssueCertificate", "acm-pca:GetCertificate", "ReturnValues", "CERTIFICATE"),
+        ("cloudwatch:PutCompositeAlarm", "cloudwatch:ListTagsForResource",
+         "ActionConfiguration.AlarmTagsPropagation.Enabled", "true"),
+        ("cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource",
+         "ActionConfiguration.AlarmTagsPropagation.Enabled", "true"),
+        ("codedeploy:CreateDeployment", "codedeploy:StopDeployment", "priority", "EXPEDITED"),
+        ("codedeploy:CreateDeployment", "codedeploy:UpdateDeploymentGroup", "overrideAlarmConfiguration"),
+        ("sts:GetWebIdentityToken", "sts:SetWebIdentityTokenScope", "Scope")}
+
+
 def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
         "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
     """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each

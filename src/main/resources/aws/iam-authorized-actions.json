@@ -4922,6 +4922,33 @@
     }
   },
   "companions": {
+    "acm-pca": {
+      "IssueCertificate": [
+        {
+          "action": "acm-pca:GetCertificate",
+          "member": "ReturnValues",
+          "values": [
+            "CERTIFICATE"
+          ],
+          "types": [
+            "certificate-authority"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "agent-registry": {
+      "UpdateRegistry": [
+        {
+          "action": "agent-registry:PutRecordVisibilityConfiguration",
+          "member": "recordVisibilityConfiguration",
+          "types": [
+            "registry"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "apigateway": {
       "CreateDomainName": [
         {
@@ -5683,6 +5710,46 @@
       ]
     },
     "cloudwatch": {
+      "PutCompositeAlarm": [
+        {
+          "action": "cloudwatch:ListTagsForResource",
+          "member": "ActionConfiguration.AlarmTagsPropagation.Enabled",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "alarm"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutLogAlarm": [
+        {
+          "action": "cloudwatch:ListTagsForResource",
+          "member": "ActionConfiguration.AlarmTagsPropagation.Enabled",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "alarm"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutMetricAlarm": [
+        {
+          "action": "cloudwatch:ListTagsForResource",
+          "member": "ActionConfiguration.AlarmTagsPropagation.Enabled",
+          "values": [
+            "true"
+          ],
+          "types": [
+            "alarm",
+            "dataset"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
       "QueryMetrics": [
         {
           "action": "cloudwatch:ListMetrics",
@@ -5705,6 +5772,29 @@
               "member": "?duration"
             }
           },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "codedeploy": {
+      "CreateDeployment": [
+        {
+          "action": "codedeploy:StopDeployment",
+          "member": "priority",
+          "values": [
+            "EXPEDITED"
+          ],
+          "types": [
+            "deploymentgroup"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "codedeploy:UpdateDeploymentGroup",
+          "member": "overrideAlarmConfiguration",
+          "types": [
+            "deploymentgroup"
+          ],
           "callerPolicyWhenChained": false
         }
       ]
@@ -6130,6 +6220,22 @@
           ],
           "types": [
             "jobRun"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
+    "fsx": {
+      "DeleteFileSystem": [
+        {
+          "action": "fsx:CreateBackup",
+          "member": "LustreConfiguration.SkipFinalBackup",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "backup",
+            "file-system"
           ],
           "callerPolicyWhenChained": false
         }
@@ -7500,6 +7606,13 @@
           "claim": "https://aws.amazon.com/tags",
           "key": "aws:RequestTag/${TagKey}",
           "carried": "aws:PrincipalTag/${TagKey}",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetWebIdentityToken": [
+        {
+          "action": "sts:SetWebIdentityTokenScope",
+          "member": "Scope",
           "callerPolicyWhenChained": false
         }
       ]

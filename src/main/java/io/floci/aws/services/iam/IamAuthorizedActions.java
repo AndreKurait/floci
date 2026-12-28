@@ -1558,24 +1558,34 @@ public final class IamAuthorizedActions {
 
         /**
          * Whether the values a request gives the member at the companion's path call for it: any value, or one of
-         * {@code values} where it names any, as the request gives it, or one that is empty or not as {@code emptied}
-         * says.
+         * {@code values} where it names any, as {@link #setTo} reads it, or one that is empty or not as
+         * {@code emptied} says.
          */
         public boolean givenIn(List<String> given) {
             if (emptied != null) {
                 return given.stream().anyMatch(value -> value.isEmpty() == emptied);
             }
-            return !given.isEmpty() && (values.isEmpty() || given.stream().anyMatch(values::contains));
+            return !given.isEmpty() && (values.isEmpty() || setTo(given));
         }
 
         /**
          * Whether the values a request gives a member named on its own, of its body, its Query form or its URI's query
          * ({@code ?name}), call for the companion: one of {@code values}, as the request-resource table reads a value
-         * ({@link RequestResources#among}), a flag's letter case aside, as a handler parsing it with
-         * {@code Boolean.parseBoolean} reads {@code TRUE} as set and {@code " true "} as not.
+         * ({@link RequestResources#among}), or, for a flag, one that names it as AWS's JSON deserializers read a
+         * boolean ({@link JsonBooleanCoercion#named}: {@code TRUE}, {@code 1}). A value that names neither
+         * ({@code " true "}) calls for the companion too, as one handler refuses it, another reads it as true and a
+         * third as false.
          */
         public boolean setTo(List<String> given) {
-            return given.stream().anyMatch(value -> RequestResources.among(values, value));
+            return given.stream().anyMatch(value -> RequestResources.among(values, value) || namesFlag(value));
+        }
+
+        private boolean namesFlag(String value) {
+            if (!values.contains("true") && !values.contains("false")) {
+                return false;
+            }
+            Boolean named = JsonBooleanCoercion.named(value);
+            return named == null || values.contains(named.toString());
         }
 
         /**

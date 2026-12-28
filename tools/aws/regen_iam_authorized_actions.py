@@ -9238,7 +9238,8 @@ def companions(documents: list[dict], page: dict | None,
     boolean member named after them, where it sets it to true, or one named after their opposite, where it sets it to
     false (`member_flag_companions`), or by naming the resource they pass (`passed_name_companions`), and those its documentation needs for the kind of thing a member's value says
     it acts on (`kind_companions`) and for the options of the request it lists (`option_companions`), and those its
-    documentation of a request member says a request giving the member needs (`documented_member_companions`). Each
+    documentation of a request member says a request giving the member needs (`documented_member_companions`), or its
+    caller a permission for (`member_permission_companions`). Each
     request is read in botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
@@ -9274,7 +9275,7 @@ def companions(documents: list[dict], page: dict | None,
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions, passed_name_companions, kind_companions,
-                    option_companions, documented_member_companions):
+                    option_companions, documented_member_companions, member_permission_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -9573,6 +9574,23 @@ OPTION_RE = re.compile(r"^(?:an? |the )?(?P<words>[A-Za-z]+(?: [a-z]+)*?)(?P<tru
 # ses:ListContacts.").
 MEMBER_ALSO_RE = re.compile(r"\balso requires permission for (?P<action>[a-z0-9-]+:[A-Za-z]+) on the "
                             r"(?P<words>[a-z]+(?: [a-z]+)*), in addition to (?P<own>[a-z0-9-]+:[A-Za-z]+)\.")
+# A sentence of a request member's saying the caller needs a permission beside the operation's own, for giving the
+# member ("To specify Scope, the calling principal must have permission for the sts:SetWebIdentityTokenScope action in
+# addition to sts:GetWebIdentityToken.", "If you specify an overrideAlarmConfiguration, you need the
+# UpdateDeploymentGroup IAM permission when calling CreateDeployment.", "To use this field, you must also have the ...
+# permission on the registry."), for a value of it ("When this is true, you must have the cloudwatch:ListTagsForResource
+# permission on the alarm", "To use CERTIFICATE, you must have the acm-pca:GetCertificate permission on the private
+# CA.", "To create an EXPEDITED deployment on any deployment group, you need permission for codedeploy:StopDeployment on
+# that deployment group"), or for a value it is set to ("The fsx:CreateBackup permission is required if you set
+# SkipFinalBackup to false").
+MEMBER_NEEDS_RE = re.compile(
+    r"(?:\b(?:(?:To specify|If you specify)(?: an?)? (?P<member>[A-Za-z][A-Za-z0-9]*)|To use this field"
+    r"|When this is (?P<flag>true|false)|To (?:use|create an?) (?P<value>[A-Z][A-Z_]+)(?: [a-z]+)*), "
+    r"(?:you|the calling principal) (?:must(?: also)? have|need) (?:the |permission for (?:the )?)?"
+    r"(?P<action>(?:[a-z0-9-]+:)?[A-Z][A-Za-z]+)\b(?:(?: IAM)? permission\b| action\b)?"
+    r"(?: on (?:the|that) (?P<place>[a-z]+(?: [a-z]+)*?)(?=[,.]| to ))?"
+    r"|\bThe (?P<needed>[a-z0-9-]+:[A-Z][A-Za-z]+) permission is required if you set (?P<set>[A-Za-z][A-Za-z0-9]*) to "
+    r"(?P<to>true|false)\b)")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -10092,6 +10110,75 @@ def documented_member_companions(documents: list[dict], models: dict[str, dict] 
                     {"action": action, "member": path, "types": types, "callerPolicyWhenChained": False}
                     for (action, path), types in sorted(needed.items())]
     return found
+
+
+def member_permission_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                                 given: dict[str, dict[str, list[dict]]] | None = None
+                                 ) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of a member of an operation's request says its caller needs a permission
+    for, where the request gives the member or sets it to a value (`MEMBER_NEEDS_RE`): STS's GetWebIdentityToken with a
+    `Scope` needs sts:SetWebIdentityTokenScope, CloudWatch's PutMetricAlarm setting
+    `ActionConfiguration.AlarmTagsPropagation.Enabled` needs cloudwatch:ListTagsForResource on the alarm, and
+    CodeDeploy's CreateDeployment of `priority` EXPEDITED needs codedeploy:StopDeployment on the deployment group. Each
+    member of the request's body, and of a structure under it, is read, for each action the reference lists for the
+    operation, not tagging, which the tag-on-create table checks, nor given by another reading (`given`). A structure or
+    a list of the request's own that needs the action when it is given is read by its name alone, without `.*`, as one
+    holding nothing but a list, or nothing at all, is given too; one further down fails the generation. The action is
+    needed on the operation's own resources of the types the reference gives both it and the operation's own action
+    (step 3.1). One of no type is needed on the resource of the operation's the sentence names ("on that deployment
+    group", `deploymentgroup`), or on `*` where it names none, which is where an operation of no type is; one whose
+    types the operation's own action is given none of acts on nothing the operation names, and is left unread. A
+    sentence naming another member than the one it documents is a shared structure's and says nothing of this one, and
+    so is one naming an action the reference does not list for the operation. A value that botocore's enum of the member
+    does not have fails the generation, as the check would never be made. Read in botocore's model of each client the
+    reference lists the operation for (`models` by client, botocore's own unless given)."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        needed: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+        for shapes, spec in requests:
+            for path, documentation in _documented_members(shapes, spec["input"]["shape"]):
+                member = path.removesuffix(".*").rsplit(".", 1)[-1]
+                for sentence in MEMBER_NEEDS_RE.finditer(_documentation_text(documentation)):
+                    action = sentence["action"] or sentence["needed"]
+                    action = action if ":" in action else f"{namespace}:{action}"
+                    named = sentence["member"] or sentence["set"] or member
+                    if action.split(":", 1)[0] != namespace or action.split(":", 1)[1] not in listed \
+                            or _tagging(actions, action.split(":", 1)[1]) or action in already \
+                            or named.lower() != member.lower():
+                        continue
+                    value = sentence["value"]
+                    if value is not None and value not in _enum_at(shapes, spec, path):
+                        raise ValueError(f"botocore's documentation of {path} of {namespace}:{name} needs {action} for "
+                                         f"{value}, which is no value of the member's enum")
+                    value = value or sentence["flag"] or sentence["to"]
+                    if value is None and path.endswith(".*"):
+                        if "." in path.removesuffix(".*"):
+                            raise ValueError(f"botocore's documentation of {path} of {namespace}:{name} needs {action} "
+                                             "for giving it, which is read of a member of the request's own only")
+                        path = member
+                    needed[action, path] = value, sentence["place"]
+        kinds = _own_types(actions, name, name)[0]
+        for (action, path), (value, place) in sorted(needed.items()):
+            types, own = _own_types(actions, action.split(":", 1)[1], name)
+            if types and not own:
+                continue
+            if not types and place is not None:
+                types = own = [kind for kind in kinds
+                               if re.findall(r"[a-z0-9]", kind.lower()) == list(place.replace(" ", ""))]
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "member": path, **({"values": [value]} if value else {}),
+                 **({"types": own} if types else {"anyResource": True, "keys": {}} if kinds else {}),
+                 "callerPolicyWhenChained": False})
+    return found
+
+
+def _enum_at(shapes: dict, spec: dict, path: str) -> list[str]:
+    """The values botocore's enum of the request member at `path` has, none for a member without one."""
+    shape = shapes[spec["input"]["shape"]]
+    for step in path.removesuffix(".*").split("."):
+        shape = shapes[shape["members"][step]["shape"]]
+    return shape.get("enum", [])
 
 
 def _documented_members(shapes: dict, name: str, path: str = "", within: tuple[str, ...] = ()):

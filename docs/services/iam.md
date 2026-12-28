@@ -3653,7 +3653,14 @@ for its `witnessRegion` ("Permission to set a witness Region"). An `UpdateCluste
 ("you need this permission for each current peer cluster that your list omits"). A sentence saying
 what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
 `DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
-snapshot ("CreateSnapshot permission is required to create a final snapshot"). A sentence saying the operation requires
+snapshot ("CreateSnapshot permission is required to create a final snapshot"). Where the documentation of a request
+member says that its caller needs a permission, the request that gives the member, or sets it to the value the
+sentence names, needs it: CodeDeploy's `CreateDeployment` needs `codedeploy:UpdateDeploymentGroup`
+on its deployment group for an `overrideAlarmConfiguration` and `codedeploy:StopDeployment` for a `priority` of
+`EXPEDITED`, CloudWatch's `PutMetricAlarm` and `PutCompositeAlarm` need `cloudwatch:ListTagsForResource` on the alarm
+where `ActionConfiguration.AlarmTagsPropagation.Enabled` is true, AWS Private CA's `IssueCertificate` needs
+`acm-pca:GetCertificate` for `ReturnValues` of `CERTIFICATE`, and STS's `GetWebIdentityToken` needs
+`sts:SetWebIdentityTokenScope` for a `Scope`. A sentence saying the operation requires
 a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
 action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
 copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
