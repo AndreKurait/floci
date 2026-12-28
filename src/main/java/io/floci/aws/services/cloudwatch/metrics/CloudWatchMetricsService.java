@@ -689,7 +689,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                                                 List<String> statistics,
                                                 String unit, String region) {
         List<String> percentiles = statistics == null ? List.of()
-                : statistics.stream().filter(stat -> stat != null && stat.startsWith("p")).toList();
+                : statistics.stream().filter(MetricPercentiles::isExtended).toList();
         percentiles.forEach(MetricPercentiles::percentile);
         Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
                 startTime, endTime, periodSeconds, unit, region);
@@ -717,17 +717,6 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         }
         result.sort(Comparator.comparing(Datapoint::timestamp));
         return result;
-    }
-
-    /** A percentile statistic, p0 to p100 with up to ten decimal places. */
-    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
-
-    /** The percentile a {@code pNN} statistic names, or null when the statistic is not a percentile. */
-    public static BigDecimal percentileOf(String statistic) {
-        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
-            return null;
-        }
-        return new BigDecimal(statistic.substring(1));
     }
 
     /**
@@ -1065,7 +1054,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
             default -> {
-                if (stat.startsWith("p")) {
+                if (MetricPercentiles.isExtended(stat)) {
                     Double value = dp.extendedStatistics().get(stat);
                     if (value == null) {
                         throw CloudWatchMetricsException.invalidParameterValue(
@@ -1158,7 +1147,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         if (!alarm.getMetrics().isEmpty() && !hasMetricsInsightsQuery(alarm)) {
             alarmMath(alarm);
         }
-        if (alarm.getExtendedStatistic() != null && alarm.getExtendedStatistic().startsWith("p")) {
+        if (MetricPercentiles.isExtended(alarm.getExtendedStatistic())) {
             MetricPercentiles.percentile(alarm.getExtendedStatistic());
         }
         String lowSampleCount = alarm.getEvaluateLowSampleCountPercentile();

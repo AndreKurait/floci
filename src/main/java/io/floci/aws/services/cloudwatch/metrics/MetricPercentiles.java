@@ -10,11 +10,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Percentile selection over recoverable, nonnegative samples, including repeated equal values. */
+/**
+ * Percentiles and trimmed means ({@code p99}, {@code tm99}) over recoverable, nonnegative samples, including repeated
+ * equal values.
+ */
 final class MetricPercentiles {
-    private static final Pattern PERCENTILE = Pattern.compile("p[0-9]+(?:\\.[0-9]+)?");
+    private static final Pattern PERCENTILE = Pattern.compile("(p|tm)([0-9]+(?:\\.[0-9]+)?)");
+    private static final String TRIMMED_MEAN = "tm";
     private static final Set<String> STATISTICS = Set.of("SampleCount", "Average", "Sum", "Minimum", "Maximum");
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final BigDecimal FIFTY = BigDecimal.valueOf(50);
@@ -29,13 +34,26 @@ final class MetricPercentiles {
     private MetricPercentiles() {
     }
 
-    static double percentile(String statistic) {
-        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+    /**
+     * Whether {@code statistic} is a percentile or a trimmed mean, which a datapoint has only on request. A name that
+     * begins like a percentile counts, so that {@link #percentile} refuses it if it is none.
+     */
+    static boolean isExtended(String statistic) {
+        return statistic != null && (statistic.startsWith("p") || PERCENTILE.matcher(statistic).matches());
+    }
+
+    private static BigDecimal number(String statistic) {
+        Matcher matcher = PERCENTILE.matcher(statistic == null ? "" : statistic);
+        if (!matcher.matches()) {
             throw CloudWatchMetricsException.invalidParameterValue("Unsupported percentile statistic: " + statistic);
         }
-        double value = Double.parseDouble(statistic.substring(1));
+        return new BigDecimal(matcher.group(2));
+    }
+
+    static double percentile(String statistic) {
+        double value = number(statistic).doubleValue();
         if (!Double.isFinite(value) || value < 0 || value > 100) {
-            throw CloudWatchMetricsException.invalidParameterValue("Percentile must be between p0 and p100.");
+            throw CloudWatchMetricsException.invalidParameterValue("Percentile must be between 0 and 100.");
         }
         return value;
     }
@@ -54,7 +72,7 @@ final class MetricPercentiles {
 
     static BigDecimal minimumSamplesDecimal(String statistic) {
         percentile(statistic);
-        BigDecimal value = new BigDecimal(statistic.substring(1));
+        BigDecimal value = number(statistic);
         if (value.signum() == 0 || value.compareTo(HUNDRED) == 0) {
             return BigDecimal.ZERO;
         }
@@ -110,32 +128,48 @@ final class MetricPercentiles {
             return Map.of();
         }
         Map<String, Double> values = new LinkedHashMap<>();
+        List<MetricDatum> counted = ordered.stream().filter(sample -> sample.getSampleCount() > 0).toList();
         for (String statistic : percentiles) {
             double percentile = percentile(statistic);
-            if (percentile == 0) {
-                values.put(statistic, ordered.getFirst().getMinimum());
+            boolean trimmed = statistic.startsWith(TRIMMED_MEAN);
+            if (count.signum() == 0 && (trimmed || percentile != 0 && percentile != 100)) {
                 continue;
             }
-            if (percentile == 100) {
-                values.put(statistic, ordered.getLast().getMinimum());
-                continue;
-            }
-            if (count.signum() == 0) {
-                continue;
-            }
-            BigDecimal rank = new BigDecimal(statistic.substring(1)).multiply(count).divide(HUNDRED);
-            BigDecimal seen = BigDecimal.ZERO;
-            double value = ordered.getLast().getMinimum();
-            for (MetricDatum sample : ordered) {
-                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
-                if (seen.compareTo(rank) >= 0) {
-                    value = sample.getMinimum();
-                    break;
-                }
-            }
-            values.put(statistic, value);
+            double value = percentileValue(trimmed ? counted : ordered, count, number(statistic));
+            values.put(statistic, trimmed ? meanUpTo(counted, value) : value);
         }
         return values;
+    }
+
+    private static double percentileValue(List<MetricDatum> ordered, BigDecimal count, BigDecimal percentile) {
+        if (percentile.signum() == 0) {
+            return ordered.getFirst().getMinimum();
+        }
+        if (percentile.compareTo(HUNDRED) == 0) {
+            return ordered.getLast().getMinimum();
+        }
+        BigDecimal rank = percentile.multiply(count).divide(HUNDRED);
+        BigDecimal seen = BigDecimal.ZERO;
+        for (MetricDatum sample : ordered) {
+            seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
+            if (seen.compareTo(rank) >= 0) {
+                return sample.getMinimum();
+            }
+        }
+        return ordered.getLast().getMinimum();
+    }
+
+    /** The mean of the values that are not above {@code limit}. AWS counts the upper boundary of a trimmed mean in. */
+    private static double meanUpTo(List<MetricDatum> ordered, double limit) {
+        double sum = 0;
+        double count = 0;
+        for (MetricDatum sample : ordered) {
+            if (sample.getMinimum() <= limit) {
+                sum += sample.getSum();
+                count += sample.getSampleCount();
+            }
+        }
+        return sum / count;
     }
 
     private static boolean recoverable(MetricDatum sample) {

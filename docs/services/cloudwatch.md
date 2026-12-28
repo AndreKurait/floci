@@ -1442,10 +1442,11 @@ between `Statistic` and `ExtendedStatistic`; specifying both, or combining an ex
 with `Metrics`, is rejected before changing the alarm.
 
 `GetMetricStatistics` accepts either `Statistics` or `ExtendedStatistics`, with up to ten
-percentiles from `p0` through `p100`, and returns the latter in each datapoint's
+percentiles from `p0` through `p100` or trimmed means from `tm0` through `tm100`, and returns the latter in each datapoint's
 `ExtendedStatistics` map. The console's API, version 2013-01-16, accepts both lists in one request,
 and `Sum`, `Average`, `Minimum`, `Maximum` and `SampleCount` in `ExtendedStatistics`, too, as on AWS.
-`GetMetricData` accepts the same percentiles in `MetricStat.Stat`.
+`GetMetricData` accepts the same in `MetricStat.Stat`. A trimmed mean, such as `tm99`, is the mean of
+the values that are not above the percentile of that number.
 `PutMetricData` accepts `Values` with optional nonnegative `Counts` through Query and JSON/CBOR,
 including metric data nested under `EntityMetricData`. Omitted counts mean one occurrence per value.
 Zero counts contribute no samples or sum but retain their values in the period's minimum and maximum,
@@ -1490,7 +1491,8 @@ below the floor. A period with no samples at all is missing data and is still go
 `TreatMissingData`. The setting has no effect on metric math (`Metrics`) alarms.
 A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names the percentile in
 `ExtendedStatistic`, omitting `Statistic`.
-Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
+Alarms on a trimmed mean, such as `tm99`, are evaluated like those on a percentile, without that floor.
+Other extended statistics, such as `TM(10%:90%)` or `PR(:300)`, are stored and returned on alarms but
 are not evaluated.
 
 The periods a metric alarm reads slide, as on AWS: the last one ends with the last whole minute, or with the last
