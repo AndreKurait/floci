@@ -232,7 +232,8 @@ class CloudFormationSsmPatchBaselineSdkIntegrationTest {
                 ObjectNode blocked = template.withObject("/Resources").putObject("Blocked");
                 blocked.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Baseline");
                 blocked.putObject("Properties").put("Name", name).put("Type", "String").put("Value", "attempted");
-                Stack rollback = update(cfn, name, template, "UPDATE_ROLLBACK_COMPLETE");
+                Stack rollback = CfnStackWaits.updateStackUnvalidated(cfn, name, template.toString(),
+                        "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(original, output(rollback, "BaselineRef"));
                 assertEquals(original, output(rollback, "BaselineId"));
                 assertEquals(List.of(original), baselineIds(ssm, name));

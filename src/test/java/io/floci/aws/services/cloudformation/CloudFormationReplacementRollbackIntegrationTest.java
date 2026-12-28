@@ -108,8 +108,9 @@ class CloudFormationReplacementRollbackIntegrationTest {
         String dropped = stack.name() + "-dropped";
         stack.create(rules(name, dropped));
 
-        stack.update(rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
-                .replace(dropped, stack.name() + "-new"), "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStackUnvalidated(stack.client(CloudFormationClient.builder()), stack.name(),
+                rules(name, dropped).replace("\"First\"", "\"Renamed\"").replace("\"Second\"", "\"Other\"")
+                        .replace(dropped, stack.name() + "-new"), "UPDATE_ROLLBACK_COMPLETE");
 
         assertAll(
                 () -> assertNotNull(CONFIG_RULE.read(stack, name), "Rule another logical ID asked for"),

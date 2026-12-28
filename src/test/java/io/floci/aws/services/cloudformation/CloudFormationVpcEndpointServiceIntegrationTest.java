@@ -158,8 +158,9 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
                 fail.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Permissions");
                 fail.putObject("Properties").put("Name", blocker).put("Type", "String").put("Value", "collision");
 
-                cfn.updateStack(request -> request.stackName(stack).templateBody(attempted.toString()).parameters(
-                        parameter("Acceptance", "false"), parameter("Principal", "*"), parameter("Marker", "changed")));
+                cfn.updateStack(request -> request.stackName(stack).templateBody(attempted.toString())
+                        .disableValidation(true).parameters(parameter("Acceptance", "false"),
+                                parameter("Principal", "*"), parameter("Marker", "changed")));
                 Map<String, String> restoredOutputs = outputs(
                         CfnStackWaits.awaitStatus(cfn, stack, "UPDATE_ROLLBACK_COMPLETE"));
 
