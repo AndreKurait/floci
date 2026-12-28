@@ -100,6 +100,7 @@ public class StsQueryHandler {
     private final CentralRootAccess centralRootAccess;
     private final WebIdentityTokenIssuer tokenIssuer;
     private final RequestContext requestContext;
+    private final CurrentVertxRequest currentRequest;
     private final Clock clock;
     private final StsSessionTagAuthorizer sessionTagAuthorizer;
 
@@ -111,9 +112,6 @@ public class StsQueryHandler {
 
     @Inject
     RequestContext verifiedRequest;
-
-    @Inject
-    CurrentVertxRequest currentRequest;
 
     @Context
     HttpHeaders headers;
@@ -133,10 +131,12 @@ public class StsQueryHandler {
                            DelegationRequestService delegationRequestService,
                            CentralRootAccess centralRootAccess,
                            WebIdentityTokenIssuer tokenIssuer,
-                           RequestContext requestContext, StsSessionTagAuthorizer sessionTagAuthorizer) {
+                           RequestContext requestContext, CurrentVertxRequest currentRequest,
+                           StsSessionTagAuthorizer sessionTagAuthorizer) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
                 tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
-                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, sessionTagAuthorizer, Clock.systemUTC());
+                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
+                sessionTagAuthorizer, Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -151,6 +151,7 @@ public class StsQueryHandler {
                     CentralRootAccess centralRootAccess,
                     WebIdentityTokenIssuer tokenIssuer,
                     RequestContext requestContext,
+                    CurrentVertxRequest currentRequest,
                     StsSessionTagAuthorizer sessionTagAuthorizer, Clock clock) {
         this.iamService = iamService;
         this.accountResolver = accountResolver;
@@ -167,6 +168,7 @@ public class StsQueryHandler {
         this.centralRootAccess = centralRootAccess;
         this.tokenIssuer = tokenIssuer;
         this.requestContext = requestContext;
+        this.currentRequest = currentRequest;
         this.clock = clock;
         this.sessionTagAuthorizer = sessionTagAuthorizer;
     }
