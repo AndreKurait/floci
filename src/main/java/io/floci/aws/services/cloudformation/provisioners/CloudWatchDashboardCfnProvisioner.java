@@ -107,8 +107,8 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
             Dashboard dashboard = inPlace && ctx.changesTagsAlone(r)
                     ? dashboardsService.getDashboard(name, ctx.region())
                     : dashboardsService.putDashboard(name, body, tags, ctx.region());
-            if (inPlace && !ctx.leavesTags(r)) {
-                reconcileTags(dashboard.getDashboardArn(), tags, ctx.region());
+            if (inPlace) {
+                MovedTags.move(r, props, ctx, dashboard.getDashboardArn(), this::tagCalls);
             }
         } catch (RuntimeException failure) {
             if (ctx.mayUndo(r)) {
@@ -146,15 +146,10 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         }
     }
 
-    private void reconcileTags(String dashboardArn, Map<String, String> desired, String region) {
-        Map<String, String> current = dashboardsService.listTagsForResource(dashboardArn, region);
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            dashboardsService.untagResource(dashboardArn, stale, region);
-        }
-        if (!desired.isEmpty()) {
-            dashboardsService.tagResource(dashboardArn, desired, region);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> dashboardsService.listTagsForResource(arn, region),
+                keys -> dashboardsService.untagResource(arn, keys, region),
+                tags -> dashboardsService.tagResource(arn, tags, region));
     }
 
     /**
@@ -243,8 +238,8 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         } else {
             Map<String, String> tags = new LinkedHashMap<>();
             snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            Dashboard restored = dashboardsService.putDashboard(name, JsonNodes.asText(snapshot.path("body")), tags, region);
-            reconcileTags(restored.getDashboardArn(), tags, region);
+            dashboardsService.putDashboard(name, JsonNodes.asText(snapshot.path("body")), tags, region);
+            MovedTags.restore(resource, this::tagCalls);
         }
         resource.getAttributes().remove(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR);
         return true;
