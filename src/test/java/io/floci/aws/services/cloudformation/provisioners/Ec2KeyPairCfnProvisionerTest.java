@@ -352,6 +352,37 @@ class Ec2KeyPairCfnProvisionerTest {
         verify(ec2, never()).describeKeyPairs(anyString(), anyList(), anyList());
     }
 
+    // Catches: a cleanup by the id of an earlier leftover of the name, which is gone, and that leaves the later one.
+    @Test
+    void aSecondLeftoverOfANameIsDeletedByItsOwnId() throws Exception {
+        when(ec2.createKeyPair(REGION, "first", null, null)).thenReturn(created("first", "key-1"));
+        when(ec2.createKeyPair(REGION, "next", null, null))
+                .thenReturn(created("next", "key-2")).thenReturn(created("next", "key-3"));
+        IllegalStateException refused = new IllegalStateException("simulated key delete failure");
+        when(ec2.deleteKeyPair(REGION, null, "key-2")).thenThrow(refused);
+        when(ec2.deleteKeyPair(REGION, null, "key-3")).thenThrow(refused).thenReturn(null);
+        doThrow(new AwsException("TagLimitExceeded", "simulated tag failure", 400))
+                .when(ec2).createTags(anyString(), anyList(), anyList());
+        StackResource previous = resource();
+        provisioner.provision(previous, props("{\"KeyName\": \"first\"}"), ctx(null));
+
+        // Between the two updates somebody deletes the first leftover by hand.
+        for (int update = 0; update < 2; update++) {
+            StackResource attempted = resource();
+            attempted.setPhysicalId(previous.getPhysicalId());
+            attempted.getAttributes().putAll(previous.getAttributes());
+            assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("{\"KeyName\": \"next\","
+                    + " \"Tags\": [{\"Key\": \"team\", \"Value\": \"infra\"}]}"), ctx("first")));
+            ReplacementCleanup.mergeDisplaced(previous, attempted);
+            provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        }
+
+        assertTrue(provisioner.completeUpdate(previous).complete());
+        verify(ec2, times(2)).deleteKeyPair(REGION, null, "key-3");
+        verify(ec2, never()).deleteKeyPair(REGION, null, "key-1");
+        verify(ec2, never()).describeKeyPairs(anyString(), anyList(), anyList());
+    }
+
     @Test
     void aFailedTagWriteDeletesTheNewKeyBeforeAnyParameterIsWritten() {
         when(ec2.createKeyPair(REGION, "deploy", null, null)).thenReturn(created("deploy", "key-1"));

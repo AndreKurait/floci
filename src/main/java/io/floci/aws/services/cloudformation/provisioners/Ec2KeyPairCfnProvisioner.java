@@ -148,7 +148,9 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
                         }
                     });
         } catch (RuntimeException failure) {
-            if ("true".equals(r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+            // A create that keeps its key owns it. An update owes the cleanup its delete, by the id noted here.
+            if ("true".equals(r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR))
+                    || ReplacementCleanup.owedPhysicalIds(r).contains(key.getKeyName())) {
                 rememberKey(r, key.getKeyName(), key.getKeyPairId(), publicKeyMaterial == null);
             }
             throw failure;
@@ -459,9 +461,10 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
         unowned.addAll(CfnTrackedSets.read(attempted, UNOWNED_PARAMETERS_ATTR));
         CfnTrackedSets.write(previous, UNOWNED_PARAMETERS_ATTR, unowned);
         Map<String, String> owed = createdKeys(previous);
+        // The attempt began with the ids of the previous resource, so one that differs is of a key it made.
         createdKeys(attempted).forEach((name, id) -> {
             if (!name.equals(previous.getPhysicalId())) {
-                owed.putIfAbsent(name, id);
+                owed.put(name, id);
             }
         });
         putCreatedKeys(previous, owed);
