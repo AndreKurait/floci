@@ -42,6 +42,7 @@ import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreResourcePol
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreToolsController;
 import io.floci.aws.services.bedrockruntime.ApplyGuardrailController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
+import io.floci.aws.services.cloudformation.InstanceIdentityController;
 import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontFunctionTestController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
@@ -441,7 +442,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("cloudformation", "cloudformation", config.services().cloudformation().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
-                        Set.of(), Set.of("cloudformation"), Set.of(), Set.of()),
+                        Set.of(), Set.of("cloudformation"), Set.of(), Set.of(InstanceIdentityController.class)),
                 descriptor("acm-pca", "acm-pca", config.services().acmPca().enabled(), true,
                         "acm-pca", storageMode(config.storage().services().acmPca().mode(), config.storage().mode()),
                         config.storage().services().acmPca().flushIntervalMs(), null, ServiceProtocol.JSON,

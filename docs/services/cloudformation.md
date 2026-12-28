@@ -521,7 +521,7 @@ only the failed update declared is deleted.
 | `ListExports` | - |
 | `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
 | `GetStackPolicy` | Return the stored stack policy as submitted, including for a deleted stack by stack id |
-| `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created. With `ContentType=JSON`, which they and `cfn-signal` send, it and `SignalResource` answer JSON. Give the tools a role or keys (`--role`, `--access-key` and `--secret-key`): without them they sign with the identity of the instance, which Floci does not take. A resource that the `Metadata` reads is created first, as one that a property reads |
+| `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created. With `ContentType=JSON`, which they and `cfn-signal` send, it and `SignalResource` answer JSON. On an instance they [need no credentials](#instances-without-credentials). A resource that the `Metadata` reads is created first, as one that a property reads |
 | `DescribeOrganizationsAccess` | - |
 | `ActivateOrganizationsAccess` | - |
 | `CreateStackSet` | Create a stack set from a template |
@@ -539,6 +539,26 @@ only the failed update declared is deleted.
 | `ListTypes` | The public resource types this deployment provisions (every type a provisioner serves whose service is enabled, plus the SAM `AWS::Serverless::` types), in name order and paginated. A private, module, hook or deprecated listing is empty |
 | `DescribeType` | One of those types: its ARN, `FULLY_MUTABLE` provisioning type, `LIVE` status and a minimal resource provider schema that names the type and takes any property. A type this deployment does not provision is `TypeNotFoundException` |
 <!-- floci:actions:end -->
+
+## Instances without credentials
+
+`cfn-init`, `cfn-get-metadata` and `cfn-signal` [need no
+credentials](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-helper-scripts-reference.html) on an
+instance of the stack they are told: "if no credentials are specified, CloudFormation checks for stack membership and
+limits the scope of the call to the stack that the instance belongs to". They then send the instance identity document
+and its signature (`Authorization: CFN_V1 <document>:<signature>`), and Floci takes them so, with IAM enforcement on or
+off:
+
+- The signature has to be the one Floci's [metadata service](ec2.md) gave for that document. Account, Region and
+  instance are the document's. Floci's key is new after a restart, and the tools read both anew for each call.
+- The instance has to be `pending` or `running`, and to be a resource of the stack or in an Auto Scaling group that is
+  one. A stack nested in it, or the one it is nested in, is another stack.
+- It may ask for `DescribeStackResource` and `SignalResource`, by `GET`, as the tools do.
+
+Every other Query request with this header is refused: `IncompleteSignature` (400) for a document that is not signed and
+for a `POST`, `AccessDenied` (403) for the rest, with the same message whether the stack belongs to somebody else or does
+not exist. AWS documents neither what makes an instance belong to a stack nor these errors. `cfn-hup` can reload its
+metadata this way, but the commands it takes from a listener are not implemented.
 
 ## IAM Enforcement
 
