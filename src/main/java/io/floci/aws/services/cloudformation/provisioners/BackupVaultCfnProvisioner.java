@@ -20,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -103,16 +102,13 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             if (existing != null) {
                 // What the update does not change stays as the vault has it.
                 settings = settings.without(property -> ctx.leaves(TYPE, props, property));
-                if (ctx.leaves(TYPE, props, "BackupVaultTags")) {
-                    tags = existing.getTags() == null ? Map.of() : Map.copyOf(existing.getTags());
-                }
                 PropertyChanges changes = ctx.changes(TYPE, props);
                 if (carriesLock(existing, settings, changes.changed().contains(LOCK))) {
                     settings = settings.without(LOCK::equals);
                 }
                 requireLock(r, name, settings, ctx);
                 Set<String> dropped = changes.dropped();
-                ObjectNode held = snapshot(r, existing, settings, tags, dropped, ctx);
+                ObjectNode held = snapshot(existing, settings, dropped, ctx);
                 r.getAttributes().put(SNAPSHOT, held.toString());
                 if (held.has(NOTIFICATIONS)) {
                     ctx.undoneBy(r, held.get(NOTIFICATIONS).isNull() ? "backup:DeleteBackupVaultNotifications"
@@ -125,7 +121,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 if (dropped.contains(LOCK)) {
                     backupService.deleteBackupVaultLockConfiguration(name, ctx.region());
                 }
-                reconcileTags(existing, tags);
+                MovedTags.move(r, tags, ctx, existing.getBackupVaultArn(), this::tagCalls);
                 applySettings(existing, settings, ctx.region(), dropped);
                 record(r, existing);
                 return;
@@ -200,20 +196,14 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * What an in-place update is about to change: every tag key it manages with the value the vault holds,
-     * and, only when the update writes them, the access policy, the notification target and the lock the
-     * vault holds (JSON null for none), so a setting the update never touches is not put back.
+     * What an in-place update is about to change beside the tags: the access policy, the notification target and the
+     * lock the vault holds (JSON null for none), each only when the update writes it, so a setting the update never
+     * touches is not put back.
      */
-    private ObjectNode snapshot(StackResource r, BackupVault vault, Settings settings, Map<String, String> desired,
-                                Set<String> dropped, ProvisionContext ctx) {
+    private ObjectNode snapshot(BackupVault vault, Settings settings, Set<String> dropped, ProvisionContext ctx) {
         String name = vault.getBackupVaultName();
         String region = ctx.region();
-        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("vaultName", name)
-                .put("vaultArn", vault.getBackupVaultArn());
-        Map<String, String> current = vault.getTags() == null ? Map.of() : new LinkedHashMap<>(vault.getTags());
-        Set<String> managed = new HashSet<>(current.keySet());
-        managed.addAll(desired.keySet());
-        CfnRollback.putTagSnapshot(snapshot, r, ctx, managed, current);
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("vaultName", name);
         if (settings.accessPolicy() != null || dropped.contains(ACCESS_POLICY)) {
             String policy = heldPolicy(name, region);
             if (policy == null) {
@@ -357,21 +347,9 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         return value == null ? null : value.longValue();
     }
 
-    /**
-     * Drives the vault's tags to the template's set. TagResource only adds, so a key the template
-     * dropped has to be untagged explicitly.
-     */
-    private void reconcileTags(BackupVault vault, Map<String, String> desired) {
-        Map<String, String> current = vault.getTags() == null ? Map.of() : vault.getTags();
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            backupService.untagResource(vault.getBackupVaultArn(), stale);
-        }
-        boolean changed = desired.entrySet().stream()
-                .anyMatch(e -> !Objects.equals(current.get(e.getKey()), e.getValue()));
-        if (changed) {
-            backupService.tagResource(vault.getBackupVaultArn(), desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> backupService.listTags(arn), keys -> backupService.untagResource(arn, keys),
+                tags -> backupService.tagResource(arn, tags));
     }
 
     private BackupVault findVault(String name, String region) {
@@ -450,7 +428,6 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         String name = CfnRollback.snapshotText(snapshot, "vaultName");
-        String arn = CfnRollback.snapshotText(snapshot, "vaultArn");
         String region = CfnRollback.snapshotText(snapshot, "region");
         if (snapshot.has(ACCESS_POLICY)) {
             String policy = CfnRollback.snapshotText(snapshot, ACCESS_POLICY);
@@ -474,8 +451,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 backupService.deleteBackupVaultNotifications(name, region);
             }
         }
-        CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
-                keys -> backupService.untagResource(arn, keys), tags -> backupService.tagResource(arn, tags));
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT);
         return true;
     }
