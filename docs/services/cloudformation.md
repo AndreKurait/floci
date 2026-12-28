@@ -850,6 +850,14 @@ are all it may need, more than one request takes, so Floci asks for less:
   update promotes a read replica, and the `MultiRegionProperties` of a DSQL cluster
   [`dsql:PutMultiRegionProperties`](https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_UpdateCluster.html)
   beside `dsql:UpdateCluster`.
+  Another `StreamArn` in the `KinesisStreamSpecification` of a DynamoDB table needs
+  `dynamodb:EnableKinesisStreamingDestination`, with `dynamodb:DisableKinesisStreamingDestination` for the one before,
+  and another precision alone `dynamodb:UpdateKinesisStreamingDestination`. An index of a global table needs
+  `dynamodb:UpdateTable`, unless only its `WriteProvisionedThroughputSettings` change. The `MfaConfiguration` of a user
+  pool needs `cognito-idp:UpdateUserPool`; with `EnabledMfas` it needs `cognito-idp:SetUserPoolMfaConfig` too, or that
+  alone to become `ON`. `EnableHttpEndpoint` of a DB cluster needs `rds:EnableHttpEndpoint` or
+  `rds:DisableHttpEndpoint`, and for Aurora Serverless v1
+  [`rds:ModifyDBCluster`](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html).
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.

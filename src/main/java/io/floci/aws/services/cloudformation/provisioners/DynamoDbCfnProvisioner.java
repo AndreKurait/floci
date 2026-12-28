@@ -109,6 +109,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String ATTRIBUTE_DEFINITIONS = "AttributeDefinitions";
     private static final String GLOBAL_SECONDARY_INDEXES = "GlobalSecondaryIndexes";
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
+    private static final String START_STREAMING = "dynamodb:EnableKinesisStreamingDestination";
+    private static final String UPDATE_STREAMING = "dynamodb:UpdateKinesisStreamingDestination";
+    private static final String STOP_STREAMING = "dynamodb:DisableKinesisStreamingDestination";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
@@ -600,6 +603,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (streamPolicyApplies && leavesStream && table.isStreamEnabled()) {
                 requirePolicyWrite(r, table.getStreamArn(), desiredStreamPolicy,
                         appliedStreamPolicy(r, table.getStreamArn()), ctx);
+            }
+            if (inPlaceUpdate && kinesisManaged && !left.test(KINESIS_STREAM_SPECIFICATION)) {
+                requireKinesisDestinations(r, table, desiredKinesis, ctx);
             }
             List<GlobalSecondaryIndex> declaredIndexes = left.test(GLOBAL_SECONDARY_INDEXES)
                     ? standing(gsis, table) : gsis;
@@ -1410,6 +1416,33 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return active;
     }
 
+    /** The destinations a table loses, keeps with another precision and gets where it is to have others. */
+    private record KinesisChanges(List<KinesisDestinationSpec> stopped, List<KinesisDestinationSpec> updated,
+                                  List<KinesisDestinationSpec> started) {
+
+        static KinesisChanges of(List<KinesisDestinationSpec> active, List<KinesisDestinationSpec> desired) {
+            List<KinesisDestinationSpec> given = desired.stream()
+                    .filter(destination -> !active.contains(destination)).toList();
+            return new KinesisChanges(
+                    active.stream().filter(each -> !containsStream(desired, each.streamArn())).toList(),
+                    given.stream().filter(each -> containsStream(active, each.streamArn())).toList(),
+                    given.stream().filter(each -> !containsStream(active, each.streamArn())).toList());
+        }
+    }
+
+    /** Requires the requests by which {@link #reconcileKinesisDestinations} changes the destinations of the table. */
+    private static void requireKinesisDestinations(StackResource r, TableDefinition table,
+                                                   List<KinesisDestinationSpec> desired, ProvisionContext ctx) {
+        KinesisChanges changes = KinesisChanges.of(activeKinesisDestinations(table), desired);
+        String name = table.getTableName();
+        changes.stopped().forEach(destination -> ctx.requireMove(r, STOP_STREAMING, START_STREAMING,
+                kinesisStreamingRequest(name, destination)));
+        changes.updated().forEach(destination -> ctx.requireMove(r, UPDATE_STREAMING, UPDATE_STREAMING,
+                kinesisStreamingRequest(name, destination)));
+        changes.started().forEach(destination -> ctx.requireMove(r, START_STREAMING, STOP_STREAMING,
+                kinesisStreamingRequest(name, destination)));
+    }
+
     /**
      * Leaves exactly the desired destinations active. A destination whose precision alone differs is
      * updated in place, as CloudFormation does with one UpdateKinesisStreamingDestination call. The
@@ -1422,29 +1455,20 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private TableDefinition reconcileKinesisDestinations(Scope scope, String tableName, TableDefinition table,
                                                          List<KinesisDestinationSpec> desired,
                                                          boolean fromTemplate) {
-        List<KinesisDestinationSpec> active = activeKinesisDestinations(table);
+        KinesisChanges changes = KinesisChanges.of(activeKinesisDestinations(table), desired);
         if (fromTemplate) {
-            for (KinesisDestinationSpec destination : desired) {
-                requireUsableStreamArn(tableName, destination.streamArn());
-                if (!containsStream(active, destination.streamArn())) {
-                    requireKinesisStreamingRoles(scope, tableName, destination);
-                }
-            }
+            desired.forEach(destination -> requireUsableStreamArn(tableName, destination.streamArn()));
+            changes.started().forEach(destination -> requireKinesisStreamingRoles(scope, tableName, destination));
         }
-        for (KinesisDestinationSpec destination : active) {
-            if (!containsStream(desired, destination.streamArn())) {
-                table = dynamoDb.tables().disableKinesisStreamingDestination(scope, tableName,
-                        destination.streamArn());
-            }
+        for (KinesisDestinationSpec destination : changes.stopped()) {
+            table = dynamoDb.tables().disableKinesisStreamingDestination(scope, tableName, destination.streamArn());
         }
-        for (KinesisDestinationSpec destination : desired) {
-            if (active.contains(destination)) {
-                continue;
-            }
-            if (containsStream(active, destination.streamArn())) {
-                table = dynamoDb.tables().updateKinesisStreamingDestination(scope, tableName,
-                        destination.streamArn(), destination.precision());
-            } else if (fromTemplate) {
+        for (KinesisDestinationSpec destination : changes.updated()) {
+            table = dynamoDb.tables().updateKinesisStreamingDestination(scope, tableName,
+                    destination.streamArn(), destination.precision());
+        }
+        for (KinesisDestinationSpec destination : changes.started()) {
+            if (fromTemplate) {
                 table = enableKinesisDestination(scope, tableName, destination);
                 createKinesisStreamingRoles(tableName, destination);
             } else {

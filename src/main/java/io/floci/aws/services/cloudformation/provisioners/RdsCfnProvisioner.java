@@ -217,6 +217,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "rds:DisableVpcNetworking", RdsExpressClusters.ENABLE_GATEWAY, "rds:DisableInternetAccessGateway");
     private static final String VPC_NETWORKING = "EnableVPCNetworking";
     private static final String MODIFY_CLUSTER = "rds:ModifyDBCluster";
+    private static final String ENABLE_HTTP_ENDPOINT = "rds:EnableHttpEndpoint";
+    private static final String DISABLE_HTTP_ENDPOINT = "rds:DisableHttpEndpoint";
     private static final String DELETE_INSTANCE = "rds:DeleteDBInstance";
 
     /** The properties that say which data a DB cluster starts with. */
@@ -2376,6 +2378,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
         boolean setsHttpEndpoint = created || !ctx.leaves(r.getResourceType(), props, "EnableHttpEndpoint");
+        if (!created && setsHttpEndpoint && httpEndpoint != cluster.isHttpEndpointEnabled()) {
+            requireHttpEndpoint(r, cluster, httpEndpoint, ctx);
+        }
         Set<String> unsent = created ? Set.of()
                 : unsentClusterSettings(r.getResourceType(), props, requestedManage, ctx);
         // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
@@ -2693,6 +2698,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     new DbClusterNetworking(!onGateway, onGateway)));
         }
         return move;
+    }
+
+    /**
+     * Requires the request that turns the HTTP endpoint of a cluster on or off, and of the rollback the one that turns
+     * it back. The parameter of ModifyDBCluster "applies only to Aurora Serverless v1 DB clusters. To enable or disable
+     * the HTTP endpoint for an Aurora Serverless v2 or provisioned DB cluster, use the EnableHttpEndpoint and
+     * DisableHttpEndpoint operations."
+     *
+     * @see <a href="https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html">ModifyDBCluster</a>
+     */
+    private static void requireHttpEndpoint(StackResource r, DbCluster cluster, boolean on, ProvisionContext ctx) {
+        if ("serverless".equalsIgnoreCase(cluster.getEngineMode())) {
+            ctx.requireMove(r, MODIFY_CLUSTER, MODIFY_CLUSTER, clusterNamed(cluster.getDbClusterIdentifier()));
+        } else {
+            ctx.requireMove(r, on ? ENABLE_HTTP_ENDPOINT : DISABLE_HTTP_ENDPOINT,
+                    on ? DISABLE_HTTP_ENDPOINT : ENABLE_HTTP_ENDPOINT,
+                    MAPPER.createObjectNode().put("ResourceArn", cluster.getDbClusterArn()));
+        }
     }
 
     private static ObjectNode movedTo(String clusterId, String subnetGroup) {

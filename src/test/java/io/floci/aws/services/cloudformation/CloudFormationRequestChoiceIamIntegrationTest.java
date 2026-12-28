@@ -1,12 +1,15 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -17,68 +20,94 @@ import static org.hamcrest.Matchers.containsString;
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforcementFixture {
 
+    /**
+     * The type, the property, what the resource has beside it, what it has before and after the update, the actions of
+     * the requests that the update makes, and those of the ones that undo it. {@link CfnRequestChoiceTest} looks here
+     * for the actions of each property that several may write.
+     */
+    static final String CASES = """
+            AWS::APS::Workspace | AlertManagerDefinition | "Alias": "NAME" | | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | aps:CreateAlertManagerDefinition | aps:DeleteAlertManagerDefinition
+            AWS::APS::Workspace | AlertManagerDefinition | "Alias": "NAME" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: blue}, receivers: [{name: blue}]}\\"" | aps:PutAlertManagerDefinition | aps:PutAlertManagerDefinition
+            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | aps:CreateLoggingConfiguration logs:CreateLogDelivery | aps:DeleteLoggingConfiguration
+            AWS::APS::Workspace | LoggingConfiguration | "Alias": "NAME" | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}} | "LoggingConfiguration": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}} | aps:UpdateLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateLoggingConfiguration
+            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:CreateQueryLoggingConfiguration logs:CreateLogDelivery | aps:DeleteQueryLoggingConfiguration
+            AWS::APS::Workspace | QueryLoggingConfiguration | "Alias": "NAME" | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["First", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | "QueryLoggingConfiguration": {"Destinations": [{"CloudWatchLogs": {"LogGroupArn": {"Fn::GetAtt": ["Second", "Arn"]}}, "Filters": {"QspThreshold": 100}}]} | aps:UpdateQueryLoggingConfiguration logs:UpdateLogDelivery | aps:UpdateQueryLoggingConfiguration
+            AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OFF" | "MfaConfiguration": "OPTIONAL" | cognito-idp:UpdateUserPool | cognito-idp:UpdateUserPool
+            AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:SetUserPoolMfaConfig | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig
+            AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig | cognito-idp:SetUserPoolMfaConfig
+            AWS::DSQL::Cluster | MultiRegionProperties | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-east-2"} | dsql:UpdateCluster dsql:PutMultiRegionProperties | dsql:UpdateCluster dsql:PutMultiRegionProperties
+            AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | dynamodb:EnableKinesisStreamingDestination iam:CreateServiceLinkedRole | dynamodb:DisableKinesisStreamingDestination
+            AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MICROSECOND"} | dynamodb:UpdateKinesisStreamingDestination | dynamodb:UpdateKinesisStreamingDestination
+            AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["Second", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination
+            AWS::DynamoDB::GlobalTable | Replicas[Region]/KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "Replicas": [{"Region": "us-east-1"}] | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"}}] | dynamodb:EnableKinesisStreamingDestination iam:CreateServiceLinkedRole | dynamodb:DisableKinesisStreamingDestination
+            AWS::DynamoDB::GlobalTable | Replicas[Region]/KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"}}] | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MICROSECOND"}}] | dynamodb:UpdateKinesisStreamingDestination | dynamodb:UpdateKinesisStreamingDestination
+            AWS::DynamoDB::GlobalTable | Replicas[Region]/KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"}}] | "Replicas": [{"Region": "us-east-1", "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["Second", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"}}] | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination
+            AWS::DynamoDB::GlobalTable | GlobalSecondaryIndexes | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST", "Replicas": [{"Region": "us-east-1"}] | "GlobalSecondaryIndexes": [] | "GlobalSecondaryIndexes": [{"IndexName": "all", "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "Projection": {"ProjectionType": "ALL"}}] | dynamodb:UpdateTable | dynamodb:UpdateTable
+            AWS::IAM::Role | Description | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Description": "one" | "Description": "two" | iam:UpdateRole | iam:UpdateRole
+            AWS::IAM::User | LoginProfile | "UserName": "NAME" | "Path": "/" | "LoginProfile": {"Password": "first-Passw0rd!"} | iam:CreateLoginProfile | iam:DeleteLoginProfile
+            AWS::IAM::User | LoginProfile | "UserName": "NAME" | "LoginProfile": {"Password": "first-Passw0rd!"} | "LoginProfile": {"Password": "second-Passw0rd!"} | iam:UpdateLoginProfile | iam:UpdateLoginProfile
+            AWS::Kinesis::Stream | RetentionPeriodHours | "Name": "NAME" | "RetentionPeriodHours": 24 | "RetentionPeriodHours": 48 | kinesis:IncreaseStreamRetentionPeriod | kinesis:DecreaseStreamRetentionPeriod
+            AWS::Kinesis::Stream | RetentionPeriodHours | "Name": "NAME" | "RetentionPeriodHours": 48 | "RetentionPeriodHours": 24 | kinesis:DecreaseStreamRetentionPeriod | kinesis:IncreaseStreamRetentionPeriod
+            AWS::Kinesis::Stream | WarmThroughputMiBps | "Name": "NAME", "StreamModeDetails": {"StreamMode": "ON_DEMAND"} | "WarmThroughputMiBps": 100 | "WarmThroughputMiBps": 200 | kinesis:UpdateStreamWarmThroughput | kinesis:UpdateStreamWarmThroughput
+            AWS::MSK::Cluster | ConfigurationInfo | "ClusterName": "NAME", "KafkaVersion": "3.6.0", "NumberOfBrokerNodes": 2, "BrokerNodeGroupInfo": {"InstanceType": "kafka.m5.large", "ClientSubnets": ["subnet-aaa", "subnet-bbb"]} | "ConfigurationInfo": {"Arn": {"Ref": "First"}, "Revision": 1} | "ConfigurationInfo": {"Arn": {"Ref": "Second"}, "Revision": 1} | kafka:UpdateClusterConfiguration | kafka:UpdateClusterConfiguration
+            AWS::OpenSearchService::Domain | AdvancedOptions | "DomainName": "NAME" | "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "false"} | "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "true"} | es:UpdateDomainConfig | es:UpdateDomainConfig
+            AWS::OpenSearchService::Domain | DeploymentStrategyOptions | "DomainName": "NAME" | "DeploymentStrategyOptions": {"DeploymentStrategy": "Default"} | "DeploymentStrategyOptions": {"DeploymentStrategy": "CapacityOptimized"} | es:UpdateDomainConfig | es:UpdateDomainConfig
+            AWS::RDS::DBCluster | EnableHttpEndpoint | "DBClusterIdentifier": "NAME", "Engine": "aurora-postgresql", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "EnableHttpEndpoint": false | "EnableHttpEndpoint": true | rds:EnableHttpEndpoint | rds:DisableHttpEndpoint
+            AWS::RDS::DBCluster | EnableHttpEndpoint | "DBClusterIdentifier": "NAME", "Engine": "aurora-postgresql", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "EnableHttpEndpoint": true | "EnableHttpEndpoint": false | rds:DisableHttpEndpoint | rds:EnableHttpEndpoint
+            AWS::RDS::DBCluster | EnableHttpEndpoint | "DBClusterIdentifier": "NAME", "Engine": "aurora-postgresql", "MasterUsername": "administrator", "MasterUserPassword": "password123", "EngineMode": "serverless" | "EnableHttpEndpoint": false | "EnableHttpEndpoint": true | rds:ModifyDBCluster | rds:ModifyDBCluster
+            AWS::RDS::DBInstance | BackupRetentionPeriod | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "BackupRetentionPeriod": 1 | "BackupRetentionPeriod": 2 | rds:ModifyDBInstance | rds:ModifyDBInstance
+            AWS::RDS::DBInstance | PreferredBackupWindow | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "PreferredBackupWindow": "03:00-04:00" | "PreferredBackupWindow": "05:00-06:00" | rds:ModifyDBInstance | rds:ModifyDBInstance
+            AWS::RedshiftServerless::Namespace | SnapshotCopyConfigurations | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [] | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | redshift-serverless:CreateSnapshotCopyConfiguration | redshift-serverless:DeleteSnapshotCopyConfiguration
+            AWS::RedshiftServerless::Namespace | SnapshotCopyConfigurations | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 2}] | redshift-serverless:UpdateSnapshotCopyConfiguration | redshift-serverless:UpdateSnapshotCopyConfiguration
+            AWS::RedshiftServerless::Namespace | SnapshotCopyConfigurations | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | "SnapshotCopyConfigurations": [{"DestinationRegion": "eu-west-1", "SnapshotRetentionPeriod": 1}] | redshift-serverless:CreateSnapshotCopyConfiguration redshift-serverless:DeleteSnapshotCopyConfiguration | redshift-serverless:CreateSnapshotCopyConfiguration redshift-serverless:DeleteSnapshotCopyConfiguration
+            AWS::ServiceCatalog::CloudFormationProduct | Description | "Name": "NAME", "Owner": "team", "ProvisioningArtifactParameters": [{"Name": "v1", "DisableTemplateValidation": true, "Info": {"LoadTemplateFromURL": "https://bucket.s3.amazonaws.com/one.json"}}] | "Description": "one" | "Description": "two" | servicecatalog:UpdateProduct | servicecatalog:UpdateProduct
+            AWS::ServiceCatalog::CloudFormationProduct | Name | "Owner": "team", "ProvisioningArtifactParameters": [{"Name": "v1", "DisableTemplateValidation": true, "Info": {"LoadTemplateFromURL": "https://bucket.s3.amazonaws.com/one.json"}}] | "Name": "NAME-one" | "Name": "NAME-two" | servicecatalog:UpdateProduct | servicecatalog:UpdateProduct
+            """;
+
+    /** What the template has twice, as {@code First} and {@code Second}, for a resource of the service to name. */
+    private static final Map<String, String> BESIDE = Map.of(
+            "AWS::APS", "\"AWS::Logs::LogGroup\", \"Properties\": {\"LogGroupName\": ",
+            "AWS::MSK", "\"AWS::MSK::Configuration\", \"Properties\": {"
+                    + "\"ServerProperties\": \"auto.create.topics.enable=true\", \"Name\": ",
+            "AWS::DynamoDB", "\"AWS::Kinesis::Stream\", \"Properties\": {\"Name\": ");
+
     @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            AWS::RDS::DBInstance | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "BackupRetentionPeriod": 1 | "BackupRetentionPeriod": 2 | rds:ModifyDBInstance | rds:PromoteReadReplica
-            AWS::RDS::DBInstance | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "PreferredBackupWindow": "03:00-04:00" | "PreferredBackupWindow": "05:00-06:00" | rds:ModifyDBInstance | rds:PromoteReadReplica
-            AWS::Kinesis::Stream | "Name": "NAME", "StreamModeDetails": {"StreamMode": "ON_DEMAND"} | "WarmThroughputMiBps": 100 | "WarmThroughputMiBps": 200 | kinesis:UpdateStreamWarmThroughput | kinesis:UpdateStreamMode
-            AWS::RedshiftServerless::Namespace | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 2}] | redshift-serverless:UpdateSnapshotCopyConfiguration | redshift-serverless:CreateSnapshotCopyConfiguration
-            AWS::RedshiftServerless::Namespace | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | "SnapshotCopyConfigurations": [{"DestinationRegion": "eu-west-1", "SnapshotRetentionPeriod": 1}] | redshift-serverless:CreateSnapshotCopyConfiguration | redshift-serverless:UpdateSnapshotCopyConfiguration
-            AWS::APS::Workspace | "Alias": "NAME" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: blue}, receivers: [{name: blue}]}\\"" | aps:PutAlertManagerDefinition | aps:CreateAlertManagerDefinition
-            AWS::OpenSearchService::Domain | "DomainName": "NAME" | "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "false"} | "AdvancedOptions": {"rest.action.multi.allow_explicit_index": "true"} | es:UpdateDomainConfig | es:UpgradeDomain
-            AWS::MSK::Cluster | "ClusterName": "NAME", "KafkaVersion": "3.6.0", "NumberOfBrokerNodes": 2, "BrokerNodeGroupInfo": {"InstanceType": "kafka.m5.large", "ClientSubnets": ["subnet-aaa", "subnet-bbb"]} | "ConfigurationInfo": {"Arn": {"Ref": "First"}, "Revision": 1} | "ConfigurationInfo": {"Arn": {"Ref": "Second"}, "Revision": 1} | kafka:UpdateClusterConfiguration | kafka:UpdateClusterKafkaVersion
-            AWS::DSQL::Cluster | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-east-2"} | dsql:UpdateCluster | sns:Publish
-            AWS::DSQL::Cluster | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-east-2"} | dsql:PutMultiRegionProperties | sns:Publish
-            """)
-    void anUpdateNeedsTheRequestItMakes(String type, String properties, String before, String after, String needed,
-                                        String other) {
+    @CsvSource(delimiter = '|', textBlock = CASES)
+    void anUpdateAndItsRollbackNeedTheRequestsTheyMake(String type, String property, String properties, String before,
+                                                       String after, String needed, String undoing) {
+        List<String> makes = List.of(needed.split(" "));
+        String changed = template(type, properties, after);
         deploy("CreateStack", root, template(type, properties, before), "CREATE_COMPLETE");
+        for (String action : makes) {
+            deploy("UpdateStack", caller(allow("*"), statement("Deny", action, "*")), changed,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+        }
+        Map<String, String> updates = caller(STACKS_ONLY, allow(needed.split(" ")));
+        Optional<String> lacks = List.of(undoing.split(" ")).stream().filter(action -> !makes.contains(action))
+                .findFirst();
 
-        assertRefused(template(type, properties, after), needed);
+        if (lacks.isPresent()) {
+            assertUndoRefused(updates, changed, lacks.get());
+            continueRollback(caller(STACKS_ONLY, allow(undoing.split(" "))), "UPDATE_ROLLBACK_COMPLETE");
+        } else {
+            deploy("UpdateStack", updates, failingAfter("Resource", changed), "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: sns:CreateTopic"));
+        }
 
-        deploy("UpdateStack", caller(allow("*"), statement("Deny", other, "*")), template(type, properties, after),
-                "UPDATE_COMPLETE");
+        deploy("UpdateStack", updates, changed, "UPDATE_COMPLETE");
         deleteStack(root);
     }
 
-    /** What the update does and what its rollback does are different requests, each asked for as it is made. */
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            AWS::Kinesis::Stream | "Name": "NAME" | "RetentionPeriodHours": 24 | "RetentionPeriodHours": 48 | kinesis:IncreaseStreamRetentionPeriod | kinesis:DecreaseStreamRetentionPeriod
-            AWS::Kinesis::Stream | "Name": "NAME" | "RetentionPeriodHours": 48 | "RetentionPeriodHours": 24 | kinesis:DecreaseStreamRetentionPeriod | kinesis:IncreaseStreamRetentionPeriod
-            AWS::APS::Workspace | "Alias": "NAME" | "Tags": [] | "AlertManagerDefinition": "alertmanager_config: \\"{route: {receiver: red}, receivers: [{name: red}]}\\"" | aps:CreateAlertManagerDefinition | aps:DeleteAlertManagerDefinition
-            AWS::RedshiftServerless::Namespace | "NamespaceName": "NAME" | "SnapshotCopyConfigurations": [] | "SnapshotCopyConfigurations": [{"DestinationRegion": "us-west-2", "SnapshotRetentionPeriod": 1}] | redshift-serverless:CreateSnapshotCopyConfiguration | redshift-serverless:DeleteSnapshotCopyConfiguration
-            """)
-    void aRollbackNeedsTheRequestThatUndoesIt(String type, String properties, String before, String after,
-                                              String needed, String undo) {
-        deploy("CreateStack", root, template(type, properties, before), "CREATE_COMPLETE");
-        assertRefused(template(type, properties, after), needed);
-        Map<String, String> mayNotUndo = caller(allow("*"), statement("Deny", undo, "*"),
-                statement("Deny", "sns:CreateTopic", "*"));
-
-        assertUndoRefused(mayNotUndo, template(type, properties, after), undo);
-        continueRollback(caller(allow("*"), statement("Deny", needed, "*")), "UPDATE_ROLLBACK_COMPLETE");
-
-        deploy("UpdateStack", caller(allow("*"), statement("Deny", undo, "*")), template(type, properties, after),
-                "UPDATE_COMPLETE");
-        deleteStack(root);
-    }
-
-    private void assertRefused(String template, String needed) {
-        deploy("UpdateStack", caller(allow("*"), statement("Deny", needed, "*")), template,
-                "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + needed));
-    }
-
-    /** The resource with {@code properties} and {@code more}, beside two configurations of a cluster. */
     private String template(String type, String properties, String more) {
-        String made = resource(type, (properties + ", " + more).replace("NAME", stack));
-        if (!type.startsWith("AWS::MSK")) {
+        String made = resource(type, (more == null ? properties : properties + ", " + more).replace("NAME", stack));
+        String beside = BESIDE.get(type.substring(0, type.lastIndexOf("::")));
+        if (beside == null) {
             return made;
         }
-        String configuration = "\"%s\": {\"Type\": \"AWS::MSK::Configuration\", \"Properties\": {\"Name\": \"%s-%1$s\", "
-                + "\"ServerProperties\": \"auto.create.topics.enable=true\"}}, ";
-        return made.replaceFirst("\"Resources\":\\{", "\"Resources\":{" + configuration.formatted("First", stack)
-                + configuration.formatted("Second", stack));
+        String named = "\"%s\": {\"Type\": " + beside + "\"%s-%1$s\"}}, ";
+        return made.replaceFirst("\"Resources\":\\{", "\"Resources\":{" + named.formatted("First", stack)
+                + named.formatted("Second", stack));
     }
 }

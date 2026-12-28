@@ -12434,7 +12434,8 @@
           "SSESpecification",
           "StreamSpecification",
           "VectorIndexes",
-          "WarmThroughput"
+          "WarmThroughput",
+          "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings"
         ],
         "dynamodb:UpdateTimeToLive": [
           "TimeToLiveSpecification"
@@ -12449,7 +12450,7 @@
           "Replicas[Region]/KinesisStreamSpecification"
         ],
         "dynamodb:UpdateTableReplicaAutoScaling": [
-          "GlobalSecondaryIndexes"
+          "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings"
         ],
         "dynamodb:UpdateKinesisStreamingDestination": [
           "Replicas[Region]/KinesisStreamSpecification"

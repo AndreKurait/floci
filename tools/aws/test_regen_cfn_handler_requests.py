@@ -1343,6 +1343,17 @@ def test_a_change_of_the_backups_or_of_the_regions_of_a_database_needs_the_actio
         "create": regions, "give": regions, "take": regions}
 
 
+def test_only_how_an_index_of_a_global_table_scales_may_be_written_by_another_action_than_update_table():
+    written = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::DynamoDB::GlobalTable"]["writes"]
+
+    def writers(name: str) -> list[str]:
+        return [action for action, properties in written.items() if name in properties]
+
+    assert writers("GlobalSecondaryIndexes") == ["dynamodb:UpdateTable"]
+    assert writers("GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings") == [
+        "dynamodb:UpdateTable", "dynamodb:UpdateTableReplicaAutoScaling"]
+
+
 def test_only_what_an_update_gives_by_its_own_request_needs_both_actions():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 

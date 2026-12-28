@@ -701,6 +701,12 @@ REPLICA_PARTS = {"Replicas": ()} | {f"Replicas[Region]/{part}": actions for part
     "ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
     "KinesisStreamSpecification": KINESIS_COPIES,
     "PointInTimeRecoverySpecification": ("dynamodb:UpdateContinuousBackups",)}.items()}
+# "Updates auto scaling settings on your global tables at once.", which of an index are those of its write capacity and of
+# its read capacity in each replica. UpdateTable makes, changes and deletes an index.
+INDEX_PARTS = {
+    "GlobalSecondaryIndexes": ("dynamodb:UpdateTable",),
+    "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings": (
+        "dynamodb:UpdateTable", "dynamodb:UpdateTableReplicaAutoScaling")}
 # What CreateTable takes no member for, which a table and each of its replicas is then made with.
 NEW_TABLE = {"ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
              "KinesisStreamSpecification": ("dynamodb:EnableKinesisStreamingDestination",),
@@ -1419,7 +1425,8 @@ PAGES = {
     ("AWS::DynamoDB::GlobalTable", CREATE): reference("dynamodb", **REPLICA_POLICIES, **NEW_REPLICAS) | {
         "elsewhere": {part: {} for part in (*REPLICA_POLICIES, *NEW_REPLICAS)},
         "unless": dict.fromkeys(NEW_REPLICAS, "false")},
-    ("AWS::DynamoDB::GlobalTable", UPDATE): reference("dynamodb", REPLICA_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
+    ("AWS::DynamoDB::GlobalTable", UPDATE): reference(
+        "dynamodb", REPLICA_PARTS | INDEX_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
     ("AWS::MSK::Cluster", UPDATE): reference("kafka", BROKERS),
     # "register an AWS Batch job definition in your account": every change makes a revision, the other action ends one.
     ("AWS::Batch::JobDefinition", UPDATE): {

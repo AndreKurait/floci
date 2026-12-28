@@ -105,8 +105,10 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
             if (!keepsRegions) {
                 DsqlCluster former = dsqlService.getCluster(region, identifier);
                 ctx.requireUpdateCall(resource, UPDATE_CLUSTER, regionsOf(identifier, witnessRegion, linkedClusters));
-                ctx.undoneBy(resource, UPDATE_CLUSTER,
-                        regionsOf(identifier, former.getWitnessRegion(), former.getLinkedClusterArns()));
+                // A cluster holds itself among its clusters; a request names its peers.
+                List<String> peers = former.getLinkedClusterArns() == null ? List.of() : former.getLinkedClusterArns()
+                        .stream().filter(arn -> !arn.equals(former.getArn())).toList();
+                ctx.undoneBy(resource, UPDATE_CLUSTER, regionsOf(identifier, former.getWitnessRegion(), peers));
             }
             change(resource, ctx, () -> {
                 if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
