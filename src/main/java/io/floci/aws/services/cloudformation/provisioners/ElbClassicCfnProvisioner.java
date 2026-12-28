@@ -98,6 +98,9 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                     () -> {
                         apply(physicalName, props, listeners, ctx, created,
                                 property -> !created && ctx.leaves(TYPE, properties, property));
+                        if (!created) {
+                            MovedTags.move(resource, props, ctx, physicalName, this::tagCalls);
+                        }
                         if (created || !ctx.leaves(TYPE, properties, "Listeners", "Policies")) {
                             ElbClassicCfnPolicies.apply(service, ctx.region(), physicalName, policies, resource);
                         }
@@ -243,17 +246,12 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                 service.deregisterInstances(region, name, removed);
             }
         }
-        if (left.test("Tags")) {
-            return;
-        }
-        Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        List<String> stale = ProvisionContext.staleTagKeys(service.requireLoadBalancer(region, name).getTags(), tags);
-        if (!stale.isEmpty()) {
-            service.removeTags(region, List.of(name), stale);
-        }
-        if (!tags.isEmpty()) {
-            service.addTags(region, List.of(name), tags);
-        }
+    }
+
+    private MovedTags.Calls tagCalls(String name, String region) {
+        return new MovedTags.Calls(() -> service.requireLoadBalancer(region, name).getTags(),
+                keys -> service.removeTags(region, List.of(name), keys),
+                tags -> service.addTags(region, List.of(name), tags));
     }
 
     private void reconcileListeners(String region, String name, List<ClassicListener> wanted) {
@@ -327,6 +325,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         }
         service.restoreLoadBalancerConfiguration(snapshot.path("region").asString(), snapshot.path("name").asString(),
                 MAPPER.convertValue(snapshot.path("configuration"), ClassicLoadBalancer.class));
+        MovedTags.restore(resource, this::tagCalls);
         attributes(resource, service.requireLoadBalancer(snapshot.path("region").asString(), snapshot.path("name").asString()));
         if (snapshot.hasNonNull("managedPolicies")) {
             resource.getAttributes().put(ElbClassicCfnPolicies.MANAGED, snapshot.path("managedPolicies").asString());
