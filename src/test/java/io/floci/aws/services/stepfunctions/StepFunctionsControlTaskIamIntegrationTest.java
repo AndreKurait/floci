@@ -209,8 +209,9 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(target, null, role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         target.notReached().check();
     }
 
@@ -220,7 +221,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
         Target target = target(integration);
         String role = "arn:aws:iam::" + ACCOUNT + ":role/no-such-role-" + UUID.randomUUID();
 
-        assertFailed(terminal(start(machine(target, null, role), "{}")), "States.Permissions");
+        assertFailed(terminal(start(machine(target, null, role), "{}")), "States.TaskFailed");
         target.notReached().check();
     }
 
@@ -576,7 +577,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         Target refused = target(integration);
         assertFailed(terminal(start(machine(refused, jsonPathTask(refused,
-                role(trusting(untrusting), refused.grant())), untrusting), "{}")), "States.Permissions");
+                role(trusting(untrusting), refused.grant())), untrusting), "{}")), "States.TaskFailed");
         refused.notReached().check();
     }
 

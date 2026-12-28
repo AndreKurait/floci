@@ -707,8 +707,9 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> authorizer.authorize(machine(), null, "SQS.AccessDeniedException", List.of()));
 
-        assertEquals("States.Permissions", refused.error);
-        assertTrue(refused.cause.contains(ROLE), refused.cause);
+        assertEquals("States.TaskFailed", refused.error);
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + ROLE + ")", refused.cause);
     }
 
     @Test
@@ -719,8 +720,9 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET))));
 
-        assertEquals("States.Permissions", refused.error);
-        assertTrue(refused.cause.contains(ROLE), refused.cause);
+        assertEquals("States.TaskFailed", refused.error);
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + ROLE + ")", refused.cause);
     }
 
     @Test

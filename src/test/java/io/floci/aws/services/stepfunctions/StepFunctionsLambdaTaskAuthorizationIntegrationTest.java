@@ -150,8 +150,9 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
                 {"StartAt":"Call","States":{"Call":{"Type":"Task","Resource":"%s",%s"End":true}}}"""
                 .formatted(resource, parameters), "{}")
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("States.Permissions"))
-                .body("cause", containsString(roleArn));
+                .body("error", equalTo("States.TaskFailed"))
+                .body("cause", equalTo("The principal states.amazonaws.com is not authorized to assume the provided"
+                        + " role. (role: " + roleArn + ")"));
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
     }

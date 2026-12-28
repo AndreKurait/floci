@@ -212,7 +212,9 @@ enforcement on, as a role can be passed only to a service of its own account: `C
 `UpdateStateMachine` refuse another account's with `AccessDeniedException`, and a task of a state machine stored with
 one before fails with `States.Permissions`. Another account's role is reached through a task's `Credentials`.
 Step Functions assumes the execution role for every task, so a role that does not exist or does not trust
-`states.amazonaws.com` fails the task with `States.Permissions`, whatever its policies allow.
+`states.amazonaws.com` fails the task with `States.TaskFailed` and the cause "The principal
+states.amazonaws.com is not authorized to assume the provided role. (role: X)", as on AWS, whatever its
+policies allow. A task calling API Gateway fails with `ApiGateway.403` instead, which is Floci's reading.
 
 With IAM enforcement on, the execution role has to be able to assume a role in another account
 before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
@@ -974,7 +976,7 @@ These tasks and their `.waitForTaskToken` forms are evaluated with
 Each attempt is decided in turn, so `Retry` and `Catch` see a refusal like any other task failure:
 
 1. The execution role has to exist and to trust `states.amazonaws.com`, or the task fails with
-   `States.Permissions`.
+   `States.TaskFailed`, as [every task](#task-credentials).
 2. If the task's `Credentials` name a role, the execution role has to be able to assume it, as for a
    [Lambda task](#lambda-tasks-under-iam-enforcement). A role it cannot assume, or one that does not
    exist, fails the task with `States.TaskFailed` and the cause "The role X is not authorized to
@@ -1007,7 +1009,7 @@ entries at all.
 A refused permission is named as the task's other errors from its service are: the integration's
 prefix and the exception the service's SDK raises. For SNS that is `AuthorizationErrorException`, the
 refusal `Publish` declares and the one a direct `Publish` under enforcement answers with, and for the
-others `AccessDeniedException`. `States.Permissions`, and these names for a refusal, are Floci's
+others `AccessDeniedException`. These names for a refusal are Floci's
 reading: they have not been verified against AWS. The policies see the global condition keys and the
 keys the target resource gives a direct request, such as its tags as `aws:ResourceTag/<key>`, so a
 Deny on a tag of a queue, a topic or a function refuses the task as it refuses the role's own request,

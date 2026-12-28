@@ -117,8 +117,9 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         String role = role(LAMBDA_TRUST, SEND);
         Response completed = terminal(start(machine(jsonPathTask(integration, queue, null), role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         assertEquals(0, queue.receive().size());
     }
 
@@ -129,8 +130,9 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         String role = "arn:aws:iam::" + ACCOUNT + ":role/no-such-role-" + UUID.randomUUID();
         Response completed = terminal(start(machine(jsonPathTask(integration, queue, null), role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         assertEquals(0, queue.receive().size());
     }
 

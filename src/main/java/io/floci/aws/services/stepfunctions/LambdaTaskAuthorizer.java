@@ -118,10 +118,12 @@ public class LambdaTaskAuthorizer {
      *
      * @param credentialsRoleArn the role the task's {@code Credentials} resolved to, or null
      * @param deniedError        the error a refused permission fails with, such as {@code SQS.AccessDeniedException}
-     * @throws AslExecutor.FailStateException {@code States.Permissions} for the execution role,
-     *         {@code States.TaskFailed} for a refused assumption, and {@code deniedError} for a refused permission
+     * @throws AslExecutor.FailStateException {@code States.TaskFailed} for an execution role Step Functions cannot
+     *         assume and for a refused assumption, {@code States.Permissions} for one of another account, and
+     *         {@code deniedError} for a refused permission
      */
     void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions) {
+        requireExecutionRole(machine);
         decide(machine, credentialsRoleArn, deniedError, permissions, null, null);
     }
 
@@ -134,6 +136,7 @@ public class LambdaTaskAuthorizer {
      * directly.
      */
     void authorize(StateMachine machine, String credentialsRoleArn, TaskPermissions required) {
+        requireExecutionRole(machine);
         decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(), required.operation(),
                 required.request());
     }
@@ -150,6 +153,14 @@ public class LambdaTaskAuthorizer {
      *         {@code refusedError} for a refused permission
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
+        requireOwnAccountExecutionRole(machine);
+        IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
+                () -> new AslExecutor.FailStateException("States.Permissions",
+                        "The execution role " + machine.getRoleArn() + " does not exist."));
+        if (!trustsStepFunctions(executionRole, machine)) {
+            throw new AslExecutor.FailStateException("States.Permissions",
+                    "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
+        }
         decide(machine, null, refusedError, permissions, null, null);
     }
 
@@ -166,7 +177,6 @@ public class LambdaTaskAuthorizer {
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
                         List<Permission> permissions, String operation, JsonNode request) {
-        requireExecutionRole(machine);
         Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation,
                 request);
         if (refusal.isPresent()) {
@@ -254,20 +264,23 @@ public class LambdaTaskAuthorizer {
     /**
      * Requires the execution role Step Functions makes every task's calls as, or assumes a task's {@code Credentials}
      * role as: one of the state machine's own account ({@link #requireOwnAccountExecutionRole}) that exists and trusts
-     * Step Functions.
+     * Step Functions. The failure is the one AWS's evaluation suite records
+     * (behavioral/stepfunctions/check_execution_role_trust_source_arn_naming_another_account_blocks_task.py).
      *
-     * @throws AslExecutor.FailStateException {@code States.Permissions}
+     * @throws AslExecutor.FailStateException {@code States.TaskFailed} for a role Step Functions cannot assume
      */
     void requireExecutionRole(StateMachine machine) {
         requireOwnAccountExecutionRole(machine);
-        IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
-                () -> new AslExecutor.FailStateException("States.Permissions",
-                        "The execution role " + machine.getRoleArn() + " does not exist."));
-        if (!trustEvaluator.allowsService(executionRole, ServicePrincipals.of("states"), machine.getStateMachineArn(),
-                AwsArnUtils.parse(machine.getStateMachineArn()).accountId())) {
-            throw new AslExecutor.FailStateException("States.Permissions",
-                    "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
+        if (access.role(machine.getRoleArn()).filter(role -> trustsStepFunctions(role, machine)).isEmpty()) {
+            throw new AslExecutor.FailStateException("States.TaskFailed",
+                    "The principal " + ServicePrincipals.of("states")
+                            + " is not authorized to assume the provided role. (role: " + machine.getRoleArn() + ")");
         }
+    }
+
+    private boolean trustsStepFunctions(IamRole role, StateMachine machine) {
+        return trustEvaluator.allowsService(role, ServicePrincipals.of("states"), machine.getStateMachineArn(),
+                AwsArnUtils.parse(machine.getStateMachineArn()).accountId());
     }
 
     /**
