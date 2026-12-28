@@ -71,6 +71,7 @@ class CfnStableNameUpdatePathTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         return priorPhysicalId == null
                 ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack")
