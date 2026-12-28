@@ -1465,8 +1465,7 @@ final class TagOnCreate {
         List<OwnCheck> checks = new ArrayList<>();
         Set<String> typed = new LinkedHashSet<>();
         byType.forEach((type, sets) -> {
-            String arn = arns.get(type).replace("${Partition}", partition).replace("${Region}", region)
-                    .replace("${Account}", accountId);
+            String arn = TagOnCreateMembers.placed(arns.get(type), partition, region, accountId);
             Pattern ofType = Pattern.compile(Pattern.quote(arn).replace("*", "\\E.*\\Q"));
             List<String> matching = resources.stream().filter(resource -> ofType.matcher(resource).matches()).toList();
             typed.addAll(matching);

@@ -13,6 +13,8 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -1833,6 +1835,25 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * What a request to a service with one endpoint for its partition names is in the Region of that endpoint, whatever
+     * Region the request is signed for: endpoints.json gives AWS Network Manager one in us-west-2 for aws and one in
+     * us-gov-west-1 for aws-us-gov.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "aws,        us-east-1,     us-west-2",
+            "aws,        eu-west-1,     us-west-2",
+            "aws-us-gov, us-gov-east-1, us-gov-west-1"
+    })
+    void aResourceOfAServiceWithOneEndpointIsInTheRegionOfThatEndpoint(String partition, String region, String named) {
+        String scopes = "arn:" + partition + ":networkmanager:" + named + ":000000000000:network-scope/";
+        assertEquals(List.of(scopes + "scope-1"), RequestResources.of("networkmanager:GetNetworkScope", json("{}"),
+                partition, region, "000000000000", null, Map.of("networkScopeId", "scope-1")));
+        assertEquals(List.of(scopes + "*"), RequestResources.created("networkmanager:CreateNetworkScope", null,
+                json("{}"), partition, region, "000000000000", Map.of()));
+    }
+
+    /**
      * Each resource a create whose action acts on no type, or on other types alone, makes, from a request naming it,
      * is where its tags go, and a create acting on no type names nothing itself, unless {@code MEASURED} gives it the
      * resource AWS checks (EKS's {@code CreateCluster}).
@@ -2218,7 +2239,9 @@ class RequestResourceMembersTest {
 
     /** The format in the account with each variable the resource fills from one of {@code given} {@code x}. */
     private static String expected(String format, Resource resource, String account, Collection<Member> given) {
-        String arn = format.replace("${Partition}", "aws").replace("${Region}", "us-east-1")
+        // Of the service the format names, at us-east-1 but for one whose only endpoint is elsewhere.
+        String region = AwsPartitions.regionCalled(format.split(":", 4)[2], "us-east-1");
+        String arn = format.replace("${Partition}", "aws").replace("${Region}", region)
                 .replace("${Account}", account);
         for (Map.Entry<String, Member> variable : resource.fill().entrySet()) {
             if (given.contains(variable.getValue())) {

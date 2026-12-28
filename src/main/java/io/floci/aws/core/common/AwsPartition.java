@@ -27,6 +27,8 @@ import java.util.regex.Pattern;
  * @param services             every service key {@code endpoints.json} lists for the partition,
  *                             plus those whose endpoint ruleset names it explicitly
  * @param globalServices       services with a partition-wide endpoint, by service key
+ * @param rulesetEndpointRegions the Region of a service's only endpoint, by service key, for the services
+ *                             {@code endpoints.json} lists nowhere and only an endpoint ruleset describes
  * @param supportsDualStack    whether the partition publishes dual-stack endpoints
  * @param supportsFips         whether the partition publishes FIPS endpoints
  * @param s3DualStackRegions   the regions whose S3 endpoint publishes a dual-stack variant
@@ -45,6 +47,7 @@ public record AwsPartition(
         List<Region> regions,
         Set<String> services,
         Map<String, GlobalEndpoint> globalServices,
+        Map<String, String> rulesetEndpointRegions,
         boolean supportsDualStack,
         boolean supportsFips,
         Set<String> s3DualStackRegions,
@@ -79,6 +82,7 @@ public record AwsPartition(
         regions = List.copyOf(regions);
         services = Set.copyOf(services);
         globalServices = Map.copyOf(globalServices);
+        rulesetEndpointRegions = Map.copyOf(rulesetEndpointRegions);
         s3DualStackRegions = Set.copyOf(s3DualStackRegions);
     }
 
@@ -115,6 +119,12 @@ public record AwsPartition(
 
     public Optional<GlobalEndpoint> globalEndpoint(String service) {
         return Optional.ofNullable(service == null ? null : globalServices.get(service));
+    }
+
+    /** The Region of the only endpoint {@code service} has in this partition, or empty for one with Regional ones. */
+    public Optional<String> onlyEndpointRegion(String service) {
+        return globalEndpoint(service).filter(endpoint -> !endpoint.regionalized()).map(GlobalEndpoint::signingRegion)
+                .or(() -> Optional.ofNullable(service == null ? null : rulesetEndpointRegions.get(service)));
     }
 
     /**

@@ -22,7 +22,8 @@ import static org.hamcrest.Matchers.containsString;
  * {@code aws:RequestedRegion} of a request to a service with one endpoint for its partition, whatever Region its client
  * signs it for: "Some global services, such as IAM, have a single endpoint. Because this endpoint is physically located
  * in the US East (N. Virginia) Region, IAM calls are always made to the us-east-1 Region"
- * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
+ * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html). The ARNs of what such a
+ * request names are in that Region too.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -71,12 +72,40 @@ class PartitionEndpointRegionIntegrationTest {
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Deny", "*", "*")));
         policy(EnforcementFixtures.statement("Allow", "states:*", "*") + ","
                 + inRegion("Allow", "iam:PassRole", "StringEquals", allowed));
-        cleanup.register(() -> states(admin("states"), "DeleteStateMachine", "{\"stateMachineArn\":\"arn:aws:states:"
-                + REGION + ":" + account + ":stateMachine:" + name + "\"}"));
+        cleanup.register(() -> json(admin("states"), "AWSStepFunctions.DeleteStateMachine", "1.0",
+                "{\"stateMachineArn\":\"arn:aws:states:" + REGION + ":" + account + ":stateMachine:" + name + "\"}"));
 
-        states(EnforcementFixtures.auth(user.accessKeyId(), REGION, "states"), "CreateStateMachine", """
+        json(EnforcementFixtures.auth(user.accessKeyId(), REGION, "states"),
+                "AWSStepFunctions.CreateStateMachine", "1.0", """
                 {"name":"%s","roleArn":"%s","definition":"{\\"StartAt\\":\\"P\\",\\"States\\":{\\"P\\":\
                 {\\"Type\\":\\"Pass\\",\\"End\\":true}}}"}""".formatted(name, role)).statusCode(status);
+    }
+
+    /**
+     * The export a request makes and the table it reads are in the Region of the only endpoint Data Exports has, so a
+     * policy names them there. One that names them elsewhere names nothing, and the request gets to the check of its
+     * bucket.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "us-east-1, export/*,                     explicit deny",
+            "us-east-1, table/COST_AND_USAGE_REPORT,  explicit deny",
+            "eu-west-1, export/*,                     ValidationException",
+            "eu-west-1, table/COST_AND_USAGE_REPORT,  ValidationException"
+    })
+    void anExportAndItsTableAreNamedInTheRegionOfTheEndpoint(String region, String resource, String answer) {
+        policy(EVERYTHING + "," + EnforcementFixtures.statement("Deny", "bcm-data-exports:CreateExport",
+                "arn:aws:bcm-data-exports:" + region + ":" + account + ":" + resource));
+
+        json(EnforcementFixtures.auth(user.accessKeyId(), REGION, "bcm-data-exports"),
+                "AWSBillingAndCostManagementDataExports.CreateExport", "1.1", """
+                {"Export":{"Name":"%1$s","DataQuery":{"QueryStatement":
+                  "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
+                "RefreshCadence":{"Frequency":"SYNCHRONOUS"},"DestinationConfigurations":{"S3Destination":{
+                  "S3Bucket":"%1$s-no-bucket","S3Prefix":"exports","S3Region":"us-east-1","S3OutputConfigurations":{
+                    "Format":"PARQUET","Compression":"PARQUET","OutputType":"CUSTOM",
+                    "Overwrite":"OVERWRITE_REPORT"}}}}}""".formatted(name))
+                .statusCode(400).body(containsString(answer));
     }
 
     private String admin(String service) {
@@ -98,10 +127,10 @@ class PartitionEndpointRegionIntegrationTest {
                 EnforcementFixtures.auth(user.accessKeyId(), REGION, service), action);
     }
 
-    private static ValidatableResponse states(String authorization, String operation, String body) {
+    private static ValidatableResponse json(String authorization, String target, String version, String body) {
         return given().header("Authorization", authorization)
-                .header("X-Amz-Target", "AWSStepFunctions." + operation)
-                .contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", target)
+                .contentType("application/x-amz-json-" + version)
                 .body(body)
                 .when().post("/")
                 .then();

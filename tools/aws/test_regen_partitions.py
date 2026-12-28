@@ -332,6 +332,84 @@ def flag_is(parameter, value):
 PLAIN = [flag_is("UseFIPS", False), flag_is("UseDualStack", False)]
 
 
+def signed_rule(conditions, url, region):
+    rule = endpoint_rule(conditions, url)
+    rule["endpoint"]["properties"] = {"authSchemes": [{"name": "sigv4", "signingRegion": region}]}
+    return rule
+
+
+def is_set(parameter):
+    return {"fn": "isSet", "argv": [{"ref": parameter}]}
+
+
+def single_endpoint_rules(*plain):
+    """The shape of a botocore ruleset for a service with one endpoint in each partition."""
+    return [
+        {"type": "tree", "conditions": [is_set("Endpoint")], "rules": [endpoint_rule([], {"ref": "Endpoint"})]},
+        {"type": "tree", "conditions": [is_set("Region")], "rules": [
+            {"type": "tree",
+             "conditions": [{"fn": "aws.partition", "argv": [{"ref": "Region"}], "assign": "PartitionResult"}],
+             "rules": [
+                 signed_rule([partition_is("aws-eusc"), flag_is("UseFIPS", False)], "https://x.other.eu",
+                             "eusc-de-other-1"),
+                 signed_rule([flag_is("UseFIPS", True)], "https://x-fips.{PartitionResult#implicitGlobalRegion}.api.aws",
+                             "{PartitionResult#implicitGlobalRegion}"),
+                 *plain]}]},
+        {"type": "error", "conditions": [], "error": "Invalid Configuration: Missing Region"},
+    ]
+
+
+GENERIC = signed_rule([], "https://x.{PartitionResult#implicitGlobalRegion}.api.aws",
+                      "{PartitionResult#implicitGlobalRegion}")
+
+
+def ruleset_regions(rules, service="exports"):
+    document = r.build(PARTITIONS, ENDPOINTS, r.parse_cdk_entities(ENTITIES), None, "test",
+                       single_endpoint={service: rules})
+    return {p["id"]: p["rulesetEndpointRegions"] for p in document["partitions"]}
+
+
+def test_a_services_only_endpoint_gives_its_region_in_each_partition():
+    assert ruleset_regions(single_endpoint_rules(GENERIC)) == {
+        "aws": {"exports": "us-east-1"},
+        "aws-cn": {"exports": "cn-northwest-1"},
+        "aws-eusc": {"exports": "eusc-de-other-1"},
+    }
+
+
+def test_a_service_endpoints_json_lists_or_a_ruleset_asking_for_more_gives_no_region():
+    nowhere = {"aws": {}, "aws-cn": {}, "aws-eusc": {}}
+    catalog = signed_rule([{"fn": "stringEquals", "argv": [{"ref": "Catalog"}, "AWS"]}], "https://x.api.aws",
+                          "us-east-1")
+
+    assert ruleset_regions(single_endpoint_rules(GENERIC), "iam") == nowhere
+    assert ruleset_regions(single_endpoint_rules(catalog, GENERIC)) == nowhere | {
+        "aws-eusc": {"exports": "eusc-de-other-1"}}
+    assert ruleset_regions(single_endpoint_rules({"type": "error", "conditions": [], "error": "none"}))["aws"] == {}
+
+
+def test_an_endpoint_in_another_partitions_region_is_left_out():
+    assert ruleset_regions([signed_rule([], "https://x.us-east-1.api.aws", "us-east-1")]) == {
+        "aws": {"exports": "us-east-1"}, "aws-cn": {}, "aws-eusc": {}}
+
+
+def test_a_partition_attribute_the_script_does_not_know_is_refused():
+    odd = signed_rule([], "https://x.api.aws", "{PartitionResult#anotherRegion}")
+    with pytest.raises(ValueError, match="exports"):
+        ruleset_regions(single_endpoint_rules(odd))
+
+
+def test_collect_single_endpoint_rulesets_leaves_out_a_ruleset_naming_the_clients_region(tmp_path):
+    regional = signed_rule([], "https://y.{Region}.api.aws", "{Region}")
+    unsigned = endpoint_rule([], "https://z.global.api.aws")
+    write_service(tmp_path, "exports", "2023-11-26", {"endpointPrefix": "exports"}, single_endpoint_rules(GENERIC), True)
+    write_service(tmp_path, "regional", "2020-01-01", {"endpointPrefix": "regional"}, single_endpoint_rules(regional))
+    write_service(tmp_path, "unsigned", "2020-01-01", {"endpointPrefix": "unsigned"}, single_endpoint_rules(unsigned))
+    write_service(tmp_path, "norules", "2020-01-01", {"endpointPrefix": "norules"})
+
+    assert list(r.collect_single_endpoint_rulesets(tmp_path)) == ["exports"]
+
+
 def test_signin_hosts_reads_only_the_plain_data_plane_branches():
     rules = [
         {"type": "tree", "conditions": [flag_is("IsControlPlane", True)],

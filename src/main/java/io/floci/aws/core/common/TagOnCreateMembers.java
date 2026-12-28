@@ -262,7 +262,8 @@ final class TagOnCreateMembers {
 
     /** An ARN of the table in {@code partition}, {@code region} and {@code accountId}. */
     static String placed(String arn, String partition, String region, String accountId) {
-        return arn.replace("${Partition}", partition).replace("${Region}", region).replace("${Account}", accountId);
+        return arn.replace("${Partition}", partition).replace("${Region}", RequestResources.placedIn(arn, region))
+                .replace("${Account}", accountId);
     }
 
     private static TaggedOn taggedOn(String operation, JsonNode entry) {

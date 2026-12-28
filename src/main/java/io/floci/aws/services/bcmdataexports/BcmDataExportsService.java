@@ -2,7 +2,7 @@ package io.floci.aws.services.bcmdataexports;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -110,9 +110,7 @@ public class BcmDataExportsService {
                     "An export with the name " + incoming.getName() + " already exists.", 400);
         }
 
-        // Data Exports is served in one Region of a partition, which an export's ARN names whatever the request's
-        // Region, as the bucket policy of the user guide does.
-        String exportArn = regionResolver.buildArn("bcm-data-exports", AwsRegions.globalRegionFor(region), accountId,
+        String exportArn = regionResolver.buildArn("bcm-data-exports", regionCalled(region), accountId,
                 BcmDataExportsResourceType.EXPORT.resource(incoming.getName()));
         requireDeliverable(incoming, exportArn, accountId);
         long now = System.currentTimeMillis();
@@ -403,13 +401,21 @@ public class BcmDataExportsService {
     }
 
     /**
-     * The ARN of the table a query selects from, in the caller's account and the Region, or empty for a statement that
-     * names none or more than one. The Data Exports user guide on {@code FROM}: "Required. Specifies the table to be
-     * queried. There can only be one FROM statement per query."
+     * The ARN of the table a query selects from, in the caller's account and the service's Region, or empty for a
+     * statement that names none or more than one. The Data Exports user guide on {@code FROM}: "Required. Specifies the
+     * table to be queried. There can only be one FROM statement per query."
      */
     public Optional<String> queriedTableArn(String statement, String region) {
-        return queriedTable(statement).map(table -> regionResolver.buildArn("bcm-data-exports", region,
+        return queriedTable(statement).map(table -> regionResolver.buildArn("bcm-data-exports", regionCalled(region),
                 regionResolver.getAccountId(), BcmDataExportsResourceType.TABLE.resource(table)));
+    }
+
+    /**
+     * The Region of the one endpoint Data Exports has in the partition of {@code region}, which its ARNs name whatever
+     * Region a request is signed for, as the bucket policy of the user guide does.
+     */
+    private static String regionCalled(String region) {
+        return AwsPartitions.regionCalled("bcm-data-exports", region);
     }
 
     private static Optional<String> queriedTable(String statement) {

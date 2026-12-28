@@ -121,8 +121,8 @@ whatever Region it is created from, as the guide's policy does. The limits liste
 [CUR's emission](cur.md#emission) apply here too.
 
 A `CreateExport` is checked on the table its query selects from
-(`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
-when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
+(`arn:aws:bcm-data-exports:us-east-1:<account>:table/<table>`, in the same Region as an export), and an
+`UpdateExport` on that table and on the export, also when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
 
 A `CreateExport` or an `UpdateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs
 `cur:PutReportDefinition`, checked on `*`, also when a stack makes it. The user guide's

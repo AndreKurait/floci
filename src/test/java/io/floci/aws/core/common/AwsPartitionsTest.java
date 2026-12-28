@@ -160,6 +160,8 @@ class AwsPartitionsTest {
             "iam,           cn-northwest-1, cn-north-1",
             "route53,       cn-north-1,     cn-northwest-1",
             "iam,           us-gov-east-1,  us-gov-west-1",
+            "bcm-data-exports, eu-west-1,   us-east-1",
+            "bcm-data-exports, cn-north-1,  cn-northwest-1",
             "sts,           eu-west-1,      eu-west-1",
             "s3,            eu-west-1,      eu-west-1",
             "sqs,           eu-west-1,      eu-west-1"

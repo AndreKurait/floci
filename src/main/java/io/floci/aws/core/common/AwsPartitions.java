@@ -159,8 +159,7 @@ public final class AwsPartitions {
      * for every other service.
      */
     public static String regionCalled(String service, String region) {
-        return forRegionOrCommercial(region).globalEndpoint(service).filter(endpoint -> !endpoint.regionalized())
-                .map(AwsPartition.GlobalEndpoint::signingRegion).orElse(region);
+        return forRegionOrCommercial(region).onlyEndpointRegion(service).orElse(region);
     }
 
     /** True when {@code region} is in some partition's published list (pseudo-regions excluded). */
@@ -324,6 +323,9 @@ public final class AwsPartitions {
                     required(endpoint, "signingRegion"),
                     JsonNodes.asBoolean(endpoint.path("regionalized"), false)));
         });
+        Map<String, String> rulesetEndpointRegions = new LinkedHashMap<>();
+        node.path("rulesetEndpointRegions").properties().forEach(endpoint ->
+                rulesetEndpointRegions.put(endpoint.getKey(), JsonNodes.asText(endpoint.getValue())));
         JsonNode pseudo = node.get("globalPseudoRegion");
         return new AwsPartition(
                 id,
@@ -336,6 +338,7 @@ public final class AwsPartitions {
                 regions,
                 services,
                 globalServices,
+                rulesetEndpointRegions,
                 JsonNodes.asBoolean(node.path("supportsDualStack"), false),
                 JsonNodes.asBoolean(node.path("supportsFips"), false),
                 s3DualStackRegions,
