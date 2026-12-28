@@ -786,6 +786,10 @@ public final class CfnHandlerWork {
     /** What the failed update needed goes with the resource put back in its place, for an undo that is tried again. */
     static void carry(StackResource previous, StackResource attempted) {
         replaceNeeded(previous, needed(attempted.getAttributes()));
+        if (attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            // The undo that is still to come is that of this update, and what was owed before it stays owed after it.
+            beginOwedUndo(previous, false);
+        }
     }
 
     private static Map<String, String> needed(Map<String, String> attributes) {

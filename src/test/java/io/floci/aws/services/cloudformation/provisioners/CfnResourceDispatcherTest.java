@@ -547,6 +547,23 @@ class CfnResourceDispatcherTest {
         assertEquals("true", resource.getAttributes().get(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR));
     }
 
+    /** The rollback that is continued undoes the second update alone. */
+    @Test
+    void aResourceThatOwedAnUndoOwesItAgainOnceAnotherOneIsDone() {
+        StackResource previous = new StackResource();
+        previous.setResourceType(TYPE);
+        CfnHandlerWork.oweUndo(previous);
+        StackResource attempted = new StackResource();
+        attempted.setResourceType(TYPE);
+        attempted.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "Refused by the test");
+
+        CfnHandlerWork.carry(previous, attempted);
+        assertFalse(CfnHandlerWork.owesUndo(previous));
+        CfnHandlerWork.endOwedUndo(previous);
+
+        assertTrue(CfnHandlerWork.owesUndo(previous));
+    }
+
     @Test
     void anUpdateThatFailsBeforeItsProvisionerRunsLeavesTheResourceAsItWas() {
         CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
