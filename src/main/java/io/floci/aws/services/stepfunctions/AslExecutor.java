@@ -1888,6 +1888,7 @@ public class AslExecutor {
         boolean sdkLambdaInvoke = false;
         InvocationType invocationType = InvocationType.RequestResponse;
         String clientContext = null;
+        String tenantId = null;
         boolean logTail = false;
         StatesIntegration integration = StatesIntegration.parse(resource).orElse(null);
         requireNoReservedTagKeys(integration, input);
@@ -1915,6 +1916,7 @@ public class AslExecutor {
             // asks for the log. The optimized integration takes no LogType.
             invocationType = InvocationType.parse(JsonNodes.asText(input.path("InvocationType"), null));
             clientContext = JsonNodes.asText(input.path("ClientContext"), null);
+            tenantId = JsonNodes.asText(input.path("TenantId"), null);
             logTail = sdkLambdaInvoke && "Tail".equals(JsonNodes.asText(input.path("LogType"), null));
         }
 
@@ -1984,11 +1986,11 @@ public class AslExecutor {
             InvokeResult result;
             String traceHeader = traceHeader(executionArn);
             boolean plainInvoke = invocationType == InvocationType.RequestResponse && !logTail
-                    && (clientContext == null || clientContext.isEmpty());
+                    && (clientContext == null || clientContext.isEmpty()) && tenantId == null;
             try {
                 if (!plainInvoke) {
                     result = lambdaExecutor.invokeForTask(fn, payloadBytes, invocationType, invokedQualifier,
-                            clientContext, traceHeader, logTail);
+                            clientContext, traceHeader, logTail, tenantId);
                 } else if (traceHeader != null) {
                     result = lambdaExecutor.invokeInTrace(fn, payloadBytes, invokedQualifier, traceHeader);
                 } else {

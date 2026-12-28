@@ -59,6 +59,8 @@ public class DurableExecution {
     private String parentExecutionArn;
     private String parentOperationId;
     private String traceHeader;
+    /** The tenant whose invocation started it, of a function with tenant isolation. */
+    private String tenantId;
 
     public DurableExecution() {
     }
@@ -164,6 +166,9 @@ public class DurableExecution {
     public void setVersion(String version) { this.version = version; }
     public String getTraceHeader() { return traceHeader; }
     public void setTraceHeader(String traceHeader) { this.traceHeader = traceHeader; }
+
+    public String getTenantId() { return tenantId; }
+    public void setTenantId(String tenantId) { this.tenantId = tenantId; }
 
     public DurableExecutionStatus getStatus() { return status; }
     public void setStatus(DurableExecutionStatus status) { this.status = status; }

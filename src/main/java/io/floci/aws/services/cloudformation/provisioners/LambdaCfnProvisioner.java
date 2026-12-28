@@ -264,6 +264,13 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> durableConfig = resolveDurableConfig(props, engine);
         // Lambda cannot add or remove a DurableConfig, so CloudFormation replaces the function.
         boolean durableReplacement = existing != null && existing.isDurable() != (durableConfig != null);
+        JsonNode tenancy = types.readProperty(FUNCTION, props, "TenancyConfig");
+        Map<String, Object> tenancyConfig = tenancy == null ? null : jsonObjectToMap(tenancy);
+        boolean tenancyReplacement = existing != null && !ctx.leaves(FUNCTION, props, "TenancyConfig")
+                && !Objects.equals(existing.getTenantIsolationMode(),
+                        tenancyConfig == null ? null : tenancyConfig.get("TenantIsolationMode"));
+        // Both are set when a function is created, and only then.
+        boolean createOnlyReplacement = durableReplacement || tenancyReplacement;
         boolean explicitRemoved = r.getPhysicalId() != null
                 && !hasExplicitName
                 && NAME_MODE_EXPLICIT.equals(previousNameMode);
@@ -271,7 +278,8 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         String functionName;
         if (hasExplicitName) {
             functionName = explicitName;
-        } else if (r.getPhysicalId() != null && !explicitRemoved && !packageTypeReplacement && !durableReplacement) {
+        } else if (r.getPhysicalId() != null && !explicitRemoved && !packageTypeReplacement
+                && !createOnlyReplacement) {
             functionName = r.getPhysicalId();
         } else {
             functionName = ctx.generatePhysicalName(r.getLogicalId(), 64, false);
@@ -281,6 +289,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> configRequest = new HashMap<>();
         createRequest.put("FunctionName", functionName);
         createRequest.put("PackageType", packageType);
+        if (tenancyConfig != null) {
+            createRequest.put("TenancyConfig", tenancyConfig);
+        }
 
         String role = ctx.resolveOrDefault(props, "Role",
                 AwsArnUtils.Arn.global(AwsRegions.partitionFor(ctx.region()), "iam", ctx.accountId(),
@@ -380,7 +391,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
 
         types.finish();
-        return new LambdaDesiredState(functionName, hasExplicitName, packageType, durableReplacement,
+        return new LambdaDesiredState(functionName, hasExplicitName, packageType, createOnlyReplacement,
                 createRequest, code, configRequest, tags, props != null && props.has("ReservedConcurrentExecutions"),
                 reservedConcurrentExecutions, recursiveLoop, runtimeManagement);
     }
@@ -496,7 +507,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         String existingPackageType = existing.getPackageType() != null ? existing.getPackageType() : "Zip";
-        return !Objects.equals(existingPackageType, desired.packageType()) || desired.durableReplacement();
+        return !Objects.equals(existingPackageType, desired.packageType()) || desired.createOnlyReplacement();
     }
 
     /**
@@ -1273,7 +1284,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private record LambdaDesiredState(String functionName,
                                       boolean explicitFunctionName,
                                       String packageType,
-                                      boolean durableReplacement,
+                                      boolean createOnlyReplacement,
                                       Map<String, Object> createRequest,
                                       LambdaCodeSpec code,
                                       Map<String, Object> configRequest,

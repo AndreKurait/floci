@@ -365,8 +365,13 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
 
     /** @param qualifier the version or alias the call names, null for none: a provisioned environment of it can serve the call */
     ContainerHandle acquire(LambdaFunction fn, String qualifier) {
+        return acquire(fn, qualifier, null);
+    }
+
+    /** @param tenantId the tenant whose environments alone can serve the call, null for one that names no tenant */
+    ContainerHandle acquire(LambdaFunction fn, String qualifier, String tenantId) {
         awaitEnvironmentInit(fn);
-        ContainerHandle handle = acquireEnvironment(fn, !fn.isHotReload(), qualifier);
+        ContainerHandle handle = acquireEnvironment(fn, !fn.isHotReload(), qualifier, tenantId);
         awaitingFirstCall.remove(handle);
         return handle;
     }
@@ -530,7 +535,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             return false;
         }
         try {
-            releaseInitialized(acquireEnvironment(fn, false, null), timeoutMs);
+            releaseInitialized(acquireEnvironment(fn, false, null, null), timeoutMs);
             return true;
         } finally {
             initializing.remove(environmentKey, done);
@@ -566,7 +571,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * start themselves is there sooner.
      */
     boolean initializeInBackground(LambdaFunction fn, long timeoutMs) throws Exception {
-        releaseInitialized(acquireEnvironment(fn, false, null), timeoutMs);
+        releaseInitialized(acquireEnvironment(fn, false, null, null), timeoutMs);
         return true;
     }
 
@@ -596,7 +601,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     /** @param first whether to take a container that becomes free before the one started here is ready */
-    private ContainerHandle acquireEnvironment(LambdaFunction fn, boolean first, String qualifier) {
+    private ContainerHandle acquireEnvironment(LambdaFunction fn, boolean first, String qualifier, String tenantId) {
         LifecycleState admission;
         synchronized (capLock) {
             admission = lifecycleState;
@@ -611,7 +616,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         if (!ephemeral) {
             synchronized (capLock) {
                 requireCurrentAdmission(admission);
-                lease = lease(fn);
+                lease = lease(fn, tenantId);
             }
             PoolState poolState = lease.poolState();
             // Probe outside the locks, then recheck this acquisition's lifecycle before leasing.
@@ -758,8 +763,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     /** What a container started or taken now for {@code fn} belongs to. Called with {@link #capLock} held. */
-    private Lease lease(LambdaFunction fn) {
-        String environmentKey = executionEnvironmentKey(fn);
+    private Lease lease(LambdaFunction fn, String tenantId) {
+        String environmentKey = tenantId == null ? executionEnvironmentKey(fn)
+                : executionEnvironmentKey(fn) + TENANT + tenantId;
         PoolState poolState = poolStates.computeIfAbsent(fn.getFunctionName(), ignored -> new PoolState());
         synchronized (poolState) {
             return new Lease(poolState, poolState.epochByEnvironment.computeIfAbsent(environmentKey, ignored -> 0L),
@@ -788,7 +794,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             if (launching) {
                 LOG.debugv(lease == null ? "Ephemeral start for function: {0}" : "Cold start for function: {0}",
                         fn.getFunctionName());
-                String environmentKey = executionEnvironmentKey(fn);
+                String environmentKey = lease == null ? executionEnvironmentKey(fn) : lease.environmentKey();
                 launches.put(launch, environmentKey);
                 // Only a call may cost another function its idle container.
                 handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinBudget(fn);
@@ -839,7 +845,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      */
     void deployed(LambdaFunction fn, String qualifier) {
         int environments = preInitialized.environments(fn.getFunctionName(), qualifier);
-        if (environments == 0 || fn.isHotReload() || config.services().lambda().ephemeral()) {
+        // Whose environment it would be is not known before a tenant's first call.
+        if (environments == 0 || fn.getTenantIsolationMode() != null || fn.isHotReload()
+                || config.services().lambda().ephemeral()) {
             return;
         }
         LifecycleState admission;
@@ -849,7 +857,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             if (admission.draining || admission.stopped) {
                 return;
             }
-            lease = lease(fn);
+            lease = lease(fn, null);
         }
         kept.put(functionScope(fn) + ":" + qualifier, new Kept(lease.environmentKey(), environments));
         int position = preInitialized.position(fn.getFunctionName(), qualifier);
@@ -1220,13 +1228,22 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         String functionName = fn.getFunctionName();
         String environmentKey = executionEnvironmentKey(fn);
         PoolState poolState = poolStates.computeIfAbsent(functionName, ignored -> new PoolState());
-        List<ContainerHandle> toStop;
+        List<ContainerHandle> toStop = new ArrayList<>();
         synchronized (poolState) {
-            poolState.epochByEnvironment.merge(environmentKey, 1L, Long::sum);
-            poolState.waitingByEnvironment.remove(environmentKey);
-            ArrayDeque<ContainerHandle> idle = poolState.idleByEnvironment.remove(environmentKey);
-            toStop = idle == null ? new ArrayList<>() : new ArrayList<>(idle);
-            drainSpare(poolState.spareByEnvironment.remove(environmentKey), toStop);
+            poolState.epochByEnvironment.putIfAbsent(environmentKey, 0L);
+            // Every key that a container was ever leased under has an epoch, its tenants' keys as well.
+            for (String key : List.copyOf(poolState.epochByEnvironment.keySet())) {
+                if (!key.equals(environmentKey) && !key.startsWith(environmentKey + TENANT)) {
+                    continue;
+                }
+                poolState.epochByEnvironment.merge(key, 1L, Long::sum);
+                poolState.waitingByEnvironment.remove(key);
+                ArrayDeque<ContainerHandle> idle = poolState.idleByEnvironment.remove(key);
+                if (idle != null) {
+                    toStop.addAll(idle);
+                }
+                drainSpare(poolState.spareByEnvironment.remove(key), toStop);
+            }
         }
         LOG.infov("Draining {0} container(s) for Lambda environment: {1}",
                 toStop.size(), environmentKey);
@@ -1483,6 +1500,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             Thread.currentThread().interrupt();
         }
     }
+
+    /** What stands between the key of a function version and a tenant's ID in the key of that tenant's environments. */
+    private static final String TENANT = ":tenant:";
 
     private static String executionEnvironmentKey(LambdaFunction fn) {
         String functionArn = fn.getFunctionArn();

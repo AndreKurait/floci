@@ -87,7 +87,7 @@ class LambdaInvokeEnvironmentKeyTest {
         InvokeTarget target = service.resolveInvokeTarget(REGION, NAME, null);
 
         AwsException refused = assertThrows(AwsException.class, () -> service.invokeStreaming(target, REGION, PAYLOAD,
-                null, null, false, mock(ResponseStreamListener.class)));
+                null, null, false, mock(ResponseStreamListener.class), null));
 
         assertEquals("KMSDisabledException", refused.getErrorCode());
         verifyNoInteractions(executor);
