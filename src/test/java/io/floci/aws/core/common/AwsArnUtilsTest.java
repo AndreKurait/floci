@@ -315,18 +315,6 @@ class AwsArnUtilsTest {
         assertFalse(AwsArnUtils.isArnFor(null, "dynamodb"));
     }
 
-    /** The whole third segment is compared, so neither service of two whose names begin the same is taken for the other. */
-    @Test
-    void isArnForComparesTheWholeService() {
-        String directoryBucket = "arn:aws:s3express:us-east-1:000000000000:bucket/b--use1-az4--x-s3";
-        assertTrue(AwsArnUtils.isArnFor(directoryBucket, "s3express"));
-        assertFalse(AwsArnUtils.isArnFor(directoryBucket, "s3"));
-        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3express"));
-        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3:::bucket"));
-        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", ""));
-        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", null));
-    }
-
     /**
      * {@code parse}, {@code isArn} and {@code isArnFor} read the six segments and nothing else: an
      * empty or a made-up partition parses. Stored data and 800 callers rely on that; a caller that
@@ -562,5 +550,24 @@ class AwsArnUtilsTest {
                 "arn:aws:events:us-east-1:000000000000:rule/orders", "events", "event-bus"));
         assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor("orders", "events", "event-bus"));
         assertEquals(Optional.empty(), AwsArnUtils.resourceIfArnFor(null, "events", "event-bus"));
+    }
+
+    @Test
+    void isArnForComparesTheWholeService() {
+        String directoryBucket = "arn:aws:s3express:us-east-1:000000000000:bucket/b--use1-az4--x-s3";
+        assertTrue(AwsArnUtils.isArnFor(directoryBucket, "s3express"));
+        assertFalse(AwsArnUtils.isArnFor(directoryBucket, "s3"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3express"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", "s3:::bucket"));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", ""));
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3:::bucket", null));
+    }
+
+    @Test
+    void resourceLookupAcceptsEmptyFieldsAndKeepsResourceColons() {
+        assertFalse(AwsArnUtils.isArnFor("arn:aws:s3::", "s3"));
+        assertTrue(AwsArnUtils.isArnFor("arn:::::", ""));
+        assertEquals(Optional.of(""), AwsArnUtils.resourceIfArnFor("arn:aws:s3:::", "s3"));
+        assertEquals(Optional.of("name:alias"), AwsArnUtils.resourceIfArnFor("arn:aws:s3:::name:alias", "s3"));
     }
 }

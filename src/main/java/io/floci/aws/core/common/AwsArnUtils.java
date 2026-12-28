@@ -235,19 +235,19 @@ public final class AwsArnUtils {
      * times over, so it makes nothing of the value.
      */
     public static boolean isArn(String value) {
-        return looksLikeArn(value) && afterColon(value, 5) > 0;
+        return looksLikeArn(value) && afterColons(value, 0, 5) >= 0;
     }
 
-    /** Where the text after the {@code count}th colon of {@code value} begins; 0 when it has fewer. */
-    private static int afterColon(String value, int count) {
-        int at = 0;
-        for (int colon = 0; colon < count; colon++) {
-            at = value.indexOf(':', at) + 1;
-            if (at == 0) {
-                return 0;
+    /** Returns the offset after the requested delimiters, or -1 when a delimiter is missing. */
+    private static int afterColons(String value, int start, int count) {
+        for (int i = 0; i < count; i++) {
+            int colon = value.indexOf(':', start);
+            if (colon < 0) {
+                return -1;
             }
+            start = colon + 1;
         }
-        return at;
+        return start;
     }
 
     /**
@@ -267,11 +267,22 @@ public final class AwsArnUtils {
      * DynamoDB {@code TableName} that clients are allowed to give either way.
      */
     public static boolean isArnFor(String value, String service) {
-        if (service == null || !isArn(value)) {
-            return false;
+        return resourceStartForService(value, service) >= 0;
+    }
+
+    private static int resourceStartForService(String value, String service) {
+        if (service == null || !looksLikeArn(value)) {
+            return -1;
         }
-        int start = afterColon(value, 2);
-        return value.indexOf(':', start) - start == service.length() && value.startsWith(service, start);
+        int serviceStart = afterColons(value, 0, 2);
+        if (serviceStart < 0) {
+            return -1;
+        }
+        int serviceEnd = value.indexOf(':', serviceStart);
+        if (serviceEnd < 0 || serviceEnd - serviceStart != service.length() || !value.startsWith(service, serviceStart)) {
+            return -1;
+        }
+        return afterColons(value, serviceEnd + 1, 2);
     }
 
     /**
@@ -290,10 +301,8 @@ public final class AwsArnUtils {
      * {@code substring} of that literal's length.
      */
     public static Optional<String> resourceIfArnFor(String value, String service) {
-        if (!isArnFor(value, service)) {
-            return Optional.empty();
-        }
-        return Optional.of(value.substring(afterColon(value, 5)));
+        int start = resourceStartForService(value, service);
+        return start < 0 ? Optional.empty() : Optional.of(value.substring(start));
     }
 
     /**
