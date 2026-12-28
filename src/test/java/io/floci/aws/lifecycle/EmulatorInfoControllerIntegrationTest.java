@@ -4,6 +4,7 @@ import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -15,7 +16,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.List;
@@ -33,6 +37,8 @@ class EmulatorInfoControllerIntegrationTest {
 
     @Inject
     Ec2NativePeerDependencies nativePeerDependencies;
+
+    @Inject StorageFactory storageFactory;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -286,5 +292,19 @@ class EmulatorInfoControllerIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ParameterNotFound"));
+    }
+
+    @Test
+    void stateReset_clearsUnopenedStoreFilesAndPreservesCa() throws IOException {
+        String ca = given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString();
+        Path probe = storageFactory.dataPath().resolve("unopened-reset-probe.json");
+        Files.createDirectories(probe.getParent());
+        Files.writeString(probe, "{\"old\":\"state\"}");
+
+        given().when().post("/_floci/state/reset").then()
+                .statusCode(200).body("status", equalTo("OK"));
+
+        assertFalse(Files.exists(probe));
+        assertEquals(ca, given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString());
     }
 }

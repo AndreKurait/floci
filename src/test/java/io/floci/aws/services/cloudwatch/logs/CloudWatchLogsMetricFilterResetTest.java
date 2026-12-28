@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.lifecycle.EmulatorInfoController;
-import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageFactory;
@@ -12,6 +11,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -122,8 +122,7 @@ class CloudWatchLogsMetricFilterResetTest {
         doAnswer(call -> {
             f.factory.clearAll();
             return null;
-        }).when(storage).clearAll();
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null,
-                (Instance<InfoContributor>) null);
+        }).when(storage).clearAll(anySet());
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null, Set::of);
     }
 }

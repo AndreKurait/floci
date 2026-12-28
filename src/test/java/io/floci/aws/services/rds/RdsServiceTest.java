@@ -10,7 +10,6 @@ import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
-import io.floci.aws.lifecycle.InfoContributor;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
 import io.floci.aws.services.dsql.DsqlPrincipals;
 import io.floci.aws.services.dsql.dataplane.DsqlDatabases;
@@ -431,7 +430,7 @@ class RdsServiceTest {
         InOrder teardown = inOrder(proxyManager, containerManager, storage);
         teardown.verify(proxyManager).stopAllForReset();
         teardown.verify(containerManager).stopAllForReset();
-        teardown.verify(storage).clearAll();
+        teardown.verify(storage).clearAll(Set.of());
     }
 
     @Test
@@ -443,10 +442,10 @@ class RdsServiceTest {
         doThrow(failure).doNothing().when(containerManager).stopAllForReset();
 
         assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
-        verify(storage, never()).clearAll();
+        verifyNoInteractions(storage);
 
         controller.reset();
-        verify(storage).clearAll();
+        verify(storage).clearAll(Set.of());
         verify(containerManager, times(2)).stopAllForReset();
     }
 
@@ -456,7 +455,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, (Instance<InfoContributor>) null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null, Set::of);
     }
 
     @Test

@@ -9,6 +9,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -62,6 +63,12 @@ public final class InMemoryStorageFactory extends StorageFactory {
     @Override
     public void clearAll() {
         stores.values().forEach(StorageBackend::clear);
+    }
+
+    /** No store here has a file, so there is none to preserve. */
+    @Override
+    public void clearAll(Set<Path> preservedPaths) {
+        clearAll();
     }
 
     @Override

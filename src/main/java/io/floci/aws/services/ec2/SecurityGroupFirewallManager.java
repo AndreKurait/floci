@@ -104,6 +104,12 @@ import java.util.stream.Stream;
 public class SecurityGroupFirewallManager
         implements ContainerTeardown, DnsClientVpcSource, WorkloadSecurityGroups, Resettable, AccountPurgeable {
 
+    /**
+     * The directory under the persistent path that holds a record per helper. A reset keeps it, since a helper without
+     * its record counts as one that may still have a writer.
+     */
+    public static final String POLICY_WRITERS_DIRECTORY = "security-group-writers";
+
     private static final Logger LOG = Logger.getLogger(SecurityGroupFirewallManager.class);
     private static final int MIN_NAMESPACE_SETUP_TIMEOUT_SECONDS = 10;
     private static final String PROTECTED_HELPER_PREFIX = "sg";

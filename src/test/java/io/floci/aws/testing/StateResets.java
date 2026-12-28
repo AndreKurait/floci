@@ -8,6 +8,7 @@ import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.inject.Instance;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -25,6 +26,6 @@ public final class StateResets {
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(invocation -> List.<ContainerTeardown>of().iterator());
         new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null,
-                (Instance<InfoContributor>) null).reset();
+                (Instance<InfoContributor>) null, Set::of).reset();
     }
 }

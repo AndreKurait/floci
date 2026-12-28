@@ -33,6 +33,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -116,7 +117,7 @@ class SqsOuterResetPersistenceTest {
                 call.callRealMethod();
                 awaitWipeRelease(releaseWipe);
                 return null;
-            }).when(factory).clearAll();
+            }).when(factory).clearAll(anySet());
             reset = executor.submit(() -> {
                 resetThread.set(Thread.currentThread());
                 reset(controller(factory, service));
@@ -180,7 +181,7 @@ class SqsOuterResetPersistenceTest {
         if (failurePoint.endsWith("before")) {
             doThrow(expected).when(failure).beforeReset();
         } else if ("storage".equals(failurePoint)) {
-            doThrow(expected).when(factory).clearAll();
+            doThrow(expected).when(factory).clearAll(anySet());
         } else {
             doThrow(expected).when(failure).clear();
         }
@@ -289,7 +290,7 @@ class SqsOuterResetPersistenceTest {
             ExecutionException failed = assertThrows(ExecutionException.class, () -> reset.get(5, TimeUnit.SECONDS));
             IllegalStateException failure = assertInstanceOf(IllegalStateException.class, failed.getCause());
             assertEquals("Timed out draining SQS operations before reset", failure.getMessage());
-            verify(factory, never()).clearAll();
+            verify(factory, never()).clearAll(anySet());
             service.createQueue("resumed-before-writer", null, REGION);
             parked.release();
             write.get(5, TimeUnit.SECONDS);
@@ -350,7 +351,7 @@ class SqsOuterResetPersistenceTest {
             doAnswer(call -> {
                 sibling.clear();
                 throw wipeFailure;
-            }).when(factory).clearAll();
+            }).when(factory).clearAll(anySet());
             switch (failedStore) {
                 case "messages" -> doThrow(readFailure).when(messages).scanAllAccountsAsMap();
                 case "dedup" -> doThrow(readFailure).when(dedup).scanAllAccountsAsMap();
@@ -459,6 +460,6 @@ class SqsOuterResetPersistenceTest {
         when(instances.iterator()).thenAnswer(call -> List.of(services).iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, factory, instances, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, factory, instances, teardowns, null, null, null, Set::of);
     }
 }

@@ -551,6 +551,14 @@ public class StorageFactory {
         }
     }
 
+    /** Clear every store, and delete the files of those that are not open; see the core factory. */
+    public void clearAll(Set<Path> preservedPaths) {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.clearAll(preservedPaths);
+        }
+    }
+
     /** Shut every store down; see the core factory. */
     public synchronized void shutdownAll() {
         io.floci.core.storage.StorageFactory factory = baseIfBuilt();

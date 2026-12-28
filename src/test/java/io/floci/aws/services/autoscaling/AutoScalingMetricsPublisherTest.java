@@ -323,7 +323,7 @@ class AutoScalingMetricsPublisherTest {
             wiping.countDown();
             await(finishWipe);
             return call.callRealMethod();
-        }).when(resetStorage).clearAll();
+        }).when(resetStorage).clearAll(anySet());
         ExecutorService threads = Executors.newFixedThreadPool(2);
         try {
             Future<?> publication = threads.submit(() -> publisher.tick(TIME));
@@ -367,7 +367,7 @@ class AutoScalingMetricsPublisherTest {
                 @Override public void clear() {}
             });
         } else {
-            doThrow(new IllegalStateException("wipe refused")).when(resetStorage).clearAll();
+            doThrow(new IllegalStateException("wipe refused")).when(resetStorage).clearAll(anySet());
         }
         resettables.add(publisher);
         assertThrows(IllegalStateException.class, () -> controller(resetStorage, resettables).reset());
@@ -442,6 +442,6 @@ class AutoScalingMetricsPublisherTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null, Set::of);
     }
 }

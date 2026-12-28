@@ -20,6 +20,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -102,7 +103,7 @@ class SecretsManagerEventPublisherResetTest {
                     "both active deliveries must finish before storage is cleared");
             stored.clear();
             return null;
-        }).when(storage).clearAll();
+        }).when(storage).clearAll(anySet());
         ExecutorService resets = Executors.newSingleThreadExecutor();
         try {
             write("active-first");
@@ -115,7 +116,7 @@ class SecretsManagerEventPublisherResetTest {
             LockWaits.awaitWaitingIn(SecretsManagerEventPublisher.class, "beforeReset");
             assertFalse(reset.isDone(), "reset must wait for active target deliveries before wiping storage");
             await("reset to discard the queued delivery").atMost(5, TimeUnit.SECONDS).until(pending::isEmpty);
-            verify(storage, never()).clearAll();
+            verify(storage, never()).clearAll(anySet());
             release.countDown();
             reset.get(5, TimeUnit.SECONDS);
             assertTrue(stored.isEmpty(), "active deliveries must finish before their state is wiped");
@@ -139,7 +140,7 @@ class SecretsManagerEventPublisherResetTest {
             wiping.countDown();
             assertTrue(finishWipe.await(5, TimeUnit.SECONDS));
             return null;
-        }).when(storage).clearAll();
+        }).when(storage).clearAll(anySet());
         ExecutorService resets = Executors.newSingleThreadExecutor();
         try {
             Future<?> reset = resets.submit(() -> controller().reset());
@@ -163,7 +164,7 @@ class SecretsManagerEventPublisherResetTest {
     void failedStorageWipeStillDiscardsOldEventsAndResumesNotifications() {
         write("before-reset");
         Runnable oldDelivery = queued.removeFirst();
-        doThrow(new IllegalStateException("example storage failure")).when(storage).clearAll();
+        doThrow(new IllegalStateException("example storage failure")).when(storage).clearAll(anySet());
 
         assertThrows(IllegalStateException.class, () -> controller().reset());
         oldDelivery.run();
@@ -195,7 +196,7 @@ class SecretsManagerEventPublisherResetTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class, () -> controller().reset());
             assertInstanceOf(InterruptedException.class, failure.getCause());
             assertTrue(Thread.currentThread().isInterrupted());
-            verify(storage, never()).clearAll();
+            verify(storage, never()).clearAll(anySet());
         } finally {
             Thread.interrupted();
             release.countDown();
@@ -228,7 +229,7 @@ class SecretsManagerEventPublisherResetTest {
                 ? List.of(Resettable.class.cast(publisher)).iterator() : List.<Resettable>of().iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null);
+        return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null, Set::of);
     }
 
 

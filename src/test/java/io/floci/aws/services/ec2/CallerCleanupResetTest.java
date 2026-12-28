@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
@@ -50,7 +52,7 @@ class CallerCleanupResetTest {
             SecurityGroupFirewallManager.OwnedCleanup cleanup = h.capture(() -> { }, true);
             EmulatorInfoController controller = h.controller(List.of(h.firewall));
             assertThrows(IllegalStateException.class, controller::reset);
-            verify(h.storage, never()).clearAll();
+            verify(h.storage, never()).clearAll(anySet());
             cleanup.cancelBeforeStart();
             assertEquals(200, controller.reset().getStatus());
             AtomicInteger after = new AtomicInteger();
@@ -73,7 +75,7 @@ class CallerCleanupResetTest {
             h.firewall.retireDnsOrigins();
             assertThrows(IllegalStateException.class, cleanup::run);
             assertEquals(1, attempts.get());
-            verify(h.storage, never()).clearAll();
+            verify(h.storage, never()).clearAll(anySet());
         }
     }
 
@@ -83,7 +85,7 @@ class CallerCleanupResetTest {
         try (Harness h = new Harness()) {
             Resettable fault = mock(Resettable.class);
             if (failing.equals("storage")) {
-                doThrow(new IllegalStateException("wipe unavailable")).when(h.storage).clearAll();
+                doThrow(new IllegalStateException("wipe unavailable")).when(h.storage).clearAll(anySet());
             } else {
                 doThrow(new IllegalStateException("hook unavailable")).when(fault).beforeReset();
             }
@@ -107,7 +109,7 @@ class CallerCleanupResetTest {
                 return null;
             }).when(racing).checkReset();
             assertThrows(IllegalStateException.class, h.controller(List.of(h.firewall, racing))::reset);
-            verify(h.storage, never()).clearAll();
+            verify(h.storage, never()).clearAll(anySet());
             assertTrue(late.get() != null);
             late.get().run();
             h.firewall.checkReset();
@@ -146,7 +148,7 @@ class CallerCleanupResetTest {
                 Future<?> reset = executor.submit(() -> h.controller(List.of(h.firewall, racing)).reset());
                 assertTrue(beforeHook.await(5, TimeUnit.SECONDS));
                 assertFalse(reset.isDone());
-                verify(h.storage, never()).clearAll();
+                verify(h.storage, never()).clearAll(anySet());
                 Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> {
                     try {
                         h.capture(() -> { }, true).cancelBeforeStart();
@@ -159,7 +161,7 @@ class CallerCleanupResetTest {
                 owner.get().get(5, TimeUnit.SECONDS);
                 reset.get(5, TimeUnit.SECONDS);
                 assertEquals(1, finished.get());
-                verify(h.storage).clearAll();
+                verify(h.storage).clearAll(anySet());
                 AtomicInteger after = new AtomicInteger();
                 h.capture(after::incrementAndGet, true).run();
                 assertEquals(1, after.get());
@@ -222,7 +224,7 @@ class CallerCleanupResetTest {
             Instance<ContainerTeardown> teardowns = mock(Instance.class);
             when(teardowns.iterator()).thenAnswer(ignored -> List.<ContainerTeardown>of().iterator());
             // Reset reads only the resettables, teardowns and storage, as BatchSchedulingPolicyResetTest relies on.
-            return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null);
+            return new EmulatorInfoController(null, null, storage, services, teardowns, null, null, null, Set::of);
         }
 
         @Override
