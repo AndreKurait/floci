@@ -58,7 +58,7 @@ class CloudTrailUserIdentityTest {
                 SESSION_ARN, ROLE_ARN, IamService.CallerArns.TYPE_ASSUMED_ROLE, ROLE_ID + ":reader", null,
                 false, ISSUED, Map.of(), false)));
         service = new CloudTrailService(factory, new RegionResolver(REGION, ACCOUNT), iam, MAPPER,
-                mock(TrailBucketAccess.class));
+                mock(TrailBucketAccess.class), mock(TrailLogGroupAccess.class));
         service.createTrail(REGION, TRAIL, "identity-audit-logs", null, null, false, false, false, false);
         service.startLogging(REGION, TRAIL);
     }

@@ -322,6 +322,13 @@ public class CloudTrailJsonHandler {
         if (status.latestDeliveryError() != null) {
             resp.put("LatestDeliveryError", status.latestDeliveryError());
         }
+        CloudTrailEntry.LogGroupDelivery logGroup = status.logGroupDelivery();
+        if (logGroup != null && logGroup.latestTime() != null) {
+            resp.put("LatestCloudWatchLogsDeliveryTime", EpochSeconds.fromMillis(logGroup.latestTime()));
+        }
+        if (logGroup != null && logGroup.latestError() != null) {
+            resp.put("LatestCloudWatchLogsDeliveryError", logGroup.latestError());
+        }
         if (status.stopLoggingTime() != null) {
             resp.put("StopLoggingTime", EpochSeconds.fromMillis(status.stopLoggingTime()));
         }
