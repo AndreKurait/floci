@@ -3842,6 +3842,12 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 - an entity an earlier update removed from the template and failed to delete
 - another stack
 
+A policy that a bucket has from outside the stack, or from another stack, fails an `AWS::S3::BucketPolicy` with
+`The bucket policy already exists on bucket <name>.` and stays as it is, also after the rollback. That goes for a
+new resource and for one whose `Bucket` changes. Delete the policy, or drop it from the other stack, first. With
+[IAM enforcement](iam.md) on, [a flow log adds to the policy of its bucket](ec2.md#flow-logs), so give an
+`AWS::EC2::FlowLog` a `DependsOn` on the bucket's `AWS::S3::BucketPolicy`.
+
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed, the one that failed too, as its own update can fail

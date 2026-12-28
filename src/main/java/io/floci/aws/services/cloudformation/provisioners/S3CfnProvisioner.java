@@ -1335,6 +1335,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * so a template that repoints the policy replaces the resource and the id follows. The dispatcher
      * records the replacement, and the bucket it left loses the policy once the update commits. The type
      * has no {@code readOnlyProperties}, so it has no {@code Fn::GetAtt} and none is invented here.
+     *
+     * <p>It is set once the policy is written: a resource that failed does not name a policy it did not write.
      */
     private void provisionBucketPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(POLICY_TAKEOVER_ATTR);
@@ -1345,26 +1347,45 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             CfnWrittenPolicy.claim(r.getAttributes(), List.of(), null);
             return;
         }
-        r.setPhysicalId(bucketName);
+        s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
+        // An update that keeps the bucket rewrites what this resource wrote itself, which its rollback writes again.
+        boolean keepsBucket = ctx.isUpdate() && bucketName.equals(ctx.priorPhysicalId());
+        String peerPolicy = keepsBucket ? null : policyTakenOver(r, bucketName, CfnWrittenPolicy.peersOf(ctx, r));
         if (document == null) {
+            r.setPhysicalId(bucketName);
             CfnWrittenPolicy.claim(r.getAttributes(), List.of(), null);
             return;
         }
         String policy = ctx.engine().resolveJsonAttribute(document);
-        s3Service.requireBucketOwnedByRequestAccount(bucketName, "PutBucketPolicy");
-        // An update that keeps the bucket rewrites what this resource wrote itself, which its rollback writes again.
-        boolean keepsBucket = ctx.isUpdate() && bucketName.equals(ctx.priorPhysicalId());
-        String peerPolicy = keepsBucket ? null
-                : policyAnotherResourceWrote(bucketName, CfnWrittenPolicy.peersOf(ctx, r));
-        if (peerPolicy == null && !keepsBucket) {
-            peerPolicy = policyOwedBack(r, bucketName);
-        }
         s3Service.putBucketPolicy(bucketName, policy);
+        r.setPhysicalId(bucketName);
         if (peerPolicy != null) {
             r.getAttributes().put(POLICY_TAKEOVER_ATTR, MAPPER.createObjectNode().put("bucket", bucketName)
                     .put("previous", peerPolicy).put("wrote", CfnWrittenPolicy.digest(policy)).toString());
         }
         CfnWrittenPolicy.claim(r.getAttributes(), List.of(bucketKey(bucketName)), policy);
+    }
+
+    /**
+     * The policy of another resource of the stack that a create overwrites, null for a bucket without one. The stack
+     * refuses such a create before it comes here, unless a changed secret names the bucket.
+     *
+     * <p>Any other policy on the bucket fails the create: "A create handler MUST return FAILED with an AlreadyExists
+     * error code if the resource already existed before the create request."
+     * (https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract.html)
+     */
+    private String policyTakenOver(StackResource r, String bucketName, Collection<Map<String, String>> peers) {
+        String held = currentBucketPolicy(bucketName);
+        if (held == null || CfnWrittenPolicy.holdsClaimed(
+                CfnWrittenPolicy.claimed(peers, bucketKey(bucketName)), held)) {
+            return held;
+        }
+        String owed = policyOwedBack(r, bucketName);
+        if (owed == null) {
+            throw new AwsException("AlreadyExists",
+                    "The bucket policy already exists on bucket " + bucketName + ".", 400);
+        }
+        return owed;
     }
 
     /**
@@ -1381,16 +1402,6 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return isTakeoverOf(taken, bucketName)
                 && holdsPolicyOfTheCreate(bucketName, CfnRollback.snapshotText(taken, "wrote"))
                 ? CfnRollback.snapshotText(taken, "previous") : null;
-    }
-
-    /** The policy the bucket holds when another resource of the stack ({@code peers}) wrote it, otherwise null. */
-    private String policyAnotherResourceWrote(String bucketName, Collection<Map<String, String>> peers) {
-        Set<String> claimed = CfnWrittenPolicy.claimed(peers, bucketKey(bucketName));
-        if (claimed.isEmpty()) {
-            return null;
-        }
-        String held = currentBucketPolicy(bucketName);
-        return held != null && CfnWrittenPolicy.holdsClaimed(claimed, held) ? held : null;
     }
 
     /**

@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1459,7 +1460,7 @@ class S3CfnProvisionerTest {
     void deletingABucketPolicyLeavesABucketThatNowHoldsAnotherResourcesPolicy() {
         Map<String, String> held = bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
-        StackResource replacement = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        StackResource replacement = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
 
         provisioner.delete(old, REGION, List.of(replacement));
 
@@ -1486,7 +1487,7 @@ class S3CfnProvisionerTest {
     void deletingABucketPolicyClearsAMovedBucketThatWasEditedSinceTheReplacementWroteIt() {
         Map<String, String> held = bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
-        StackResource replacement = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        StackResource replacement = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
         held.put("b", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}");
 
         provisioner.delete(old, REGION, List.of(replacement));
@@ -1518,6 +1519,38 @@ class S3CfnProvisionerTest {
 
         assertFalse(held.containsKey("b"));
         verify(s3).deleteBucketPolicy("b");
+    }
+
+    // Catches: a create that overwrites a policy the stack did not write, one that takes it over by writing none,
+    // and a failed one that gives the bucket as its physical ID.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Bucket\": \"b\", \"PolicyDocument\": {\"Version\": \"2012-10-17\"}}",
+            "{\"Bucket\": \"b\"}"})
+    void aBucketPolicyIsRefusedForABucketThatHasOne(String properties) {
+        Map<String, String> held = bucketPolicyStore();
+        held.put("b", "{\"Version\":\"2008-10-17\"}");
+        StackResource r = resource("Policy", "AWS::S3::BucketPolicy");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props(properties), ctx));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("The bucket policy already exists on bucket b.", refused.getMessage());
+        assertNull(r.getPhysicalId());
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a policy taken for that of another resource of the stack because that resource once wrote one.
+    @Test
+    void aBucketPolicyIsRefusedForABucketWhosePolicyWasEditedSinceAPeerWroteIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
+        String edited = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}";
+        held.put("b", edited);
+
+        assertThrows(AwsException.class, () -> provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old));
+
+        assertEquals(edited, held.get("b"));
     }
 
     /** The policy resource the stack creates while {@code peers}, its other policy resources, are in the stack. */
@@ -1554,7 +1587,7 @@ class S3CfnProvisionerTest {
         Map<String, String> held = bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
         StackResource moved = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
-        StackResource later = provisionBucketPolicy("LaterPolicy", "2015-01-01");
+        StackResource later = provisionBucketPolicyBesides("LaterPolicy", "2015-01-01", moved);
 
         UndoneCreates.undo(provisioner, moved, old, later);
 
@@ -1657,7 +1690,7 @@ class S3CfnProvisionerTest {
         StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
         StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
         repointBucketPolicy(moved, "b", "2015-01-01", other);
-        StackResource later = provisionBucketPolicy("LaterPolicy", "2017-01-01");
+        StackResource later = provisionBucketPolicyBesides("LaterPolicy", "2017-01-01", moved);
 
         provisioner.rollbackUpdate(moved, event -> { }, List.of(other, later));
 
@@ -1685,7 +1718,7 @@ class S3CfnProvisionerTest {
     void deletingABucketPolicyOfAVanishedBucketIsToleratedWhileAPeerClaimsIt() {
         bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
-        StackResource peer = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        StackResource peer = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
         when(s3.getBucketPolicy("b")).thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
 
         assertDoesNotThrow(() -> provisioner.delete(old, REGION, List.of(peer)));
@@ -1701,6 +1734,7 @@ class S3CfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class, () -> provisionBucketPolicy("Policy", "2012-10-17"));
 
         assertEquals("MethodNotAllowed", refused.getErrorCode());
+        verify(s3, never()).getBucketPolicy(anyString());
         verify(s3, never()).putBucketPolicy(anyString(), anyString());
     }
 
@@ -1708,8 +1742,9 @@ class S3CfnProvisionerTest {
     void aBucketPolicyIsNotClearedOnABucketAnotherAccountOwns() {
         bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
-        StackResource peer = provisionBucketPolicy("NewPolicy", "2012-10-17");
+        StackResource peer = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
         doThrow(methodNotAllowed()).when(s3).requireBucketOwnedByRequestAccount("b", "DeleteBucketPolicy");
+        clearInvocations(s3);
 
         AwsException refused = assertThrows(AwsException.class, () -> provisioner.delete(old, REGION, List.of(peer)));
 
