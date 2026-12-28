@@ -90,6 +90,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
     /** Creates the role, or gives the one {@code r} already names what the template says. */
     private void settle(StackResource r, String resolvedRoleName, JsonNode props, ProvisionContext ctx) {
         String existingRoleName = r.getPhysicalId();
+        Map<String, String> found = new HashMap<>(r.getAttributes());
         JsonNode assumeDocNode = props != null ? props.get("AssumeRolePolicyDocument") : null;
         String resolvedAssumeDoc = assumeDocNode != null ? ctx.engine().resolveJsonAttributeStrict(assumeDocNode) : null;
         String assumeDoc = resolvedAssumeDoc != null
@@ -138,6 +139,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         int priorMaxSessionDuration = 3600;
         // Null where the role has no console sign-in limit.
         Integer priorMaxSigninSessionDuration = null;
+        JsonNode adopted = null;
         // The trust policy as the role holds it after this attempt changed it, principals bound to their IDs.
         String changedTrust = null;
         // What the role had before this attempt changed anything. The attempt adds what it writes.
@@ -178,6 +180,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // write, closing the gap between the check above and this call: a role deleted and
             // recreated under the same name in between would otherwise silently receive an update
             // meant for the role this stack actually owns.
+            adopted = MAPPER.valueToTree(role);
             ownedTagKeys = ctx.leavesTags(r) ? null : Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
             Set<String> touchedTagKeys = ownedTagKeys == null ? Set.of() : Ec2Tags.touched(ownedTagKeys, tags);
             // CloudFormation counts a resource whose rollback was skipped as updated, so this update goes back to
@@ -215,6 +218,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Set<String> previousInlineNames = CfnTrackedSets.read(r, INLINE_NAMES_ATTR);
         Set<String> previousManagedArns = CfnTrackedSets.read(r, MANAGED_ARNS_ATTR);
 
+        JsonNode before = adopted;
         String roleId = role.getRoleId();
         Set<String> originalPolicyArns = new HashSet<>(role.getAttachedPolicyArns());
         List<String> canonicalPolicyArns = new ArrayList<>();
@@ -333,6 +337,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         } catch (RuntimeException failure) {
+            if (!createdRole && CfnRollback.leftAsFound(r, found, DURATION_SNAPSHOT_ATTR,
+                    () -> before.equals(MAPPER.valueToTree(iam.getRole(resolvedRoleName))))) {
+                throw failure;
+            }
             // The sets are only written once an update succeeds, so a policy this attempt added that cannot
             // be taken off below would be missing from them, and an update after a skipped rollback would
             // leave it on the role. Record it with the previous names.

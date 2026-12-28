@@ -453,6 +453,9 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     @CsvSource(delimiter = '|', textBlock = """
             AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "team", "Value": "a"}] | ecr:TagResource | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
             AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "aws:team", "Value": "a"}] | sns:Publish | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteRolePolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteUserPolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteGroupPolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
             AWS::ECR::Repository | "RepositoryName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ecr:UntagResource | "ImageScanningConfiguration": {"ScanOnPush": true} | ecr:PutImageScanningConfiguration | ecr AmazonEC2ContainerRegistry_V20150921.ListTagsForResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME"}
             AWS::Logs::LogGroup | "LogGroupName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | logs:UntagResource | "RetentionInDays": 7 | logs:PutRetentionPolicy | logs Logs_20140328.ListTagsForResource {"resourceArn": "arn:aws:logs:us-east-1:ACCOUNT:log-group:NAME"}
             AWS::SSM::Parameter | "Name": "NAME", "Type": "String", "Value": "a" | "Tags": {"team": "red"} | ssm:RemoveTagsFromResource | "Description": "b" | ssm:PutParameter | ssm AmazonSSM.ListTagsForResource {"ResourceType": "Parameter", "ResourceId": "NAME"}
@@ -469,7 +472,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
         assertThat(read(request), containsString("red"));
-        String next = resource(type, before + ", " + more);
+        String next = resource(type, before + ", " + named(more));
         String mayNotWrite = statement("Deny", refused, "*");
 
         deploy("UpdateStack", caller(ALL, mayNotWrite, mayNotUndo), next, "UPDATE_ROLLBACK_COMPLETE");

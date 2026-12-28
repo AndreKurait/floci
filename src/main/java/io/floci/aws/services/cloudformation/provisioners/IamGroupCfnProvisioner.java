@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,7 +81,6 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         ReplacementCleanup.endRollbackRetry(r);
-        r.getAttributes().remove(SNAPSHOT_ATTR);
         boolean stub = ctx.isUpdate() && CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "GroupName"), r.getLogicalId(),
                 128, false, UnaryOperator.identity(), stub);
@@ -89,6 +89,8 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
 
         IamGroup current = ctx.isUpdate() && !change.replaces() && !stub ? find(groupName).orElse(null) : null;
         if (current == null) {
+            // One a skipped rollback left describes a group that is replaced or gone.
+            r.getAttributes().remove(SNAPSHOT_ATTR);
             create(r, groupName, desired, ctx);
             recordPolicies(r, desired.managedArns(), desired.inlinePolicies().keySet());
         } else {
@@ -134,13 +136,20 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
                 inline.put(name, document);
             }
         });
+        Map<String, String> found = new HashMap<>(r.getAttributes());
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         // Where the update fails and is not undone, what it gave may be there still, for the next one to take off.
         Set<String> given = new LinkedHashSet<>(desired.managedArns());
         given.removeAll(current.getAttachedPolicyArns());
         recordPolicies(r, union(ownedArns, given), union(ownedNames, desired.inlinePolicies().keySet()));
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy));
+        JsonNode before = MAPPER.valueToTree(current);
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> {
+                    restore(r, snapshot);
+                    r.getAttributes().remove(SNAPSHOT_ATTR);
+                },
+                () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy),
+                () -> CfnRollback.leftAsFound(r, found, SNAPSHOT_ATTR,
+                        () -> before.equals(MAPPER.valueToTree(iam.getGroup(current.getGroupName())))));
         recordPolicies(r, CfnTrackedSets.after(leavesManaged, ownedArns, template.managedArns()),
                 CfnTrackedSets.after(leavesInline, ownedNames, template.inlinePolicies().keySet()));
     }
@@ -286,6 +295,11 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public boolean retainsFailedUpdateState(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
     }
 
     @Override

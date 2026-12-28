@@ -892,6 +892,20 @@ public final class CfnRollback {
     }
 
     /**
+     * Whether a failed update changed nothing yet of a resource that has the {@code snapshot} of an earlier one, whose
+     * rollback was skipped. Then {@code r} has the attributes {@code found} again, that snapshot with them, and the
+     * stack sees by the values themselves that this update wrote nothing ({@link CfnHandlerWork#recordedNothing}).
+     */
+    static boolean leftAsFound(StackResource r, Map<String, String> found, String snapshot,
+                               BooleanSupplier unchanged) {
+        if (!found.containsKey(snapshot) || !isUnchanged(unchanged)) {
+            return false;
+        }
+        r.setAttributes(new HashMap<>(found));
+        return true;
+    }
+
+    /**
      * Runs {@code first}, which ends with the first request of a provision that changes anything. Where it fails, what
      * an update started from is as it was, and the rollback of the stack leaves it alone.
      */
