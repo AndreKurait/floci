@@ -29,6 +29,7 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -196,7 +197,8 @@ class FirehoseRedshiftDeliveryTest {
 
     @Test
     void loadChecksTheDestinationRoleForGetObjectOnTheObject() throws Exception {
-        when(roleAuthorizer.refusal(LOAD_ROLE, "000000000000", "firehose.amazonaws.com", STREAM_ARN,
+        when(roleAuthorizer.refusalWithRequestKeys(LOAD_ROLE, "000000000000", "firehose.amazonaws.com", STREAM_ARN,
+                "000000000000", Map.of("sts:ExternalId", List.of("000000000000")),
                 List.of(new ServiceRoleAuthorizer.Permission("s3:GetObject", "arn:aws:s3:::stage/k1"))))
                 .thenReturn(Optional.of("The role " + LOAD_ROLE + " is not authorized to perform s3:GetObject."));
 
@@ -210,8 +212,8 @@ class FirehoseRedshiftDeliveryTest {
     void aPermittedRoleLoads() throws Exception {
         delivery.requireLoadAccess("000000000000", STREAM_ARN, destination(), "stage", "k1");
 
-        verify(roleAuthorizer).refusal(anyString(), eq("000000000000"), eq("firehose.amazonaws.com"),
-                eq(STREAM_ARN), any());
+        verify(roleAuthorizer).refusalWithRequestKeys(anyString(), eq("000000000000"), eq("firehose.amazonaws.com"),
+                eq(STREAM_ARN), eq("000000000000"), any(), any());
     }
 
     @Test
