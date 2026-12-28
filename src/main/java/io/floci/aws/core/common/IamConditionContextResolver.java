@@ -1181,8 +1181,10 @@ public class IamConditionContextResolver {
      * it does not hold it ({@link StoredResourceArns#holds}), the store's tags are the resource's, and one set has
      * them. Otherwise the first set has the service's own tags alone and the next the store's beside them. The store
      * takes the tags of a resource whose service has no part in the tagging API, but its copy may also be left from
-     * before the resource was made, so it can refuse the write and never grants it. The service's value of a tag both
-     * have is the resource's where the service holds it, as GetResources returns it, and not where it cannot tell.
+     * before the resource was made, so a tag the service does not have can refuse the write and never grants it. A
+     * service that keeps its resources' tags in that store, as Glue does, has them, so they are in the first set too
+     * and can grant. The service's value of a tag both have is the resource's where the service holds it, as
+     * GetResources returns it, and not where it cannot tell.
      *
      * <p>A service answers for the caller's own account and Region: for an ARN of another its answer counts as unknown,
      * and the tags the store keeps under the ARN's account and Region are read beside those it keeps under
