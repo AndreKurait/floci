@@ -165,6 +165,7 @@ class SecretsManagerCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId(ARN);
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props, ctx(ARN));
 
         verify(secrets).putSecretValue(ARN, "new-value", null, null, REGION, null);

@@ -114,7 +114,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
      */
     @RegisterForReflection
     record PriorSecret(String description, String kmsKeyId, String type, String version, String madeVersion,
-                       Map<String, String> tags, Map<String, String> replicas, Map<String, String> attributes) {
+                       Map<String, String> replicas, Map<String, String> attributes) {
     }
 
     @Override
@@ -123,7 +123,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         Map<String, String> attributes = new LinkedHashMap<>(owner.getAttributes());
         attributes.keySet().retainAll(List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR));
         return new PriorSecret(secret.getDescription(), secret.getKmsKeyId(), secret.getType(),
-                secret.getCurrentVersionId(), null, tagMap(secret), replicaKeys(secret), attributes);
+                secret.getCurrentVersionId(), null, replicaKeys(secret), attributes);
     }
 
     @Override
@@ -143,7 +143,6 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
             secretsManagerService.updateSecretVersionStage(arn, before.version(), before.madeVersion(),
                     CURRENT_STAGE, region);
         }
-        writeTags(arn, tagMap(secret), before.tags(), region);
         Map<String, String> replicas = replicaKeys(secret);
         List<String> added = replicas.keySet().stream().filter(key -> !before.replicas().containsKey(key)).toList();
         if (!added.isEmpty()) {
@@ -162,6 +161,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
         if (snapshot != null) {
             JsonNode before = snapshot.path("held").path("attributes");
             for (String attribute : List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR)) {
@@ -369,9 +369,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
                 && generateConfigChanged(generateIdentity, r.getAttributes().get(GENERATE_IDENTITY_ATTR))) {
             putValue(r, arn, generateSecretString(generate), region);
         }
-        if (!left.test("Tags")) {
-            writeTags(arn, tagMap(prior), tags, region);
-        }
+        MovedTags.move(r, tags, ctx, arn, this::tagCalls);
     }
 
     private void putValue(StackResource r, String arn, String value, String region) {
@@ -379,14 +377,10 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         rememberForUndo(r, "madeVersion", MAPPER.valueToTree(made.getVersionId()));
     }
 
-    private void writeTags(String arn, Map<String, String> current, Map<String, String> tags, String region) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, tags);
-        if (!stale.isEmpty()) {
-            secretsManagerService.untagResource(arn, stale, region);
-        }
-        if (!tags.isEmpty() && !tags.equals(current)) {
-            secretsManagerService.tagResource(arn, tagList(tags), region);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> tagMap(secretsManagerService.describeSecret(arn, region)),
+                keys -> secretsManagerService.untagResource(arn, keys, region),
+                tags -> secretsManagerService.tagResource(arn, tagList(tags), region));
     }
 
     /**
