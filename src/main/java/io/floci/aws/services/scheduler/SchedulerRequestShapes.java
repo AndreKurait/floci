@@ -75,7 +75,8 @@ final class SchedulerRequestShapes {
     /**
      * The {@code input} of a Step Functions task with its numbers and booleans in the type of their member: a number
      * given for a string, such as a name taken from the state's input, as its text, and an integer given as text as a
-     * number. A list or a structure stays as it is, for {@link #checkTypes} to refuse.
+     * number. Anything else of another type stays as it is, for {@link #checkTypes} to refuse, a number in a list of
+     * strings too.
      */
     static JsonNode withMemberTypes(JsonNode input) {
         return withTypeOf(INPUT, input);
@@ -90,8 +91,10 @@ final class SchedulerRequestShapes {
             object.properties().forEach(member -> member.setValue(withTypeOf(
                     shape.members().getOrDefault(member.getKey(), shape.element()), member.getValue())));
         } else if (value instanceof ArrayNode array) {
-            for (int i = 0; i < array.size(); i++) {
-                array.set(i, withTypeOf(shape.element(), array.get(i)));
+            for (JsonNode item : array) {
+                if (item.isObject()) {
+                    withTypeOf(shape.element(), item);
+                }
             }
         } else if ("string".equals(shape.type()) && (value.isNumber() || value.isBoolean())) {
             return StringNode.valueOf(JsonNodes.asText(value));

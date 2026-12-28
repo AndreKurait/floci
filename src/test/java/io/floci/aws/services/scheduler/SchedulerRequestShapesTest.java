@@ -236,8 +236,8 @@ class SchedulerRequestShapesTest {
                 {"Name": 7, "GroupName": 12, "StartDate": 1.5, "Unknown": 3,
                  "FlexibleTimeWindow": {"Mode": "FLEXIBLE", "MaximumWindowInMinutes": "5"},
                  "Target": {"SqsParameters": {"MessageGroupId": 42},
-                            "EcsParameters": {"NetworkConfiguration": {
-                                "awsvpcConfiguration": {"Subnets": [1, null]}}},
+                            "EcsParameters": {"CapacityProviderStrategy": [
+                                {"capacityProvider": 1, "weight": "2"}, null]},
                             "EventBridgePutRawEventsParameters": {"Metadata": {"order": 9, "none": null}}}}""");
 
         JsonNode read = SchedulerRequestShapes.withMemberTypes(input);
@@ -247,8 +247,8 @@ class SchedulerRequestShapesTest {
                 {"Name": "7", "GroupName": "12", "StartDate": 1.5, "Unknown": 3,
                  "FlexibleTimeWindow": {"Mode": "FLEXIBLE", "MaximumWindowInMinutes": 5},
                  "Target": {"SqsParameters": {"MessageGroupId": "42"},
-                            "EcsParameters": {"NetworkConfiguration": {
-                                "awsvpcConfiguration": {"Subnets": ["1", null]}}},
+                            "EcsParameters": {"CapacityProviderStrategy": [
+                                {"capacityProvider": "1", "weight": 2}, null]},
                             "EventBridgePutRawEventsParameters": {"Metadata": {"order": "9", "none": null}}}}"""),
                 read);
     }
@@ -259,7 +259,9 @@ class SchedulerRequestShapesTest {
             "{\"Name\":{\"a\":1}} | Start of structure or map found where not expected.",
             "{\"Target\":{\"Arn\":[1]}} | Start of list found where not expected",
             "{\"FlexibleTimeWindow\":{\"MaximumWindowInMinutes\":\"x\"}} | STRING_VALUE can not be converted to an Integer",
-            "{\"Target\":{\"EcsParameters\":{\"Tags\":\"x\"}}} | Expected list or null"})
+            "{\"Target\":{\"EcsParameters\":{\"Tags\":\"x\"}}} | Expected list or null",
+            "{\"Target\":{\"EcsParameters\":{\"NetworkConfiguration\":{\"awsvpcConfiguration\":{\"Subnets\":[1]}}}}} "
+                    + "| NUMBER_VALUE can not be converted to a String"})
     void aTaskGivingAnythingElseOfAnotherTypeIsRefused(String input, String message) {
         JsonNode read = SchedulerRequestShapes.withMemberTypes(JacksonConfig.jsonMapper().readTree(input));
 
