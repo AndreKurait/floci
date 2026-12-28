@@ -550,7 +550,9 @@ class ApplicationAutoScalingCfnProvisionerTest {
     }
 
     @Test
-    void aPredictiveScalingConfigurationWithoutMetricSpecificationsIsRefused() {
+    void theServiceRefusesAPredictiveScalingConfigurationWithoutMetricSpecifications() throws Exception {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ValidationException", "refused by the service", 400));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = mapper.createObjectNode()
                 .put("PolicyName", "forecast")
@@ -559,7 +561,8 @@ class ApplicationAutoScalingCfnProvisionerTest {
         props.putObject("PredictiveScalingPolicyConfiguration").put("Mode", "ForecastOnly");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("refused by the service", e.getMessage());
+        assertEquals("ForecastOnly", capturedPredictiveConfiguration().get("Mode"));
     }
 
     @Test

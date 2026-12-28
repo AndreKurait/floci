@@ -106,7 +106,7 @@ class ApplicationAutoScalingPredictiveScalingIntegrationTest {
 
     @Test
     void onlyEcsTakesAPredictivePolicy() {
-        String target = target("dynamodb", "table/predictive", "dynamodb:table:ReadCapacityUnits");
+        String target = target("appstream", "fleet/predictive", "appstream:fleet:DesiredCapacity");
         call("RegisterScalableTarget", "{" + target + ", \"MinCapacity\": 1, \"MaxCapacity\": 5}").statusCode(200);
 
         call("PutScalingPolicy", policy(target, """
