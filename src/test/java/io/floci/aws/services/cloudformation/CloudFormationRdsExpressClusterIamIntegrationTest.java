@@ -106,7 +106,8 @@ class CloudFormationRdsExpressClusterIamIntegrationTest extends CloudFormationEn
     void aMoveIsTakenBackByOneWhoMayMoveItBack() {
         deploy("CreateStack", root, cluster(SIGNS_IN_WITH_IAM), "CREATE_COMPLETE");
 
-        assertUndoRefused(caller(STACKS_ONLY, allow(MODIFY, DISABLE_VPC, ENABLE_GATEWAY)), ON_GATEWAY, ENABLE_VPC);
+        assertUndoRefused(caller(STACKS_ONLY, allow(MODIFY, DISABLE_VPC, ENABLE_GATEWAY, DISABLE_GATEWAY)), ON_GATEWAY,
+                ENABLE_VPC);
         assertTrue(described().internetAccessGatewayEnabled());
 
         continueRollback(caller(STACKS_ONLY, allow(MODIFY, ENABLE_VPC, DISABLE_GATEWAY)), "UPDATE_ROLLBACK_COMPLETE");

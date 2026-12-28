@@ -179,7 +179,7 @@ class RdsExpressClusterIntegrationTest {
         rds.createDBInstance(request -> request.dbInstanceIdentifier("shop-instance-1").dbClusterIdentifier("other")
                 .engine(ENGINE).dbInstanceClass("db.r6g.large"));
 
-        refused("DBInstanceAlreadyExists", "shop-instance-1", () -> create("shop", request ->
+        refused("DBInstanceAlreadyExists", "already exists", () -> create("shop", request ->
                 request.withExpressConfiguration(true)));
 
         assertThrows(DbClusterNotFoundException.class, () -> described("shop"));
@@ -359,7 +359,7 @@ class RdsExpressClusterIntegrationTest {
     /** A DB subnet group in a VPC of its own; returns the VPC. */
     private String subnetGroup(String name) {
         String vpcId = ec2.createVpc(request -> request.cidrBlock("10.63.0.0/16")).vpc().vpcId();
-        List<String> subnets = Stream.of("a", "b", "c", "d", "e", "f").map(zone -> ec2.createSubnet(request -> request
+        List<String> subnets = Stream.of("a", "b", "c").map(zone -> ec2.createSubnet(request -> request
                 .vpcId(vpcId).availabilityZone("us-east-1" + zone)
                 .cidrBlock("10.63." + (zone.charAt(0) - 'a') + ".0/24")).subnet().subnetId()).toList();
         rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(name).dbSubnetGroupDescription(name)

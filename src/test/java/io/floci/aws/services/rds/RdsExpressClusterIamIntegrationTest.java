@@ -54,12 +54,10 @@ class RdsExpressClusterIamIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({"rds:CreateDBCluster,", "rds:CreateDBInstance,", "rds:EnableInternetAccessGateway,",
-            "rds:EnableInternetAccessGateway,true", "rds:EnableVpcNetworking,true",
-            "rds:DisableInternetAccessGateway,true"})
+            "rds:EnableInternetAccessGateway,true", "rds:EnableVpcNetworking,true"})
     void anExpressConfigurationNeedsWhatItSetsUp(String missing, Boolean inVpc) {
         String user = caller(Stream.of("rds:CreateDBCluster", "rds:CreateDBInstance",
-                        "rds:EnableInternetAccessGateway", "rds:EnableVpcNetworking",
-                        "rds:DisableInternetAccessGateway")
+                        "rds:EnableInternetAccessGateway", "rds:EnableVpcNetworking")
                 .filter(action -> !action.equals(missing)).map(action -> statement("Allow", action, "*")).toList());
 
         create(user, inVpc != null).statusCode(403).body(containsString("not authorized to perform: " + missing));

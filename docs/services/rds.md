@@ -822,9 +822,9 @@ and another `DBSubnetGroupName` alone from one VPC to another. The instances mov
 isn't moved while it or an instance isn't available, or with a global cluster, a read replica, a DB proxy target, a
 zero-ETL integration, enhanced logical replication, enhanced binlog or Babelfish.
 
-With [IAM enforcement](iam.md) on, a request that sets the flags needs the action of each:
-`rds:EnableVpcNetworking`, `rds:DisableVpcNetworking`, `rds:EnableInternetAccessGateway` or
-`rds:DisableInternetAccessGateway` on the cluster. An express configuration needs `rds:EnableInternetAccessGateway` and,
+With [IAM enforcement](iam.md) on, a request that sets the flags needs `rds:EnableVpcNetworking`,
+`rds:DisableVpcNetworking` or `rds:EnableInternetAccessGateway` on the cluster, and `ModifyDBCluster`
+`rds:DisableInternetAccessGateway` to turn the gateway off. An express configuration needs `rds:EnableInternetAccessGateway` and,
 for its writer, `rds:CreateDBInstance` in any case.
 
 ## Endpoints in a VPC
