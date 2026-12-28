@@ -828,6 +828,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (props.has("DeliveryPolicy") && !props.path("DeliveryPolicy").isNull()) {
             attributes.put("DeliveryPolicy", ctx.engine().resolveJsonAttribute(props.path("DeliveryPolicy")));
         }
+        if (props.has("ReplayPolicy") && !props.path("ReplayPolicy").isNull()) {
+            attributes.put("ReplayPolicy", ctx.engine().resolveJsonAttribute(props.path("ReplayPolicy")));
+        }
 
         String subscriptionArn;
         // TopicArn, Protocol and Endpoint are create-only in the registry, so the engine's change decides
@@ -843,6 +846,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
+            // Setting it starts a replay, so only a changed one is written.
+            if (ctx.leaves(SUBSCRIPTION, props, "ReplayPolicy")) {
+                desired.remove("ReplayPolicy");
+            } else if (!desired.containsKey("ReplayPolicy") && ctx.previouslyDeclared("ReplayPolicy")) {
+                desired.put("ReplayPolicy", "");
+            }
             for (String policy : List.of("FilterPolicy", "RedrivePolicy", "DeliveryPolicy")) {
                 if (!desired.containsKey(policy) && ctx.previouslyDeclared(policy)) {
                     desired.put(policy, "");
@@ -857,7 +866,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             writes.putAll(desired);
             requireSubscriptionWrites(subscriptionArn, writes, region);
             // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, region);
+            Map<String, String> held = snsService.getSubscriptionAttributes(subscriptionArn, region);
+            if (Objects.equals(held.get("ReplayPolicy"), writes.get("ReplayPolicy"))) {
+                writes.remove("ReplayPolicy");
+            }
             writes.forEach((name, value) -> snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
         } else {
             requireSubscribe(topicArn, protocol, endpoint, attributes, region);

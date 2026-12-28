@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -25,8 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
 
+    @Order(1)
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-sns-rollback");
+
+    /** Runs before the stack is deleted, which a topic with an active archive policy would refuse. */
+    @Order(2)
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     // Catches: a topic update that swapped its inline subscriber and changed its message size and display
     // name left the new subscriber and the new settings in place, as nothing recorded them for the rollback.
@@ -84,6 +92,8 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         SnsClient sns = stack.client(SnsClient.builder());
         Stack created = stack.create(archiveTemplate("7", false));
         String topic = output(created, "TopicArn");
+        cleanup.register(() -> sns.setTopicAttributes(request -> request.topicArn(topic)
+                .attributeName("ArchivePolicy").attributeValue("{}")));
         assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
 
         stack.update(archiveTemplate("30", true), "UPDATE_ROLLBACK_COMPLETE");
