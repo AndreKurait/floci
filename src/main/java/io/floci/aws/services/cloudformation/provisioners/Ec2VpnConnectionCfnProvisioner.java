@@ -63,7 +63,9 @@ public class Ec2VpnConnectionCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             create(r, values, tunnels, tags, ctx);
         } else {
-            update(r, values, tunnels, tags, ctx);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            JsonNode written = ctx.written(TYPE, props, values);
+            update(r, written, tunnels(written), tags, ctx);
         }
         r.getAttributes().put("VpnConnectionId", r.getPhysicalId());
         settle(r, tags, digest);
