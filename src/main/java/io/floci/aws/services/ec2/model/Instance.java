@@ -99,6 +99,8 @@ public class Instance {
     private String kernelId;
     private String ramdiskId;
     private String sriovNetSupport;
+    // The license configurations of the launch; none for an instance launched without.
+    private List<LaunchTemplateData.LicenseSpecification> licenses = new ArrayList<>();
 
     // The credit option this instance acquired, at launch from the request or from its burstable
     // family's default, or at a resize onto a burstable type. Stored rather than derived from the
@@ -423,6 +425,11 @@ public class Instance {
     public LaunchTemplateData.HibernationOptions getHibernationOptions() { return hibernationOptions; }
     public void setHibernationOptions(LaunchTemplateData.HibernationOptions hibernationOptions) {
         this.hibernationOptions = hibernationOptions;
+    }
+
+    public List<LaunchTemplateData.LicenseSpecification> getLicenses() { return licenses; }
+    public void setLicenses(List<LaunchTemplateData.LicenseSpecification> licenses) {
+        this.licenses = licenses == null ? new ArrayList<>() : new ArrayList<>(licenses);
     }
 
     public LaunchTemplateData.EnclaveOptions getEnclaveOptions() { return enclaveOptions; }

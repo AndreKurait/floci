@@ -2171,9 +2171,7 @@ public class Ec2QueryHandler {
 
     private Response handleModifyInstancePlacement(MultivaluedMap<String, String> p, String region) {
         String instanceId = requiredParam(p, "InstanceId");
-        if (isSet(p.getFirst("HostResourceGroupArn"))) {
-            throw new AwsException("UnsupportedOperation", "Host resource groups are not supported.", 400);
-        }
+        Ec2InstanceLaunchSettings.requireNoHostResourceGroup(p.getFirst("HostResourceGroupArn"));
         service.modifyInstancePlacement(region, instanceId, InstancePlacementRequest.ofChange(p), dryRun(p));
         return booleanResponse("ModifyInstancePlacement");
     }
@@ -2193,6 +2191,17 @@ public class Ec2QueryHandler {
         appendMetadataOptions(xml, "instanceMetadataOptions", inst.effectiveMetadataOptions());
         xml.end("ModifyInstanceMetadataOptionsResponse");
         return xmlResponse(xml.build());
+    }
+
+    private static void appendLicenses(XmlBuilder xml, List<LaunchTemplateData.LicenseSpecification> licenses) {
+        if (licenses.isEmpty()) {
+            return;
+        }
+        xml.start("licenseSet");
+        for (LaunchTemplateData.LicenseSpecification license : licenses) {
+            xml.start("item").elem("licenseConfigurationArn", license.getLicenseConfigurationArn()).end("item");
+        }
+        xml.end("licenseSet");
     }
 
     /** Reads the MetadataOptions fields under {@code prefix}, leaving unspecified ones null. */
@@ -7297,6 +7306,7 @@ public class Ec2QueryHandler {
                         ? cpuOptions.getThreadsPerCore() : 1))
                 .elem("amdSevSnp", cpuOptions == null ? null : cpuOptions.getAmdSevSnp())
                 .end("cpuOptions");
+        appendLicenses(xml, inst.getLicenses());
         appendMetadataOptions(xml, "metadataOptions", inst.effectiveMetadataOptions());
         xml.start("maintenanceOptions")
                 .elem("autoRecovery", inst.autoRecovery())
@@ -7937,6 +7947,7 @@ public class Ec2QueryHandler {
                     .elem("autoRecovery", maintenanceOptions.getAutoRecovery())
                     .end("maintenanceOptions");
         }
+        appendLicenses(xml, data.getLicenseSpecifications());
 
         LaunchTemplateData.PrivateDnsNameOptions privateDnsNameOptions = data.getPrivateDnsNameOptions();
         if (privateDnsNameOptions != null) {

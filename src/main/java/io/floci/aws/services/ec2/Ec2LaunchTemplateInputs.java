@@ -52,7 +52,7 @@ public final class Ec2LaunchTemplateInputs {
      * request sends none; its block device mappings, as the launch applies them, for each device the request gives no
      * snapshot of its own ({@link #takenMappings}); its placement group, with the partition of it, where the request
      * names no group; its instance type and EBS optimization where the request gives
-     * none that is not blank; and its tags, which the launch gives each resource of their type it makes, the request's
+     * none that is not blank; its license configurations where the request gives none; and its tags, which the launch gives each resource of their type it makes, the request's
      * own of that type over them: those of a network interface where the launch makes one.
      */
     public static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
@@ -105,6 +105,9 @@ public final class Ec2LaunchTemplateInputs {
         }
         if (!isSet(request.getFirst("InstanceType"))) {
             taken.setInstanceType(template.getInstanceType());
+        }
+        if (licenseSpecifications(request, "").isEmpty()) {
+            taken.setLicenseSpecifications(template.getLicenseSpecifications());
         }
         if (boolParam(request, "EbsOptimized") == null) {
             taken.setEbsOptimized(template.getEbsOptimized());
@@ -315,6 +318,13 @@ public final class Ec2LaunchTemplateInputs {
             maintenanceOptions.setAutoRecovery(autoRecovery);
             data.setMaintenanceOptions(maintenanceOptions);
         }
+        data.setLicenseSpecifications(licenseSpecifications(p, prefix));
+    }
+
+    private static List<LaunchTemplateData.LicenseSpecification> licenseSpecifications(
+            MultivaluedMap<String, String> p, String prefix) {
+        return fieldOfEach(p, prefix + "LicenseSpecification", "LicenseConfigurationArn").stream()
+                .map(LaunchTemplateData.LicenseSpecification::new).toList();
     }
 
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
@@ -592,7 +602,8 @@ public final class Ec2LaunchTemplateInputs {
      * takes ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary
      * interface's; the interfaces it makes beside that one; its capacity reservation; and its block device mappings, as
      * the launch merges its override's over them, for each device its override gives no snapshot of its own
-     * ({@link #takenMappings}), the snapshots of which the launch makes volumes from; and its tags. A fleet
+     * ({@link #takenMappings}), the snapshots of which the launch makes volumes from; its tags; and its license
+     * configurations. A fleet
      * places no launch on an interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
@@ -614,6 +625,7 @@ public final class Ec2LaunchTemplateInputs {
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         taken.setBlockDeviceMappings(takenMappings(template, override.blockDeviceMappings()));
         taken.setTagSpecifications(template.getTagSpecifications());
+        taken.setLicenseSpecifications(template.getLicenseSpecifications());
         return taken;
     }
 

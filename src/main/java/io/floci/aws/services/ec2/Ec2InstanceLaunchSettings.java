@@ -8,9 +8,9 @@ import jakarta.ws.rs.core.MultivaluedMap;
 /**
  * What a launch fixes about its instances beside RunInstances' arguments in Floci: where they are placed, and of
  * {@code options} the kernel and RAM disk, the CPU, hibernation, enclave and maintenance options, EBS optimization,
- * detailed monitoring, and the termination and stop protection. A null member leaves the launch default, which
- * DescribeInstances reports as one core with one thread, no hibernation, no enclave, no EBS optimization, basic
- * monitoring and automatic recovery.
+ * detailed monitoring, the license configurations, and the termination and stop protection. A null member leaves the
+ * launch default, which DescribeInstances reports as one core with one thread, no hibernation, no enclave, no EBS
+ * optimization, basic monitoring and automatic recovery.
  */
 public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, LaunchTemplateData options) {
 
@@ -31,6 +31,12 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
                                                      InstancePlacementRequest placement, LaunchTemplateData template) {
         LaunchTemplateData own = new LaunchTemplateData();
         Ec2LaunchTemplateInputs.readInstanceOptions(own, request, "", "RamdiskId");
+        String hostResourceGroup = request.getFirst("Placement.HostResourceGroupArn");
+        if (set(hostResourceGroup)) {
+            LaunchTemplateData.Placement placed = new LaunchTemplateData.Placement();
+            placed.setHostResourceGroupArn(hostResourceGroup);
+            own.setPlacement(placed);
+        }
         return new Ec2InstanceLaunchSettings(placement, template == null ? own : template.mergedWith(own));
     }
 
@@ -105,6 +111,10 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
             instance.setMonitoring(options.getMonitoring().getEnabled() ? "enabled" : "disabled");
             recorded = true;
         }
+        if (!options.getLicenseSpecifications().isEmpty()) {
+            instance.setLicenses(options.getLicenseSpecifications());
+            recorded = true;
+        }
         if (options.getDisableApiStop() != null) {
             instance.setDisableApiStop(options.getDisableApiStop());
             recorded = true;
@@ -120,8 +130,14 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
         return value != null && !value.isBlank();
     }
 
-    /** Refuses a combination or value EC2 refuses, with the error code and message EC2 gives. */
+    /**
+     * Refuses a combination or value EC2 refuses, with the error code and message EC2 gives, and a launch into a host
+     * resource group: Floci has none, and an instance launched beside it would not be on the hosts asked for.
+     */
     public void validate() {
+        if (options.getPlacement() != null) {
+            requireNoHostResourceGroup(options.getPlacement().getHostResourceGroupArn());
+        }
         LaunchTemplateData.CpuOptions cpuOptions = cpuOptions();
         if (cpuOptions != null) {
             Integer cores = cpuOptions.getCoreCount();
@@ -140,6 +156,12 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
         LaunchTemplateData.MaintenanceOptions maintenance = options.getMaintenanceOptions();
         if (maintenance != null) {
             Ec2Service.requireParameterValue("AutoRecovery", maintenance.getAutoRecovery(), "disabled", "default");
+        }
+    }
+
+    static void requireNoHostResourceGroup(String arn) {
+        if (set(arn)) {
+            throw new AwsException("UnsupportedOperation", "Host resource groups are not supported.", 400);
         }
     }
 

@@ -34,7 +34,8 @@ default may be a string, a list or another intrinsic function, as described in t
 A changed `Tenancy`, `HostId` or `Affinity` of an `AWS::EC2::Instance` moves the instance with
 `ModifyInstancePlacement`, for which a running one is stopped and started again. One that the template no longer has
 leaves the instance where it is. A changed `KernelId` or `RamdiskId` stops and starts it as well. A stack whose
-instance has `AdditionalInfo`, which AWS keeps for itself, fails, as on AWS.
+instance has `AdditionalInfo`, which AWS keeps for itself, fails, as on AWS, and so does one whose instance has a
+`HostResourceGroupArn`, as Floci has no host resource groups.
 
 `AWS::EC2::Instance` uses the resolved `NetworkInterfaces` entry with `DeviceIndex`
 `0` for its subnet, `GroupSet` security groups, launch-time

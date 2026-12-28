@@ -2221,13 +2221,33 @@ def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_
     assert flow_logs["resources"] == [{"type": "vpc-flow-log", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]}]
     assert "vpc-flow-log" not in flow_logs["targets"]["prefixes"]
     # No other operation read through its targets makes anything: a type its targets read is named. Run Command's
-    # rows name what its targets supplement, and make nothing.
+    # rows name what its targets supplement, and make nothing, as StartInstances' name what its instances record.
     makers = [operation for operation, entry in table.items()
               if "targets" in entry and any(row.get("made") for row in entry["resources"])]
     assert makers == ["ec2:CreateFlowLogs"]
     named = [operation for operation, entry in table.items()
              if "targets" in entry and any(not row.get("made") for row in entry["resources"])]
-    assert named == ["ssm:SendCommand"]
+    assert named == ["ec2:StartInstances", "ssm:SendCommand"]
+
+
+def test_a_type_of_another_service_is_the_one_a_target_records():
+    formats = {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+               "volume": "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}",
+               "license-configuration": "arn:${Partition}:license-manager:${Region}:${Account}:"
+                                        "license-configuration:${LicenseConfigurationId}"}
+    ec2 = with_instance_example(model({"InventedAction": {"InstanceIds": "Strings"}}, "ec2"))
+    ec2["shapes"]["InventedActionIn"]["members"]["InstanceIds"]["locationName"] = "InstanceId"
+    upstream = {"action": "ec2:InventedAction", "types": ["instance", "license-configuration"]}
+    entry = r.entry_for("ec2:InventedAction", upstream, formats, {"ec2": ec2})
+    assert entry["resources"] == [{"types": ["license-configuration"], "through": "InstanceIds[]"}]
+    assert entry["ec2Query"] == {"InstanceIds[]": "InstanceId"}
+    # An id of the service's own names a type of its own, whether or not the table knows its prefix.
+    entry = r.entry_for("ec2:InventedAction", {**upstream, "types": ["instance", "volume"]}, formats, {"ec2": ec2})
+    assert entry["resources"] == [] and "ec2Query" not in entry
+    # The table on disk: the license configurations of the instances a StartInstances request names.
+    start = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:StartInstances"]
+    assert start["resources"] == [{"types": ["group", "license-configuration"], "through": "InstanceIds[]",
+                                   "apis": ["ec2/2016-11-15"]}]
 
 
 def test_a_type_its_service_uses_is_read_no_other_way():

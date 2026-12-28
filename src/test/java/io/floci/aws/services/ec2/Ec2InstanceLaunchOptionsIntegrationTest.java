@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.FleetType;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateLicenseConfiguration;
+import software.amazon.awssdk.services.ec2.model.LicenseConfiguration;
 import software.amazon.awssdk.services.ec2.model.ModifyInstanceAttributeRequest;
 import software.amazon.awssdk.services.ec2.model.MonitoringState;
 import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
@@ -30,14 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The options RunInstances, a fleet and a launch template give an instance: its termination and stop protection,
- * detailed monitoring, kernel and RAM disk, EBS optimization, and its CPU, hibernation, enclave and maintenance
- * options.
+ * detailed monitoring, kernel and RAM disk, EBS optimization, license configurations, and its CPU, hibernation, enclave
+ * and maintenance options.
  */
 @QuarkusTest
 class Ec2InstanceLaunchOptionsIntegrationTest {
 
     private static final String ACCOUNT = "555566668244";
     private static final Region REGION = Region.EU_WEST_1;
+    private static final String LICENSES = "arn:aws:license-manager:eu-west-1:" + ACCOUNT + ":license-configuration:";
+    private static final String LICENSE = LICENSES + "lic-0123456789abcdef0123456789abcdef";
+    private static final String OTHER_LICENSE = LICENSES + "lic-fedcba9876543210fedcba9876543210";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -124,11 +129,53 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
     }
 
     @Test
+    void aLaunchHasTheLicenseConfigurationsOfTheRequestElseOfItsLaunchTemplate() {
+        String template = "licensed-" + UUID.randomUUID();
+        ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d.imageId("ami-alpine")
+                .licenseSpecifications(l -> l.licenseConfigurationArn(LICENSE),
+                        l -> l.licenseConfigurationArn(OTHER_LICENSE))));
+        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+        assertEquals(List.of(LICENSE, OTHER_LICENSE), ec2.describeLaunchTemplateVersions(r -> r
+                        .launchTemplateName(template)).launchTemplateVersions().getFirst().launchTemplateData()
+                .licenseSpecifications().stream().map(LaunchTemplateLicenseConfiguration::licenseConfigurationArn)
+                .toList());
+
+        Instance templated = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template)));
+        assertEquals(List.of(LICENSE, OTHER_LICENSE), licenses(templated));
+        assertEquals(List.of(LICENSE, OTHER_LICENSE), licenses(instance(templated.instanceId())));
+        String own = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template))
+                .licenseSpecifications(l -> l.licenseConfigurationArn(OTHER_LICENSE))).instanceId();
+        assertEquals(List.of(OTHER_LICENSE), licenses(instance(own)));
+        assertEquals(List.of(), licenses(instance(launch(r -> r.imageId("ami-alpine")).instanceId())));
+    }
+
+    private static List<String> licenses(Instance instance) {
+        return instance.licenses().stream().map(LicenseConfiguration::licenseConfigurationArn).toList();
+    }
+
+    /** Floci has no host resource groups, so a launch into one is refused instead of placed elsewhere. */
+    @Test
+    void aLaunchIntoAHostResourceGroupIsRefused() {
+        String group = "arn:aws:resource-groups:eu-west-1:" + ACCOUNT + ":group/hosts";
+        String template = "hosted-" + UUID.randomUUID();
+        ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d.imageId("ami-refused")
+                .placement(p -> p.hostResourceGroupArn(group))));
+        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+
+        assertRefused("UnsupportedOperation", () -> launch(r -> r.imageId("ami-refused")
+                .placement(p -> p.hostResourceGroupArn(group))));
+        assertRefused("UnsupportedOperation", () -> launch(r -> r.launchTemplate(t -> t
+                .launchTemplateName(template))));
+        assertEquals(List.of(), found("image-id", "ami-refused"));
+    }
+
+    @Test
     void aFleetsInstancesHaveTheOptionsOfTheirLaunchTemplate() {
         String template = "fleet-options-" + UUID.randomUUID();
         ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
                 .imageId("ami-alpine").instanceType("m5.xlarge").kernelId("aki-0a1b2c3d").ebsOptimized(true)
-                .disableApiTermination(true).monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2))));
+                .disableApiTermination(true).monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2))
+                .licenseSpecifications(l -> l.licenseConfigurationArn(LICENSE))));
         cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
 
         CreateFleetResponse fleet = ec2.createFleet(r -> r.type(FleetType.INSTANT)
@@ -144,6 +191,7 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
         assertEquals(MonitoringState.ENABLED, instance(id).monitoring().state());
         assertEquals(2, instance(id).cpuOptions().coreCount());
         assertTrue(instance(id).ebsOptimized());
+        assertEquals(List.of(LICENSE), licenses(instance(id)));
         assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(id)));
     }
 

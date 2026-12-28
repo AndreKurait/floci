@@ -5704,14 +5704,15 @@ floci populates:
   `SecurityGroupId.N` numbered from 1, nor on its primary interface, and the launch uses no existing network interface,
   which brings its own groups; its primary interface's network interface, else its subnet, where the request sends no
   interface; its placement group, by its name or its ID, where the request names none; its capacity reservation's
-  resource group where the request sends no capacity reservation; and the snapshot of each of its block device mappings, as the launch merges the request's own over them device by device,
+  resource group where the request sends no capacity reservation; its license configurations where the request gives
+  none; and the snapshot of each of its block device mappings, as the launch merges the request's own over them device by device,
   for each device the request gives no snapshot of its own. The corresponding parameters are the request's members
   named as members of `CreateLaunchTemplate`'s `LaunchTemplateData`; which of them the launch takes is read once, by
   the handler's own
   rules, for the check and the launch alike, so a deny on the template's group refuses a launch that leaves its groups
   out. A template's version named `$Latest` or `$Default`, or left out, is read once too: the launch takes the version
-  the check read, whatever version the template gains meanwhile. A template's Dedicated Host, license
-  configurations and interfaces other than its primary are not applied by the launch, and are not checked. Every
+  the check read, whatever version the template gains meanwhile. A template's Dedicated Host and interfaces other
+  than its primary are not applied by the launch, and are not checked. Every
   resource the launch is checked on carries `ec2:LaunchTemplate`, which the Service Authorization
   Reference describes as "Filters access by the ARN of a launch template", and `ec2:IsLaunchTemplateResource`, "Filters
   access by whether users are able to override resources that are specified in the launch template": true on the

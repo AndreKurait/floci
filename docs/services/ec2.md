@@ -42,7 +42,7 @@ shapes. This also covers endpoints retained under legacy unprefixed storage keys
 
 ## Instance IAM authorization
 
-With IAM enforcement enabled, modeled instance-list operations, including `StartInstances`, `StopInstances`, `TerminateInstances`, and `RebootInstances`, authorize each requested instance ARN before changing any instance state.
+With IAM enforcement enabled, modeled instance-list operations, including `StartInstances`, `StopInstances`, `TerminateInstances`, and `RebootInstances`, authorize each requested instance ARN before changing any instance state. `StartInstances` is also authorized on the license configurations each instance was launched under.
 Policies can scope access to an exact instance ARN or use stored tags through `ec2:ResourceTag/<key>` and `aws:ResourceTag/<key>`.
 Creation-time `CreateNetworkInterface` tags also populate the regional IAM tag index.
 Later `CreateTags` and `DeleteTags` keep the ENI response and authorization tags in sync,
@@ -2815,7 +2815,7 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `MetadataOptions`, `Monitoring`, `Placement`, `CpuOptions`, `CreditSpecification`,
 `EnclaveOptions`, `HibernationOptions`, `MaintenanceOptions`, `PrivateDnsNameOptions`,
 `CapacityReservationSpecification`, `InstanceMarketOptions`, `InstanceRequirements`,
-`EbsOptimized`, `DisableApiTermination`, `DisableApiStop`,
+`EbsOptimized`, `DisableApiTermination`, `DisableApiStop`, `LicenseSpecifications`,
 `InstanceInitiatedShutdownBehavior`.
 
 `InstanceRequirements` carries every member of the service model's
@@ -2831,11 +2831,13 @@ existing primary network interface must belong to the selected zone; invalid or 
 placement is rejected before launch, including dry runs.
 
 `RunInstances` and a stack's instance take `KernelId`, `RamdiskId`, `EbsOptimized`, `Monitoring`,
-`CpuOptions`, `HibernationOptions`, `EnclaveOptions`, `MaintenanceOptions`, `DisableApiTermination` and
-`DisableApiStop` from the request, else from the template, each as a whole. `CreateFleet` and Auto Scaling
+`CpuOptions`, `HibernationOptions`, `EnclaveOptions`, `MaintenanceOptions`, `LicenseSpecifications`,
+`DisableApiTermination` and `DisableApiStop` from the request, else from the template, each as a whole. `CreateFleet` and Auto Scaling
 take them from the template. The two protections hold from the launch on; the others are kept and
 reported, and change nothing about the container. A fleet leaves an instance with either protection running until
 the protection is taken off, and an Auto Scaling group ends it all the same, as on AWS.
+Floci has no License Manager, so it does not check that a license configuration exists or count its licenses. A
+launch whose request or template gives a `HostResourceGroupArn` fails with `UnsupportedOperation`.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
 request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
@@ -2965,7 +2967,7 @@ precedence over the range. Filtering, pagination, and listing across all templat
   the same field for the initial version it creates.
 
 Members the service model declares that are accepted and ignored rather than stored:
-`LicenseSpecifications`, `ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
+`ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
 `NetworkPerformanceOptions`, `Operator`, `SecondaryInterfaces` and
 `SecurityGroups` (security groups by name, where resolving names to IDs would need lookup machinery,
 including ambiguity handling across VPCs, that no other EC2 action here has either; `RunInstances`

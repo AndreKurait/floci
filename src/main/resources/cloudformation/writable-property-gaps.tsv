@@ -62,8 +62,6 @@ AWS::EC2::EC2Fleet	ReservedCapacityOptions	interruptible reserved capacity is no
 AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
 AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	Floci has no resource discoveries
-AWS::EC2::Instance	HostResourceGroupArn	accepted and ignored
-AWS::EC2::Instance	LicenseSpecifications	accepted and ignored
 AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored: Floci's NAT gateway carries no connections to wait for, so a secondary address it gives up is released at once
 AWS::EC2::NatGateway	VpcId	accepted and ignored

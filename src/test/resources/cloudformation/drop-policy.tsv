@@ -191,6 +191,7 @@ AWS::EC2::Instance	EbsOptimized	keep:no AWS page gives a default, which depends 
 AWS::EC2::Instance	EnclaveOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	HibernationOptions	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	HostId	keep:no AWS page says where an instance whose host is no longer declared goes, so it stays where it is
+AWS::EC2::Instance	HostResourceGroupArn	create-only	a stack that gives one fails, so there is nothing to take away
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only
 AWS::EC2::Instance	InstanceInitiatedShutdownBehavior	default:stop
@@ -200,6 +201,7 @@ AWS::EC2::Instance	Ipv6Addresses	create-only	a drop differs from the declared va
 AWS::EC2::Instance	KernelId	keep:no AWS page says what an instance whose kernel is no longer declared boots, so it stays
 AWS::EC2::Instance	KeyName	create-only
 AWS::EC2::Instance	LaunchTemplate	create-only
+AWS::EC2::Instance	LicenseSpecifications	create-only
 AWS::EC2::Instance	MetadataOptions	default:launch defaults, member by member	a member the launch template still supplies takes the template's value
 AWS::EC2::Instance	Monitoring	default:false	a launch template that sets it still supplies its value
 AWS::EC2::Instance	NetworkInterfaces	create-only

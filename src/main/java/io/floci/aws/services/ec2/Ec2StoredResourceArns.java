@@ -171,6 +171,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * ReplaceRouteTableAssociation or DisassociateVpcCidrBlock request names ({@code AssociationId}) links
      * ({@link Ec2Service#associationArns}), the network interface the permission a DeleteNetworkInterfacePermission
      * request names is on, and the gateway of an AssociateRouteTable request, whose {@code GatewayId} is of either kind.
+     * And the license configurations an instance a StartInstances request names was launched under, which starting it
+     * uses again.
      */
     @Override
     public List<String> through(String member, String value, String region) {
@@ -180,6 +182,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         if ("GatewayId".equals(member)) {
             return Ec2Service.gatewayType(value).map(type -> AwsArnUtils.Arn.of("ec2", region,
                     regionResolver.getAccountId(), type.prefix() + value).toString()).stream().toList();
+        }
+        if ("InstanceIds[]".equals(member)) {
+            return ec2.instanceLicenseArns(region, value);
         }
         if ("NetworkInterfacePermissionId".equals(member)) {
             return ec2.networkInterfacePermissionArns(region, value);

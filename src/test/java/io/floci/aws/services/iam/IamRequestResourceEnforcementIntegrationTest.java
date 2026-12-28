@@ -2777,6 +2777,56 @@ class IamRequestResourceEnforcementIntegrationTest {
         admitted(templateDryRun(unconfidential, confidential).formParam(snp, "disabled"));
     }
 
+    /**
+     * RunInstances acts on the license configurations the instance is launched under, its own, else its template's, and
+     * StartInstances on those of the instance it starts.
+     */
+    @Test
+    void aLaunchAndAStartAreCheckedOnTheLicenseConfigurationsOfTheInstance() {
+        String licenses = "arn:aws:license-manager:" + REGION + ":" + ACCOUNT + ":license-configuration:";
+        String license = licenses + "lic-0123456789abcdef0123456789abcdef";
+        String other = licenses + "lic-fedcba9876543210fedcba9876543210";
+        String named = "LicenseSpecification.1.LicenseConfigurationArn";
+        String plain = launchTemplate(Map.of("InstanceType", "m5.large"));
+        String licensed = launchTemplate(Map.of("InstanceType", "m5.large", named, license));
+        User user = user("res-licensed");
+        user.policy(allowOn("ec2:RunInstances", "*") + "," + denyOn("ec2:RunInstances", license));
+        admitted(templateDryRun(user, plain));
+        refused(templateDryRun(user, plain).formParam(named, license).post("/").then(), "ec2:RunInstances");
+        refused(templateDryRun(user, licensed).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(user, licensed).formParam(named, other));
+
+        String unlicensedInstance = launched(plain);
+        String licensedInstance = launched(licensed);
+        String instances = allowOn("ec2:StartInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/*");
+        user.policy(instances);
+        started(user, unlicensedInstance).statusCode(200);
+        refused(started(user, licensedInstance), "ec2:StartInstances");
+        refused(started(user, unlicensedInstance, licensedInstance), "ec2:StartInstances");
+        user.policy(instances + "," + allowOn("ec2:StartInstances", license));
+        started(user, unlicensedInstance, licensedInstance).statusCode(200);
+        user.policy(allowOn("ec2:StartInstances", license));
+        refused(started(user, licensedInstance), "ec2:StartInstances");
+    }
+
+    /** An instance an administrator launches from {@code template}, terminated after the test; its id. */
+    private String launched(String template) {
+        String id = adminEc2("RunInstances").formParam("LaunchTemplate.LaunchTemplateId", template)
+                .formParam("MinCount", "1").formParam("MaxCount", "1").post("/").then().statusCode(200).extract()
+                .path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> adminEc2("TerminateInstances").formParam("InstanceId.1", id).post("/").then()
+                .statusCode(200));
+        return id;
+    }
+
+    private static ValidatableResponse started(User user, String... instances) {
+        RequestSpecification request = user.query("ec2", "StartInstances").formParam("Version", "2016-11-15");
+        for (int i = 0; i < instances.length; i++) {
+            request.formParam("InstanceId." + (i + 1), instances[i]);
+        }
+        return request.post("/").then();
+    }
+
     private static void admitted(RequestSpecification dryRun) {
         dryRun.post("/").then().statusCode(412).body(containsString("DryRunOperation"));
     }

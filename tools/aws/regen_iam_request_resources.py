@@ -7286,7 +7286,10 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
                                   required_types(upstream["action"], types))[1:]
-        return {"action": upstream["action"], "types": types, "resources": made, "targets": targets}
+        linked = linked_by_targets(operation, types, formats, targets)
+        entry = {"action": upstream["action"], "types": types, "resources": linked + made, "targets": targets}
+        query_members = ec2_query_members(operation, models, _named(linked), _paths(linked))
+        return {**entry, "ec2Query": query_members} if query_members else entry
     actions = None
     if routed is not None:
         resources = routed
@@ -8668,6 +8671,16 @@ def given_by_arn(models: dict[str, dict], operation: str, kinds: set[str]) -> se
             left += [shapes[shape][key]["shape"] for key in ("member", "value") if key in shapes[shape]]
     named = {stem(name) for name in names}
     return {kind for kind in kinds if stem(kind) in named}
+
+
+def linked_by_targets(operation: str, types: list[str], formats: dict[str, str], targets: dict) -> list[dict]:
+    """The types of another service an operation read through its targets (`id_targets`) acts on, as one resource its
+    targets reach (`through`): an id of the operation's own service names none of them, so the one it acts on is the
+    one the resource named records. StartInstances acts on a `license-configuration` of License Manager, which its
+    request does not name: that of the instance it starts."""
+    linked = [kind for kind in types if kind in formats and kind not in targets["prefixes"]
+              and formats[kind].split(":")[2] != namespace_of(operation)]
+    return [{"types": sorted(linked), "through": targets["member"]}] if linked else []
 
 
 def with_required_made(resources: list[dict], operation: str, required: set[str],

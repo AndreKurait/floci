@@ -11811,6 +11811,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .toList();
     }
 
+    /** The ARNs of the license configurations the caller's instance of that id was launched under. */
+    List<String> instanceLicenseArns(String region, String instanceId) {
+        return AccountAwareStorageBackend.readInAccount(instances, callerAccountId(), key(region, instanceId)).stream()
+                .flatMap(instance -> instance.getLicenses().stream())
+                .map(LaunchTemplateData.LicenseSpecification::getLicenseConfigurationArn).toList();
+    }
+
     /** What a gateway is that a route table can be associated with, by its id; empty for no id and any other. */
     static Optional<Ec2ResourceType> gatewayType(String gatewayId) {
         return !isSet(gatewayId) ? Optional.empty()
