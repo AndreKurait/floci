@@ -68,6 +68,7 @@ order:
   - AWS::ApiGatewayV2
   - AWS::AppSync
   - AWS::Amplify
+  - AWS::AmplifyGen3
   - AWS::AmplifyUIBuilder
   - AWS::StepFunctions
   - AWS::CodePipeline
@@ -174,6 +175,7 @@ type_order:
   AWS::AppSync: [GraphQLApi, GraphQLSchema, DataSource, FunctionConfiguration, Resolver, ApiKey, DomainName, DomainNameApiAssociation]
   AWS::AppConfig: [Application, Environment, ConfigurationProfile, DeploymentStrategy]
   AWS::Amplify: [App, Branch, Domain, Webhook]
+  AWS::AmplifyGen3: [App, Environment]
   AWS::AmplifyUIBuilder: [Component, Form, Theme]
   AWS::CodePipeline: [Pipeline, CustomActionType, Webhook]
   AWS::Batch: [ComputeEnvironment, JobQueue, JobDefinition]
@@ -186,6 +188,7 @@ type_order:
 # Namespace -> the service name shown in the Service column.
 service_labels:
   AWS::Amplify: Amplify Hosting
+  AWS::AmplifyGen3: Amplify Gen 3
   AWS::AmplifyUIBuilder: Amplify UI Builder
   AWS::ApiGateway: API Gateway (v1)
   AWS::ApiGatewayV2: API Gateway v2
@@ -340,7 +343,7 @@ notes:
   AWS::RAM::ResourceShare: '`Ref` returns the ARN; `AllowExternalPrincipals` is true when the template leaves it out; an update takes away the principals and resources that the template no longer lists; a permission of an account fails the share, and managed permissions are not looked at'
   AWS::ApiGateway::VpcLink: '`Ref` returns the ID; an update leaves a description that the template drops'
   AWS::CodeBuild::ReportGroup: '`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports'
-  AWS::CodeBuild::SourceCredential: '`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored'
+  AWS::CodeBuild::SourceCredential: '`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is not stored'
   AWS::SES::ContactList: '`Ref` returns the name; an account has one list in a Region, so a second one fails; an update removes a description or topics that the template drops'
   AWS::SecurityHub::ActionTarget: '`Ref` returns the ARN'
   AWS::SecurityHub::AutomationRule: '`Ref` returns the ARN; a status or `IsTerminal` that the template drops stays'
@@ -765,6 +768,8 @@ row_notes:
     and replacement.
   AWS::Amplify: >-
     `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates.
+  AWS::AmplifyGen3: >-
+    `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates.
   AWS::AmplifyUIBuilder: >-
     `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation).
   AWS::AppSync: >-

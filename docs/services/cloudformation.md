@@ -731,6 +731,8 @@ A role the template gives to a resource of another service needs
 
 | Type | Roles | `iam:PassedToService`, before `.amazonaws.com` |
 |---|---|---|
+| `AWS::Amplify::App`, `AWS::Amplify::Branch`, `AWS::Amplify::Domain` | `IAMServiceRole`, `ComputeRoleArn`; `ComputeRoleArn`; `AutoSubDomainIAMRole` | `amplify` |
+| `AWS::AmplifyGen3::App`, `AWS::AmplifyGen3::Environment` | `EnvironmentRoleArn` of its `ProductionEnvironment` and `PreviewEnvironment`; `EnvironmentRoleArn` | `amplifygen3` |
 | `AWS::ApiGateway::Account` | `CloudWatchRoleArn` | `apigateway` |
 | `AWS::ApiGateway::Authorizer`, `AWS::ApiGatewayV2::Authorizer` | `AuthorizerCredentials`, `AuthorizerCredentialsArn` | `apigateway` |
 | `AWS::ApiGateway::Method`, `AWS::ApiGatewayV2::Integration` | `Credentials` of the `Integration`, `CredentialsArn` | `apigateway` |
@@ -777,7 +779,9 @@ A role the template gives to a resource of another service needs
 | `AWS::Redshift::Cluster`, `AWS::RedshiftServerless::Namespace` | `IamRoles`; also `DefaultIamRoleArn` | `redshift`; `redshift-serverless` |
 | `AWS::S3::Bucket` | `Role` of its `ReplicationConfiguration` | `s3` |
 | `AWS::S3::Bucket` | `Role` of the `AnnotationTableConfiguration` in its `MetadataConfiguration` | `metadata.s3` |
+| `AWS::S3Tables::TableBucket` | `Role` of its `ReplicationConfiguration` | `replication.s3tables` |
 | `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler` |
+| `AWS::SecretsManager::RotationSchedule` | `ExternalSecretRotationRoleArn` | `secretsmanager` |
 | `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ReceiptRule` | `IAMRoleARN` of its Firehose destination; the role of its S3 and Connect actions | `ses` |
 | `AWS::SNS::Subscription`, `AWS::SNS::Topic` | `SubscriptionRoleArn`; those of its `DeliveryStatusLogging` | `sns` |
 | `AWS::SSM::Association`, `AWS::SSM::Document` | `AssociationDispatchAssumeRole`; `assumeRole` of an Automation runbook | `ssm` |
@@ -1344,10 +1348,11 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `IntegrationResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `RouteResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`, `DomainName`, `DomainNameApiAssociation`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | Amplify Hosting | `App`, `Branch`, `Domain`, `Webhook`. `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates. |
+| Amplify Gen 3 | `App`, `Environment`. `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
 | Amplify UI Builder | `Component`, `Form`, `Theme`. `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation). |
 | Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine`, `StateMachineAlias` (`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says), `StateMachineVersion` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
-| CodeBuild | `Project`, `ReportGroup` (`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports), `SourceCredential` (`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored) |
+| CodeBuild | `Project`, `ReportGroup` (`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports), `SourceCredential` (`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is not stored) |
 | CodeGuru Reviewer | `RepositoryAssociation` (`Ref` returns the ARN; every change makes another association) |
 | CodeArtifact | `Domain` (`Ref` returns the ARN; a dropped policy is removed), `PackageGroup` (`Ref` returns the ARN; the pattern `/*` takes over the domain's root group, which still needs `codeartifact:CreatePackageGroup`, the action AWS lists for the type's create, and stays when the stack is deleted; a `DomainOwner` other than the stack's account fails), `Repository` (`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack's account fails) |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
