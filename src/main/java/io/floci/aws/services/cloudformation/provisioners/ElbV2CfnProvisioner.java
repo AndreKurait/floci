@@ -797,11 +797,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (prior == null || replaces || !name.equals(prior.getTargetGroupName())) {
             ctx.requireCreate(r, props, prior != null);
         } else if (!ctx.leaves(TARGET_GROUP, props, "Targets")) {
-            // One that a skipped rollback left goes, too, which the templates do not tell.
             List<TargetDescription> dropped = droppedTargets(r, prior, targets);
             if (!dropped.isEmpty()) {
-                ctx.requireUpdateCall(r, DEREGISTER_TARGETS, targetsRequest(prior, dropped));
-                ctx.undoneBy(r, REGISTER_TARGETS, targetsRequest(prior, dropped));
+                ctx.requireMove(r, DEREGISTER_TARGETS, REGISTER_TARGETS, targetsRequest(prior, dropped));
+            }
+            List<TargetDescription> given = unregistered(prior, targets);
+            if (!given.isEmpty()) {
+                ctx.requireMove(r, REGISTER_TARGETS, DEREGISTER_TARGETS, targetsRequest(prior, given));
             }
         }
         TargetGroup tg;
@@ -992,11 +994,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String arn = tg.getTargetGroupArn();
         boolean kept = ctx.reusesPriorEntity(arn);
         List<TargetDescription> registered = List.copyOf(tg.getTargets());
-        List<TargetDescription> register = targets.stream()
-                .filter(target -> registered.stream().noneMatch(existing ->
-                        ElbV2HealthChecker.sameTarget(existing, target, tg)
-                                && Objects.equals(existing.getAvailabilityZone(), target.getAvailabilityZone())))
-                .toList();
+        List<TargetDescription> register = unregistered(tg, targets);
         List<TargetDescription> deregister = kept ? droppedTargets(r, tg, targets) : List.of();
         if (register.isEmpty() && deregister.isEmpty()) {
             return;
@@ -1016,6 +1014,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (!deregister.isEmpty()) {
             elbV2Service.deregisterTargets(ctx.region(), arn, deregister);
         }
+    }
+
+    /** The {@code targets} that the group does not have, or has in another zone. */
+    private static List<TargetDescription> unregistered(TargetGroup tg, List<TargetDescription> targets) {
+        return targets.stream().filter(target -> tg.getTargets().stream().noneMatch(existing ->
+                ElbV2HealthChecker.sameTarget(existing, target, tg)
+                        && Objects.equals(existing.getAvailabilityZone(), target.getAvailabilityZone()))).toList();
     }
 
     /** The registered targets that the stack gave the group and {@code targets} does not have. */
