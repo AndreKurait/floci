@@ -48,7 +48,7 @@ class CognitoJsonHandlerTest {
                 null,
                 mock(AcmService.class)
         );
-        handler = new CognitoJsonHandler(service, mapper, null, null, null);
+        handler = new CognitoJsonHandler(service, mapper);
     }
 
     @Test

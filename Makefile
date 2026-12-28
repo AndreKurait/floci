@@ -60,6 +60,8 @@
 # by tools/aws/regen_athena_shapes.py.
 # src/main/resources/aws/amp-request-shapes.json, the Amazon Managed Service for Prometheus request constraints for
 # every operation, is generated from botocore's amp model by tools/aws/regen_amp_shapes.py.
+# src/main/resources/aws/cognito-request-shapes.json, the Cognito user pools request constraints of the operations it
+# lists, is generated from botocore's cognito-idp model by tools/aws/regen_cognito_shapes.py.
 # src/main/resources/aws/cur-request-shapes.json, the Cost and Usage Reports request constraints
 # for every operation, is generated from botocore's CUR model by tools/aws/regen_cur_shapes.py.
 # src/main/resources/aws/glue-request-shapes.json, the request constraints of Glue's table optimizers and Iceberg
@@ -163,6 +165,8 @@
 # src/main/resources/aws/sagemaker-runtime-request-shapes.json and sagemaker-endpoint-config-request-shapes.json, the
 # request constraints of InvokeEndpointAsync and of an endpoint configuration's AsyncInferenceConfig, are generated from
 # botocore's models by tools/aws/regen_sagemaker_runtime_shapes.py and regen_sagemaker_endpoint_config_shapes.py.
+# src/main/resources/aws/xray-request-shapes.json, the X-Ray request constraints of the group, encryption and resource
+# policy operations, is generated from botocore's X-Ray model by tools/aws/regen_xray_shapes.py.
 # src/main/resources/aws/payment-cryptography-request-shapes.json, the Payment Cryptography
 # request constraints, is generated from botocore's model by
 # tools/aws/regen_payment_cryptography_shapes.py.
@@ -759,6 +763,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_lambda_event_source_mapping_shapes.py
 	$(PYTHON) tools/aws/regen_athena_shapes.py
 	$(PYTHON) tools/aws/regen_amp_shapes.py
+	$(PYTHON) tools/aws/regen_cognito_shapes.py
 	$(PYTHON) tools/aws/regen_cur_shapes.py
 	$(PYTHON) tools/aws/regen_glue_shapes.py
 	$(PYTHON) tools/aws/regen_stepfunctions_shapes.py
@@ -799,6 +804,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_cloudwatch_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py
 	$(PYTHON) tools/aws/regen_sagemaker_runtime_shapes.py
+	$(PYTHON) tools/aws/regen_xray_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_shapes.py
 	$(PYTHON) tools/aws/regen_payment_cryptography_data_shapes.py
 	$(PYTHON) tools/aws/regen_identitystore_shapes.py
@@ -994,6 +1000,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 		echo "error: Amazon Managed Service for Prometheus request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
+	@$(PYTHON) tools/aws/regen_cognito_shapes.py --check || { \
+		echo "error: Cognito request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
 	@$(PYTHON) tools/aws/regen_cur_shapes.py --check || { \
 		echo "error: CUR request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
@@ -1144,6 +1154,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_sagemaker_endpoint_config_shapes.py --check || { \
 		echo "error: SageMaker endpoint configuration request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_xray_shapes.py --check || { \
+		echo "error: X-Ray request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_sagemaker_runtime_shapes.py --check || { \

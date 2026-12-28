@@ -882,6 +882,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     private final SecureRandom secrets = new SecureRandom();
     // What each cluster's last step started its nodes from, which a resize starts new ones from.
     private final Map<String, NodeRequest> nodeRequests = new ConcurrentHashMap<>();
+    // The key stores each cluster's primary node holds, which the runs on the cluster hold too, as on EMR they run on
+    // that node. Certificates of other settings change the node's spec, which starts it again, with new ones.
+    private final Map<String, EmrTlsCertificates.Stores> primaryStores = new ConcurrentHashMap<>();
     // For each cluster, the nodes being decommissioned, by container name.
     private final Map<String, Map<String, Draining>> draining = new ConcurrentHashMap<>();
     // For each cluster, the core nodes that have gone and are still in HDFS's exclude list, by host name, with the
@@ -1294,7 +1297,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
                 }
             }
             if (shared) {
-                return volumes(clusterId).withHdfs(host, LOOPBACK, null);
+                return withCertificates(volumes(clusterId).withHdfs(host, LOOPBACK, null), clusterId, accountId,
+                        region, yarn);
             }
             if (nodeRequest != null) {
                 awaitNodes(nodeRequest, nodes, deadline, teardown, stopped);
@@ -1356,6 +1360,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             if (yarn.tezShuffle()) {
                 storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
             }
+            storage = withCertificates(storage, clusterId, accountId, region, yarn);
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
     }
@@ -1611,7 +1616,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         siteVariables(spec, yarn);
         webVariables(spec, request.yarn());
         try {
-            createAndStart(spec.build(), clusterId, request.accountId(), request.region(), yarn);
+            createAndStart(spec.build(), clusterId, request.accountId(), request.region(), yarn, false);
         } catch (RuntimeException e) {
             releaseSession(name);
             throw e;
@@ -2211,16 +2216,48 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
     }
 
     // Creates and starts the container of a node of a cluster whose YARN is yarn, with the key stores the certificates
-    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them, read from Floci's S3
-    // with the session of the cluster's instance profile's role, as each node reads them as it starts. Certificates
-    // that cannot be read, or that the role may not read, fail the start, and ones too large to be certificates are
-    // not read.
+    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them (certificateStores);
+    // those of its primary node kept for the cluster's runs (primaryStores).
     private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String clusterId,
-                                                                   String accountId, String region, Yarn yarn) {
+                                                                   String accountId, String region, Yarn yarn,
+                                                                   boolean primary) {
         if (yarn == null || yarn.tls() == null) {
+            if (primary) {
+                primaryStores.remove(clusterId);
+            }
             return lifecycleManager.createAndStart(spec);
         }
-        String location = yarn.tls().location();
+        EmrTlsCertificates.Stores stores = certificateStores(clusterId, accountId, region, yarn);
+        if (primary) {
+            primaryStores.put(clusterId, stores);
+        }
+        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + yarn.tls().location(),
+                out -> EmrTlsCertificates.write(stores, out)));
+    }
+
+    // storage, a run on cluster clusterId holding the certificate files of its primary node where its YARN, yarn, has
+    // certificates: the key stores that node was started with, or, where Floci found it running from before or it holds
+    // none, running HDFS alone in a namespace the steps share, ones made from the certificates afresh, kept for the
+    // cluster's later runs.
+    private SparkJobRunner.Storage withCertificates(SparkJobRunner.Storage storage, String clusterId, String accountId,
+                                                    String region, Yarn yarn) {
+        if (yarn == null || yarn.tls() == null) {
+            return storage;
+        }
+        EmrTlsCertificates.Stores kept = primaryStores.get(clusterId);
+        EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(clusterId, accountId, region, yarn);
+        primaryStores.put(clusterId, stores);
+        return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
+    }
+
+    // The key stores the certificates of yarn's in-transit encryption give a node of cluster clusterId, read from
+    // Floci's S3 with the session of the cluster's instance profile's role, as each node reads them as it starts.
+    // Certificates that cannot be read, or that the role may not read, fail the start, and ones too large to be
+    // certificates are not read.
+    private EmrTlsCertificates.Stores certificateStores(String clusterId, String accountId, String region, Yarn yarn) {
+        ClusterStorage.Tls tls = yarn.tls();
+        String location = tls.location();
         S3Uri object = EmrTlsCertificates.object(location);
         SessionCreds session = instanceSession(clusterId, yarn.logRole(), accountId, region).orElse(null);
         byte[] zip;
@@ -2235,11 +2272,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             throw new IllegalArgumentException("Could not read the certificates " + location + ": " + e.getMessage(),
                     e);
         }
-        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(location, zip, yarn.tls().sslServer(),
-                yarn.tls().sslClient());
-        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
-                lifecycleManager.getDockerClient(), container, "/", "the certificates " + location,
-                out -> EmrTlsCertificates.write(stores, out)));
+        return EmrTlsCertificates.stores(location, zip, tls.sslServer(), tls.sslClient());
     }
 
     // A node script's wait until condition holds, polled; one of its n daemons exiting meanwhile ends the node.
@@ -2458,7 +2491,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             } else {
                 spec.withEnv(withoutAwsEnv(metadataServed));
             }
-            containerId = createAndStart(spec.build(), clusterId, accountId, region, yarn).containerId();
+            containerId = createAndStart(spec.build(), clusterId, accountId, region, yarn, true).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
@@ -3881,6 +3914,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
         starting.remove(clusterId);
         subnets.remove(clusterId);
         nodeRequests.remove(clusterId);
+        primaryStores.remove(clusterId);
         draining.remove(clusterId);
         departed.remove(clusterId);
         EngineCluster run = engineClusters.remove(clusterId);
@@ -3982,6 +4016,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, Acc
             releaseInstanceSession(clusterId);
         }
         nodeRequests.clear();
+        primaryStores.clear();
         draining.clear();
         departed.clear();
         engineClusters.clear();

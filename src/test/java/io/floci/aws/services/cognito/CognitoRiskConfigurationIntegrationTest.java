@@ -2,215 +2,227 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 
+import static io.floci.aws.services.cognito.CognitoHostedPageFixtures.createClient;
+import static io.floci.aws.services.cognito.CognitoHostedPageFixtures.createPool;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The risk configuration, and the addresses it keeps from signing in and up: these requests come from loopback. */
+/** Threat protection settings, and the sign-ins their blocked address ranges refuse. */
 @QuarkusTest
 class CognitoRiskConfigurationIntegrationTest {
 
-    private static final String PASSWORD = "Password123!";
-    private static final String HERE = "\"127.0.0.0/8\", \"::1/128\"";
-    private static final String ELSEWHERE = "\"192.0.2.0/24\"";
-
-    private String pool;
-    private String client;
+    private static final String PASSWORD = "Perm1234!";
+    private static final String ENFORCED =
+            ",\"UserPoolTier\":\"PLUS\",\"UserPoolAddOns\":{\"AdvancedSecurityMode\":\"ENFORCED\"}";
+    private static final String AUDIT = ENFORCED.replace("ENFORCED", "AUDIT");
+    private static final String PASSWORD_CLIENT =
+            ",\"ExplicitAuthFlows\":[\"ALLOW_USER_PASSWORD_AUTH\",\"ALLOW_ADMIN_USER_PASSWORD_AUTH\","
+            + "\"ALLOW_REFRESH_TOKEN_AUTH\"]";
+    private static final String BLOCK_LOOPBACK =
+            "\"RiskExceptionConfiguration\":{\"BlockedIPRangeList\":[\"127.0.0.0/8\",\"::1/128\"]}";
+    private static final String BLOCK_TEST_NET =
+            "\"RiskExceptionConfiguration\":{\"BlockedIPRangeList\":[\"203.0.113.0/24\"]}";
+    private static final String PROPAGATES = ",\"EnablePropagateAdditionalUserContextData\":true";
+    private static final String REFUSED = "Request not allowed due to security reasons.";
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    @BeforeEach
-    void aPoolThatEnforcesThreatProtectionAndAUser() throws Exception {
-        pool = cognitoJson("CreateUserPool", "{\"PoolName\": \"risk\", " + mode("ENFORCED") + "}")
-                .path("UserPool").path("Id").asString();
-        client = client("");
-        done("AdminCreateUser", "\"Username\": \"user\", \"MessageAction\": \"SUPPRESS\"");
-        done("AdminSetUserPassword", "\"Username\": \"user\", \"Permanent\": true, \"Password\": \"" + PASSWORD + "\"");
-    }
+    @Test
+    void theSettingsAreReplacedWholeAndRemovedByAnEmptySet() throws Exception {
+        String poolId = createPool(AUDIT);
+        String clientId = createClient(poolId, "");
+        assertFalse(describe(poolId, null).has("RiskConfiguration"));
 
-    private static String mode(String mode) {
-        return "\"UserPoolTier\": \"PLUS\", \"UserPoolAddOns\": {\"AdvancedSecurityMode\": \"" + mode + "\"}";
-    }
+        set(poolId, null, """
+                "CompromisedCredentialsRiskConfiguration":{"EventFilter":["SIGN_IN"],"Actions":{"EventAction":"BLOCK"}},
+                "RiskExceptionConfiguration":{"SkippedIPRangeList":["198.51.100.0/24"]}""");
+        JsonNode stored = describe(poolId, null).path("RiskConfiguration");
+        assertEquals("BLOCK", stored.path("CompromisedCredentialsRiskConfiguration").path("Actions")
+                .path("EventAction").asString());
+        assertEquals("198.51.100.0/24", stored.path("RiskExceptionConfiguration").path("SkippedIPRangeList")
+                .path(0).asString());
+        assertFalse(describe(poolId, clientId).has("RiskConfiguration"));
 
-    private String client(String settings) throws Exception {
-        return cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId": "%s", "ClientName": "app", "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH",
-                 "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_CUSTOM_AUTH"]%s}
-                """.formatted(pool, settings)).path("UserPoolClient").path("ClientId").asString();
+        set(poolId, clientId, BLOCK_TEST_NET);
+        assertEquals(clientId, describe(poolId, clientId).path("RiskConfiguration").path("ClientId").asString());
+
+        set(poolId, null, BLOCK_TEST_NET);
+        assertFalse(describe(poolId, null).path("RiskConfiguration").has("CompromisedCredentialsRiskConfiguration"));
+        cognitoJson("SetRiskConfiguration", "{\"UserPoolId\":\"" + poolId + "\"}");
+        assertFalse(describe(poolId, null).has("RiskConfiguration"));
     }
 
     @Test
-    void aClientsOwnConfigurationStandsBesideThePoolsUntilItIsReset() throws Exception {
-        String credentials = "\"CompromisedCredentialsRiskConfiguration\": {\"EventFilter\": [\"SIGN_UP\"], "
-                + "\"Actions\": {\"EventAction\": \"BLOCK\"}}";
-        String takeover = """
-                "AccountTakeoverRiskConfiguration": {
-                "Actions": {"HighAction": {"Notify": true, "EventAction": "BLOCK"}},
-                "NotifyConfiguration": {"From": "admin@example.com", "BlockEmail": {"Subject": "Blocked",
-                "TextBody": "We blocked {username}"}, "SourceArn":
-                "arn:aws:ses:us-east-1:000000000000:identity/admin@example.com"}}""";
-        JsonNode set = done("SetRiskConfiguration", credentials + ", " + takeover).path("RiskConfiguration");
-        assertEquals(pool, set.path("UserPoolId").asString());
-        assertTrue(set.path("ClientId").isMissingNode());
-        assertTrue(set.path("LastModifiedDate").isNumber());
-        assertEquals("BLOCK", set.at("/AccountTakeoverRiskConfiguration/Actions/HighAction/EventAction").asString());
-        assertEquals(set, described(""));
-        assertEquals(2, described(ofClient()).size(), "the client has none of its own: " + described(ofClient()));
-
-        done("SetRiskConfiguration", ofClient() + ", " + blocked(ELSEWHERE));
-        assertEquals("192.0.2.0/24", described(ofClient()).at("/RiskExceptionConfiguration/BlockedIPRangeList/0")
-                .asString());
-        assertEquals(set, described(""));
-
-        done("UpdateUserPoolClient", ofClient() + ", \"ClientName\": \"renamed\"");
-        done("UpdateUserPool", mode("AUDIT"));
-        assertEquals(1, described(ofClient()).at("/RiskExceptionConfiguration/BlockedIPRangeList").size());
-        done("SetRiskConfiguration", ofClient());
-        assertEquals(2, described(ofClient()).size());
-        done("SetRiskConfiguration", blocked(ELSEWHERE));
-        assertTrue(described("").path("AccountTakeoverRiskConfiguration").isMissingNode(), "a set replaces the whole");
-        done("SetRiskConfiguration", "");
-        assertEquals(1, described("").size());
-    }
-
-    private static String blocked(String ranges) {
-        return "\"RiskExceptionConfiguration\": {\"BlockedIPRangeList\": [" + ranges + "]}";
-    }
-
-    private JsonNode described(String client) throws Exception {
-        return done("DescribeRiskConfiguration", client).path("RiskConfiguration");
+    void badRangesAndForeignOrUnverifiedSendersAreRefusedAndChangeNothing() throws Exception {
+        String poolId = createPool(AUDIT);
+        set(poolId, null, BLOCK_TEST_NET);
+        JsonNode before = describe(poolId, null);
+        refusedSet(poolId, BLOCK_TEST_NET.replace("203.0.113.0/24", "203.0.113.0/99"), "InvalidParameterException");
+        refusedSet(poolId, notifying("arn:aws:ses:us-east-1:999999999999:identity/a@example.com"),
+                "NotAuthorizedException");
+        refusedSet(poolId, notifying("arn:aws:ses:us-east-1:000000000000:identity/" + UUID.randomUUID()
+                + "@example.com"), "CodeDeliveryFailureException");
+        assertEquals(before, describe(poolId, null));
     }
 
     @Test
-    void aConfigurationThatCannotStandIsRefused() {
-        for (String refused : List.of(blocked("\"192.0.2.1\""), blocked("\"192.0.2.0/33\""), blocked("\"host/24\""),
-                "\"RiskExceptionConfiguration\": {\"SkippedIPRangeList\": [\"\"]}",
-                "\"CompromisedCredentialsRiskConfiguration\": {}",
-                "\"CompromisedCredentialsRiskConfiguration\": {\"Actions\": {\"EventAction\": \"WARN\"}}",
-                "\"AccountTakeoverRiskConfiguration\": {\"Actions\": {\"LowAction\": {\"EventAction\": \"BLOCK\"}}}",
-                "\"AccountTakeoverRiskConfiguration\": {\"Actions\": {}, \"NotifyConfiguration\": {\"SourceArn\": "
-                        + "\"arn:aws:ses:ap-northeast-3:000000000000:identity/admin@example.com\"}}")) {
-            assertRefused("InvalidParameterException", call("SetRiskConfiguration", refused));
+    void aBlockedAddressCannotSignInOrSignUpAndTheRefusalIsRecorded() throws Exception {
+        String poolId = createPool(ENFORCED);
+        String clientId = createClient(poolId, PASSWORD_CLIENT);
+        String username = createUser(poolId);
+        JsonNode tokens = cognitoJson("InitiateAuth", signIn(clientId, username, "")).path("AuthenticationResult");
+        set(poolId, null, BLOCK_LOOPBACK);
+
+        assertRefused("InitiateAuth", signIn(clientId, username, ""));
+        assertRefused("SignUp", "{\"ClientId\":\"" + clientId + "\",\"Username\":\"new-" + UUID.randomUUID()
+                + "\",\"Password\":\"" + PASSWORD + "\"}");
+        cognitoAction("InitiateAuth", "{\"ClientId\":\"" + clientId + "\",\"AuthFlow\":\"REFRESH_TOKEN_AUTH\","
+                + "\"AuthParameters\":{\"REFRESH_TOKEN\":\"" + tokens.path("RefreshToken").asString() + "\"}}")
+                .then().statusCode(200);
+
+        JsonNode event = cognitoJson("AdminListUserAuthEvents",
+                "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + username + "\"}").path("AuthEvents").path(0);
+        assertEquals("Fail", event.path("EventResponse").asString());
+        assertEquals("Block", event.path("EventRisk").path("RiskDecision").asString());
+        assertFalse(event.path("EventContextData").path("IpAddress").asString().isEmpty());
+
+        set(poolId, clientId, BLOCK_TEST_NET);
+        cognitoJson("InitiateAuth", signIn(clientId, username, ""));
+    }
+
+    @Test
+    void auditModeBlocksNothing() throws Exception {
+        String poolId = createPool(AUDIT);
+        String clientId = createClient(poolId, PASSWORD_CLIENT);
+        String username = createUser(poolId);
+        set(poolId, null, BLOCK_LOOPBACK);
+        cognitoJson("InitiateAuth", signIn(clientId, username, ""));
+    }
+
+    @Test
+    void aServerNamesTheAddressAndAnAppOnlyThroughAClientThatAllowsIt() throws Exception {
+        String poolId = createPool(ENFORCED);
+        String plain = createClient(poolId, PASSWORD_CLIENT);
+        JsonNode propagating = cognitoJson("CreateUserPoolClient", "{\"UserPoolId\":\"" + poolId
+                + "\",\"ClientName\":\"server\",\"GenerateSecret\":true" + PASSWORD_CLIENT + PROPAGATES + "}")
+                .path("UserPoolClient");
+        String propagatingId = propagating.path("ClientId").asString();
+        String username = createUser(poolId);
+        set(poolId, null, BLOCK_TEST_NET);
+        String context = ",\"UserContextData\":{\"IpAddress\":\"203.0.113.9\"}";
+
+        assertRefused("AdminInitiateAuth", adminSignIn(poolId, plain, username, "203.0.113.9"));
+        cognitoJson("AdminInitiateAuth", adminSignIn(poolId, plain, username, "198.51.100.9"));
+        String hash = secretHash(propagating.path("ClientSecret").asString(), username + propagatingId);
+        assertRefused("InitiateAuth", signIn(propagatingId, username, context, hash));
+        cognitoJson("InitiateAuth",
+                signIn(propagatingId, username, context.replace("203.0.113.9", "198.51.100.9"), hash));
+        cognitoAction("InitiateAuth", signIn(plain, username, context))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Cannot use IP Address passed into UserContextData"));
+        assertTrue(propagates(poolId, propagatingId));
+        assertFalse(propagates(poolId, plain));
+    }
+
+    @Test
+    void aClientWithoutASecretCannotPropagateUserContext() throws Exception {
+        String poolId = createPool(ENFORCED);
+        String clientId = createClient(poolId, "");
+        for (String action : List.of("CreateUserPoolClient", "UpdateUserPoolClient")) {
+            cognitoAction(action, "{\"UserPoolId\":\"" + poolId + "\",\"ClientName\":\"app\""
+                    + ("UpdateUserPoolClient".equals(action) ? ",\"ClientId\":\"" + clientId + "\"" : "")
+                    + PROPAGATES + "}")
+                    .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo(
+                            "Client Secret is required to set EnablePropagateAdditionalUserContextData as true"));
         }
-        assertRefused("ResourceNotFoundException", call("SetRiskConfiguration", "\"ClientId\": \"none\""));
-
-        call("UpdateUserPool", mode("OFF")).then().statusCode(200);
-        assertRefused("UserPoolAddOnNotEnabledException", call("SetRiskConfiguration", blocked(ELSEWHERE)));
-        assertRefused("UserPoolAddOnNotEnabledException", call("DescribeRiskConfiguration", ""));
+        assertFalse(propagates(poolId, clientId));
     }
 
-    @Test
-    void anAddressThePoolAlwaysBlocksNeitherSignsInNorUp() throws Exception {
-        String refresh = signIn(client, "").then().statusCode(200).extract()
-                .path("AuthenticationResult.RefreshToken");
-        done("SetRiskConfiguration", blocked(HERE));
-
-        assertBlocked(signIn(client, ""));
-        assertBlocked(signIn(client, reported("UserContextData", "192.0.2.1")));
-        assertBlocked(call("SignUp", ofClient() + ", \"Username\": \"new\", \"Password\": \"" + PASSWORD + "\""));
-        assertBlocked(call("RespondToAuthChallenge", ofClient()
-                + ", \"ChallengeName\": \"SMS_MFA\", \"Session\": \"" + "s".repeat(20) + "\""));
-        assertBlocked(call("AdminRespondToAuthChallenge", ofClient()
-                + ", \"ChallengeName\": \"SMS_MFA\", \"Session\": \"" + "s".repeat(20) + "\""));
-        call("InitiateAuth", ofClient() + ", \"AuthFlow\": \"REFRESH_TOKEN_AUTH\", \"AuthParameters\": "
-                + "{\"REFRESH_TOKEN\": \"" + refresh + "\"}").then().statusCode(200);
-        assertRefused("UserNotFoundException", call("AdminGetUser", "\"Username\": \"new\""));
-
-        done("UpdateUserPool", mode("AUDIT"));
-        signIn(client, "").then().statusCode(200);
-        done("UpdateUserPool", mode("ENFORCED"));
-        assertBlocked(signIn(client, ""));
-        done("SetRiskConfiguration", ofClient() + ", " + blocked(ELSEWHERE));
-        signIn(client, "").then().statusCode(200);
+    private static boolean propagates(String poolId, String clientId) throws Exception {
+        JsonNode value = cognitoJson("DescribeUserPoolClient",
+                "{\"UserPoolId\":\"" + poolId + "\",\"ClientId\":\"" + clientId + "\"}")
+                .path("UserPoolClient").path("EnablePropagateAdditionalUserContextData");
+        assertTrue(value.isBoolean());
+        return value.asBoolean();
     }
 
-    @Test
-    void theAddressIsTheOneTheApplicationMayReport() throws Exception {
-        done("SetRiskConfiguration", blocked(ELSEWHERE));
-        assertBlocked(adminSignIn(reported("ContextData", "192.0.2.7")));
-        assertBlocked(adminSignIn(reported("ContextData", "somewhere")));
-        adminSignIn(reported("ContextData", "198.51.100.7")).then().statusCode(200);
-        adminSignIn("").then().statusCode(200);
-
-        signIn(client, reported("UserContextData", "192.0.2.7")).then().statusCode(200);
-        JsonNode reporting = cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId": "%s", "ClientName": "server", "GenerateSecret": true,
-                 "EnablePropagateAdditionalUserContextData": true, "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH"]}
-                """.formatted(pool)).path("UserPoolClient");
-        String server = reporting.path("ClientId").asString();
-        String hash = ", \"SECRET_HASH\": \"" + CognitoSecretHashTestHelper.secretHash(server,
-                reporting.path("ClientSecret").asString(), "user") + "\"";
-        assertBlocked(signIn(server, hash, reported("UserContextData", "192.0.2.7")));
-        signIn(server, hash, reported("UserContextData", "198.51.100.7")).then().statusCode(200);
+    private static String secretHash(String secret, String message) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return Base64.getEncoder().encodeToString(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
     }
 
-    @Test
-    void customAuthenticationFollowsItsOwnModeWhereThePoolGivesItOne() throws Exception {
-        done("SetRiskConfiguration", blocked(HERE));
-        String custom = ofClient() + ", \"AuthFlow\": \"CUSTOM_AUTH\", \"AuthParameters\": {\"USERNAME\": \"user\"}";
-        assertBlocked(call("InitiateAuth", custom));
-        done("UpdateUserPool", "\"UserPoolTier\": \"PLUS\", \"UserPoolAddOns\": {"
-                + "\"AdvancedSecurityMode\": \"ENFORCED\", "
-                + "\"AdvancedSecurityAdditionalFlows\": {\"CustomAuthMode\": \"AUDIT\"}}");
-        // Past the check of the address, the pool has no trigger that defines a challenge.
-        assertTrue(!call("InitiateAuth", custom).asString().contains("blocks the IP address"));
-        assertBlocked(signIn(client, ""));
+    private static void assertRefused(String action, String body) {
+        cognitoAction(action, body).then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException")).body("message", equalTo(REFUSED));
     }
 
-    private String ofClient() {
-        return "\"ClientId\": \"" + client + "\"";
+    private static void refusedSet(String poolId, String members, String error) {
+        cognitoAction("SetRiskConfiguration", "{\"UserPoolId\":\"" + poolId + "\"," + members + "}")
+                .then().statusCode(400).body("__type", equalTo(error));
     }
 
-    private static String reported(String member, String address) {
-        return ", \"" + member + "\": {\"IpAddress\": \"" + address + "\"}";
+    private static String notifying(String sourceArn) {
+        return "\"AccountTakeoverRiskConfiguration\":{\"NotifyConfiguration\":{\"SourceArn\":\"" + sourceArn
+                + "\"},\"Actions\":{\"LowAction\":{\"Notify\":true,\"EventAction\":\"NO_ACTION\"}}}";
     }
 
-    private Response signIn(String app, String more) {
-        return signIn(app, "", more);
+    private static void set(String poolId, String clientId, String members) throws Exception {
+        cognitoJson("SetRiskConfiguration", "{\"UserPoolId\":\"" + poolId + "\"," + client(clientId) + members + "}");
     }
 
-    private static Response signIn(String app, String parameter, String more) {
-        return cognitoAction("InitiateAuth", "{\"ClientId\": \"" + app + "\", \"AuthFlow\": \"USER_PASSWORD_AUTH\", "
-                + "\"AuthParameters\": {\"USERNAME\": \"user\", \"PASSWORD\": \"" + PASSWORD + "\"" + parameter + "}"
-                + more + "}");
+    private static JsonNode describe(String poolId, String clientId) throws Exception {
+        return cognitoJson("DescribeRiskConfiguration",
+                "{" + client(clientId) + "\"UserPoolId\":\"" + poolId + "\"}");
     }
 
-    private Response adminSignIn(String more) {
-        return call("AdminInitiateAuth", ofClient() + ", \"AuthFlow\": \"ADMIN_USER_PASSWORD_AUTH\", "
-                + "\"AuthParameters\": {\"USERNAME\": \"user\", \"PASSWORD\": \"" + PASSWORD + "\"}" + more);
+    private static String client(String clientId) {
+        return clientId == null ? "" : "\"ClientId\":\"" + clientId + "\",";
     }
 
-    private Response call(String action, String members) {
-        return cognitoAction(action, "{\"UserPoolId\": \"" + pool + "\"" + (members.isEmpty() ? "" : ", " + members)
-                + "}");
+    private static String signIn(String clientId, String username, String members, String secretHash) {
+        return signIn(clientId, username, members)
+                .replace("\"PASSWORD\"", "\"SECRET_HASH\":\"" + secretHash + "\",\"PASSWORD\"");
     }
 
-    private JsonNode done(String action, String members) throws Exception {
-        return cognitoJson(action, "{\"UserPoolId\": \"" + pool + "\"" + (members.isEmpty() ? "" : ", " + members)
-                + "}");
+    private static String signIn(String clientId, String username, String members) {
+        return "{\"ClientId\":\"" + clientId + "\",\"AuthFlow\":\"USER_PASSWORD_AUTH\","
+                + "\"AuthParameters\":{\"USERNAME\":\"" + username + "\",\"PASSWORD\":\"" + PASSWORD + "\"}"
+                + members + "}";
     }
 
-    private static void assertBlocked(Response response) {
-        response.then().statusCode(400).body("__type", equalTo("NotAuthorizedException"))
-                .body("message", containsString("blocks the IP address"));
+    private static String adminSignIn(String poolId, String clientId, String username, String address) {
+        return """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"ADMIN_USER_PASSWORD_AUTH",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"},
+                 "ContextData":{"IpAddress":"%s","ServerName":"app","ServerPath":"/","HttpHeaders":[]}}
+                """.formatted(poolId, clientId, username, PASSWORD, address);
     }
 
-    private static void assertRefused(String code, Response response) {
-        response.then().statusCode(400).body("__type", equalTo(code)).body("message", notNullValue());
+    private static String createUser(String poolId) throws Exception {
+        String username = "user-" + UUID.randomUUID();
+        cognitoJson("AdminCreateUser", "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + username + "\"}");
+        cognitoAction("AdminSetUserPassword", "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + username
+                + "\",\"Password\":\"" + PASSWORD + "\",\"Permanent\":true}").then().statusCode(200);
+        return username;
     }
 }

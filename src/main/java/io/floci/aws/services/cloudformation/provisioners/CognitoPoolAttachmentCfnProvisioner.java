@@ -2,9 +2,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.cognito.CognitoRiskConfigurationService;
 import io.floci.aws.services.cognito.CognitoService;
-import io.floci.aws.services.cognito.CognitoUiCustomizationService;
+import io.floci.aws.services.cognito.CognitoUiCustomizations;
 import io.floci.aws.services.cognito.model.RiskConfiguration;
 import io.floci.aws.services.cognito.model.UiCustomization;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -25,11 +25,9 @@ public class CognitoPoolAttachmentCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String RISK = "AWS::Cognito::UserPoolRiskConfigurationAttachment";
     private static final String BRANDING = "AWS::Cognito::UserPoolUICustomizationAttachment";
-    private static final String ALL_CLIENTS = CognitoUiCustomizationService.ALL_CLIENTS;
+    private static final String ALL_CLIENTS = CognitoUiCustomizations.ALL_CLIENTS;
 
     private final CognitoService cognito;
-    private final CognitoRiskConfigurationService risks;
-    private final CognitoUiCustomizationService brandings;
 
     /** What an attachment is for. */
     private record Target(String pool, String client) {
@@ -41,11 +39,8 @@ public class CognitoPoolAttachmentCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Inject
-    public CognitoPoolAttachmentCfnProvisioner(CognitoService cognito, CognitoRiskConfigurationService risks,
-                                               CognitoUiCustomizationService brandings) {
+    public CognitoPoolAttachmentCfnProvisioner(CognitoService cognito) {
         this.cognito = cognito;
-        this.risks = risks;
-        this.brandings = brandings;
     }
 
     @Override
@@ -77,18 +72,18 @@ public class CognitoPoolAttachmentCfnProvisioner extends InPlaceCfnLifecycle {
                 if (target.riskClient() != null) {
                     request.put("ClientId", target.client());
                 }
-                write = () -> risks.set(request);
+                write = () -> cognito.riskConfigurations().set(request);
             }
             case BRANDING -> {
                 request = take(values, "CSS");
                 request.put("UserPoolId", target.pool()).put("ClientId", target.client());
-                write = () -> brandings.set(request);
+                write = () -> cognito.uiCustomizations().set(request);
             }
             default -> throw new IllegalStateException("Unexpected type " + type);
         }
         if (creates) {
             String id = prefix(type) + target.pool() + "-" + target.client();
-            if (attached(type, target) != null) {
+            if (isAttached(type, target)) {
                 throw CfnExceptions.alreadyExists(type, id);
             }
             write.run();
@@ -118,24 +113,33 @@ public class CognitoPoolAttachmentCfnProvisioner extends InPlaceCfnLifecycle {
         throw new AwsException("ResourceNotFoundException", "No user pool and app client for " + physicalId, 400);
     }
 
-    private Object attached(String type, Target target) {
-        return RISK.equals(type) ? risks.find(target.pool(), target.riskClient())
-                : brandings.find(target.pool(), target.client());
+    /** Whether the target has what the attachment gives it. A branding set to neither CSS nor logo is none. */
+    private boolean isAttached(String type, Target target) {
+        return RISK.equals(type) ? risk(target).isPresent() : branding(target).filter(UiCustomization::brands).isPresent();
+    }
+
+    private Optional<RiskConfiguration> risk(Target target) {
+        return cognito.riskConfigurations().find(target.pool(), target.riskClient());
+    }
+
+    private Optional<UiCustomization> branding(Target target) {
+        return cognito.uiCustomizations().find(target.pool(), target.client());
     }
 
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return attached(resourceType, target(resourceType, physicalId));
+        Target target = target(resourceType, physicalId);
+        return RISK.equals(resourceType) ? risk(target).orElse(null) : branding(target).orElse(null);
     }
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         Target target = target(resourceType, physicalId);
         if (RISK.equals(resourceType)) {
-            risks.put(target.pool(), target.riskClient(),
+            cognito.riskConfigurations().put(target.pool(), target.riskClient(),
                     held.isObject() ? MAPPER.convertValue(held, RiskConfiguration.class) : null);
         } else {
-            brandings.put(target.pool(), target.client(),
+            cognito.uiCustomizations().put(target.pool(), target.client(),
                     held.isObject() ? MAPPER.convertValue(held, UiCustomization.class) : null);
         }
     }

@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.xray.XrayGroupService;
 import io.floci.aws.services.xray.XraySegmentRecorder;
 import io.floci.aws.services.xray.XrayService;
 import io.floci.aws.services.xray.model.Trace;
@@ -88,7 +89,8 @@ class StepFunctionsTracingTest {
     void setUp() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().xray().enabled()).thenReturn(true);
-        xray = new XrayService(new InMemoryStorageFactory(StepFunctionsTimeline.ACCOUNT));
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(StepFunctionsTimeline.ACCOUNT);
+        xray = new XrayService(storage, new XrayGroupService(storage));
         lambdaExecutor = mock(LambdaExecutorService.class);
         function = new LambdaFunction();
         function.setFunctionName(FUNCTION_NAME);

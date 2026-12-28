@@ -4,10 +4,16 @@
     "botocore": "botocore 1.45.5 (installed package)"
   },
   "operations": {
+    "CreateTerms": "CreateTermsRequest",
+    "DeleteTerms": "DeleteTermsRequest",
     "DescribeRiskConfiguration": "DescribeRiskConfigurationRequest",
+    "DescribeTerms": "DescribeTermsRequest",
+    "DescribeTermsByClient": "DescribeTermsByClientRequest",
     "GetUICustomization": "GetUICustomizationRequest",
+    "ListTerms": "ListTermsRequest",
     "SetRiskConfiguration": "SetRiskConfigurationRequest",
-    "SetUICustomization": "SetUICustomizationRequest"
+    "SetUICustomization": "SetUICustomizationRequest",
+    "UpdateTerms": "UpdateTermsRequest"
   },
   "shapes": {
     "AccountTakeoverActionNotifyType": {
@@ -98,6 +104,35 @@
         "Actions": "CompromisedCredentialsActionsType"
       }
     },
+    "CreateTermsRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId",
+        "ClientId",
+        "TermsName",
+        "TermsSource",
+        "Enforcement"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "ClientId": "ClientIdType",
+        "TermsName": "TermsNameType",
+        "TermsSource": "TermsSourceType",
+        "Enforcement": "TermsEnforcementType",
+        "Links": "LinksType"
+      }
+    },
+    "DeleteTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType"
+      }
+    },
     "DescribeRiskConfigurationRequest": {
       "type": "structure",
       "required": [
@@ -106,6 +141,30 @@
       "members": {
         "UserPoolId": "UserPoolIdType",
         "ClientId": "ClientIdType"
+      }
+    },
+    "DescribeTermsByClientRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "UserPoolId",
+        "TermsName"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "UserPoolId": "UserPoolIdType",
+        "TermsName": "TermsNameType"
+      }
+    },
+    "DescribeTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType"
       }
     },
     "EmailNotificationBodyType": {
@@ -141,6 +200,40 @@
         "UserPoolId": "UserPoolIdType",
         "ClientId": "ClientIdType"
       }
+    },
+    "LanguageIdType": {
+      "type": "string",
+      "pattern": "^cognito:(default|dutch|english|french|spanish|german|bahasa-indonesia|italian|japanese|korean|portuguese-brazil|chinese-(simplified|traditional))$",
+      "quotedPattern": "^cognito:(default|english|french|spanish|german|bahasa-indonesia|italian|japanese|korean|portuguese-brazil|chinese-(simplified|traditional)|dutch)$"
+    },
+    "LinkUrlType": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]+$"
+    },
+    "LinksType": {
+      "type": "map",
+      "min": 1,
+      "max": 13,
+      "key": "LanguageIdType",
+      "value": "LinkUrlType"
+    },
+    "ListTermsRequest": {
+      "type": "structure",
+      "required": [
+        "UserPoolId"
+      ],
+      "members": {
+        "UserPoolId": "UserPoolIdType",
+        "MaxResults": "ListTermsRequestMaxResultsInteger",
+        "NextToken": "StringType"
+      }
+    },
+    "ListTermsRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 60
     },
     "NotifyConfigurationType": {
       "type": "structure",
@@ -207,6 +300,41 @@
       "type": "string",
       "min": 0,
       "max": 131072
+    },
+    "TermsEnforcementType": {
+      "type": "string",
+      "enum": [
+        "NONE"
+      ]
+    },
+    "TermsIdType": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[4][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "TermsNameType": {
+      "type": "string",
+      "pattern": "^(terms-of-use|privacy-policy)$"
+    },
+    "TermsSourceType": {
+      "type": "string",
+      "enum": [
+        "LINK"
+      ]
+    },
+    "UpdateTermsRequest": {
+      "type": "structure",
+      "required": [
+        "TermsId",
+        "UserPoolId"
+      ],
+      "members": {
+        "TermsId": "TermsIdType",
+        "UserPoolId": "UserPoolIdType",
+        "TermsName": "TermsNameType",
+        "TermsSource": "TermsSourceType",
+        "Enforcement": "TermsEnforcementType",
+        "Links": "LinksType"
+      }
     },
     "UserPoolIdType": {
       "type": "string",

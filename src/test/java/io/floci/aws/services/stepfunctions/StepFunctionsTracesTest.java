@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XRayTraceIds;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import io.floci.aws.services.xray.XrayGroupService;
 import io.floci.aws.services.xray.XraySegmentRecorder;
 import io.floci.aws.services.xray.XrayService;
 import io.floci.aws.services.xray.model.Trace;
@@ -50,7 +51,8 @@ class StepFunctionsTracesTest {
 
     @BeforeEach
     void setUp() {
-        xray = new XrayService(new InMemoryStorageFactory(ACCOUNT));
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        xray = new XrayService(storage, new XrayGroupService(storage));
         recorder = new XraySegmentRecorder(xray, config(true));
         traces = new StepFunctionsTraces(recorder);
     }

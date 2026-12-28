@@ -31,13 +31,13 @@ class CognitoClientMetadataTest {
             return Answers.RETURNS_DEFAULTS.answer(invocation);
         });
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        CognitoJsonHandler handler = new CognitoJsonHandler(service, mapper, null, null, null);
+        CognitoJsonHandler handler = new CognitoJsonHandler(service, mapper);
 
         handler.handle(action, mapper.readTree(body), "us-east-1");
 
-        // The check of the caller's address, which comes first, takes no metadata.
         List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
-                .filter(call -> !"requireAddressNotBlocked".equals(call.getMethod().getName())).toList();
+                .filter(invocation -> !invocation.getMethod().getName().startsWith("refuseBlocked"))
+                .toList();
         assertEquals(1, invocations.size());
         Object[] arguments = invocations.getFirst().getArguments();
         assertEquals(expected, arguments[arguments.length - 1]);

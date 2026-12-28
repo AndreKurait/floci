@@ -41,7 +41,8 @@ class XraySegmentRecorderTest {
     @BeforeEach
     void setUp() {
         service = new XrayService(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT));
+                AccountAwareStorageBackend.inMemory(ACCOUNT),
+                new XrayGroupService(AccountAwareStorageBackend.inMemory(ACCOUNT)));
         recorder = new XraySegmentRecorder(service, config(true));
     }
 
