@@ -650,4 +650,8 @@ def test_the_vendored_descriptions_read_as_the_names_do_so_only_the_records_chan
     assert g.not_read(exceptions) == {
         "sts:TagSession", "sts:TagGetWebIdentityToken", "batch:SetCapacityTags",
         "elasticbeanstalk:UpdateTagsForResource", "s3:ReplicateTags", "lakeformation:AddLFTagsToResource",
-        "lakeformation:RemoveLFTagsFromResource", "bcm-pricing-calculator:ListTagsForResource"}
+        "lakeformation:RemoveLFTagsFromResource", "bcm-pricing-calculator:ListTagsForResource",
+        "s3-object-lambda:PutObjectTagging", "s3-object-lambda:PutObjectVersionTagging",
+        "s3-object-lambda:DeleteObjectTagging", "s3-object-lambda:DeleteObjectVersionTagging"}
+    # Those four tag an object read through an Object Lambda access point, never the access point they are listed for.
+    assert "s3-object-lambda" not in json.loads(g.OUTPUT.read_text(encoding="utf-8"))["namespaces"]

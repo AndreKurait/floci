@@ -3,7 +3,7 @@
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
     "permissions": "src/main/resources/aws/cfn-handler-permissions.json",
     "fetcher": "tools/aws/fetch_iam_action_levels.py",
-    "retrieved": "2026-12-24",
+    "retrieved": "2026-12-25",
     "note": "Of the actions CloudFormation's resource schemas list for a handler, those the Service Reference says write or manage permissions ('writes'), of these the ones that manage permissions ('permissions'), those that only tag ('tagging') and those it has no action of ('unknown'), by namespace."
   },
   "writes": {
@@ -7883,6 +7883,9 @@
     ]
   },
   "unknown": {
+    "account-access": [
+      "updateapplication"
+    ],
     "acm": [
       "createcertificaterelation",
       "removecertificaterelation"
