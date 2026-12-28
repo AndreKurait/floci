@@ -57,6 +57,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     private Map<String, List<String>> cognitoIdentityClaims = Map.of();
     private List<String> managedSessionPolicyArns = List.of();
     /**
+     * The unique IDs those policies had when the session was made, so one created again under the same ARN is not it.
+     * Null for a session stored before Floci recorded them and for a function's, whose policies are known by ARN alone.
+     */
+    private List<String> managedSessionPolicyIds;
+    /**
      * Account of the caller that minted this session, captured at mint time. Used to route
      * temporary credentials that carry no role ARN (e.g. GetSessionToken) back to the caller. A
      * delegated session holds the customer's account here instead of the partner's that redeemed
@@ -308,6 +313,11 @@ public class SessionCredential implements VerifiedRequestCredential {
     public List<String> getManagedSessionPolicyArns() { return managedSessionPolicyArns; }
     public void setManagedSessionPolicyArns(List<String> arns) {
         managedSessionPolicyArns = arns == null ? List.of() : List.copyOf(arns);
+    }
+
+    public List<String> getManagedSessionPolicyIds() { return managedSessionPolicyIds; }
+    public void setManagedSessionPolicyIds(List<String> ids) {
+        managedSessionPolicyIds = ids == null ? null : List.copyOf(ids);
     }
 
     public String getSessionPolicyDocument() { return sessionPolicyDocument; }

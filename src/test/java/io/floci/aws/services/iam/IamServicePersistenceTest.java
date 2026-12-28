@@ -14,6 +14,7 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
@@ -192,6 +193,42 @@ class IamServicePersistenceTest {
         IamService restarted = newService(dir);
 
         assertTrue(restarted.findSecretKey(accessKeyId, "legacy-session-token").isEmpty());
+    }
+
+    /** Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. */
+    @Test
+    void aSessionKeepsTheManagedPoliciesItWasMadeWith(@TempDir Path dir) {
+        String readOnly = "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess";
+        IamService first = newService(dir);
+        String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
+        IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
+        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null,
+                "000000000000", "managed", "AROA:managed", Map.of(), Map.of(), null, List.of(readOnly, own.getArn()));
+        String ofReadOnly = first.sessionPolicyDocument("000000000000", readOnly);
+
+        IamService restarted = newService(dir);
+        assertEquals(List.of(ofReadOnly, own.getDefaultDocument()),
+                restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
+
+        restarted.deletePolicy(own.getArn());
+        restarted.createPolicy("own", "/", null, IamTestPolicies.policyDocument("again"), null);
+        assertEquals(List.of(ofReadOnly, "{\"Statement\":[]}"),
+                restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
+    }
+
+    /** One stored before Floci recorded the unique IDs of a session's managed policies goes on by their ARNs. */
+    @Test
+    void aSessionStoredWithoutPolicyIdsKeepsItsManagedPolicies(@TempDir Path dir) {
+        IamService first = newService(dir);
+        String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
+        IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
+        SessionCredential stored = new SessionCredential("ASIASTORED", "secret", "token", role,
+                Instant.now().plusSeconds(3600), null, "000000000000");
+        stored.setManagedSessionPolicyArns(List.of(own.getArn()));
+        load(dir, "iam-sessions.json", new TypeReference<Map<String, SessionCredential>>() {}).put("ASIASTORED", stored);
+
+        assertEquals(List.of(own.getDefaultDocument()),
+                newService(dir).resolveCallerContext("ASIASTORED").sessionPolicyDocuments());
     }
 
     @Test
