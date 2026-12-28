@@ -496,6 +496,7 @@ class DynamoDbCfnProvisionerTest {
         provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY_ITERATOR))),
                 updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
         verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY_ITERATOR, "us-east-1");
+        when(dynamoDb.restoreStream(TABLE_NAME, STREAM_ARN, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -514,7 +515,7 @@ class DynamoDbCfnProvisionerTest {
         provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
                 updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
         when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
-        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1"))
+        when(dynamoDb.restoreStream(TABLE_NAME, STREAM_ARN, "NEW_AND_OLD_IMAGES", "us-east-1"))
                 .thenReturn(streamedAs(NEXT_STREAM_ARN));
 
         assertTrue(provisioner.rollbackUpdate(r));

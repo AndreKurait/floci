@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.organizations.model.PolicyType;
@@ -119,6 +120,7 @@ class CloudFormationUpdateAuditTest {
             + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
             + "certificatebody|privatekey|eks-oidc-keys\\.publickey|acm-certificates\\.serial|resourcerecord|"
             + "iam-saml-providers\\.uuid|"
+            + "organizations-policies\\.attachmentorders|"
             + "availableipaddresscount|"
             + "lastcompleteddeployment|lastsettleddeployment|versionnumber|hostedzoneid|zones\\.id|rootresourceid|"
             + "loggingtime|lastfiredat|lastaccesseddate|apigateway-\\w+\\.id|cachenamespace|runningcount|pendingcount|"
@@ -268,6 +270,12 @@ class CloudFormationUpdateAuditTest {
         try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1)) {
             // The first list makes the account's keys for the services of AWS.
             kms.listAliases();
+        }
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
+            // The first table of the account with either setting has the service's role made.
+            for (String service : List.of("kinesisreplication", "contributorinsights")) {
+                iam.createServiceLinkedRole(request -> request.awsServiceName(service + ".dynamodb.amazonaws.com"));
+            }
         }
         try (OrganizationsClient organizations = AwsTestClients.create(OrganizationsClient.builder(), "test",
                 Region.US_EAST_1)) {

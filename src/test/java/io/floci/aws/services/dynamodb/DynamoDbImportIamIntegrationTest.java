@@ -82,7 +82,7 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
         assertRefused(user(DYNAMODB, LIST), bucket(ACCOUNT), null, "s3:GetObject on resource");
         String bucket = bucket(ACCOUNT);
         assertRefused(user(DYNAMODB, LIST, READ, statement("Deny", "s3:GetObject", object(bucket, SECOND))), bucket,
-                null, "s3:GetObject on resource: \"" + object(bucket, SECOND));
+                null, "s3:GetObject on resource: " + object(bucket, SECOND));
     }
 
     @Test
