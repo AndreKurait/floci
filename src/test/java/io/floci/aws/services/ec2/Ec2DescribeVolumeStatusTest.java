@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceState;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -12,7 +14,9 @@ import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** DescribeVolumeStatus reports every volume as ok, and narrows by the filters AWS documents for it. */
 class Ec2DescribeVolumeStatusTest {
@@ -46,6 +50,24 @@ class Ec2DescribeVolumeStatusTest {
         assertEquals(List.of(second), ids("volume-status.details-status", "normal"));
         assertEquals(sorted(first, second), ids("volume-status.details-name", "io-enabled"));
         assertEquals(List.of(), ids("event.event-type", "potential-data-inconsistency"));
+    }
+
+    @Test
+    void theInstanceAVolumeIsAttachedToNarrowsAndThePerformanceOfTheAttachmentMatchesNone() {
+        Instance running = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        running.setState(InstanceState.running());
+        String instance = running.getInstanceId();
+        String zone = running.getPlacement().getAvailabilityZone();
+        String attached = createVolume(zone, "gp3");
+        String free = createVolume(zone, "gp3");
+        ok(handler, "AttachVolume", "VolumeId", attached, "InstanceId", instance, "Device", "/dev/sdf");
+
+        List<String> narrowed = ids("attachment-status.instance-id", instance);
+        assertTrue(narrowed.contains(attached), narrowed::toString);
+        assertFalse(narrowed.contains(free), narrowed::toString);
+        assertEquals(List.of(), ids("attachment-status.instance-id", "i-0123456789abcdef0"));
+        assertEquals(List.of(), ids("attachment-status.io-performance", "normal"));
     }
 
     @Test

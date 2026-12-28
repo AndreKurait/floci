@@ -30218,9 +30218,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The filter names DescribeVolumeStatus documents. */
     private static final Set<String> DESCRIBE_VOLUME_STATUS_FILTER_NAMES = Set.of(
-            "action.code", "action.description", "action.event-id", "availability-zone", "availability-zone-id",
-            "event.description", "event.event-id", "event.event-type", "event.not-after", "event.not-before",
-            "operator.managed", "operator.principal", "volume-status.details-name", "volume-status.details-status",
+            "action.code", "action.description", "action.event-id", "attachment-status.instance-id",
+            "attachment-status.io-performance", "availability-zone", "availability-zone-id", "event.description",
+            "event.event-id", "event.event-type", "event.not-after", "event.not-before", "operator.managed",
+            "operator.principal", "volume-status.details-name", "volume-status.details-status",
             "volume-status.status");
 
     /** Those of them that the stored volume answers. */
@@ -30229,7 +30230,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The volumes whose status checks DescribeVolumeStatus reports, in pages as DescribeVolumes gives them. Every
-     * volume passes its checks; events and actions are not reported, so a filter on one of them matches no volume.
+     * volume passes its checks; events, actions and the performance of an attachment are not reported, so a filter
+     * on one of them matches no volume.
      */
     public VolumeListResult describeVolumeStatus(String region, List<String> volumeIds,
                                                  List<Map.Entry<String, List<String>>> filters, Integer maxResults,
@@ -30242,6 +30244,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private boolean matchesVolumeStatusFilter(Volume volume, Map.Entry<String, List<String>> filter, String region) {
         return switch (filter.getKey()) {
+            case "attachment-status.instance-id" ->
+                    matchesFilters(volume, List.of(Map.entry("attachment.instance-id", filter.getValue())), region);
             case "volume-status.status" -> matchesValue(filter.getValue(), "ok");
             case "volume-status.details-name" -> volumeStatusDetails(volume).keySet().stream()
                     .anyMatch(name -> matchesValue(filter.getValue(), name));
