@@ -11,10 +11,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -187,6 +192,38 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
                 .backupRetentionPeriod(5));
         stack.update(failing, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(1, describe(clusterId).backupRetentionPeriod());
+    }
+
+    @Test
+    void aFailedUpdatePutsBackWhatTheClusterHadWhenAValueOfThePreviousTemplateIsGone() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            String name = "/" + stack.name() + "/";
+            Map.of("retention", "7", "window", "03:00-04:00", "signin", "true").forEach((key, value) ->
+                    ssm.putParameter(request -> request.name(name + key).value(value).type(ParameterType.STRING)));
+            String before = settings(7, true, "[\"postgresql\"]", 31).replace("\"BackupRetentionPeriod\": 7",
+                    "\"BackupRetentionPeriod\": \"{{resolve:ssm:" + name + "retention}}\"")
+                    + ", \"PreferredBackupWindow\": \"{{resolve:ssm:" + name + "window}}\""
+                    + ", \"EnableIAMDatabaseAuthentication\": \"{{resolve:ssm:" + name + "signin}}\"";
+            String clusterId = output(stack.create(template(before, false)), "ClusterId");
+            ssm.deleteParameters(request -> request.names(name + "retention", name + "window", name + "signin"));
+            String after = settings(14, false, "[\"upgrade\"]", 62)
+                    + ", \"PreferredBackupWindow\": \"07:00-08:00\", \"EnableIAMDatabaseAuthentication\": false";
+
+            stack.update(template(after, true), "UPDATE_ROLLBACK_COMPLETE");
+
+            // The later resource failed the update, not the cluster.
+            assertThat(CfnStackWaits.failedResourceReason(stack.name()), containsString("lt-0123456789abcdef0"));
+            DBCluster restored = describe(clusterId);
+            assertEquals(7, restored.backupRetentionPeriod());
+            assertTrue(restored.copyTagsToSnapshot());
+            assertEquals(List.of("postgresql"), restored.enabledCloudwatchLogsExports());
+            assertEquals(31, restored.performanceInsightsRetentionPeriod());
+            assertEquals("03:00-04:00", restored.preferredBackupWindow());
+            assertTrue(restored.iamDatabaseAuthenticationEnabled());
+
+            stack.update(template(after, false), "UPDATE_COMPLETE");
+            assertEquals(14, describe(clusterId).backupRetentionPeriod());
+        }
     }
 
     @Test

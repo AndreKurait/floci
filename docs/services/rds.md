@@ -284,8 +284,10 @@ template declares them, and go back to its value. `Port` and `EngineVersion` cou
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
 left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
 `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
-Every other keeps the failed update's value, IAM database authentication and a master password among them. The
-source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
+Every other keeps the failed update's value, IAM database authentication and a master password among them.
+When a value in the previous template can't be read any more, such as a deleted Systems Manager parameter's, a setting
+it stands for goes back to what the cluster had before the update.
+The source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
 [sends nothing](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420)
 for most properties that a template leaves out.
 

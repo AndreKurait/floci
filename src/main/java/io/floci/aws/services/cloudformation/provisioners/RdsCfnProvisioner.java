@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -2105,7 +2106,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         if (!created) {
             apiSettings = apiSettings.orElse(
-                    previousApiSettings(ctx.priorProperties(), ctx.priorEngine()).leftOut(cluster));
+                    previousApiSettings(ctx.priorProperties(), ctx.priorEngine(), DbClusterApiSettings.NONE)
+                            .leftOut(cluster));
         }
         if (created || modifies) {
             apiSettings.validate(rdsService, region, id, created,
@@ -2117,8 +2119,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings), ctx,
-                        region, modifies, changesPassword, setsHttpEndpoint);
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings),
+                        apiSettings.heldBy(cluster), ctx, region, modifies, changesPassword, setsHttpEndpoint);
         String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
@@ -2342,10 +2344,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
      * not a value changed outside the stack. A setting it did not declare keeps the live value, and so do the ones
      * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster, and that endpoint unless it
-     * {@code setsHttpEndpoint}.
+     * {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a deleted parameter, is not this
+     * update's to fail: the live value stands in for it, {@code held} for those of {@link DbClusterApiSettings}.
      */
-    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, ProvisionContext ctx,
-                                                             String region, boolean modifies,
+    private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, DbClusterApiSettings held,
+                                                             ProvisionContext ctx, String region, boolean modifies,
                                                              boolean changesPassword, boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
         CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
@@ -2353,40 +2356,50 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             return live;
         }
         // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
-        boolean httpEndpoint = setsHttpEndpoint ? ctx.previouslyDeclared("EnableHttpEndpoint")
-                && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine) : live.httpEndpoint();
+        Boolean declaredEndpoint = setsHttpEndpoint ? orNullWhenGone(() -> ctx.previouslyDeclared("EnableHttpEndpoint")
+                && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine)) : null;
+        boolean httpEndpoint = declaredEndpoint != null ? declaredEndpoint : live.httpEndpoint();
         if (!modifies) {
             return live.declaring(null, null, null, null, null, httpEndpoint, null, null, DbClusterApiSettings.NONE);
         }
         return live.declaring(
                 changesPassword && ctx.previouslyDeclared("MasterUserPassword")
                         ? previousPassword(prior, priorEngine, region) : null,
-                ctx.previouslyDeclared("EnableIAMDatabaseAuthentication")
-                        ? parseBoolProp(prior, "EnableIAMDatabaseAuthentication", priorEngine) : null,
-                ctx.previouslyDeclared("PreferredBackupWindow")
-                        ? resolveOptional(prior, "PreferredBackupWindow", priorEngine) : null,
-                ctx.previouslyDeclared("PreferredMaintenanceWindow")
-                        ? resolveOptional(prior, "PreferredMaintenanceWindow", priorEngine) : null,
-                ctx.previouslyDeclared("DeletionProtection")
-                        ? parseOptionalStrictBoolProp(prior, "DeletionProtection", priorEngine) : null,
+                declaredBefore(ctx, "EnableIAMDatabaseAuthentication",
+                        name -> parseBoolProp(prior, name, priorEngine)),
+                declaredBefore(ctx, "PreferredBackupWindow", name -> resolveOptional(prior, name, priorEngine)),
+                declaredBefore(ctx, "PreferredMaintenanceWindow", name -> resolveOptional(prior, name, priorEngine)),
+                declaredBefore(ctx, "DeletionProtection",
+                        name -> parseOptionalStrictBoolProp(prior, name, priorEngine)),
                 httpEndpoint,
-                ctx.previouslyDeclared("ManageMasterUserPassword")
-                        ? parseOptionalStrictBoolProp(prior, "ManageMasterUserPassword", priorEngine) : null,
-                ctx.previouslyDeclared("MasterUserSecret") && prior.has("MasterUserSecret")
-                        ? resolveOptional(prior.get("MasterUserSecret"), "KmsKeyId", priorEngine) : null,
-                previousApiSettings(prior, priorEngine).orElse(live.settings()));
+                declaredBefore(ctx, "ManageMasterUserPassword",
+                        name -> parseOptionalStrictBoolProp(prior, name, priorEngine)),
+                declaredBefore(ctx, "MasterUserSecret",
+                        name -> resolveOptional(prior.get(name), "KmsKeyId", priorEngine)),
+                previousApiSettings(prior, priorEngine, held).orElse(live.settings()));
     }
 
     /**
-     * The settings of {@link DbClusterApiSettings} the previous template declared, none when they no
-     * longer resolve.
+     * The settings of {@link DbClusterApiSettings} the previous template declared, or {@code whenGone} when one of
+     * them no longer resolves.
      */
-    private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine) {
+    private DbClusterApiSettings previousApiSettings(JsonNode prior, CloudFormationTemplateEngine priorEngine,
+                                                     DbClusterApiSettings whenGone) {
+        DbClusterApiSettings declared = orNullWhenGone(() -> parseClusterApiSettings(prior, priorEngine));
+        return declared != null ? declared : whenGone;
+    }
+
+    /** {@link #orNullWhenGone} for a property, or null when the previous template did not declare it. */
+    private static <T> T declaredBefore(ProvisionContext ctx, String property, Function<String, T> value) {
+        return ctx.previouslyDeclared(property) ? orNullWhenGone(() -> value.apply(property)) : null;
+    }
+
+    /** What {@code previous} reads in the previous template, or null when a value there no longer resolves. */
+    private static <T> T orNullWhenGone(Supplier<T> previous) {
         try {
-            return parseClusterApiSettings(prior, priorEngine);
+            return previous.get();
         } catch (AwsException | IllegalStateException ignored) {
-            // a value that no longer resolves is not this update's to fail: the live settings stay
-            return DbClusterApiSettings.NONE;
+            return null;
         }
     }
 
