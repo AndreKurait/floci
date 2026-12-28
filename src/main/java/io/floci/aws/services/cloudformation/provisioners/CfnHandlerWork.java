@@ -239,7 +239,7 @@ public final class CfnHandlerWork {
         written.removeIf(name -> grants.containsKey(name)
                 && !CfnHandlerRequests.writtenBeside(resourceType, name));
         Map<String, List<Grant>> writes = writes(resourceType, changes, written, required, grants, from, to, again);
-        boolean requiredByOwner = writes.keySet().removeAll(required);
+        boolean requiredByOwner = writes.keySet().removeAll(required) | grants.keySet().removeAll(required);
         if (again && writes.isEmpty()) {
             works.add(Work.UPDATE);
         }

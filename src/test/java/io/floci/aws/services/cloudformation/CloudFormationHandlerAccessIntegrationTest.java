@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -770,6 +771,68 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("UPDATE_FAILED", "/environment/preview");
         CfnStackWaits.updateStack(deployer, stack, app("", variable.formatted("1")), "UPDATE_ROLLBACK_COMPLETE");
         assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+    }
+
+    /** Of an environment's variables an update deletes those it drops and puts those it changes, by a right each. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aVariableIsChangedOrDroppedOnlyByWhoMay(boolean ofTheApp) {
+        UnaryOperator<String> template = variables -> ofTheApp ? app(variables, "") : environment(variables);
+        CfnStackWaits.createStack(root, stack, template.apply(variables("A", "1", "B", "1")), "CREATE_COMPLETE");
+        String held = "/apps/" + stack + "/environments/" + (ofTheApp ? "production" : "qa")
+                + "/environment-variables";
+        gen3().body("{" + variables("A", "outside", "C", "outside") + "}").put(held).then().statusCode(200);
+
+        grant("amplifygen3:PutEnvironmentVariables", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "1")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(held).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B", "C")));
+
+        grant("amplifygen3:DeleteEnvironmentVariables", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "1")), "UPDATE_COMPLETE");
+        gen3().get(held).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "C")))
+                .body("EnvironmentVariables.Value", equalTo(List.of("outside", "outside")));
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "2")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:PutEnvironmentVariables");
+    }
+
+    /** The rollback deletes the variables that the update added, and so does the update that finishes a failed one. */
+    @Test
+    void aVariableThatAFailedUpdateAddedGoesOnlyByWhoMayDeleteIt() {
+        String variables = "/apps/" + stack + "/environments/production/environment-variables";
+        CfnStackWaits.createStack(root, stack, app(variables("A", "1"), ""), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "amplifygen3:DeleteEnvironmentVariables", "*"));
+        String added = app(variables("A", "1", "B", "1"), "");
+        CfnStackWaits.updateStack(deployer, stack, added.substring(0, added.length() - 2)
+                + CfnStackWaits.failingResourceAfter("App") + "}}", "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B")));
+
+        deployer.continueUpdateRollback(request -> request.stackName(stack).resourcesToSkip("App"));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_ROLLBACK_COMPLETE");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B")))
+                .body("EnvironmentVariables.Value", equalTo(List.of("1", "1")));
+
+        grant("amplifygen3:*", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_COMPLETE");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value", equalTo(List.of("2")));
+    }
+
+    private static String variables(String... keysAndValues) {
+        return IntStream.range(0, keysAndValues.length / 2).mapToObj(at -> """
+                {"Key": "%s", "Value": "%s", "Type": "PLAINTEXT"}"""
+                .formatted(keysAndValues[2 * at], keysAndValues[2 * at + 1]))
+                .collect(Collectors.joining(", ", "\"EnvironmentVariables\": [", "]"));
+    }
+
+    private String environment(String settings) {
+        String app = app("", "");
+        return app.substring(0, app.length() - 2) + """
+                , "Set": {"Type": "AWS::AmplifyGen3::Environment", "DependsOn": "App", "Properties": {
+                  "AppName": "%s", "EnvironmentName": "qa",
+                  "EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site", %s}}}}""".formatted(stack, settings);
     }
 
     private String app(String production, String preview) {

@@ -287,6 +287,35 @@ class AmplifyGen3CfnProvisionerTest {
                 .collect(Collectors.toMap(Map.Entry::getKey, variable -> variable.getValue().value()));
     }
 
+    /** A variable that the template has as before may have been changed since, or taken away. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void updatePutsAndDeletesOnlyTheVariablesTheTemplateChanges(boolean ofTheApp) {
+        if (!ofTheApp) {
+            create(APP, app(PLAIN));
+        }
+        String name = ofTheApp ? "production" : "qa";
+        UnaryOperator<String> template = variables -> ofTheApp ? app("\"ProductionEnvironment\":{" + ROLE
+                + ",\"EnvironmentVariables\":[" + variables + "]}," + PREVIEW)
+                : qa(",\"EnvironmentVariables\":[" + variables + "]");
+        StackResource resource = create(ofTheApp ? APP : ENVIRONMENT, template.apply(variable("A", "1") + ","
+                + variable("B", "1") + "," + variable("C", "1") + "," + variable("D", "1")));
+        service.putVariables("shop", name, MAPPER.readTree("{\"EnvironmentVariables\":["
+                + variable("A", "outside") + "," + variable("E", "outside") + "]}"), REGION);
+        service.deleteVariables("shop", name, List.of("B", "D"), REGION);
+
+        clearInvocations(service);
+        update(resource, template.apply(variable("A", "1") + "," + variable("B", "1")));
+        verify(service, never()).putVariables(any(), any(), any(), any());
+        verify(service).deleteVariables("shop", name, List.of("C"), REGION);
+        assertEquals(Map.of("A", "outside", "E", "outside"), variables(name));
+
+        clearInvocations(service);
+        update(resource, template.apply(variable("A", "1") + "," + variable("B", "2") + "," + variable("F", "2")));
+        verify(service, never()).deleteVariables(any(), any(), any(), any());
+        assertEquals(Map.of("A", "outside", "B", "2", "E", "outside", "F", "2"), variables(name));
+    }
+
     @Test
     void updateThatFailsKeepsTheVariablesItHadDeleted() {
         String variables = ",\"EnvironmentVariables\":[{\"Key\":\"%s\",\"Type\":\"PLAINTEXT\"%s}]";
