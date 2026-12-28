@@ -190,7 +190,7 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
                 stack.reasonOf(stack.name(), "Resource"));
         assertEquals("47", visibilityTimeout(url));
 
-        stack.update(resource(queue, "\"VisibilityTimeout\": 60"), "UPDATE_COMPLETE");
+        stack.updateWithoutRollback(resource(queue, "\"VisibilityTimeout\": 60"), "UPDATE_COMPLETE");
 
         assertEquals("60", visibilityTimeout(url));
     }
