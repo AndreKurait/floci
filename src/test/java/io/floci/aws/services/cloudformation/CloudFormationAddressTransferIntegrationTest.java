@@ -86,7 +86,7 @@ class CloudFormationAddressTransferIntegrationTest extends CloudFormationEnforce
 
         assertEquals("ROLLBACK_COMPLETE", terminal());
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("Address '" + address.publicIp() + "' not found."));
+                containsString("'" + address.publicIp() + "' does not exist or is not available."));
         assertEquals(List.of(), target.describeAddresses().addresses());
     }
 
