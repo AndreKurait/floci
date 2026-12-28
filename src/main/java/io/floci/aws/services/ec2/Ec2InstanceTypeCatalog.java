@@ -280,6 +280,15 @@ public class Ec2InstanceTypeCatalog {
                     : disks.stream().mapToInt(disk -> disk.count() * disk.sizeInGB()).sum();
         }
 
+        /**
+         * The whole GiB of the local disks that EC2 attaches to an instance of this type by itself, all together. The
+         * catalog, as AWS, has their size in GB. Disks without NVMe come only with a mapping that names them.
+         */
+        int nvmeInstanceStorageGib() {
+            return instanceStoreNvmeSupport == null || "unsupported".equals(instanceStoreNvmeSupport) ? 0
+                    : (int) (instanceStorageSizeInGB() * 1_000_000_000L / (1024L * 1024 * 1024));
+        }
+
         int maximumNetworkCards() {
             return networkCards.size();
         }

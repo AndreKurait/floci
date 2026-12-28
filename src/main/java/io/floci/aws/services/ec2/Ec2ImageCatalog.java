@@ -320,8 +320,12 @@ public class Ec2ImageCatalog {
         }
     }
 
+    /**
+     * Where an image has an EBS volume mounted, or with {@code instanceStore} the instance's local disk when a launch
+     * maps no volume to the device.
+     */
     @RegisterForReflection
-    public record VolumeMount(String device, String target, String filesystem) {
+    public record VolumeMount(String device, String target, String filesystem, boolean instanceStore) {
         public VolumeMount {
             require(device, "volumeMounts.device");
             if (!Ec2Service.validDeviceName(device)) {
@@ -332,6 +336,19 @@ public class Ec2ImageCatalog {
             if (!"ext4".equals(filesystem)) {
                 throw new IllegalStateException("EC2 image catalog volume filesystem must be ext4");
             }
+        }
+
+        public VolumeMount(String device, String target, String filesystem) {
+            this(device, target, filesystem, false);
+        }
+
+        /** The same mount, on the instance's local disk. */
+        VolumeMount onLocalDisk() {
+            return new VolumeMount(Ec2VolumeBlockDeviceManager.LOCAL_DISK_DEVICE, target, filesystem, true);
+        }
+
+        boolean isOnLocalDisk() {
+            return instanceStore && Ec2VolumeBlockDeviceManager.LOCAL_DISK_DEVICE.equals(device);
         }
     }
 
@@ -425,6 +442,10 @@ public class Ec2ImageCatalog {
             }
             for (int i = 0; i < volumeMounts.size(); i++) {
                 VolumeMount mount = volumeMounts.get(i);
+                if (mount.isOnLocalDisk()) {
+                    throw new IllegalStateException("EC2 image catalog volume mount " + mount.target()
+                            + " needs the device of an EBS volume, not the local disk's");
+                }
                 for (int j = 0; j < i; j++) {
                     VolumeMount previous = volumeMounts.get(j);
                     if (mount.device().equals(previous.device())

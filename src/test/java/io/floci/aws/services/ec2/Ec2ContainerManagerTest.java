@@ -4667,6 +4667,27 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void twoMountsOfOneLocalDiskGiveTheGuestItsDeviceOnce() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-image-local-disk");
+        List<Ec2ImageCatalog.VolumeMount> mappings = List.of(
+                new Ec2ImageCatalog.VolumeMount("/dev/nvme1n1", "/data", "ext4", true),
+                new Ec2ImageCatalog.VolumeMount("/dev/nvme1n1", "/logs", "ext4", true));
+
+        harness.manager.launch(instance,
+                new ResolvedAmiImage("example/image:1", "image", false, null, mappings),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(),
+                () -> mappings.stream().map(mapping -> new Ec2VolumeBlockDeviceManager.PreparedMount("vol-abc",
+                        mapping.device(), "/dev/loop42", "floci-volume", mapping.target())).toList(), null);
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder).withNamedVolume("floci-volume", "/data");
+        verify(harness.builder).withNamedVolume("floci-volume", "/logs");
+        verify(harness.builder).withDevice("/dev/loop42", "/dev/nvme1n1", "rw");
+        verify(harness.builder).withDevice("/dev/loop42", "/dev/loop42", "rw");
+    }
+
+    @Test
     void failedDataPreparationNeverCreatesTheGuest() throws Exception {
         LaunchHarness harness = launchHarness();
         Instance instance = instance("i-bad-volume");

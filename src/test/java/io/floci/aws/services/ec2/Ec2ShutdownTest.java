@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 import java.nio.file.Path;
 import java.util.ConcurrentModificationException;
@@ -39,8 +40,10 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -240,6 +243,7 @@ class Ec2ShutdownTest {
         EmulatorConfig seeds = config(dir, false, true);
         seedVolumes(seeds, ACCOUNT, availableVolume("vol-0123456789abcdef0"));
         seedVolumes(seeds, OTHER_ACCOUNT, availableVolume("vol-0123456789abcdef1"));
+        seed(seeds, OTHER_ACCOUNT, instanceWithLocalDisk());
         Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager, mode);
         String snapshotId = service.createSnapshot(REGION, "vol-0123456789abcdef0", null, List.of(), false)
                 .getSnapshotId();
@@ -249,10 +253,32 @@ class Ec2ShutdownTest {
 
         if ("memory".equals(mode)) {
             verify(volumeManager).forgottenAtShutdown(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root",
-                    "vol-0123456789abcdef0", "vol-0123456789abcdef1").equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
+                    "vol-0123456789abcdef0", "vol-0123456789abcdef1", "vol-0123456789abcdef2").equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
         } else {
             verify(volumeManager, never()).forgottenAtShutdown(any(), any());
         }
+    }
+
+    /** The records go with a reset, so nothing would find the disk afterwards. */
+    @Test
+    void aResetDeletesTheLocalDiskOfAnInstance() throws Exception {
+        seed(config(dir, false, true), OTHER_ACCOUNT, instanceWithLocalDisk());
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(true, containers, volumeManager);
+
+        service.beforeReset();
+
+        InOrder order = inOrder(containers, volumeManager);
+        order.verify(containers).terminateForShutdown(argThat(disk -> "i-0123456789abcdef2".equals(disk.getInstanceId())));
+        order.verify(volumeManager).deleteLocalDisk(argThat(disk -> "i-0123456789abcdef2".equals(disk.getInstanceId())));
+        verify(volumeManager, times(1)).deleteLocalDisk(any());
+    }
+
+    private static Instance instanceWithLocalDisk() {
+        Instance instance = instance("i-0123456789abcdef2", InstanceState.running(), "c-disk");
+        instance.setLocalDiskGib(442);
+        return instance;
     }
 
     /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
