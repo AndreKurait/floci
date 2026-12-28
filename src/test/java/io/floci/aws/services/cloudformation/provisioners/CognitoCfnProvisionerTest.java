@@ -443,7 +443,7 @@ class CognitoCfnProvisionerTest {
     }
 
     @Test
-    void userPoolUpdateCarriesTheTags() {
+    void userPoolUpdateGivesTheTags() {
         when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode props = mapper.createObjectNode().put("UserPoolName", "my-pool");
         props.putObject("UserPoolTags").put("env", "prod");
@@ -452,10 +452,7 @@ class CognitoCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx(POOL_ID));
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).updateUserPool(request.capture(), eq(REGION));
-        assertEquals(Map.of("env", "prod"), request.getValue().get("UserPoolTags"));
+        verify(cognito).tagResource(pool(POOL_ID, "my-pool").getArn(), Map.of("env", "prod"));
     }
 
     @Test
@@ -525,7 +522,6 @@ class CognitoCfnProvisionerTest {
         declaredBefore.putArray("AutoVerifiedAttributes").add("email");
         declaredBefore.putObject("LambdaConfig").put("PreSignUp", "arn:aws:lambda:us-east-1:000000000000:function:f");
         declaredBefore.putObject("Policies").putObject("PasswordPolicy").put("MinimumLength", 12);
-        declaredBefore.putObject("UserPoolTags").put("env", "test");
         ObjectNode now = mapper.createObjectNode().put("UserPoolName", "my-pool");
 
         provisioner.provision(resource(USER_POOL, "Pool"), now, ctx(POOL_ID, declaredBefore));
@@ -539,7 +535,7 @@ class CognitoCfnProvisionerTest {
         Map<String, Object> neverDeclared = requests.getAllValues().getLast();
         neverDeclared.forEach(dropped::remove);
         assertEquals(Map.of("AdminCreateUserConfig", Map.of(), "AutoVerifiedAttributes", List.of(),
-                "LambdaConfig", Map.of(), "Policies", Map.of(), "UserPoolTags", Map.of()), dropped);
+                "LambdaConfig", Map.of(), "Policies", Map.of()), dropped);
         assertEquals(Set.of("UserPoolId", "UserPoolName", "PoolName"), neverDeclared.keySet());
     }
 
