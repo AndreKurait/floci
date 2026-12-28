@@ -1600,7 +1600,8 @@ returned is kept for that long per stage and identity source values, a denial in
 not invoked for them. An IAM policy is evaluated again for each request, and a simple response holds
 for every route that uses the authorizer. Add `$context.routeKey` to the identity sources to keep one
 result per route. A function that fails is asked again. `ResetAuthorizersCache` drops a stage's
-results, and changing the authorizer's function, sources or format leaves the old ones unused.
+results, and changing the authorizer's function, credentials, sources or format leaves the old ones
+unused.
 
 The authorizer event's source IP (`requestContext.http.sourceIp` in format `2.0`,
 `requestContext.identity.sourceIp` in format `1.0`) and the Lambda proxy event's

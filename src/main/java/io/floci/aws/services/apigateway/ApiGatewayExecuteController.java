@@ -4590,7 +4590,8 @@ public class ApiGatewayExecuteController {
         HttpApiAuthorizerKey key = ttl == null || ttl <= 0 || identityValues.isEmpty() ? null
                 : new HttpApiAuthorizerKey(
                         new StageScope(regionResolver.getAccountId(), region, apiId, stageName),
-                        authorizer.getAuthorizerId(), authorizer.getAuthorizerUri(), payloadFormatVersion,
+                        authorizer.getAuthorizerId(), authorizer.getAuthorizerUri(),
+                        authorizer.getAuthorizerCredentialsArn(), payloadFormatVersion,
                         Boolean.TRUE.equals(authorizer.getEnableSimpleResponses()), identitySources, ttl,
                         identityValues);
         JsonNode kept = key == null ? null : results.get(key);
