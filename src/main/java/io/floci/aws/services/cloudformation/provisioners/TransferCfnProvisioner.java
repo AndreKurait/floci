@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** CloudFormation lifecycle for Transfer Family servers and users. */
 @ApplicationScoped
@@ -49,6 +50,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
     private static final String UPDATE_SNAPSHOT = "__FlociTransferServerUpdateSnapshot";
     private static final String TEMPLATE_TAG_KEYS = "__FlociTransferServerTemplateTagKeys";
     private static final String USER_UPDATE_SNAPSHOT = "__FlociTransferUserUpdateSnapshot";
+    private static final String IMPORT_KEY = "transfer:ImportSshPublicKey";
+    private static final String DELETE_KEY = "transfer:DeleteSshPublicKey";
     static final String TEMPLATE_SSH_KEYS = "__FlociTransferUserTemplateSshKeys";
 
     private final TransferService transferService;
@@ -328,11 +331,15 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 sshKeys, previousTemplateTagKeys, previousTemplateSshKeys);
         boolean leavesSshKeys = ctx.leaves(USER_TYPE, props, "SshPublicKeys");
         Set<String> managedSshKeys = managedValues(previousTemplateSshKeys);
-        if (!leavesSshKeys && previous.sshKeys().stream()
-                .anyMatch(key -> managedSshKeys.contains(key.body()) && !sshKeys.contains(key.body()))) {
+        if (!leavesSshKeys) {
+            Set<String> held = previous.sshKeys().stream().map(SnapshotKey::body).collect(Collectors.toSet());
             ObjectNode request = MAPPER.createObjectNode().put("ServerId", serverId).put("UserName", userName);
-            ctx.requireUpdateCall(resource, "transfer:DeleteSshPublicKey", request);
-            ctx.undoneBy(resource, "transfer:ImportSshPublicKey", request);
+            if (held.stream().anyMatch(key -> managedSshKeys.contains(key) && !sshKeys.contains(key))) {
+                ctx.requireMove(resource, DELETE_KEY, IMPORT_KEY, request);
+            }
+            if (!held.containsAll(sshKeys)) {
+                ctx.requireMove(resource, IMPORT_KEY, DELETE_KEY, request);
+            }
         }
         resource.getAttributes().put(USER_UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
         try {
