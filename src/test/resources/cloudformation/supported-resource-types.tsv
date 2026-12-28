@@ -260,6 +260,7 @@ AWS::EC2::TransitGatewayVpcAttachment	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCCidrBlock	Ec2VpcCidrBlockCfnProvisioner
 AWS::EC2::VPCDHCPOptionsAssociation	Ec2DhcpCfnProvisioner
+AWS::EC2::VPCEncryptionControl	Ec2VpcEncryptionControlCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCEndpointService	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCEndpointServicePermissions	Ec2VpcEndpointServiceCfnProvisioner

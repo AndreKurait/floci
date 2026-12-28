@@ -171,6 +171,7 @@ import io.floci.aws.services.cloudformation.provisioners.Ec2TransitGatewayRouteC
 import io.floci.aws.services.cloudformation.provisioners.Ec2VolumeCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcCidrBlockCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEncryptionControlCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcEndpointServiceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.Ec2VpcGatewayAttachmentCfnProvisioner;
@@ -413,6 +414,7 @@ import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.Ec2PrivateLinkService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpcEncryptionControlService;
 import io.floci.aws.services.ec2.Ec2VpnConnectionService;
 import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import io.floci.aws.services.ec2.FlowLogService;
@@ -1228,7 +1230,10 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2KeyPairCfnProvisioner(ec2Service, ssmService));
             }
             if (ec2Service != null) {
-                discovered.add(new Ec2VpcCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
+                discovered.add(new Ec2VpcCfnProvisioner(ec2Service, mock(Ec2IpamService.class),
+                        mock(Ec2VpcEncryptionControlService.class)));
+                discovered.add(new Ec2VpcEncryptionControlCfnProvisioner(
+                        mock(Ec2VpcEncryptionControlService.class), ec2Service));
                 discovered.add(new Ec2SnapshotCfnProvisioner(ec2Service, mock(Ec2BlockPublicAccessService.class)));
                 discovered.add(new Ec2CapacityReservationCfnProvisioner(ec2Service));
                 discovered.add(new Ec2HostCfnProvisioner(ec2Service));

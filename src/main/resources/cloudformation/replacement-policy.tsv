@@ -260,6 +260,7 @@ AWS::EC2::TransitGatewayVpcAttachment	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCCidrBlock	provisioner
 AWS::EC2::VPCDHCPOptionsAssociation	provisioner
+AWS::EC2::VPCEncryptionControl	engine
 AWS::EC2::VPCEndpoint	provisioner
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
 AWS::EC2::VPCEndpointServicePermissions	engine

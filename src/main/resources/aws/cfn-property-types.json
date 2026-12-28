@@ -133,6 +133,7 @@
     "AWS::EC2::SnapshotBlockPublicAccess": "AWS::EC2::SnapshotBlockPublicAccess",
     "AWS::EC2::SubnetCidrBlock": "AWS::EC2::SubnetCidrBlock",
     "AWS::EC2::SubnetCidrReservation": "AWS::EC2::SubnetCidrReservation",
+    "AWS::EC2::VPCEncryptionControl": "AWS::EC2::VPCEncryptionControl",
     "AWS::EC2::VPNConnection": "AWS::EC2::VPNConnection",
     "AWS::EC2::VPNConnectionRoute": "AWS::EC2::VPNConnectionRoute",
     "AWS::EC2::VPNGateway": "AWS::EC2::VPNGateway",
@@ -15413,6 +15414,76 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 256
+    },
+    "AWS::EC2::VPCEncryptionControl": {
+      "type": "structure",
+      "members": {
+        "VpcEncryptionControlId": "String",
+        "Tags": "AWS::EC2::VPCEncryptionControl.Tags",
+        "VpcId": "String",
+        "Mode": "String",
+        "State": "String",
+        "StateMessage": "String",
+        "InternetGatewayExclusionInput": "String",
+        "EgressOnlyInternetGatewayExclusionInput": "String",
+        "NatGatewayExclusionInput": "String",
+        "VirtualPrivateGatewayExclusionInput": "String",
+        "VpcPeeringExclusionInput": "String",
+        "VpcLatticeExclusionInput": "String",
+        "ElasticFileSystemExclusionInput": "String",
+        "LambdaExclusionInput": "String",
+        "GlobalAcceleratorExclusionInput": "String",
+        "ApiGatewayV2ExclusionInput": "String",
+        "ResourceExclusions": "AWS::EC2::VPCEncryptionControl/ResourceExclusions"
+      }
+    },
+    "AWS::EC2::VPCEncryptionControl.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::VPCEncryptionControl/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::VPCEncryptionControl/ResourceExclusions": {
+      "type": "structure",
+      "members": {
+        "InternetGateway": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "EgressOnlyInternetGateway": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "NatGateway": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "VirtualPrivateGateway": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "VpcPeering": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "VpcLattice": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "ElasticFileSystem": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "Lambda": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "GlobalAccelerator": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion",
+        "ApiGatewayV2": "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion"
+      }
+    },
+    "AWS::EC2::VPCEncryptionControl/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::EC2::VPCEncryptionControl/Tag.Key",
+        "Value": "AWS::EC2::VPCEncryptionControl/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::EC2::VPCEncryptionControl/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::EC2::VPCEncryptionControl/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::EC2::VPCEncryptionControl/VpcEncryptionControlExclusion": {
+      "type": "structure",
+      "members": {
+        "State": "String",
+        "StateMessage": "String"
+      }
     },
     "AWS::EC2::VPNConnection": {
       "type": "structure",

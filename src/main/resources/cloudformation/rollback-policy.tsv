@@ -260,6 +260,7 @@ AWS::EC2::TransitGatewayVpcAttachment	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own
+AWS::EC2::VPCEncryptionControl	own
 AWS::EC2::VPCEndpoint	own
 AWS::EC2::VPCEndpointService	replay
 AWS::EC2::VPCEndpointServicePermissions	replay

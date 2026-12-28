@@ -1866,6 +1866,13 @@
     "a": {"AutoPlacement": "on", "HostRecovery": "off", "HostMaintenance": "on", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
     "b": {"AutoPlacement": "off", "HostRecovery": "on", "HostMaintenance": "off", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
+  "EncryptionControl": {
+    "type": "AWS::EC2::VPCEncryptionControl",
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.0.0.0/16"}}},
+    "fixed": {"VpcId": {"Ref": "V"}},
+    "a": {"Mode": "enforce", "NatGatewayExclusionInput": "enable", "LambdaExclusionInput": "disable", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Mode": "enforce", "NatGatewayExclusionInput": "disable", "LambdaExclusionInput": "enable", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
   "PaymentAlias": {
     "type": "AWS::PaymentCryptography::Alias",
     "extra": {"X": {"Type": "AWS::PaymentCryptography::Key", "Properties": {"KeyAttributes": {"KeyUsage": "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY", "KeyClass": "SYMMETRIC_KEY", "KeyAlgorithm": "AES_128", "KeyModesOfUse": {"Encrypt": true, "Decrypt": true}}, "Exportable": true}}, "Y": {"Type": "AWS::PaymentCryptography::Key", "Properties": {"KeyAttributes": {"KeyUsage": "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY", "KeyClass": "SYMMETRIC_KEY", "KeyAlgorithm": "AES_128", "KeyModesOfUse": {"Encrypt": true, "Decrypt": true}}, "Exportable": true}}},

@@ -880,6 +880,13 @@ PAGES = {
         "ec2", by("ec2:ModifyTransitGatewayVpcAttachment", "Options", "SubnetIds")),
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
+    # "Specifies whether to exclude internet gateway traffic from encryption enforcement.", InternetGatewayExclusionInput,
+    # and so on: the request has each without the "Input".
+    ("AWS::EC2::VPCEncryptionControl", UPDATE): {
+        "page": TEMPLATE.format("ec2-vpcencryptioncontrol"),
+        "reads": {f"{resource}Exclusion": f"{resource}ExclusionInput" for resource in (
+            "ApiGatewayV2", "EgressOnlyInternetGateway", "ElasticFileSystem", "GlobalAccelerator", "InternetGateway",
+            "Lambda", "NatGateway", "VirtualPrivateGateway", "VpcLattice", "VpcPeering")}},
     # CancelCapacityReservation "Cancels the specified Capacity Reservation, releases the reserved capacity"; the schema
     # lists the action that makes one too.
     ("AWS::EC2::CapacityReservation", DELETE): {

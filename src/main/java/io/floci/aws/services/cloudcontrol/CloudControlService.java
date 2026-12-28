@@ -976,6 +976,7 @@ public class CloudControlService {
             case "AWS::ResourceExplorer2::DefaultViewAssociation" -> "AssociatedAwsPrincipal";
             case "AWS::CodeGuruReviewer::RepositoryAssociation" -> "AssociationArn";
             case "AWS::EC2::Host" -> "HostId";
+            case "AWS::EC2::VPCEncryptionControl" -> "VpcEncryptionControlId";
             case "AWS::PaymentCryptography::Key" -> "KeyIdentifier";
             case "AWS::RedshiftServerless::Snapshot" -> "SnapshotName";
             case "AWS::ResourceExplorer2::View" -> "ViewArn";

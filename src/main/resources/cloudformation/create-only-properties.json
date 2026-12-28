@@ -1146,6 +1146,9 @@
     "DhcpOptionsId",
     "VpcId"
   ],
+  "AWS::EC2::VPCEncryptionControl": [
+    "VpcId"
+  ],
   "AWS::EC2::VPCEndpoint": [
     "ServiceName",
     "VpcEndpointType",

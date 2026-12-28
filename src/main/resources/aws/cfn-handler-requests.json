@@ -15342,6 +15342,72 @@
         ]
       }
     },
+    "AWS::EC2::VPCEncryptionControl": {
+      "identifier": [
+        "VpcEncryptionControlId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpcEncryptionControl",
+            "call": "ec2:CreateVpcEncryptionControl",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcEncryptionControl",
+            "call": "ec2:ModifyVpcEncryptionControl",
+            "members": {
+              "VpcEncryptionControlId": "VpcEncryptionControlId"
+            },
+            "changed": {
+              "ApiGatewayV2Exclusion": "ApiGatewayV2ExclusionInput",
+              "EgressOnlyInternetGatewayExclusion": "EgressOnlyInternetGatewayExclusionInput",
+              "ElasticFileSystemExclusion": "ElasticFileSystemExclusionInput",
+              "GlobalAcceleratorExclusion": "GlobalAcceleratorExclusionInput",
+              "InternetGatewayExclusion": "InternetGatewayExclusionInput",
+              "LambdaExclusion": "LambdaExclusionInput",
+              "Mode": "Mode",
+              "NatGatewayExclusion": "NatGatewayExclusionInput",
+              "VirtualPrivateGatewayExclusion": "VirtualPrivateGatewayExclusionInput",
+              "VpcLatticeExclusion": "VpcLatticeExclusionInput",
+              "VpcPeeringExclusion": "VpcPeeringExclusionInput"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpcEncryptionControl",
+            "call": "ec2:DeleteVpcEncryptionControl",
+            "members": {
+              "VpcEncryptionControlId": "VpcEncryptionControlId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VpcEncryptionControlId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VpcEncryptionControlId"
+            }
+          }
+        ]
+      }
+    },
     "AWS::EC2::VPCEndpoint": {
       "identifier": [
         "Id"

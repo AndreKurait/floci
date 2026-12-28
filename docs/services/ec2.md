@@ -3369,6 +3369,14 @@ it as `encryptionControl`. Without one, a new VPC gets the account's mode unless
 - AWS refuses to create or attach a resource that an enforcing VPC does not allow. Floci creates it, and
   `GetVpcResourcesBlockingEncryptionEnforcement` lists it from then on.
 
+A stack makes a control with `AWS::EC2::VPCEncryptionControl`, whose `Ref` is its ID. A change that ends in a failed
+state fails the resource, and the control goes back to what it was. A mode or an exclusion that the template no longer
+has stays. `ResourceExclusions.<Resource>.State` is `disabled` in `monitor` mode, for which EC2 answers no exclusions.
+The property `VpcEncryptionControl` of `AWS::EC2::VPC` goes with the creation of the VPC, and another one replaces it.
+[With enforcement on](iam.md), a stack that makes a control with `Mode: enforce` needs `ec2:ModifyVpcEncryptionControl`
+besides `ec2:CreateVpcEncryptionControl`, and one that makes a VPC with the property needs the latter besides
+`ec2:CreateVpc`.
+
 ### Customer Gateways
 
 | Action | Description |
