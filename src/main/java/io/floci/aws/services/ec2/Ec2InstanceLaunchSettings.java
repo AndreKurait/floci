@@ -34,6 +34,11 @@ public record Ec2InstanceLaunchSettings(InstancePlacementRequest placement, Laun
         return new Ec2InstanceLaunchSettings(placement, template == null ? own : template.mergedWith(own));
     }
 
+    /** The settings of a launch that takes its options from {@code template} alone and gives no placement. */
+    public static Ec2InstanceLaunchSettings ofTemplate(LaunchTemplateData template) {
+        return new Ec2InstanceLaunchSettings(null, template);
+    }
+
     /**
      * These settings without the termination and the stop protection, either of which keeps an instance from being
      * terminated, for a launch that is still to be undone if a step fails.

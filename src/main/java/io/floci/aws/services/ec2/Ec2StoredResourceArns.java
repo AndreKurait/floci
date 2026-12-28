@@ -560,14 +560,15 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     /**
      * The instances a CreateFleet request launches, as its handler launches them ({@link #fleetLaunches}): one for each
      * launch, of the type its override gives, else its launch template's
-     * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), with the default options, as a fleet gives none, in the
-     * zone it is placed in ({@link #fleetZone}), of default tenancy, which is all a fleet's launch gives, and of its
-     * template's metadata options. None where the fleet launches nothing.
+     * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), of its template's options
+     * ({@link Ec2InstanceLaunchSettings#ofTemplate}), in the zone it is placed in ({@link #fleetZone}), of default
+     * tenancy, which is all a fleet's launch gives, and of its template's metadata options. None where the fleet
+     * launches nothing.
      */
     private List<Object> fleetInstances(Map<String, String> request, String region) {
         return fleetLaunches(request, region).values().stream().<Object>map(launch -> Ec2Service.launchInstance(
                 Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()),
-                new Ec2InstanceLaunchSettings(null, new LaunchTemplateData()),
+                Ec2InstanceLaunchSettings.ofTemplate(launch.template()),
                 Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
                 launch.template().getMetadataOptions())).toList();
     }

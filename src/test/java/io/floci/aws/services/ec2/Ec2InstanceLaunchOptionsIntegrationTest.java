@@ -8,8 +8,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.CreateFleetResponse;
 import software.amazon.awssdk.services.ec2.model.DescribeInstanceAttributeResponse;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.FleetType;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.ModifyInstanceAttributeRequest;
@@ -27,8 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The options RunInstances and a launch template give an instance: its termination and stop protection, detailed
- * monitoring, kernel and RAM disk, and its CPU, hibernation, enclave and maintenance options.
+ * The options RunInstances, a fleet and a launch template give an instance: its termination and stop protection,
+ * detailed monitoring, kernel and RAM disk, EBS optimization, and its CPU, hibernation, enclave and maintenance
+ * options.
  */
 @QuarkusTest
 class Ec2InstanceLaunchOptionsIntegrationTest {
@@ -117,6 +120,45 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
         assertEquals(MonitoringState.DISABLED, instance(own).monitoring().state());
         assertEquals(4, instance(own).cpuOptions().coreCount());
         assertTrue(instance(own).hibernationOptions().configured());
+    }
+
+    @Test
+    void aFleetsInstancesHaveTheOptionsOfTheirLaunchTemplate() {
+        String template = "fleet-options-" + UUID.randomUUID();
+        ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
+                .imageId("ami-alpine").instanceType("m5.xlarge").kernelId("aki-0a1b2c3d").ebsOptimized(true)
+                .disableApiTermination(true).monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2))));
+        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+
+        CreateFleetResponse fleet = ec2.createFleet(r -> r.type(FleetType.INSTANT)
+                .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
+                .launchTemplateConfigs(c -> c.launchTemplateSpecification(s -> s.launchTemplateName(template)
+                        .version("1"))));
+        cleanup.register(() -> ec2.deleteFleets(r -> r.fleetIds(fleet.fleetId()).terminateInstances(true)));
+        String id = fleet.instances().getFirst().instanceIds().getFirst();
+        cleanup.register(() -> ec2.modifyInstanceAttribute(r -> r.instanceId(id)
+                .disableApiTermination(v -> v.value(false))));
+
+        assertEquals("aki-0a1b2c3d", instance(id).kernelId());
+        assertEquals(MonitoringState.ENABLED, instance(id).monitoring().state());
+        assertEquals(2, instance(id).cpuOptions().coreCount());
+        assertTrue(instance(id).ebsOptimized());
+        assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(id)));
+    }
+
+    @Test
+    void aFleetWhoseTemplateHasOptionsNoInstanceCanHaveIsRefused() {
+        String template = "fleet-refused-" + UUID.randomUUID();
+        ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
+                .imageId("ami-refused").instanceType("m5.xlarge").hibernationOptions(h -> h.configured(true))
+                .enclaveOptions(e -> e.enabled(true))));
+        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+
+        assertRefused("InvalidParameterCombination", () -> ec2.createFleet(r -> r.type(FleetType.INSTANT)
+                .targetCapacitySpecification(t -> t.totalTargetCapacity(1).defaultTargetCapacityType("on-demand"))
+                .launchTemplateConfigs(c -> c.launchTemplateSpecification(s -> s.launchTemplateName(template)
+                        .version("1")))));
+        assertEquals(List.of(), found("image-id", "ami-refused"));
     }
 
     @Test

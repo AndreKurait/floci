@@ -12479,7 +12479,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** Records the options of {@code settings} on the instances a launch made, which its answer shows. */
-    void recordLaunchOptions(String region, List<Instance> launched, Ec2InstanceLaunchSettings settings) {
+    public void recordLaunchOptions(String region, List<Instance> launched, Ec2InstanceLaunchSettings settings) {
         for (Instance inst : launched) {
             operationAdmission.call(() -> {
                 recordOptions(region, getRequiredInstance(region, inst.getInstanceId()), settings);
