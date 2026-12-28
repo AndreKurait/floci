@@ -140,7 +140,19 @@ class AthenaCreateTableAsTest {
     }
 
     private static AthenaCreateTableAsExecutor.Target target(BiConsumer<String, String> requireWrite) {
-        return new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, requireWrite);
+        return new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, false, requireWrite);
+    }
+
+    @Test
+    void aDuckDbWorkGroupsQueryIsDescribedAsWritten() {
+        when(glue.getTable("db", "t")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
+        String query = "SELECT 1 + 1, date_parse('2026-12-02', '%Y-%m-%d') AS d";
+
+        assertThrows(AwsException.class, () -> executor().execute(parse("CREATE TABLE t AS " + query),
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", false, true, null), "",
+                QueryCredentials.ofAccount("000000000000")));
+
+        verify(duck).query("DESCRIBE " + query, "", "000000000000");
     }
 
     @Test
@@ -175,7 +187,7 @@ class AthenaCreateTableAsTest {
 
         String message = assertThrows(AwsException.class, () -> executor.execute(
                 parse("CREATE TABLE t WITH (external_location = 's3://b/t/') AS SELECT 1 AS a"),
-                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, null), "",
+                new AthenaCreateTableAsExecutor.Target("id", "db", "s3://results/id", true, false, null), "",
                 QueryCredentials.ofAccount("000000000000"))).getMessage();
 
         assertTrue(message.contains("enforces a centralized output location"), message);
