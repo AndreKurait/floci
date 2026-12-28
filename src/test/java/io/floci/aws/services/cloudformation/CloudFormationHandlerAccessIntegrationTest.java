@@ -796,7 +796,7 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertReason("UPDATE_FAILED", "amplifygen3:PutEnvironmentVariables");
     }
 
-    /** The rollback deletes the variables that the update added, and so does the update that finishes a failed one. */
+    /** The rollback deletes the variables that the update added. One that was skipped leaves them to the stack. */
     @Test
     void aVariableThatAFailedUpdateAddedGoesOnlyByWhoMayDeleteIt() {
         String variables = "/apps/" + stack + "/environments/production/environment-variables";
@@ -811,13 +811,36 @@ class CloudFormationHandlerAccessIntegrationTest {
 
         deployer.continueUpdateRollback(request -> request.stackName(stack).resourcesToSkip("App"));
         CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
-        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_COMPLETE");
         gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B")))
-                .body("EnvironmentVariables.Value", equalTo(List.of("1", "1")));
+                .body("EnvironmentVariables.Value", equalTo(List.of("2", "1")));
+    }
+
+    /** An update that finishes a failed one takes every variable away that the template lacks. */
+    @Test
+    void theUpdateAfterAFailedOneTakesVariablesAwayOnlyByWhoMayDeleteThem() {
+        String variables = "/apps/" + stack + "/environments/qa/environment-variables";
+        CfnStackWaits.createStack(root, stack, environment(variables("A", "1")), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "amplifygen3:DeleteEnvironmentVariables", "*"));
+        updateKeepingFailures(environment(variables("A", "1", "B", "1")
+                + ", \"SourceConfig\": {\"GitSource\": {\"BranchMatchPatterns\": [\"main\"]}}"), "UPDATE_FAILED");
+        assertReason("UPDATE_FAILED", "Connect the app to a repository");
+        gen3().body("{" + variables("C", "outside") + "}").put(variables).then().statusCode(200);
+
+        updateKeepingFailures(environment(variables("A", "2")), "UPDATE_FAILED");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value",
+                equalTo(List.of("1", "outside")));
 
         grant("amplifygen3:*", "iam:PassRole");
-        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_COMPLETE");
+        updateKeepingFailures(environment(variables("A", "2")), "UPDATE_COMPLETE");
         gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value", equalTo(List.of("2")));
+    }
+
+    private void updateKeepingFailures(String template, String status) {
+        deployer.updateStack(request -> request.stackName(stack).templateBody(template).disableRollback(true));
+        CfnStackWaits.awaitStatus(root, stack, status);
     }
 
     private static String variables(String... keysAndValues) {
