@@ -6346,6 +6346,20 @@
           "callerPolicyWhenChained": false
         }
       ],
+      "DeleteColumnStatisticsForPartition": [
+        {
+          "action": "glue:UpdatePartition",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteColumnStatisticsForTable": [
+        {
+          "action": "glue:UpdateTable",
+          "always": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
       "GetColumnStatisticsForPartition": [
         {
           "action": "glue:GetPartition",
