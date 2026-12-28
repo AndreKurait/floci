@@ -43,6 +43,8 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.selecting;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.selectingWithout;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -236,20 +238,20 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
     }
 
     @Test
-    void aRestoreFromABackupOntoACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+    void aRestoreFromABackupOntoACustomerManagedKeyNeedsThePermissionsOnTheKeyThroughDynamoDb() {
         String table = tableName();
         String target = table + "-restored";
         String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
         try (DynamoDbClient admin = admin(baseUri)) {
             String backup = createWithBackup(admin, table);
             String restore = restoreFrom(backup, target) + "," + allow(READ_AND_WRITE, tableArn(target));
-            User describing = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey"));
-            try (DynamoDbClient restoring = describing.client()) {
-                assertDenied(describing, "kms:CreateGrant", key, () -> restoring.restoreTableFromBackup(r -> r
+            User refused = userWith(restore + "," + selectingWithout("kms:CreateGrant", key));
+            try (DynamoDbClient restoring = refused.client()) {
+                assertDenied(refused, "kms:CreateGrant", key, () -> restoring.restoreTableFromBackup(r -> r
                         .backupArn(backup).targetTableName(target)
                         .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key))));
             }
-            User user = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+            User user = userWith(restore + "," + selecting(key));
             try (DynamoDbClient restoring = user.client()) {
                 cleanup.register(() -> deleteTable(target));
                 assertEquals(key, restoring.restoreTableFromBackup(r -> r.backupArn(backup).targetTableName(target)
@@ -260,7 +262,7 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
     }
 
     @Test
-    void aPointInTimeRestoreOntoACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+    void aPointInTimeRestoreOntoACustomerManagedKeyNeedsThePermissionsOnTheKeyThroughDynamoDb() {
         String source = tableName();
         String target = source + "-restored";
         String key = DynamoDbEnforcementFixtures.customerManagedKey(baseUri);
@@ -268,13 +270,13 @@ class DynamoDbBulkAndRestoreEnforcementIntegrationTest {
             createWithPointInTimeRecovery(admin, source);
             String restore = allow(List.of("dynamodb:RestoreTableToPointInTime"), tableArn(source)) + ","
                     + allow(READ_AND_WRITE, tableArn(target));
-            User user = userWith(restore);
+            User user = userWith(restore + "," + selectingWithout("kms:DescribeKey", key));
             try (DynamoDbClient restoring = user.client()) {
                 assertDenied(user, "kms:DescribeKey", key, () -> restoring.restoreTableToPointInTime(r -> r
                         .sourceTableName(source).targetTableName(target).useLatestRestorableTime(true)
                         .sseSpecificationOverride(sse -> sse.enabled(true).sseType(SSEType.KMS).kmsMasterKeyId(key))));
             }
-            User allowed = userWith(restore + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+            User allowed = userWith(restore + "," + selecting(key));
             try (DynamoDbClient restoring = allowed.client()) {
                 cleanup.register(() -> deleteTable(target));
                 assertEquals(key, restoring.restoreTableToPointInTime(r -> r.sourceTableName(source)

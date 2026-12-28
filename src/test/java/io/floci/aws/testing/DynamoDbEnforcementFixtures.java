@@ -50,6 +50,16 @@ public final class DynamoDbEnforcementFixtures {
             "dynamodb:CreateTableReplica", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:PutItem",
             "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem");
 
+    /**
+     * What a caller needs on the customer managed key it selects for a table: "That principal, a user or role, must
+     * have the permissions on the KMS key that DynamoDB requires. At a minimum, DynamoDB requires the following
+     * permissions on a customer managed key" (developer guide, "DynamoDB encryption at rest usage notes"), in the
+     * page's order.
+     */
+    public static final List<String> KEY_SELECTION = List.of("kms:Encrypt", "kms:Decrypt", "kms:ReEncryptFrom",
+            "kms:ReEncryptTo", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:DescribeKey",
+            "kms:CreateGrant");
+
     /** A user, and a DynamoDB client signing as it. */
     public record User(String name, DynamoDbClient client) {
     }
@@ -98,6 +108,17 @@ public final class DynamoDbEnforcementFixtures {
     /** A statement allowing {@code actions} on {@code key} asked through DynamoDB's endpoint. */
     public static String throughDynamoDb(String key, String... actions) {
         return through(THROUGH_DYNAMODB, key, actions);
+    }
+
+    /** A statement allowing what selecting {@code key} for a table needs, asked through DynamoDB's endpoint. */
+    public static String selecting(String key) {
+        return throughDynamoDb(key, KEY_SELECTION.toArray(String[]::new));
+    }
+
+    /** As {@link #selecting}, without {@code missing}. */
+    public static String selectingWithout(String missing, String key) {
+        return throughDynamoDb(key, KEY_SELECTION.stream().filter(action -> !action.equals(missing))
+                .toArray(String[]::new));
     }
 
     /** A statement allowing {@code actions} on {@code key} asked through the service endpoint {@code endpoint}. */
