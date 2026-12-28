@@ -6690,6 +6690,20 @@ floci populates:
   provider", and the key is "the [ARN for the capacity
   provider](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security_iam_service-with-iam.html)", so
   `FARGATE_SPOT` is checked as `arn:aws:ecs:us-east-1:123456789012:capacity-provider/FARGATE_SPOT`.
+- `payment-cryptography:ResourceAliases` on the actions acting on a key: the name of each alias pointing at the key in
+  its Region, as `ListAliases` answers for its `KeyArn`, in its `Aliases`' `AliasName`. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html)
+  gives the key as "aliases associated with a key", the user guide's
+  [page on aliases](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-managealias.html) says
+  access is allowed or denied "based on their aliases", and its
+  [page about them](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/alias-about.html) that "you
+  specify the alias name". `tools/aws/fetch_payment_cryptography_conditions.py` vendors the three into
+  `associations`, and `tools/aws/regen_iam_request_resources.py` reads the key as it reads `kms:ResourceAliases`, from
+  the one list an operation answers whose request member, named as the type, botocore documents as "The keyARN for
+  which you want to list all aliases". A key with no alias has none. The Service Reference lists the key on the alias
+  type too, whose ARN names no key and for which no list is answered, so an action checked on an alias holds no value
+  for it: a known gap, which needs a source saying what an alias holds. No source gives the key to one policy type,
+  so the key's resource policy reads it beside the caller's own policies.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the
