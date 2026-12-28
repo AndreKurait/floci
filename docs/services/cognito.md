@@ -179,9 +179,9 @@ Floci delivers the messages of both paths the same way and applies no other memb
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
-| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. |
+| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
-| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. |
+| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. Requests that use the deleted one are refused from then on, and those without one still are, also after the secret that the client was created with is deleted. |
 
 ### Resource Servers
 
