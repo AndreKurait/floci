@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -161,8 +162,9 @@ public final class CfnHandlerWork {
             }
             return true;
         }
-        Side prior = new Side(PropertyChange::prior, ctx.priorEngine());
-        Side current = new Side(PropertyChange::current, ctx.engine());
+        Set<String> given = givenTagKeys(resource);
+        Side prior = new Side(PropertyChange::prior, ctx.priorEngine(), given);
+        Side current = new Side(PropertyChange::current, ctx.engine(), Set.of());
         Set<String> required = owner.requiredParts(type);
         Done done = done(type, changes, required, prior, current, recovers);
         if (done.works().isEmpty() && done.grants().isEmpty() && done.writes().isEmpty() && !done.requiredByOwner()) {
@@ -180,7 +182,7 @@ public final class CfnHandlerWork {
         handlers.requireChange(type, done.works(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
         // The rollback writes what the previous deployment gave, and not what a parameter holds by now.
-        Side former = new Side(PropertyChange::prior, ctx.deployedEngine());
+        Side former = new Side(PropertyChange::prior, ctx.deployedEngine(), given);
         Done undone = done(type, changes, required, current, former, recovers);
         CfnUpdatedValues replaced = new CfnUpdatedValues(given(changes, false, former),
                 given(changes, recovers, current), recovers);
@@ -191,8 +193,13 @@ public final class CfnHandlerWork {
         return true;
     }
 
-    /** What the properties are on one side of an update: those the resource had, or those it is given. */
-    private record Side(Function<PropertyChange, JsonNode> property, CloudFormationTemplateEngine engine) {
+    /**
+     * What the properties are on one side of an update: those the resource had, or those it is given.
+     *
+     * @param tagKeys the tags the resource has from the stack beside those of the template, after a skipped rollback
+     */
+    private record Side(Function<PropertyChange, JsonNode> property, CloudFormationTemplateEngine engine,
+                        Set<String> tagKeys) {
 
         JsonNode of(PropertyChange change) {
             return value(property.apply(change), engine);
@@ -412,8 +419,30 @@ public final class CfnHandlerWork {
 
     private static Map<String, String> tags(String resourceType, PropertyChange change, Side side) {
         JsonNode value = side.property().apply(change);
-        return value == null ? Map.of() : CfnHandlerRequests.tags(resourceType, JacksonConfig.jsonMapper()
-                .createObjectNode().set(change.name(), side.engine().resolveNode(value)));
+        Map<String, String> tags = new HashMap<>();
+        side.tagKeys().forEach(key -> tags.put(key, null));
+        if (value != null) {
+            tags.putAll(CfnHandlerRequests.tags(resourceType, JacksonConfig.jsonMapper()
+                    .createObjectNode().set(change.name(), side.engine().resolveNode(value))));
+        }
+        return tags;
+    }
+
+    /** The keys of the tags that the stack is known to have given the resource, without CloudFormation's own. */
+    private static Set<String> givenTagKeys(StackResource resource) {
+        Set<String> keys = new HashSet<>();
+        resource.getAttributes().forEach((name, recorded) -> {
+            if (recordsTags(name) && recorded != null) {
+                if (recorded.startsWith("[")) {
+                    JacksonConfig.jsonMapper().readTree(recorded).forEach(tag ->
+                            keys.add(JsonNodes.asText(tag.isObject() ? tag.path("Key") : tag)));
+                } else {
+                    keys.addAll(List.of(recorded.split(",")));
+                }
+            }
+        });
+        keys.removeIf(key -> key.isEmpty() || key.startsWith("aws:"));
+        return keys;
     }
 
     /**

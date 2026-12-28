@@ -505,21 +505,22 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
     /**
      * The next update leaves what the skipped undo left and it does not change, as nobody asks for the right to. An
-     * update that changes it takes it away.
+     * update that changes it takes it away, and needs the right to.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "RetentionInDays": 14 | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
-            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
-            AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | "Subscription": [{"Protocol": "email", "Endpoint": "blue@example.com"}] | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
-            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | red | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
-            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
-            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
-            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
-            AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | red | ses /v2/email/identities/PHYSICAL
+            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "RetentionInDays": 14 | logs:PutRetentionPolicy | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
+            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | elasticloadbalancing:DeregisterTargets | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
+            AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | "Subscription": [{"Protocol": "email", "Endpoint": "blue@example.com"}] | sns:Unsubscribe | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
+            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | sns:UntagResource | red | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | ec2:DeleteTags | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
             """)
     void theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange(String type, String properties, String left, String undo,
-                                                             String more, String then, String mark, String read) {
+                                                             String more, String then, String taking, String mark,
+                                                             String read) {
         String before = named(properties);
         skipTheUndo(type, before, left, undo);
         String next = before + ", " + named(more);
@@ -530,7 +531,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
         assertThat(read(request), containsString(mark));
 
-        deploy("UpdateStack", root, resource(type, next + ", " + then), "UPDATE_COMPLETE");
+        String last = resource(type, next + ", " + then);
+        deploy("UpdateStack", caller(ALL, statement("Deny", taking, "*")), last, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString(mark));
+
+        deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
 
         assertThat(read(request), not(containsString(mark)));
     }

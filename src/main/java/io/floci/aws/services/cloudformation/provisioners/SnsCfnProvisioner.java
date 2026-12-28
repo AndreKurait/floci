@@ -47,6 +47,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String FIFO_SUFFIX = ".fifo";
     private static final String SUBSCRIBE = "sns:Subscribe";
     private static final String UNSUBSCRIBE = "sns:Unsubscribe";
+    /** The properties that SetTopicAttributes writes. */
+    private static final String[] SET_BY_ATTRIBUTE = {"ArchivePolicy", "ContentBasedDeduplication",
+            "DeliveryStatusLogging", "DisplayName", "FifoThroughputScope", "KmsMasterKeyId", "MaximumMessageSize",
+            "SignatureVersion", "TracingConfig"};
     private static final String INLINE_SUBSCRIPTION_PREFIX = CfnWrittenPolicy.INLINE_SUBSCRIPTION_MARK;
     private static final String PRIOR_INLINE_ATTR = CfnRollback.SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR;
 
@@ -452,10 +456,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         // The attributes, the subscriptions and the tags each have an action of their own, so those the update leaves
         // are not written.
-        boolean leavesAttributes = !created && ctx.leavesAllBut(TOPIC, props, "Subscription", "Tags");
+        boolean leavesAttributes = !created && ctx.leaves(TOPIC, props, SET_BY_ATTRIBUTE);
         boolean leavesSubscriptions = !created && ctx.leaves(TOPIC, props, "Subscription");
         if (ctx.isUpdate() && !created && !leavesSubscriptions) {
-            requireSubscribing(r, topic.getTopicArn(), desiredSubscriptions, ctx);
+            requireSubscriptions(r, topic.getTopicArn(), desiredSubscriptions, ctx);
         }
         // The recorded keys are those of the topic the update started from, not of one it adopts.
         Set<String> ownedTagKeys = ctx.isUpdate() && topic.getTopicArn().equals(ctx.priorPhysicalId())
@@ -696,13 +700,24 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** Requires what each subscription an update adds to a topic needs, before anything is written. */
-    private void requireSubscribing(StackResource r, String topicArn, List<SubscriptionTarget> desired,
-                                    ProvisionContext ctx) {
+    /**
+     * Requires what each subscription an update adds to a topic or takes from it needs, before anything is written. One
+     * that a skipped rollback left is taken, too, which the templates do not tell.
+     */
+    private void requireSubscriptions(StackResource r, String topicArn, List<SubscriptionTarget> desired,
+                                      ProvisionContext ctx) {
         List<Subscription> existing = snsService.listSubscriptionsByTopic(topicArn, ctx.region());
         for (SubscriptionTarget target : desired) {
             if (existing.stream().noneMatch(target::matches)) {
                 ctx.requireUpdateCall(r, SUBSCRIBE, subscribing(topicArn, target.protocol(), target.endpoint()));
+            }
+        }
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        for (Subscription held : existing) {
+            String arn = held.getSubscriptionArn();
+            if (r.getAttributes().containsKey(INLINE_SUBSCRIPTION_PREFIX + arn) && !namedByPeer(peers, arn)
+                    && desired.stream().noneMatch(target -> target.matches(held))) {
+                ctx.requireUpdateCall(r, UNSUBSCRIBE, MAPPER.createObjectNode().put("SubscriptionArn", arn));
             }
         }
     }

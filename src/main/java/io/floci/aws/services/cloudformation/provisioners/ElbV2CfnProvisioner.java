@@ -67,6 +67,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
     private static final String SET_SUBNETS = "elasticloadbalancing:SetSubnets";
     private static final String SET_SECURITY_GROUPS = "elasticloadbalancing:SetSecurityGroups";
+    private static final String REGISTER_TARGETS = "elasticloadbalancing:RegisterTargets";
+    private static final String DEREGISTER_TARGETS = "elasticloadbalancing:DeregisterTargets";
     private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
     private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
     private static final String READ_POOL_CLIENT = "cognito-idp:DescribeUserPoolClient";
@@ -804,6 +806,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
         if (prior == null || replaces || !name.equals(prior.getTargetGroupName())) {
             ctx.requireCreate(r, props, prior != null);
+        } else if (!ctx.leaves(TARGET_GROUP, props, "Targets")) {
+            // One that a skipped rollback left goes, too, which the templates do not tell.
+            List<TargetDescription> dropped = droppedTargets(r, prior, targets);
+            if (!dropped.isEmpty()) {
+                ctx.requireUpdateCall(r, DEREGISTER_TARGETS, targetsRequest(prior, dropped));
+                ctx.undoneBy(r, REGISTER_TARGETS, targetsRequest(prior, dropped));
+            }
         }
         TargetGroup tg;
         boolean created;
@@ -992,16 +1001,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                                   ProvisionContext ctx) {
         String arn = tg.getTargetGroupArn();
         boolean kept = ctx.reusesPriorEntity(arn);
-        List<TargetDescription> recorded = kept ? recordedTargets(r) : List.of();
         List<TargetDescription> registered = List.copyOf(tg.getTargets());
         List<TargetDescription> register = targets.stream()
                 .filter(target -> registered.stream().noneMatch(existing ->
                         ElbV2HealthChecker.sameTarget(existing, target, tg)
                                 && Objects.equals(existing.getAvailabilityZone(), target.getAvailabilityZone())))
                 .toList();
-        List<TargetDescription> deregister = registered.stream()
-                .filter(existing -> containsTarget(recorded, existing, tg) && !containsTarget(targets, existing, tg))
-                .toList();
+        List<TargetDescription> deregister = kept ? droppedTargets(r, tg, targets) : List.of();
         if (register.isEmpty() && deregister.isEmpty()) {
             return;
         }
@@ -1020,6 +1026,22 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (!deregister.isEmpty()) {
             elbV2Service.deregisterTargets(ctx.region(), arn, deregister);
         }
+    }
+
+    /** The registered targets that the stack gave the group and {@code targets} does not have. */
+    private static List<TargetDescription> droppedTargets(StackResource r, TargetGroup tg,
+                                                          List<TargetDescription> targets) {
+        List<TargetDescription> recorded = recordedTargets(r);
+        return tg.getTargets().stream()
+                .filter(existing -> containsTarget(recorded, existing, tg) && !containsTarget(targets, existing, tg))
+                .toList();
+    }
+
+    private static ObjectNode targetsRequest(TargetGroup tg, List<TargetDescription> targets) {
+        ObjectNode request = MAPPER.createObjectNode().put("TargetGroupArn", tg.getTargetGroupArn());
+        ArrayNode named = request.putArray("Targets");
+        targets.forEach(target -> named.addObject().put("Id", target.getId()).put("Port", target.getPort()));
+        return request;
     }
 
     private static List<TargetDescription> recordedTargets(StackResource r) {
