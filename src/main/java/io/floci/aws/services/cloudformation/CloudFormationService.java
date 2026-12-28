@@ -6484,6 +6484,7 @@ public class CloudFormationService implements ResourceProvider {
 
     private void skipRollback(Stack stack, String logicalId) {
         StackResource resource = stack.getResources().get(logicalId);
+        dispatcher.oweAsBefore(resource);
         resource.setStatus("UPDATE_COMPLETE");
         resource.setStatusReason(SKIPPED_RESOURCE_REASON);
         addEvent(stack, logicalId, resource.getPhysicalId(), resource.getResourceType(),
@@ -7274,8 +7275,13 @@ public class CloudFormationService implements ResourceProvider {
                 return false;
             }
         }
-        if (!restoredByPreviousProperties) {
+        if (restoredByPreviousProperties) {
+            CfnStackTags.remember(resource, CfnStackTags.given(previous));
+        } else {
+            // What an earlier update left half done, as where a rollback skipped the resource, is so again.
             CfnHandlerAccess.keepAs(resource, previous);
+            dispatcher.oweAsBefore(resource);
+            CfnStackTags.restore(resource, previous);
         }
         boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
         resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE"
@@ -7286,7 +7292,6 @@ public class CloudFormationService implements ResourceProvider {
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
         restoreTemplateUses(resource, previous);
         CfnResolvedChanges.restore(resource, previous);
-        CfnStackTags.remember(resource, CfnStackTags.given(previous));
         return true;
     }
 

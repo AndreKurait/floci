@@ -3841,7 +3841,9 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped during UpdateRollback`,
   without rolling them back; a skipped resource keeps the state its failed update and rollback left it in. Once every
   other resource rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs
-  from before the failed update, and takes updates again.
+  from before the failed update, and takes updates again. Where the skipped resource's own update had failed, Floci
+  writes it again with the next update of the stack, also when the template gives it nothing new. If that update is
+  rolled back, the one after it does so.
 
 A replacement that the rollback cannot delete does not fail it: the original is the resource again, the stack ends in
 `UPDATE_ROLLBACK_COMPLETE`, and a `DELETE_FAILED` event names the replacement and the reason. It is deleted by the next

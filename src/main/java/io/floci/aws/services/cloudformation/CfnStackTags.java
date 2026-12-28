@@ -270,6 +270,13 @@ public final class CfnStackTags {
         keep(resource, given.isEmpty() ? null : given, null);
     }
 
+    /** Has {@code resource} keep what {@code previous} does, as it is again what that was. */
+    static void restore(StackResource resource, StackResource previous) {
+        Map<String, String> given = given(previous);
+        keep(resource, given.isEmpty() ? null : given,
+                previous.getAttributes().containsKey(TRIED_ATTR) ? attempted(previous) : null);
+    }
+
     /**
      * Keeps with {@code resource} the tags of its stack that it was to get when its update failed. What an earlier one
      * added beside those it was given may still be there, so that stays, too.

@@ -388,7 +388,7 @@ public class CfnResourceDispatcher {
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
-                CfnHandlerWork.endOwedUndo(resource);
+                CfnHandlerWork.beginOwedUndo(resource, restores);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {
                     handlerWork.writeAll();
@@ -1089,6 +1089,11 @@ public class CfnResourceDispatcher {
     /** Has the next update write all of a resource whose failed update could not be undone. */
     public void oweUndo(StackResource resource) {
         CfnHandlerWork.oweUndo(resource);
+    }
+
+    /** Has the resource owe what it did before its last update, which left it as it was or is skipped. */
+    public void oweAsBefore(StackResource resource) {
+        CfnHandlerWork.oweAsBefore(resource);
     }
 
     /** Whether only writing the previous properties of the resource undoes its failed update. */

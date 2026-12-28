@@ -71,6 +71,8 @@ public final class CfnHandlerWork {
     /** The update failed and could not be undone, so the resource may still have what that update changed. */
     private static final String UNDO_OWED_ATTR = "__FlociHandlerUndoOwed";
     private static final String REPLAY = "replay";
+    /** What the resource owed when its last update began, which that one writes, and owes again once it is undone. */
+    private static final String OWED_BEFORE_ATTR = "__FlociHandlerUndoOwedBefore";
 
     private final CfnResourceAccess access;
     private final CfnHandlerAccess handlers;
@@ -709,9 +711,28 @@ public final class CfnHandlerWork {
         return resource.getAttributes().containsKey(UNDO_OWED_ATTR);
     }
 
-    /** The rollback has undone the update, or another one writes every property. */
+    /** An update begins, which writes every property. The rollback that writes the previous ones is not undone. */
+    static void beginOwedUndo(StackResource resource, boolean restores) {
+        Map<String, String> attributes = resource.getAttributes();
+        String owed = attributes.remove(UNDO_OWED_ATTR);
+        attributes.remove(OWED_BEFORE_ATTR);
+        if (owed != null && !restores) {
+            attributes.put(OWED_BEFORE_ATTR, owed);
+        }
+    }
+
+    /** The last update is undone, so the resource owes nothing of it. */
     static void endOwedUndo(StackResource resource) {
         resource.getAttributes().remove(UNDO_OWED_ATTR);
+        oweAsBefore(resource);
+    }
+
+    /** The resource is what the last update found, which may be half of the one before that. */
+    static void oweAsBefore(StackResource resource) {
+        String owed = resource.getAttributes().remove(OWED_BEFORE_ATTR);
+        if (owed != null) {
+            resource.getAttributes().put(UNDO_OWED_ATTR, owed);
+        }
     }
 
     /**
@@ -732,6 +753,7 @@ public final class CfnHandlerWork {
     /** The update is done, so nothing of it is undone any more. */
     static void done(StackResource resource) {
         resource.getAttributes().remove(VALUES_ATTR);
+        resource.getAttributes().remove(OWED_BEFORE_ATTR);
     }
 
     private static ArrayNode calls(StackResource resource) {
