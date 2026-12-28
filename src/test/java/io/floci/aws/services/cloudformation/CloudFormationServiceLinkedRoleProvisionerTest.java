@@ -70,7 +70,8 @@ class CloudFormationServiceLinkedRoleProvisionerTest {
         JsonNode statements = mapper.readTree(role.getAssumeRolePolicyDocument()).path("Statement");
         assertEquals(1, statements.size());
         assertEquals(List.of("Service"), List.copyOf(statements.get(0).path("Principal").propertyNames()));
-        assertEquals("guardduty.amazonaws.com", statements.get(0).path("Principal").path("Service").asString());
+        assertEquals(mapper.createArrayNode().add("guardduty.amazonaws.com"),
+                statements.get(0).path("Principal").path("Service"));
     }
 
     /**
