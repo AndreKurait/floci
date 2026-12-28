@@ -248,14 +248,13 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         String name = name(resource, props, "DeploymentGroupName", applicationChanged, ctx);
         String arn = service.deploymentGroupArn(ctx.region(), application, name);
         Map<String, Object> fields = groupFields(props, ctx);
-        Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         if (existing(resource, ctx) && ctx.reusesPriorEntity(name)) {
             DeploymentGroup current = service.getDeploymentGroup(ctx.region(), application, name);
             snapshot(resource, ctx.region(), arn, current);
             String desiredConfig = config;
             CfnRollback.guarded(resource, ctx, false, () -> {}, () -> restore(resource), () -> {
                 service.updateDeploymentGroup(ctx.region(), application, name, null, desiredConfig, role, fields);
-                replaceTags(arn, desiredTags);
+                MovedTags.move(resource, props, ctx, arn, this::tagCalls);
             });
         } else {
             ctx.requireCreate(resource, props);
@@ -264,7 +263,7 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put(APPLICATION_ATTR, application);
             rememberApplication(resource, name, application);
             CfnRollback.guarded(resource, ctx, true, () -> delete(resource, ctx.region()), () -> {},
-                    () -> replaceTags(arn, desiredTags));
+                    () -> CfnRollback.tagDesired(ctx.resolveTags(props, "Tags"), tagCalls(arn, ctx.region()).tag()));
         }
     }
 
@@ -370,7 +369,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
 
     private void snapshot(StackResource resource, String region, String arn, DeploymentGroup group) {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("arn", arn);
-        snapshot.set("tags", MAPPER.valueToTree(tags(arn)));
         if (group != null) {
             snapshot.set("group", MAPPER.valueToTree(group));
         }
@@ -392,7 +390,14 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
                     JsonNodes.asText(group.path("deploymentGroupName")), null, JsonNodes.asText(group.path("deploymentConfigName")),
                     JsonNodes.asText(group.path("serviceRoleArn")), fields);
         }
-        replaceTags(JsonNodes.asText(snapshot.path("arn")), MAPPER.convertValue(snapshot.path("tags"), TAGS));
+        if (snapshot.has("tags")) {
+            // Floci once kept the tags here.
+            MovedTags.Calls calls = tagCalls(JsonNodes.asText(snapshot.path("arn")), null);
+            Map<String, String> held = calls.held().get();
+            CfnRollback.reconcileTags(held, held.keySet(), MAPPER.convertValue(snapshot.path("tags"), TAGS),
+                    calls.untag(), calls.tag());
+        }
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
         resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
     }
@@ -402,15 +407,9 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
                 .collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value")));
     }
 
-    private void replaceTags(String arn, Map<String, String> desired) {
-        List<String> removed = ProvisionContext.staleTagKeys(tags(arn), desired);
-        if (!removed.isEmpty()) {
-            service.untagResource(arn, removed);
-        }
-        if (!desired.isEmpty()) {
-            service.tagResource(arn, desired.entrySet().stream()
-                    .map(entry -> Map.of("Key", entry.getKey(), "Value", entry.getValue())).toList());
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> tags(arn), keys -> service.untagResource(arn, keys),
+                tags -> service.tagResource(arn, toTagList(tags)));
     }
 
     /**
