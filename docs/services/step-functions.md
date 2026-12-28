@@ -1197,9 +1197,10 @@ execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createClu
 service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
 set to `RunTask`, on the tasks it starts in its cluster (`task/<cluster>/*`), and the `Tags` of a `createCluster` need
 `elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
-`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The tags checked are the ones the resource gets:
-`runTask` passes its `Tags`, `PropagateTags` and `EnableECSManagedTags` to ECS as a direct `RunTask` does, and
-`createCluster` its `Tags` to `RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
+`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The roles and tags checked are the ones the resource gets:
+ECS reads the parameters of a `runTask` as it does a direct `RunTask` request, with its `Overrides`, `Tags`,
+`CapacityProviderStrategy`, `PlatformVersion` and `EnableExecuteCommand`, and `createCluster` passes its `Tags` to
+`RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
 needs no `iam:PassRole`.
 
 An EMR Serverless API is checked as the same request made directly is, from the generated tables, on the

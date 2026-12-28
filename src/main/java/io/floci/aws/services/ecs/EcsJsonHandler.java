@@ -456,34 +456,26 @@ public class EcsJsonHandler {
         return Response.ok(resp).build();
     }
 
-    private RunTaskRequest parseRunTaskRequest(JsonNode req) {
+    /** Parses a RunTask request. Reused by Step Functions' {@code ecs:runTask} tasks. */
+    public RunTaskRequest parseRunTaskRequest(JsonNode req) {
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(JsonNodes.asText(req.path("cluster"), null));
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
         request.setCount(JsonNodes.asInt(req.path("count"), 1));
         request.setLaunchType(parseEnum(req, "launchType", LaunchType.class));
         request.setCapacityProviderStrategy(parseCapacityProviderStrategy(req.path("capacityProviderStrategy")));
-        request.setGroup(req.hasNonNull("group") ? JsonNodes.asText(req.path("group")) : null);
-        request.setStartedBy(req.hasNonNull("startedBy") ? JsonNodes.asText(req.path("startedBy")) : null);
+        request.setGroup(JsonNodes.asText(req.path("group"), null));
+        request.setStartedBy(JsonNodes.asText(req.path("startedBy"), null));
         request.setOverrides(parseTaskOverride(req.path("overrides")));
         request.setNetworkConfiguration(parseNetworkConfiguration(req.path("networkConfiguration")));
         request.setPlatformVersion(req.hasNonNull("platformVersion")
                 ? JsonNodes.asText(req.path("platformVersion")) : null);
         request.setEnableExecuteCommand(JsonNodes.asBoolean(req.path("enableExecuteCommand"), false));
-        request.setReferenceId(req.hasNonNull("referenceId") ? JsonNodes.asText(req.path("referenceId")) : null);
-        readRunTaskTagging(req, request);
-        return request;
-    }
-
-    /**
-     * Reads the members of a RunTask request that tag the tasks it launches, {@code tags}, {@code propagateTags} and
-     * {@code enableECSManagedTags}, into {@code request}, as a direct RunTask reads them: a Step Functions
-     * {@code ecs:runTask} task, whose tags are authorized as a direct RunTask's are, tags its tasks the same way.
-     */
-    public void readRunTaskTagging(JsonNode req, RunTaskRequest request) {
+        request.setReferenceId(JsonNodes.asText(req.path("referenceId"), null));
         request.setEnableECSManagedTags(JsonNodes.asBoolean(req.path("enableECSManagedTags"), false));
         request.setPropagateTags(parseChoice(req, "propagateTags", PROPAGATE_TAGS));
         request.setTags(parseTagMap(req.path("tags")));
+        return request;
     }
 
     private Response handleStopTask(JsonNode req, String region) {
@@ -721,10 +713,7 @@ public class EcsJsonHandler {
         return result;
     }
 
-    /** Parse an ECS {@code networkConfiguration} node (camelCase, as the data-plane API uses).
-     *  Public so the Step Functions ecs:runTask integration can reuse it after recasing its
-     *  PascalCase input, rather than duplicating the awsvpc parsing. */
-    public NetworkConfiguration parseNetworkConfiguration(JsonNode node) {
+    private NetworkConfiguration parseNetworkConfiguration(JsonNode node) {
         if (node == null || !node.isObject() || !node.hasNonNull("awsvpcConfiguration")) {
             return null;
         }
@@ -1721,8 +1710,7 @@ public class EcsJsonHandler {
         return result;
     }
 
-    /** Parses ECS container overrides from data-plane JSON. Reused by the Step Functions
-     *  ecs:runTask integration ({@link io.floci.aws.services.stepfunctions.AslExecutor}). */
+    /** Parses ECS container overrides from data-plane JSON. Reused by EventBridge's ECS targets. */
     public List<ContainerOverride> parseContainerOverrides(JsonNode node) {
         List<ContainerOverride> result = new ArrayList<>();
         if (!node.isArray()) {

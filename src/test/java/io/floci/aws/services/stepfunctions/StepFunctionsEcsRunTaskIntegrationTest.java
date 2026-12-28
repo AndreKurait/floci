@@ -18,6 +18,7 @@ import static io.floci.aws.testing.StepFunctionsExecutions.quote;
 import static io.floci.aws.testing.StepFunctionsExecutions.startExecution;
 import static io.floci.aws.testing.StepFunctionsExecutions.waitForTerminalState;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -90,8 +91,36 @@ class StepFunctionsEcsRunTaskIntegrationTest {
         assertTrue(task.path("taskArn").isMissingNode(), "lowerCamelCase keys must not leak");
     }
 
+    /** The task ECS describes has the settings and the override the state's parameters give it. */
     @Test
     @Order(2)
+    void runTask_runsTheTaskWithTheSettingsAndTheOverrideOfItsParameters() throws Exception {
+        String output = executeSfn("ecs-settings", "arn:aws:states:::ecs:runTask", """
+                {
+                    "Cluster": "%s",
+                    "TaskDefinition": "%s",
+                    "CapacityProviderStrategy": [{"CapacityProvider": "FARGATE_SPOT", "Weight": 1}],
+                    "EnableExecuteCommand": true,
+                    "Overrides": {
+                        "Cpu": "512",
+                        "Memory": "1024",
+                        "TaskRoleArn": "%s"
+                    }
+                }
+                """.formatted(CLUSTER, TASK_FAMILY, ROLE_ARN));
+
+        String taskArn = mapper.readTree(output).path("Tasks").path(0).path("TaskArn").asString();
+        ecs("DescribeTasks", "{\"cluster\":\"" + CLUSTER + "\",\"tasks\":[\"" + taskArn + "\"]}").then()
+                .statusCode(200)
+                .body("tasks[0].capacityProviderName", equalTo("FARGATE_SPOT"))
+                .body("tasks[0].enableExecuteCommand", equalTo(true))
+                .body("tasks[0].cpu", equalTo("512"))
+                .body("tasks[0].memory", equalTo("1024"))
+                .body("tasks[0].overrides.taskRoleArn", equalTo(ROLE_ARN));
+    }
+
+    @Test
+    @Order(3)
     void runTask_missingTaskDefinition_failsState() throws Exception {
         String definition = buildDefinition("arn:aws:states:::ecs:runTask", """
                 { "Cluster": "%s" }
@@ -103,7 +132,7 @@ class StepFunctionsEcsRunTaskIntegrationTest {
     }
 
     @Test
-    @Order(3)
+    @Order(4)
     void runTaskSync_unknownTaskDefinition_propagatesEcsError() throws Exception {
         String definition = buildDefinition("arn:aws:states:::ecs:runTask.sync", """
                 {
