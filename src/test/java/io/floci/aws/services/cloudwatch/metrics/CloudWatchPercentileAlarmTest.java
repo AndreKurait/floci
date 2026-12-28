@@ -79,6 +79,14 @@ class CloudWatchPercentileAlarmTest {
     }
 
     @Test
+    void aTrimmedMeanIsTheMeanOfTheValuesUpToItsPercentile() {
+        service.putMetricData(NAMESPACE, List.of(repeated(0, 0), repeated(10, 90), repeated(20, 9), repeated(1000, 1)),
+                REGION);
+        Map<String, Double> values = statistics("tm0", "tm90", "tm99", "tm100").getFirst().extendedStatistics();
+        assertEquals(Map.of("tm0", 10.0, "tm90", 10.0, "tm99", 1080 / 99.0, "tm100", 20.8), values);
+    }
+
+    @Test
     void repeatedSamplesDoNotRequireExpandingTheirCountInMemory() {
         service.putMetricData(NAMESPACE, List.of(repeated(10, 1_000_000_000), repeated(1000, 1)), REGION);
         assertEquals(10.0, statistics("p99").getFirst().extendedStatistics().get("p99"), 0.0);
@@ -127,6 +135,14 @@ class CloudWatchPercentileAlarmTest {
     @ValueSource(strings = {"p-1", "p101", "pNaN", "pInfinity", "p1e2"})
     void invalidPercentileFailsEvenWhenNoMetricDataExists(String percentile) {
         assertThrows(AwsException.class, () -> statistics(percentile));
+    }
+
+    /** AWS gives a trimmed mean boundaries from 0 to 100 and does not say what it answers to another number. */
+    @ParameterizedTest
+    @ValueSource(strings = {"tm100", "tm101", "PR(:300)"})
+    void anAlarmKeepsAnExtendedStatisticThatIsNoPercentile(String statistic) {
+        json.handle("PutMetricAlarm", alarmRequest().put("ExtendedStatistic", statistic), REGION).close();
+        assertEquals(statistic, JsonNodes.asText(jsonAlarm().path("ExtendedStatistic")));
     }
 
     @Test
