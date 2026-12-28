@@ -15,11 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acmpca.AcmPcaClient;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.MetricFilter;
 import software.amazon.awssdk.services.cloudwatchlogs.model.SubscriptionFilter;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
@@ -35,6 +37,7 @@ import software.amazon.awssdk.services.sns.SnsClient;
 import java.net.URI;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -313,19 +316,23 @@ class CloudFormationDataStoreAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, store.after, "UPDATE_COMPLETE");
     }
 
-    /** Floci deletes the replaced group before the update is through, where CloudFormation does it afterwards. */
-    @Test
-    void aReplacementThatDeletesAtOnceNeedsBothActions() {
-        CfnStackWaits.createStack(root, stack, subscriptionFilter("first"), "CREATE_COMPLETE");
+    /** Floci deletes the replaced filter before the update is through, where CloudFormation does it afterwards. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aReplacementThatDeletesAtOnceNeedsBothActions(boolean metric) {
+        UnaryOperator<String> template = name -> metric ? metricFilter(name) : subscriptionFilter(name);
+        String put = metric ? "logs:PutMetricFilter" : "logs:PutSubscriptionFilter";
+        String delete = metric ? "logs:DeleteMetricFilter" : "logs:DeleteSubscriptionFilter";
+        CfnStackWaits.createStack(root, stack, template.apply("first"), "CREATE_COMPLETE");
 
-        grant("logs:PutSubscriptionFilter");
-        CfnStackWaits.updateStack(deployer, stack, subscriptionFilter("second"), "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("UPDATE_FAILED", "logs:DeleteSubscriptionFilter");
-        assertEquals(List.of("first"), filterNames());
+        grant(put);
+        CfnStackWaits.updateStack(deployer, stack, template.apply("second"), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", delete);
+        assertEquals(List.of("first"), filterNames(metric));
 
-        grant("logs:PutSubscriptionFilter", "logs:DeleteSubscriptionFilter");
-        CfnStackWaits.updateStack(deployer, stack, subscriptionFilter("second"), "UPDATE_COMPLETE");
-        assertEquals(List.of("second"), filterNames());
+        grant(put, delete);
+        CfnStackWaits.updateStack(deployer, stack, template.apply("second"), "UPDATE_COMPLETE");
+        assertEquals(List.of("second"), filterNames(metric));
     }
 
     /** Any other of the many actions an update may take would let its caller open what it may not. */
@@ -390,14 +397,26 @@ class CloudFormationDataStoreAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, template(type, after), "UPDATE_COMPLETE");
     }
 
-    private List<String> filterNames() {
+    private List<String> filterNames(boolean metric) {
         String group = root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Group"))
                 .stackResourceDetail().physicalResourceId();
         try (CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), "test",
                 Region.US_EAST_1)) {
-            return logs.describeSubscriptionFilters(request -> request.logGroupName(group)).subscriptionFilters()
+            return metric ? logs.describeMetricFilters(request -> request.logGroupName(group)).metricFilters().stream()
+                    .map(MetricFilter::filterName).toList()
+                    : logs.describeSubscriptionFilters(request -> request.logGroupName(group)).subscriptionFilters()
                     .stream().map(SubscriptionFilter::filterName).toList();
         }
+    }
+
+    private static String metricFilter(String name) {
+        return """
+                {"Resources": {
+                  "Group": {"Type": "AWS::Logs::LogGroup"},
+                  "Store": {"Type": "AWS::Logs::MetricFilter", "Properties": {
+                    "FilterName": "%s", "FilterPattern": "ERROR", "LogGroupName": {"Ref": "Group"},
+                    "MetricTransformations": [{"MetricName": "errors", "MetricNamespace": "app",
+                                               "MetricValue": "1"}]}}}}""".formatted(name);
     }
 
     private static String subscriptionFilter(String name) {

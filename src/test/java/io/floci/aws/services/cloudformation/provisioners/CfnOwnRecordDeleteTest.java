@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -48,8 +49,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Some types keep a record of their own of what an update replaced or made, as its name is only a part of what names
- * it. What that names and cannot be deleted, at the end of the update and in its rollback alike, stays with the stack
- * for the next update or the delete of the stack.
+ * it. What that names is deleted only by who may do so, at the end of the update and in its rollback alike, and one
+ * that is not deleted stays with the stack for the next update or the delete of the stack.
  */
 class CfnOwnRecordDeleteTest {
 
@@ -63,9 +64,12 @@ class CfnOwnRecordDeleteTest {
     /**
      * A type with two sets of properties, the second of which replaces what the first makes.
      *
+     * @param action what deletes one
      * @param before what the first makes, and {@code after} what the second does, as {@link #live} has them
+     * @param arns   the ARN {@code action} is asked on for each of the two, or {@code *}
      */
-    private record Kind(String type, String first, String second, String before, String after) {
+    private record Kind(String type, String action, String first, String second, String before, String after,
+                        List<String> arns) {
 
         @Override
         public String toString() {
@@ -74,32 +78,38 @@ class CfnOwnRecordDeleteTest {
     }
 
     private static final List<Kind> KINDS = List.of(
-            new Kind("AWS::Logs::LogStream",
+            new Kind("AWS::Logs::LogStream", "logs:DeleteLogStream",
                     "{'LogGroupName': 'one', 'LogStreamName': 'events'}",
-                    "{'LogGroupName': 'two', 'LogStreamName': 'events'}", "one/events", "two/events"),
-            new Kind("AWS::Pipes::Pipe",
+                    "{'LogGroupName': 'two', 'LogStreamName': 'events'}", "one/events", "two/events",
+                    List.of(ARN.formatted("logs") + "log-group:one:log-stream:events",
+                            ARN.formatted("logs") + "log-group:two:log-stream:events")),
+            new Kind("AWS::Pipes::Pipe", "pipes:DeletePipe",
                     "{'Name': 'one', 'Source': '%1$sa', 'Target': '%1$sb', 'RoleArn': '%2$s'}".formatted(QUEUE, ROLE),
                     "{'Name': 'two', 'Source': '%1$sa', 'Target': '%1$sb', 'RoleArn': '%2$s'}".formatted(QUEUE, ROLE),
-                    "one", "two"),
-            new Kind("AWS::SES::ReceiptRule",
+                    "one", "two", List.of(ARN.formatted("pipes") + "pipe/one", ARN.formatted("pipes") + "pipe/two")),
+            new Kind("AWS::SES::ReceiptRule", "ses:DeleteReceiptRule",
                     "{'RuleSetName': 'one', 'Rule': {'Name': 'store'}}",
-                    "{'RuleSetName': 'two', 'Rule': {'Name': 'store'}}", "one/store", "two/store"),
-            new Kind("AWS::SES::ConfigurationSetEventDestination",
+                    "{'RuleSetName': 'two', 'Rule': {'Name': 'store'}}", "one/store", "two/store", List.of("*", "*")),
+            new Kind("AWS::SES::ConfigurationSetEventDestination", "ses:DeleteConfigurationSetEventDestination",
                     "{'ConfigurationSetName': 'one', 'EventDestination': %s}".formatted(destination()),
                     "{'ConfigurationSetName': 'two', 'EventDestination': %s}".formatted(destination()),
-                    "one/events", "two/events"),
-            new Kind("AWS::ApiGateway::Stage",
+                    "one/events", "two/events", List.of("*", "*")),
+            new Kind("AWS::ApiGateway::Stage", "apigateway:DELETE",
                     "{'RestApiId': 'one', 'StageName': 'live', 'DeploymentId': 'd'}",
-                    "{'RestApiId': 'two', 'StageName': 'live', 'DeploymentId': 'd'}", "one/live", "two/live"),
-            new Kind("AWS::StepFunctions::StateMachine",
+                    "{'RestApiId': 'two', 'StageName': 'live', 'DeploymentId': 'd'}", "one/live", "two/live",
+                    List.of("arn:aws:apigateway:us-east-1::/restapis/one/stages/live",
+                            "arn:aws:apigateway:us-east-1::/restapis/two/stages/live")),
+            new Kind("AWS::StepFunctions::StateMachine", "states:DeleteStateMachine",
                     "{'StateMachineName': 'one', 'RoleArn': '%s', 'DefinitionString': '{}'}".formatted(ROLE),
                     "{'StateMachineName': 'two', 'RoleArn': '%s', 'DefinitionString': '{}'}".formatted(ROLE),
-                    machine("one"), machine("two")));
+                    machine("one"), machine("two"), List.of(machine("one"), machine("two"))));
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** What there is, with when it was made. */
     private final Map<String, Instant> live = new TreeMap<>();
     private final Map<String, StateMachine> machines = new TreeMap<>();
+    private String denied;
+    private String deniedOn = "*";
     private String updateReplacePolicy = "Delete";
     private int failingDeletes;
     private int changes;
@@ -110,33 +120,47 @@ class CfnOwnRecordDeleteTest {
                     new SesEventDestinationCfnProvisioner(destinations()),
                     new ApiGatewayRestApiCfnProvisioner(stages(), null, mapper, CfnResourceAccesses.unchecked()),
                     new StepFunctionsCfnProvisioner(machines(), null, mapper), new Failing())),
-            mock(CfnDynamicReferences.class), null, CfnResourceAccesses.unchecked()));
+            mock(CfnDynamicReferences.class), null, CfnResourceAccesses.enforcing(() -> """
+                    {"Statement": [{"Effect": "Allow", "Resource": "*", "Action": "*"},
+                                   {"Effect": "Deny", "Resource": "%s", "Action": "%s"}]}"""
+                    .formatted(deniedOn, denied == null ? "none:None" : denied))));
 
     private static Stream<Arguments> cases() {
         return KINDS.stream().flatMap(kind -> Stream.of(true, false).flatMap(rolledBack -> Stream.of(true, false)
-                .map(withTheStack -> Arguments.of(kind, rolledBack, withTheStack))));
+                .flatMap(refused -> Stream.of(true, false)
+                        .map(withTheStack -> Arguments.of(kind, rolledBack, refused, withTheStack)))));
     }
 
     /**
      * @param rolledBack   whether a later resource fails the update, so that what it made is to be deleted, not what it
      *                     replaced
+     * @param refused      whether the delete is not allowed; else it fails
      * @param withTheStack whether the stack is deleted next; else it is updated again
      */
     @ParameterizedTest
     @MethodSource("cases")
-    void whatIsNotDeletedStaysWithTheStack(Kind kind, boolean rolledBack, boolean withTheStack) throws Exception {
+    void whatIsNotDeletedStaysWithTheStack(Kind kind, boolean rolledBack, boolean refused, boolean withTheStack)
+            throws Exception {
         run("CREATE", kind, kind.first(), false);
         assertEquals("CREATE_COMPLETE", stack().getStatus());
         assertEquals(Set.of(kind.before()), live.keySet());
 
-        failingDeletes = rolledBack ? 1 : UpdateCleanupResult.MAX_ATTEMPTS;
+        if (refused) {
+            denied = kind.action();
+            deniedOn = kind.arns().get(rolledBack ? 1 : 0);
+        } else {
+            failingDeletes = rolledBack ? 1 : UpdateCleanupResult.MAX_ATTEMPTS;
+        }
         run("UPDATE", kind, kind.second(), rolledBack);
         assertEquals(rolledBack ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE", stack().getStatus());
         assertEquals(Set.of(kind.before(), kind.after()), live.keySet());
         List<String> reasons = reasons();
         assertEquals(1, reasons.size(), reasons.toString());
-        assertTrue(reasons.getFirst().contains("Not now"), reasons.getFirst());
+        String expected = !refused ? "Not now" : "is not authorized to perform: " + kind.action()
+                + ("*".equals(deniedOn) ? "" : " on resource: " + deniedOn);
+        assertTrue(reasons.getFirst().contains(expected), reasons.getFirst());
 
+        denied = null;
         failingDeletes = 0;
         String stackId = stack().getStackId();
         if (withTheStack) {
@@ -150,20 +174,65 @@ class CfnOwnRecordDeleteTest {
         assertEquals(reasons, reasons(stackId));
     }
 
+    private static Stream<Arguments> kinds() {
+        return KINDS.stream().flatMap(kind -> Stream.of(true, false).map(rolledBack -> Arguments.of(kind, rolledBack)));
+    }
+
+    /** The right to delete the other one of the two is none, so what is allowed is not asked for by its name alone. */
+    @ParameterizedTest
+    @MethodSource("kinds")
+    void onlyTheOtherOneMayNotBeDeleted(Kind kind, boolean rolledBack) throws Exception {
+        run("CREATE", kind, kind.first(), false);
+        if (!"*".equals(kind.arns().getFirst())) {
+            denied = kind.action();
+            deniedOn = kind.arns().get(rolledBack ? 0 : 1);
+        }
+
+        run("UPDATE", kind, kind.second(), rolledBack);
+
+        assertEquals(rolledBack ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE", stack().getStatus());
+        assertEquals(Set.of(rolledBack ? kind.before() : kind.after()), live.keySet());
+        assertEquals(List.of(), reasons());
+    }
+
+    /** What the stack may not delete does not let it be deleted, whatever the resource itself allows. */
+    @ParameterizedTest
+    @MethodSource("kinds")
+    void theDeleteOfTheStackAsksForWhatStaysToo(Kind kind, boolean rolledBack) throws Exception {
+        run("CREATE", kind, kind.first(), false);
+        denied = kind.action();
+        run("UPDATE", kind, kind.second(), rolledBack);
+        String left = rolledBack ? kind.after() : kind.before();
+        if (!"*".equals(kind.arns().getFirst())) {
+            deniedOn = kind.arns().get(rolledBack ? 1 : 0);
+        }
+
+        assertEquals("DELETE_FAILED", deleteFails());
+
+        assertEquals("*".equals(kind.arns().getFirst()) ? Set.of(kind.before(), kind.after()) : Set.of(left),
+                live.keySet());
+        denied = null;
+        service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        assertEquals(Set.of(), live.keySet());
+    }
+
     private static List<Kind> types() {
         return KINDS;
     }
 
-    /** What {@code UpdateReplacePolicy} keeps is no debt of the stack. */
+    /** What {@code UpdateReplacePolicy} keeps is no debt of the stack, so nobody asks for its delete. */
     @ParameterizedTest
     @MethodSource("types")
     void whatIsRetainedStaysWithoutTheStack(Kind kind) throws Exception {
         updateReplacePolicy = "Retain";
         run("CREATE", kind, kind.first(), false);
+        denied = kind.action();
+
         run("UPDATE", kind, kind.second(), false);
 
         assertEquals("UPDATE_COMPLETE", stack().getStatus());
         assertEquals(List.of(), reasons());
+        denied = null;
         service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
         assertEquals(Set.of(kind.before()), live.keySet());
     }
@@ -183,6 +252,15 @@ class CfnOwnRecordDeleteTest {
         run("UPDATE", pipe, rolledBack ? pipe.first() : pipe.second(), false);
         assertEquals("UPDATE_COMPLETE", stack().getStatus());
         assertEquals(Set.of(pipe.before(), pipe.after()), live.keySet());
+    }
+
+    private String deleteFails() throws Exception {
+        try {
+            service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException expected) {
+            // The status tells.
+        }
+        return stack().getStatus();
     }
 
     private void run(String kindOfChange, Kind kind, String properties, boolean fails) throws Exception {

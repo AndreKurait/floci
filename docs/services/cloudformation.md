@@ -1017,8 +1017,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   update changes them.
 - A resource that is gone when a property of it changes needs the action that makes it too, where Floci makes it again.
   A rollback of that update deletes it, which needs the action of a delete.
-- A moved `AWS::Logs::SubscriptionFilter` needs the action that deletes the replaced resource along with the update,
-  because Floci deletes that one before the update is through and not in the cleanup after it.
+- A moved `AWS::Logs::SubscriptionFilter` or `AWS::Logs::MetricFilter` needs the action that deletes the replaced
+  resource along with the update, because Floci deletes that one before the update is through and not in the cleanup
+  after it.
 - A resource whose create failed after it was made, which a stack with `DisableRollback` keeps, is deleted by the next
   update and made again, and that needs what deleting and creating it does.
 - Undoing an update needs what the update needed, and nothing where the update was refused. What the update created and

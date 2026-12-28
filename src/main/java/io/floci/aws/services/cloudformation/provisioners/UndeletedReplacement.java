@@ -18,6 +18,8 @@ import java.util.Optional;
 public final class UndeletedReplacement {
 
     private static final String ATTR = "__FlociUndeletedReplacement";
+    /** Why the stack operation may not delete what {@link #undo} would. */
+    private static final String REFUSED_ATTR = "__FlociReplacementDeleteRefused";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private UndeletedReplacement() {
@@ -42,18 +44,29 @@ public final class UndeletedReplacement {
         return entity;
     }
 
+    /** Has the next {@link #undo} leave the replacement where there is a {@code refusal}. */
+    static void refuse(StackResource resource, Optional<String> refusal) {
+        resource.getAttributes().remove(REFUSED_ATTR);
+        refusal.ifPresent(reason -> resource.getAttributes().put(REFUSED_ATTR, reason));
+    }
+
     /**
      * Undoes an update that made {@code replacement}: {@code restore} makes the resource what it was, whatever becomes
-     * of the replacement, and then {@code delete} deletes that. One that cannot be deleted is left.
+     * of the replacement, and then {@code delete} deletes that. One that may not or cannot be deleted is left.
      */
     static void undo(StackResource resource, StackResource replacement, Runnable restore, Runnable delete) {
+        String reason = resource.getAttributes().get(REFUSED_ATTR);
         restore.run();
-        try {
-            delete.run();
-        } catch (RuntimeException failure) {
-            leave(resource, replacement, Objects.requireNonNullElse(failure.getMessage(),
-                    failure.getClass().getSimpleName()));
+        resource.getAttributes().remove(REFUSED_ATTR);
+        if (reason == null) {
+            try {
+                delete.run();
+                return;
+            } catch (RuntimeException failure) {
+                reason = Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName());
+            }
         }
+        leave(resource, replacement, reason);
     }
 
     static void leave(StackResource resource, StackResource replacement, String reason) {
@@ -63,6 +76,7 @@ public final class UndeletedReplacement {
 
     /** What {@link #leave} left with the resource, which does not have it any more then. */
     public static Optional<StackResource> take(StackResource resource) {
+        resource.getAttributes().remove(REFUSED_ATTR);
         return Optional.ofNullable(resource.getAttributes().remove(ATTR))
                 .map(replacement -> MAPPER.readValue(replacement, StackResource.class));
     }

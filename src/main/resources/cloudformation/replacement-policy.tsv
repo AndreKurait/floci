@@ -442,7 +442,7 @@ AWS::Logs::Destination	engine
 AWS::Logs::LogAnomalyDetector	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
-AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::MetricFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::Logs::QueryDefinition	engine
 AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.

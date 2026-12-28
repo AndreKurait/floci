@@ -991,6 +991,10 @@ public class CfnResourceDispatcher {
     public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
         CfnHandlerWork.done(resource);
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> peers == null ? owner.completeUpdate(resource) : owner.completeUpdate(resource, peers))
                 .filter(UpdateCleanupResult::applicable)
@@ -1000,6 +1004,10 @@ public class CfnResourceDispatcher {
     /** Cleanup owed by an unfinished update while deleting the enclosing stack. */
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region) {
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.completeDeleteCleanup(resource))
                 .filter(UpdateCleanupResult::applicable)
@@ -1011,6 +1019,14 @@ public class CfnResourceDispatcher {
             ReplacementCleanup.refuse(resource, (type, physicalId, attributes) ->
                     handlers.refusal(type, Work.DELETE, physicalId, attributes, region));
         }
+    }
+
+    /** That what the provisioner's own record owes stays, where the stack operation may not delete it. */
+    private Optional<UpdateCleanupResult> refusedOwedDelete(StackResource resource, String region) {
+        return handlers.enforces() ? registry.forType(resource.getResourceType())
+                .flatMap(owner -> owner.owedDelete(resource))
+                .flatMap(owed -> deleteRefusal(owed, region).map(reason -> new UpdateCleanupResult(true, false,
+                        owed.getPhysicalId(), UpdateCleanupResult.MAX_ATTEMPTS, reason))) : Optional.empty();
     }
 
     /**
@@ -1028,6 +1044,10 @@ public class CfnResourceDispatcher {
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region,
                                                      Collection<StackResource> peers) {
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> peers == null ? owner.completeDeleteCleanup(resource)
                         : owner.completeDeleteCleanup(resource, peers))
@@ -1180,6 +1200,8 @@ public class CfnResourceDispatcher {
                 ReplacementCleanup.keepReplacement(resource);
             }
         }
+        UndeletedReplacement.refuse(resource, handlers.enforces()
+                ? owner.undoDeletes(resource).flatMap(made -> deleteRefusal(made, region)) : Optional.empty());
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
         BooleanSupplier rollback = () -> {
