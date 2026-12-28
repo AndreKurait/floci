@@ -46,6 +46,7 @@ class EventBusProvisionOwnershipTest {
     private static final String MANAGED_TAG_KEYS_ATTR = "FlociEventBusManagedTagKeys";
     private static final String MANAGED_POLICY_ATTR = "FlociEventBusManagedPolicy";
     private static final String ROLLBACK_OWNED_ATTR = "__FlociRollbackOwned";
+    private static final String ROLLBACK_DELETED_ATTR = "__FlociRollbackDeleted";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private EventBridgeService eventBridgeService;
@@ -240,25 +241,42 @@ class EventBusProvisionOwnershipTest {
                 "a bus this stack no longer owns must not be deleted by rollback");
     }
 
+    @Test
+    void aNewBusIsDeletedAtOnceWhenThePolicyCallFails() {
+        StackResource r = provisionWithARefusedPolicy();
+
+        verify(eventBridgeService).deleteEventBus(BUS, REGION);
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertNull(r.getAttributes().get(ROLLBACK_OWNED_ATTR), "somebody may have the name when the rollback comes");
+        assertEquals("true", r.getAttributes().get(ROLLBACK_DELETED_ATTR));
+    }
+
     /**
      * rollbackCreatedResources skips any resource whose physicalId is still null, so identity has to
-     * be recorded before the policy call — otherwise a malformed Policy leaves a live bus that
-     * rollback cannot find, and it leaks permanently.
+     * be recorded before the policy call. Otherwise a bus that could not be deleted at once stays for good.
      */
     @Test
-    void busIsRollbackDeletableWhenThePolicyCallFails() {
+    void busIsRollbackDeletableWhenThePolicyCallAndItsDeleteFail() {
+        doThrow(new AwsException("InternalException", "try again", 500))
+                .when(eventBridgeService).deleteEventBus(BUS, REGION);
+
+        StackResource r = provisionWithARefusedPolicy();
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals(BUS, r.getPhysicalId(), "physicalId must be recorded before the policy call");
+        assertEquals("true", r.getAttributes().get(ROLLBACK_OWNED_ATTR));
+        assertNull(r.getAttributes().get(ROLLBACK_DELETED_ATTR));
+    }
+
+    private StackResource provisionWithARefusedPolicy() {
         when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), any(), any(), any(), eq(REGION)))
                 .thenReturn(bus(Instant.parse("2026-01-01T00:00:00Z")));
         doThrow(new AwsException("MalformedPolicyDocumentException", "bad policy", 400))
                 .when(eventBridgeService)
                 .putPermission(anyString(), any(), any(), any(), any(), anyString(), anyString());
 
-        StackResource r = provisioner.provision("OrdersBus", "AWS::Events::EventBus", props(true),
+        return provisioner.provision("OrdersBus", "AWS::Events::EventBus", props(true),
                 engine(), REGION, "000000000000", "my-stack", null, Map.of());
-
-        assertEquals("CREATE_FAILED", r.getStatus());
-        assertEquals(BUS, r.getPhysicalId(), "physicalId must be recorded before the policy call");
-        assertEquals("true", r.getAttributes().get(ROLLBACK_OWNED_ATTR));
     }
 
     @Test
