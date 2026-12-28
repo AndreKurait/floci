@@ -98,7 +98,7 @@ public class ApplicationAutoScalingCfnProvisioner extends UntaggedCfnLifecycle {
             // A target that was deregistered outside the stack is registered again from the whole template.
             ctx.requireCreate(r, props);
             if (holdsTarget) {
-                change(r, ctx, register);
+                makeAgain(r, ctx, register);
             } else {
                 register.run();
             }

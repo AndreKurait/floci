@@ -185,6 +185,17 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         }, () -> unchanged(r, arn, tags, owned, ctx));
     }
 
+    /**
+     * As {@link #change}, where {@code write} makes the resource again, as it was deleted outside the stack: the
+     * rollback deletes it, and asks for that.
+     */
+    void makeAgain(StackResource r, ProvisionContext ctx, Runnable write) {
+        change(r, null, Map.of(), ctx, () -> {
+            write.run();
+            ctx.undoneByDelete(r);
+        });
+    }
+
     /** Whether the resource still is what the snapshot holds, so there is nothing to undo: that ends the snapshot. */
     private boolean unchanged(StackResource r, String arn, Map<String, String> tags, Set<String> owned,
                               ProvisionContext ctx) {

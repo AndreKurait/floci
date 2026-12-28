@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -50,6 +51,13 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     /** The types of which an update makes one that is gone again, and what puts it. */
     private static final Map<String, String> GONE = Map.of("AWS::CloudWatch::Alarm", "MetricAlarm",
             "AWS::CloudWatch::CompositeAlarm", "CompositeAlarm", "AWS::CloudWatch::InsightRule", "InsightRule");
+
+    /** The types of {@link #gone} that a rollback deletes again, and the action that does. */
+    private static final Map<String, String> TAKES = Map.of(
+            "AWS::ApplicationAutoScaling::ScalableTarget", "application-autoscaling:DeregisterScalableTarget",
+            "AWS::CloudWatch::CompositeAlarm", "cloudwatch:DeleteAlarms",
+            "AWS::CloudWatch::InsightRule", "cloudwatch:DeleteInsightRules",
+            "AWS::ServiceCatalog::PortfolioShare", "servicecatalog:DeletePortfolioShare");
 
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
@@ -106,6 +114,28 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), changed, "UPDATE_COMPLETE");
         assertThat(send(gone.read, made), containsString(made.fill(gone.outside)));
+    }
+
+    /** The rollback of such an update deletes the resource again, which takes more than what the update did. */
+    @ParameterizedTest
+    @MethodSource("madeAgain")
+    void aResourceThatIsMadeAgainIsRolledBackOnlyByWhoMayDeleteIt(Kept gone) {
+        Names names = new Names("again-" + suffix.toLowerCase(), account, "", "");
+        String template = names.template(gone);
+        String changed = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, "", physicalId());
+        send(gone.change, made);
+        String there = made.fill(gone.outside);
+        assertThat(send(gone.read, made), not(containsString(there)));
+
+        assertUndoRefused(caller(allow("*"), statement("Deny", "sns:CreateTopic", "*"),
+                statement("Deny", gone.takes, "*")), changed, gone.takes);
+        assertThat(send(gone.read, made), containsString(there));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(send(gone.read, made), not(containsString(there)));
     }
 
     /**
@@ -252,6 +282,33 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "222222222222")
                         .then("'ShareTagOptions':true", "'ShareTagOptions':false",
                                 "servicecatalog:CreatePortfolioShare")));
+    }
+
+    /** Those of {@link #gone} whose rollback does not put the settings before the update, and two an update puts. */
+    static Stream<Kept> madeAgain() {
+        String watch = "GraniteServiceVersion20100801.";
+        return Stream.concat(gone().filter(kept -> TAKES.containsKey(kept.type))
+                .map(kept -> kept.takes(TAKES.get(kept.type))), Stream.of(
+                kept("AWS::CloudWatch::Dashboard", "'DashboardName':'{name}','DashboardBody':'{}'")
+                        .change(json("monitoring", watch + "DeleteDashboards", "{'DashboardNames':['{name}']}"))
+                        .read(json("monitoring", watch + "ListDashboards", "{}"), "{name}")
+                        .then("'{}'", "'{\\\"widgets\\\":[]}'", "cloudwatch:PutDashboard")
+                        .takes("cloudwatch:DeleteDashboards"),
+                kept("AWS::AutoScaling::LifecycleHook", """
+                        'AutoScalingGroupName':{'Ref':'Group'},'LifecycleHookName':'{name}',
+                        'LifecycleTransition':'autoscaling:EC2_INSTANCE_LAUNCHING','HeartbeatTimeout':60""")
+                        .with("""
+                                'Launch':{'Type':'AWS::AutoScaling::LaunchConfiguration','Properties':{
+                                'ImageId':'ami-12345678','InstanceType':'t3.micro'}},
+                                'Group':{'Type':'AWS::AutoScaling::AutoScalingGroup','Properties':{
+                                'MinSize':'0','MaxSize':'0','AvailabilityZones':['us-east-1a'],
+                                'LaunchConfigurationName':{'Ref':'Launch'}}}""", "${Group}")
+                        .change(query("autoscaling", "DeleteLifecycleHook", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}", "LifecycleHookName", "{name}"))
+                        .read(query("autoscaling", "DescribeLifecycleHooks", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}"), "{name}")
+                        .then("'HeartbeatTimeout':60", "'HeartbeatTimeout':90", "autoscaling:PutLifecycleHook")
+                        .takes("autoscaling:DeleteLifecycleHook")));
     }
 
     private String physicalId() {
@@ -1005,6 +1062,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         private String id = "{\"Ref\":\"Resource\"}";
         private List<Call> before = List.of();
         private String tagAction;
+        private String takes;
         private Call change;
         private Call read;
         private String outside;
@@ -1052,6 +1110,12 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
             given = before;
             changed = after;
             action = asked;
+            return this;
+        }
+
+        /** The action that deletes one that an update made again. */
+        private Kept takes(String deletes) {
+            takes = deletes;
             return this;
         }
 

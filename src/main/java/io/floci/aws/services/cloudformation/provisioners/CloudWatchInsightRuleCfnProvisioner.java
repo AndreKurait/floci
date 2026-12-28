@@ -78,6 +78,8 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
                 }, ctx.region());
         if (!inPlace) {
             resource.getAttributes().remove(SNAPSHOT);
+        } else if (present.isEmpty()) {
+            ctx.undoneByDelete(resource);
         }
         resource.setPhysicalId(rule.arn());
         resource.getAttributes().put("Arn", rule.arn());

@@ -111,6 +111,10 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                         held.getActionConfiguration(), Map.of()).undoes(resource, ctx);
             }
         }
+        if (inPlace && held == null) {
+            // It was deleted outside the stack, and the rollback deletes the one made again.
+            ctx.undoneByDelete(resource);
+        }
         if (inPlace) {
             if (!ctx.leavesTags(resource)) {
                 reconcileTags(alarm.getAlarmArn(),

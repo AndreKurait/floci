@@ -100,14 +100,18 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         }
 
         boolean tagsAlone = inPlace && ctx.changesTagsAlone(r);
+        boolean gone = false;
         if (inPlace && !tagsAlone) {
-            snapshotBeforeUpdate(r, props, name, ctx);
+            gone = !snapshotBeforeUpdate(r, props, name, ctx);
         }
         try {
             // PutDashboard creates or replaces the body in full, and applies the tags on create only.
             Dashboard dashboard = tagsAlone
                     ? dashboardsService.getDashboard(name, ctx.region())
                     : dashboardsService.putDashboard(name, body, tags, ctx.region());
+            if (gone) {
+                ctx.undoneByDelete(r);
+            }
             if (inPlace) {
                 MovedTags.move(r, props, ctx, dashboard.getDashboardArn(), this::tagCalls);
             }
@@ -158,12 +162,15 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
      * {@link #rollbackUpdate} can put them back. A dashboard that is already gone is recorded as
      * absent, so a rollback removes the one the update created in its place. Creating it gives it the
      * template's tags, which takes the right to create a dashboard with them.
+     *
+     * @return whether there is a dashboard to update
      */
-    private void snapshotBeforeUpdate(StackResource r, JsonNode props, String name, ProvisionContext ctx) {
+    private boolean snapshotBeforeUpdate(StackResource r, JsonNode props, String name, ProvisionContext ctx) {
         String region = ctx.region();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("name", name);
+        boolean stands = true;
         try {
             Dashboard current = dashboardsService.getDashboard(name, region);
             snapshot.put("body", current.getDashboardBody());
@@ -175,8 +182,10 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
             }
             ctx.requireCreate(r, props);
             snapshot.put("absent", true);
+            stands = false;
         }
         r.getAttributes().put(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        return stands;
     }
 
     @Override

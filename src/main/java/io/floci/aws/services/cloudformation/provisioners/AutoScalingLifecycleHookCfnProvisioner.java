@@ -78,10 +78,12 @@ public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle
                 ctx.resolveOptional(props, "NotificationMetadata"),
                 timeout,
                 result);
-        if (held) {
-            change(r, ctx, put);
-        } else {
+        if (!held) {
             put.run();
+        } else if (heldHook(r, ctx.region()) == null) {
+            makeAgain(r, ctx, put);
+        } else {
+            change(r, ctx, put);
         }
         r.setPhysicalId(hookName);
     }
@@ -89,10 +91,13 @@ public class AutoScalingLifecycleHookCfnProvisioner extends UntaggedCfnLifecycle
     /** The hook with the group that has it: the physical ID names a hook only within its group. */
     @Override
     Object heldOf(StackResource owner, String region) {
-        String group = owner.getAttributes().get("AutoScalingGroupName");
-        LifecycleHook hook = autoScalingService.describeLifecycleHooks(region, group, List.of(owner.getPhysicalId()))
-                .stream().findFirst().orElse(null);
-        return MAPPER.createObjectNode().put("group", group).set("hook", MAPPER.valueToTree(hook));
+        return MAPPER.createObjectNode().put("group", owner.getAttributes().get("AutoScalingGroupName"))
+                .set("hook", MAPPER.valueToTree(heldHook(owner, region)));
+    }
+
+    private LifecycleHook heldHook(StackResource owner, String region) {
+        return autoScalingService.describeLifecycleHooks(region, owner.getAttributes().get("AutoScalingGroupName"),
+                List.of(owner.getPhysicalId())).stream().findFirst().orElse(null);
     }
 
     @Override
