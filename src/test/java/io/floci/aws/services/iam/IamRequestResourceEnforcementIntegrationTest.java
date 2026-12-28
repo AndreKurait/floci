@@ -7617,8 +7617,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      * environment alone, and CreateConfigurationTemplate's and CreateEnvironment's
      * {@code elasticbeanstalk:FromSolutionStack} the ARN of the solution stack their {@code SolutionStackName} names: a
      * policy denying one version refuses a deploy of it and lets another through, and one allowing templates or
-     * environments on one stack refuses another (Floci serves no template creation, so the template let through is
-     * answered {@code UnsupportedOperation}).
+     * environments on one stack refuses another.
      */
     @Test
     void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
@@ -7648,8 +7647,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
                 + prefix + ":solutionstack/" + stack + "\"}}}");
         beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
-                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(400)
-                .body(containsString("UnsupportedOperation"));
+                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(200);
         refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
                 .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
                 .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
