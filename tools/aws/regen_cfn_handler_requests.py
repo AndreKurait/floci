@@ -178,9 +178,10 @@ member of the SDK's input given by the property of its own name, a list as `Alar
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
-`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. A key of a field of a JSON document is
-given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not given,
-since no source says what the handler sends.
+`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. An entry of a map is given by the one of its
+key: `logConfiguration.options.awslogs-group`, by `LogConfiguration/Options/awslogs-group`. A key of a field of a JSON
+document is given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not
+given, since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
 another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`,
 and, as those of a create do, the ones that name what the request passes, which is in a structure it sends whole: the
@@ -1601,7 +1602,7 @@ def named_as(names: Collection[str], member: str, holder: str = "", alike: bool 
 def holding(shapes: dict[str, dict], resource_type: str,
             alike: bool = False) -> Callable[[str, list[str]], list[str] | None]:
     """The steps below a property of the type that the steps below a request's member are (`named_as`), `*` for each
-    entry of a list and `{}` for each of a map, or None where it has none of them."""
+    entry of a list, `{}` for each of a map and its key for one of them, or None where it has none of them."""
     def held(name: str, steps: list[str]) -> list[str] | None:
         shape = shapes.get(resource_type, {}).get("members", {}).get(name)
         place, holder = [], name or ""
@@ -1611,6 +1612,11 @@ def holding(shapes: dict[str, dict], resource_type: str,
                 kind, entry = ENTRIES[step]
                 place.append(step)
                 shape = shape.get(entry) if shape.get("type") == kind else None
+                continue
+            if shape.get("type") == "map":
+                # The key of the entry, which a template writes as the request does: `Options/awslogs-group`.
+                place.append(step)
+                shape = shape.get("value")
                 continue
             members = shape.get("members", {})
             own = named_as(members, step, thing(holder, KINDS), alike)

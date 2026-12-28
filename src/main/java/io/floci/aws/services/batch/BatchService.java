@@ -1087,7 +1087,8 @@ public class BatchService {
         return detail;
     }
 
-    public synchronized ObjectNode registerJobDefinition(JsonNode request, String region) {
+    public synchronized ObjectNode registerJobDefinition(JsonNode sent, String region) {
+        JsonNode request = BatchJobDefinitionSettings.withPrivilegedRead(sent);
         String name = requiredText(request, "jobDefinitionName");
         String type = requiredText(request, "type");
         validateJobDefinitionType(type);

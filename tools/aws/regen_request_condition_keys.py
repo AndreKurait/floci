@@ -114,6 +114,14 @@ it. Two readings say which, and where:
   - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
     `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
     the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
+  - `batch`: a RegisterJobDefinition request is checked with the image, the user and the privileges of each container it
+    defines, in `containerProperties`, a node range or a task, as `batch:Image`, `batch:User` and `batch:Privileged`,
+    with its log driver and awslogs options as `batch:LogDriver` and `batch:AWSLogsGroup` and the like, and with those
+    of a pod of an Amazon EKS job as `batch:EKSImage`, `batch:EKSNamespace` and the like: the API reference gives the
+    data types whose member holds each key (`types`), which are found at every depth of a request (`Everywhere`). Each
+    container is checked on its own (`nestedEntries`). A SubmitJob or SubmitServiceJob request is checked with its
+    `shareIdentifier` as `batch:ShareIdentifier`. The reference lists `batch:EKSImage` and `batch:EKSNamespace` on the
+    job a SubmitJob makes too, whose job definition gives what the request does not override, so they are not read there.
   - `ram`: a request that makes a resource share, or changes what it shares and with whom, is checked with its
     `principals`, `resourceArns` and `permissionArns` as `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and
     `ram:RequestedPermissionArns`, and CreateResourceShare and UpdateResourceShare with `allowExternalPrincipals` as
@@ -276,6 +284,7 @@ import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
 import fetch_autoscaling_subnet_conditions
 import fetch_autoscaling_traffic_conditions
+import fetch_batch_conditions
 import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
@@ -412,6 +421,11 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # of resource types gives `jobTemplate` the ARN ending in `${JobTemplateId}`, and StartJobRun's API reference page
 # gives `jobTemplateId` as "The job template ID to be used to start the job run";
 # tools/aws/fetch_emr_containers_conditions.py vendors both pages and `vendored_service` reads them. And granted for
+# AWS Batch: the Service Authorization Reference's table of the keys AWS Batch defines gives what each holds, "the image
+# used to start a container" and the same "for an Amazon EKS job", the API reference's pages on the data types of a job
+# definition the member named as each key is, and the user guide's page on the awslogs log driver the options the
+# `AWSLogs` keys are named for; tools/aws/fetch_batch_conditions.py vendors them and `vendored_service` reads them
+# (`types`). And granted for
 # RAM: the user guide's list of condition keys gives `ram:RequestedAllowsExternalPrincipals` as "whether the service
 # request includes the allowExternalPrincipals parameter and whether its argument matches", and
 # `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and `ram:RequestedPermissionArns` as the principals, resources
@@ -514,6 +528,7 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_sts_source_identity}],
     "s3tables": [{"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
                   "fetcher": fetch_s3tables_conditions}],
+    "batch": [{"model": "batch", "source": fetch_batch_conditions.OUTPUT, "fetcher": fetch_batch_conditions}],
     "bedrock": [{"model": "bedrock-runtime",
                  "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
                  "fetcher": fetch_bedrock_guardrail_conditions},
@@ -649,10 +664,14 @@ def same_name_locations(namespace: str, models: dict[str, dict]) -> frozenset[st
 class Everywhere(NamedTuple):
     """The members a vendored page gives a key's values by their names (`anywhere`), read wherever the request of an
     operation holds one: the name alone, or after that of the structure holding it (`ServerlessConfig.MaxConcurrency`),
-    `*` standing for any letters of either (`*Output*.KmsKeyId`); and the members of one operation's request alone, by
-    their paths from its top level (`own`)."""
+    `*` standing for any letters of either (`*Output*.KmsKeyId`); the members of one operation's request alone, by
+    their paths from its top level (`own`); and the member of each data type a page gives (`types`, AWS Batch's
+    `image` of a `ContainerProperties`), read in every structure of that type a request holds, or, where the page names
+    an entry of that member, a map (`entry`), that entry of it (`options.awslogs-group`)."""
     names: tuple[str, ...]
     own: dict[str, list[str]]
+    types: dict[str, str] = {}
+    entry: str | None = None
 
     def paths(self, model: dict | None, operation: str) -> tuple[str, ...]:
         """The path of each such member of the operation's request, from its top level; none for an operation botocore
@@ -668,7 +687,29 @@ class Everywhere(NamedTuple):
                 within = [step for step in path.split(".")[:-1] if step != "*"]
                 if not holder or within and fnmatch.fnmatchcase(within[-1], holder):
                     found.add(path)
+        for path in typed_member_paths(model, shape, self.types) if self.types else ():
+            found.add(path if self.entry is None else f"{path}.{self.entry}")
         return tuple(sorted(found))
+
+
+def typed_member_paths(model: dict, shape: str, types: dict[str, str], prefix: str = "",
+                       seen: frozenset[str] = frozenset()) -> list[str]:
+    """The path of the member `types` gives a data type in each structure of that type a request holds, from its top
+    level. A type the request holds that has no such member is refused."""
+    if shape in seen:
+        return []
+    spec = model["shapes"][shape]
+    found = []
+    if shape in types:
+        if types[shape] not in spec.get("members", {}):
+            raise ValueError(f"a vendored page gives {shape} the member {types[shape]}, which botocore does not")
+        found.append(prefix + types[shape])
+    for name, member in spec.get("members", {}).items():
+        found += typed_member_paths(model, member["shape"], types, f"{prefix}{name}.", seen | {shape})
+    for field in ("member", "value"):
+        if field in spec:
+            found += typed_member_paths(model, spec[field]["shape"], types, f"{prefix}*.", seen | {shape})
+    return sorted(found)
 
 
 def vendored_service(namespace: str) -> dict:
@@ -713,7 +754,8 @@ def vendored_service(namespace: str) -> dict:
     `dataRetention.mode`), read there alone (`paths`): InvokeInlineAgent's `agentName`, the agent's name, and not
     the `agentName` of each collaborator it names. A key it gives by the names of several members (`anywhere`), each
     holding one of its values, is read from every one a request has (`Everywhere`), on each action the reference lists
-    it on whose request has one. A key the page gives as the qualifier of a resource's ARN
+    it on whose request has one, and so is one it gives by the data types whose member holds it (`types`), or an entry
+    of that member (`entry`). A key the page gives as the qualifier of a resource's ARN
     (`qualifiers`, with the example ARN and the qualifier it names, and the operations writing a name of the qualified
     resource the evidence it cites names) is read from what each operation it names names (`qualifier_members`). A key
     the page gives a value on each of some operations (`operation_values`) is read from no member: it holds that
@@ -813,6 +855,13 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             continue
         if "associated" in entry:
             readings["associated"][entry["key"]] = {"resource": entry["resource"], "with": entry["associated"]}
+            continue
+        if "types" in entry:
+            if entry["key"] in request:
+                raise ValueError(f"{entry['key']} is given by the data types holding it and in another way")
+            read = Everywhere((), {}, dict(entry["types"]), entry.get("entry"))
+            request[entry["key"]] = {None: read}
+            _client_reading(readings, client, entry["key"], None, read)
             continue
         if "anywhere" in entry:
             if "type" in entry:
@@ -1972,7 +2021,8 @@ def _input_path(model: dict, shape: str, path: str) -> str:
     """A scalar member's SDK input path, each value of a list, retaining payload and variable-filling steps."""
     for step in uncaptured(path).split("."):
         spec = model["shapes"][shape]
-        shape = (spec.get("member") or spec["value"])["shape"] if step == "*" else spec["members"][step]["shape"]
+        shape = (spec.get("member") or spec["value"])["shape"] if step == "*" or spec.get("type") == "map" \
+            else spec["members"][step]["shape"]
     return path + (".*" if model["shapes"][shape].get("type") == "list" else "")
 
 
@@ -2179,6 +2229,11 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
             steps.append(element.get("locationName", "member") if xml else "*")
             shape = element["shape"]
             continue
+        if spec.get("type") == "map" and not xml:
+            # An entry of a map a vendored page names (`entry`), which a JSON body holds under its own name.
+            steps.append(step)
+            shape = spec["value"]["shape"]
+            continue
         member = spec["members"][step]
         if xml and index == 0 and "location" in member:
             raise ValueError(f"{path} is carried in the {member['location']}, which the XML reader does not read")
@@ -2377,6 +2432,16 @@ def validate(document: dict) -> list[str]:
         problems.append("events:PutEvents does not authorize each of its Entries on its own")
     elif entry_lists.get("ecs:RegisterTaskDefinition") != "containerDefinitions":
         problems.append("ecs:RegisterTaskDefinition does not check each of its containerDefinitions on its own")
+    nested = document.get("nestedEntries", {})
+    if not isinstance(nested, dict) or any(
+            action in entry_lists or not isinstance(entries, list) or not entries or entries != sorted(set(entries))
+            or not all(any(path.startswith(f"{entry}.") for paths in members.get(action, {}).values() for path in paths)
+                       for entry in entries) for action, entries in nested.items()):
+        problems.append("nestedEntries is not what an action's request holds, sorted, whose fields its keys read")
+    elif not {"containerProperties", "eksProperties.podProperties.containers.*",
+              "nodeProperties.nodeRangeProperties.*.container", "ecsProperties.taskProperties.*.containers.*"
+              } <= set(nested.get("batch:RegisterJobDefinition", [])):
+        problems.append("batch:RegisterJobDefinition does not check each container of its job definition on its own")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     member_values = document.get("memberValues", {})
@@ -3709,6 +3774,13 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                                      for path, shape in paths.items()})
             for action, keys in read.items():
                 _read_in(protocols, read_apis, action, model, [path for paths in keys.values() for path in paths])
+                for key, paths in keys.items():
+                    by_type = service["request"][key].get(None)
+                    if isinstance(by_type, Everywhere) and by_type.entry is not None \
+                            and (key_types or {}).get(key) and set(key_types[key]) <= BOOLEAN_KEY_TYPES:
+                        # An entry of a map of text, as a log driver's options are, holds the text of a boolean where
+                        # the reference types its key as one.
+                        types[action].update(dict.fromkeys(paths, "boolean"))
     for action, keys in actions.items():
         namespace, operation = action.split(":", 1)
         service = SERVICES.get(namespace, NO_SERVICE)
@@ -3926,6 +3998,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "uploadKeys": upload_keys(members, actions, data),
             "sourceMembers": source_members(members, data),
             "entryLists": entry_lists(members, data, key_types),
+            "nestedEntries": nested_entries(members, key_types),
             "addressForms": {key: form for namespace in sorted(SERVICES)
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
@@ -3984,6 +4057,40 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
             if found.setdefault(action, entries[0]) != entries[0]:
                 raise ValueError(f"{action} authorizes the entries of {found[action]} and of {entries[0]} one by one")
     return found
+
+
+def nested_entries(members: dict[str, dict[str, list[str]]],
+                   key_types: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+    """What an action's request holds that its single-valued keys are read from fields of, one thing beside another,
+    where a structure of the request and not its top level (`entry_lists`) holds the lists of them: the entries of each
+    list, `*`, and each structure that stands beside those lists (`_beside`). Of an AWS Batch job definition these are
+    `containerProperties`, the pod of `eksProperties` and each of its containers, and each task, node range and container.
+    A key of one value has "at most one value in the request context", so such a request is checked once for each of the
+    innermost it holds, with its own values and those of what is around it."""
+    found: dict[str, list[str]] = {}
+    for action, keys in sorted(members.items()):
+        paths = {path for key, read in keys.items() if (key_types or {}).get(key) and not listed(key_types[key])
+                 for path in read if "#" not in path and "[" not in path}
+        lists = {path[:step.start()] for path in paths for step in re.finditer(r"\.\*(?=\.)", path)}
+        if lists and all("." in one.split(".*", 1)[0] for one in lists):
+            found[action] = sorted({f"{one}.*" for one in lists} | {_beside(path, lists) for path in paths} - {None})
+    return found
+
+
+def _beside(path: str, lists: set[str]) -> str | None:
+    """The structure that the member at a path is one of, where it is no entry of one of the lists: the one holding a
+    list, whose other members are around that list's entries (`eksProperties.podProperties`, of its
+    `securityContext.runAsUser`), and else the outermost that has no list in it (`containerProperties`). None for a
+    member of the request itself or of an entry."""
+    holders = {one.rpartition(".")[0] for one in lists}
+    steps = path.removesuffix(".*").split(".")
+    for end in range(1, len(steps)):
+        place, member = ".".join(steps[:end]), ".".join(steps[:end + 1])
+        if place in lists:
+            continue
+        if place in holders and member not in lists or not any(one.startswith(f"{place}.") for one in lists):
+            return None if steps[end - 1] == "*" else place
+    return None
 
 
 def _structures(shapes: dict, shape: str) -> bool:

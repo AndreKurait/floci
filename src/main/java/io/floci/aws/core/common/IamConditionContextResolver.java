@@ -2513,6 +2513,7 @@ public class IamConditionContextResolver {
         Function<String, List<String>> raw;
         Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         JsonNode jsonBody = null;
+        BiFunction<JsonNode, String, List<String>> ofJson = null;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
@@ -2541,17 +2542,19 @@ public class IamConditionContextResolver {
             }
             jsonBody = json;
             BiFunction<String, String, JsonNode> documents = documents(entry, spelling);
-            body = member -> {
-                if (json == null) {
+            BiFunction<JsonNode, String, List<String>> reading = (sentJson, member) -> {
+                if (sentJson == null) {
                     return List.of();
                 }
-                JsonNode held = jsonAt(json, member);
+                JsonNode held = jsonAt(sentJson, member);
                 if (held.isArray() && RequestConditionKeys.memberSeparator(entry, member) != null) {
                     return separated(entry, member, listElements(held), true);
                 }
-                return separated(entry, member, memberValues(json, member,
+                return separated(entry, member, memberValues(sentJson, member,
                         "boolean".equals(RequestConditionKeys.type(entry, member)), documents), held.isString());
             };
+            ofJson = reading;
+            body = member -> reading.apply(json, member);
             raw = member -> json == null ? List.of() : memberValues(json, member, false, documents);
             filled = member -> json == null ? Map.of()
                     : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
@@ -2605,6 +2608,23 @@ public class IamConditionContextResolver {
                 idArns(region, requestContext.getAccountId()));
         JsonNode sentBody = jsonBody;
         Predicate<String> has = member -> sentBody != null && sentBody.hasNonNull(member);
+        List<JsonNode> nested = ofJson == null ? List.of()
+                : NestedEntries.each(jsonBody, RequestConditionKeys.nestedEntries(entry));
+        if (nested.size() > 1) {
+            BiFunction<JsonNode, String, List<String>> reading = ofJson;
+            List<Map<String, List<String>>> each = new ArrayList<>();
+            for (JsonNode one : nested) {
+                Function<String, List<String>> own = member -> member.startsWith("?") || member.startsWith("/")
+                        || member.startsWith("^") || unselected.contains(member) || otherApis.contains(member)
+                        || routed != null ? values.apply(member) : reading.apply(one, member);
+                each.add(Objects.requireNonNullElse(requestConditions(entry,
+                        member -> formattedValues(entry, member, own), filled, has, named, found, spelling), Map.of()));
+            }
+            // They differ in what they hold and not in what they are of: every resource is checked with each.
+            ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(RequestConditionKeys.entryKeys(entry),
+                    List.copyOf(each), List.of()));
+            return each.getFirst().isEmpty() ? null : each.getFirst();
+        }
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
@@ -5969,10 +5989,17 @@ public class IamConditionContextResolver {
      * for a JSON request of several entries AWS authorizes one by one ({@link RequestConditionKeys#entryList}:
      * PutEvents' {@code Entries}), one set for each entry naming {@code resource}, or for each where none is read to,
      * the keys read from its fields holding its values alone, as {@link #entryContexts} and {@link #ofEntriesNaming}
-     * give the same request made directly; for any other, one set, empty where it carries none.
+     * give the same request made directly; for one whose entries its structures hold
+     * ({@link RequestConditionKeys#nestedEntries}), one set for each of them; for any other, one set, empty where it
+     * carries none.
      */
     private List<Map<String, List<String>>> entryConditions(String action, SentRequest request, String resource,
                                                             String region, String accountId) {
+        List<JsonNode> nested = NestedEntries.each(request.body(), RequestConditionKeys.nestedEntries(action));
+        if (nested.size() > 1) {
+            return nested.stream().map(one -> Objects.requireNonNullElse(
+                    jsonRequestConditions(action, one, region, accountId), Map.<String, List<String>>of())).toList();
+        }
         String list = RequestConditionKeys.entryList(action);
         JsonNode body = request.body();
         JsonNode entries = list == null || body == null ? null : body.path(list);

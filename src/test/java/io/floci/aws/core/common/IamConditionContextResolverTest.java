@@ -4463,6 +4463,42 @@ class IamConditionContextResolverTest {
                 contexts.stream().map(context -> context.get("events:detail-type")).toList());
     }
 
+    /**
+     * A job definition registered as a role gives each of its containers a set of its own, with what the pod says for
+     * it, and none hides that another gives no user behind its own.
+     */
+    @Test
+    void aJsonJobDefinitionGivesEachContainerItsOwnKeys() {
+        JsonNode nodes = json("""
+                {"jobDefinitionName":"j","type":"multinode","nodeProperties":{"nodeRangeProperties":[
+                  {"container":{"image":"a","user":"nobody","logConfiguration":{"logDriver":"awslogs",
+                                "options":{"awslogs-group":"/jobs","awslogs-create-group":"TRUE"}}}},
+                  {"ecsProperties":{"taskProperties":[{"containers":[{"image":"b"},{"image":"c","privileged":true}]}]}},
+                  {"eksProperties":{"podProperties":{"metadata":{"namespace":"jobs"},"containers":[{"image":"d"}],
+                                    "initContainers":[{"image":"e","securityContext":{"runAsUser":7}}]}}}]}}""");
+
+        assertEquals(List.of(
+                Map.of("batch:Image", List.of("a"), "batch:User", List.of("nobody"), "batch:LogDriver",
+                        List.of("awslogs"), "batch:AWSLogsGroup", List.of("/jobs"), "batch:AWSLogsCreateGroup",
+                        List.of("true")),
+                Map.of("batch:Image", List.of("b")),
+                Map.of("batch:Image", List.of("c"), "batch:Privileged", List.of("true")),
+                Map.of("batch:EKSImage", List.of("d"), "batch:EKSNamespace", List.of("jobs")),
+                Map.of("batch:EKSImage", List.of("e"), "batch:EKSNamespace", List.of("jobs"), "batch:EKSRunAsUser",
+                        List.of("7"))),
+                resolver.requestContexts("batch:RegisterJobDefinition", SentRequest.json(nodes), "*", "us-east-1",
+                        "000000000000"));
+        // Of two that Batch takes one of, the other doesn't say what the first leaves out.
+        assertEquals(List.of(Map.of("batch:Image", List.of("a")),
+                Map.of("batch:Image", List.of("b"), "batch:User", List.of("nobody"))),
+                resolver.requestContexts("batch:RegisterJobDefinition", SentRequest.json(json("""
+                        {"containerProperties":{"image":"a"},"nodeProperties":{"nodeRangeProperties":[
+                          {"container":{"image":"b","user":"nobody"}}]}}""")), "*", "us-east-1", "000000000000"));
+        assertEquals(List.of(Map.of("batch:Image", List.of("a"))), resolver.requestContexts(
+                "batch:RegisterJobDefinition", SentRequest.json(json("{\"containerProperties\":{\"image\":\"a\"}}")),
+                "*", "us-east-1", "000000000000"));
+    }
+
     /** A bus is checked with the source of each entry sent to it alone, one no entry names with every entry's. */
     @Test
     void aJsonPutEventsGivesABusTheSourceOfTheEntriesSentToIt() {

@@ -3095,6 +3095,86 @@ def test_a_list_a_single_valued_key_is_read_from_is_read_entry_by_entry(monkeypa
     assert r.entry_lists(both, None, {"svc:source": ["String"], "svc:TagKeys": ["Bool"]}) == {}
 
 
+def test_entries_held_by_structures_are_read_one_by_one():
+    # A job definition holds containers in structures and in lists of them, none in a list at its top level.
+    import regen_request_condition_keys as r
+    single = {"svc:Register": {"svc:image": ["container.image", "pod.containers.*.image",
+                                             "ranges.nodes.*.container.image", "ranges.nodes.*.pod.containers.*.image"]}}
+    entries = ["container", "pod.containers.*", "ranges.nodes.*", "ranges.nodes.*.container",
+               "ranges.nodes.*.pod.containers.*"]
+    assert r.nested_entries(single, {"svc:image": ["String"]}) == {"svc:Register": entries}
+    # What a pod says for its containers is around them, and what a request says for all is no entry.
+    around = {"svc:Register": {**single["svc:Register"], "svc:user": [
+        "user", "pod.context.user", "pod.containers.*.context.user", "ranges.nodes.*.pod.context.user"],
+        "svc:Names": ["other.names.*"]}}
+    assert r.nested_entries(around, {"svc:image": ["String"], "svc:user": ["Numeric"], "svc:Names": ["ArrayOfString"]}) \
+        == {"svc:Register": sorted([*entries, "pod", "ranges.nodes.*.pod"])}
+    assert r.nested_entries(single, {"svc:image": ["ArrayOfString"]}) == {}
+    assert r.nested_entries(single, {}) == {}
+    # A list at the top level is `entry_lists`'s, or one of two whose values the evaluator compares each of.
+    top = {"svc:Register": {"svc:image": ["pod.containers.*.image", "containers.*.image"]}}
+    assert r.nested_entries(top, {"svc:image": ["String"]}) == {}
+    # A list of values is no list of entries, nor is one in a document a member holds.
+    values = {"svc:Register": {"svc:image": ["pod.images.*", "pod.document#containers.*.image"]}}
+    assert r.nested_entries(values, {"svc:image": ["String"]}) == {}
+
+
+JOBS = {"metadata": {"protocol": "rest-json"}, "operations": {"Register": {"input": {"shape": "Request"}}}, "shapes": {
+    "Request": {"type": "structure", "members": {"container": {"shape": "Container"}, "pod": {"shape": "Pod"}}},
+    "Pod": {"type": "structure", "members": {"containers": {"shape": "Containers"}, "image": {"shape": "String"},
+                                             "parent": {"shape": "Pod"}}},
+    "Containers": {"type": "list", "member": {"shape": "Container"}},
+    "Container": {"type": "structure", "members": {"image": {"shape": "String"}, "options": {"shape": "Options"}}},
+    "Options": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+    "String": {"type": "string"}}}
+
+
+def test_a_key_given_by_the_data_types_holding_it_is_read_from_every_structure_of_them():
+    import regen_request_condition_keys as r
+    # The pod's own `image` is no container's.
+    assert r.Everywhere((), {}, {"Container": "image"}).paths(JOBS, "Register") \
+        == ("container.image", "pod.containers.*.image")
+    named = r.Everywhere((), {}, {"Container": "options"}, "log-group").paths(JOBS, "Register")
+    assert named == ("container.options.log-group", "pod.containers.*.options.log-group")
+    assert [r.carried_member(JOBS, "Request", path, False) for path in named] == [(path, "String") for path in named]
+    assert [r._input_path(JOBS, "Request", path) for path in named] == list(named)
+    with pytest.raises(ValueError, match="gives Container the member user, which botocore does not"):
+        r.Everywhere((), {}, {"Container": "user"}).paths(JOBS, "Register")
+
+
+def test_the_vendored_table_reads_the_containers_of_a_batch_job_definition():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]["batch:RegisterJobDefinition"]
+    ranges = "nodeProperties.nodeRangeProperties.*."
+    task = "ecsProperties.taskProperties.*.containers.*."
+    assert members["batch:Image"] == ["containerProperties.image", f"{task}image", f"{ranges}container.image",
+                                      f"{ranges}{task}image"]
+    pod = "eksProperties.podProperties."
+    assert members["batch:EKSImage"] == [f"{within}{pod}{containers}.*.image" for within in ("", ranges)
+                                         for containers in ("containers", "initContainers")]
+    assert members["batch:EKSNamespace"] == [f"{within}{pod}metadata.namespace" for within in ("", ranges)]
+    assert members["batch:AWSLogsGroup"][0] == "containerProperties.logConfiguration.options.awslogs-group"
+    # An option holds the text of a boolean where its key is one.
+    types = document["memberTypes"]["batch:RegisterJobDefinition"]
+    assert types["containerProperties.logConfiguration.options.awslogs-create-group"] == "boolean"
+    assert types["containerProperties.logConfiguration.options.awslogs-group"] == "string"
+    # What a job takes from its definition where it overrides nothing is not in its request.
+    assert document["actions"]["batch:SubmitJob"] == ["batch:ShareIdentifier"]
+    assert document["members"]["batch:SubmitServiceJob"]["batch:ShareIdentifier"] == ["shareIdentifier"]
+
+    assert list(document["nestedEntries"]) == ["batch:RegisterJobDefinition"]
+    pods = [pod.removesuffix("."), f"{pod}containers.*", f"{pod}initContainers.*"]
+    tasks = ["ecsProperties.taskProperties.*", "ecsProperties.taskProperties.*.containers.*"]
+    assert document["nestedEntries"]["batch:RegisterJobDefinition"] == sorted([
+        "containerProperties", *tasks, *pods, ranges.removesuffix("."), f"{ranges}container",
+        *(ranges + each for each in (*tasks, *pods))])
+    broken = {**document, "nestedEntries": {}}
+    assert any("each container of its job definition" in problem for problem in validate(broken))
+    broken["nestedEntries"] = {"batch:RegisterJobDefinition":
+                                  [*document["nestedEntries"]["batch:RegisterJobDefinition"], "tasks.containers"]}
+    assert any("nestedEntries is not what" in problem for problem in validate(broken))
+
+
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["entryLists"] == {"acm-pca:BatchCreateCertificateAuthorityReplica": "Replicas",

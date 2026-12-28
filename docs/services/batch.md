@@ -341,6 +341,10 @@ Fargate declarations, log configuration and ephemeral storage are accepted as me
 ## Limitations
 
 - IAM coverage added here is limited to the five scheduling-policy operations and their tag routes; other Batch operations retain their existing coverage.
+- With IAM enforcement on, `RegisterJobDefinition` is checked with the condition keys of each of its containers
+  (`batch:Image`, `batch:Privileged`, `batch:User`, `batch:LogDriver`, the `batch:AWSLogs*` and the `batch:EKS*` keys)
+  and `SubmitJob` with `batch:ShareIdentifier` (see [IAM](iam.md)). A `privileged` that is no boolean is refused with
+  `SerializationException`.
 - A `SubmitJob` request is checked on the consumable resources it names itself, not on those of its job definition,
   which `RegisterJobDefinition` was checked on.
 - A job's `jobRoleArn` is not vended: with IAM enforcement on, a job's container gets no AWS credentials from Floci

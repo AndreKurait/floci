@@ -5348,7 +5348,9 @@ trust policy and the value it sits in matches nothing.
   `BatchCreateMemoryRecords`, `BatchUpdateMemoryRecords` and `BatchDeleteMemoryRecords`'s records
   (`bedrock-agentcore:namespace`, `bedrock-agentcore:sourceNamespace`) and Marketplace `StartChangeSet`'s changes
   (`catalog:ChangeType`). `entryLists` in `request-condition-keys.json` names those lists, generated from the key
-  types the Service Authorization Reference gives.
+  types the Service Authorization Reference gives. An AWS Batch `RegisterJobDefinition` is checked so too, once for
+  each container it holds, in `containerProperties`, a node range, a task or a pod (`nestedEntries`), each with what its
+  pod says for it beside its own.
 - Where one check of a request still gives a key of one value several, as an ECS `StartTask` naming two container
   instances does `ecs:container-instances` or an EventBridge `PutRule` whose pattern matches two services
   `events:detail.service`, each value is compared alone: an `Allow` statement's condition must hold for every value, and
@@ -6507,6 +6509,20 @@ floci populates:
   [Route 53 condition keys](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)
   page, gives the operations and the format: "a list of VPCs in the request of" those six, "in the format of
   VPCId=<vpc-id>,VPCRegion=<region>". The page asks for the values in lowercase, as AWS's VPC ids and Regions are.
+- `batch:Image`, `batch:User` and `batch:Privileged`: the `image`, `user` and `privileged` of each container a
+  `RegisterJobDefinition` defines, in `containerProperties`, a node range's `container` or a task's `containers`, with
+  `batch:LogDriver`, `batch:AWSLogsGroup`, `batch:AWSLogsRegion`, `batch:AWSLogsStreamPrefix` and
+  `batch:AWSLogsCreateGroup`, its log driver and the `awslogs-*` option of that name. For an Amazon EKS job
+  `batch:EKSImage`, `batch:EKSPrivileged`, `batch:EKSRunAsUser` and `batch:EKSRunAsGroup` are those of each container
+  and init container of its pod, the pod's own `securityContext` included, and `batch:EKSNamespace` and
+  `batch:EKSServiceAccountName` the pod's. A container that leaves a member out has no such key: Floci gives none the
+  value AWS Batch would use (`privileged` false, the `awslogs` driver), so an allow bound to one refuses it. A
+  `SubmitJob` or `SubmitServiceJob` has its `shareIdentifier` as `batch:ShareIdentifier`. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbatch.html)
+  gives `SubmitJob` `batch:EKSImage` and `batch:EKSNamespace` too, which are not read there: a job takes what it does
+  not override from its job definition. A vendored source, `tools/aws/sources/batch-condition-keys.json`, written by
+  `tools/aws/fetch_batch_conditions.py`, pairs each key's row with the member of its name of the API reference's data
+  types.
 - `events:source`, `events:detail-type`, `events:detail.service`, `events:detail.eventTypeCode` and
   `events:detail.userIdentity.principalId`: each literal string a `PutRule` request's event pattern gives the
   event's field of that name, and `events:TargetArn`: the `Arn` of each target a `PutTargets` request adds, not its

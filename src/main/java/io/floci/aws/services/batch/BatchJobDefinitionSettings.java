@@ -2,10 +2,12 @@ package io.floci.aws.services.batch;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,6 +27,40 @@ final class BatchJobDefinitionSettings {
     };
 
     private BatchJobDefinitionSettings() {
+    }
+
+    /**
+     * A request with the {@code privileged} of each of its containers as the boolean it names, read as IAM reads
+     * {@code batch:Privileged} and {@code batch:EKSPrivileged} from it. A value that names none is refused, so none
+     * that IAM read nothing from makes a container privileged.
+     */
+    static JsonNode withPrivilegedRead(JsonNode request) {
+        JsonNode read = request.deepCopy();
+        readPrivileged(read.path("containerProperties"));
+        readPrivilegedOfEach(read);
+        for (JsonNode range : read.path("nodeProperties").path("nodeRangeProperties")) {
+            readPrivileged(range.path("container"));
+            readPrivilegedOfEach(range);
+        }
+        return read;
+    }
+
+    /** The containers of the tasks and the pod that {@code holder}, a request or one of its node ranges, has. */
+    private static void readPrivilegedOfEach(JsonNode holder) {
+        for (JsonNode task : holder.path("ecsProperties").path("taskProperties")) {
+            task.path("containers").forEach(BatchJobDefinitionSettings::readPrivileged);
+        }
+        JsonNode pod = holder.path("eksProperties").path("podProperties");
+        for (String containers : List.of("containers", "initContainers")) {
+            pod.path(containers).forEach(container -> readPrivileged(container.path("securityContext")));
+        }
+    }
+
+    private static void readPrivileged(JsonNode holder) {
+        if (holder instanceof ObjectNode settings && settings.hasNonNull("privileged")) {
+            settings.put("privileged", JsonBooleanCoercion.fromJson(settings.get("privileged"),
+                    "DECIMAL_VALUE can not be converted to a Boolean"));
+        }
     }
 
     /** The {@code ecsProperties} of a request: at least one task, each container naming an image. */

@@ -261,8 +261,28 @@
     "backup:UpdateReportPlan": [
       "backup:FrameworkArns"
     ],
+    "batch:RegisterJobDefinition": [
+      "batch:AWSLogsCreateGroup",
+      "batch:AWSLogsGroup",
+      "batch:AWSLogsRegion",
+      "batch:AWSLogsStreamPrefix",
+      "batch:EKSImage",
+      "batch:EKSNamespace",
+      "batch:EKSPrivileged",
+      "batch:EKSRunAsGroup",
+      "batch:EKSRunAsUser",
+      "batch:EKSServiceAccountName",
+      "batch:Image",
+      "batch:LogDriver",
+      "batch:Privileged",
+      "batch:User"
+    ],
+    "batch:SubmitJob": [
+      "batch:ShareIdentifier"
+    ],
     "batch:SubmitServiceJob": [
-      "batch:SchedulingPriority"
+      "batch:SchedulingPriority",
+      "batch:ShareIdentifier"
     ],
     "batch:UpdateServiceJob": [
       "batch:SchedulingPriority"
@@ -5258,8 +5278,53 @@
     "backup:MpaApprovalTeamArn": [
       "ARN"
     ],
+    "batch:AWSLogsCreateGroup": [
+      "Bool"
+    ],
+    "batch:AWSLogsGroup": [
+      "String"
+    ],
+    "batch:AWSLogsRegion": [
+      "String"
+    ],
+    "batch:AWSLogsStreamPrefix": [
+      "String"
+    ],
+    "batch:EKSImage": [
+      "String"
+    ],
+    "batch:EKSNamespace": [
+      "String"
+    ],
+    "batch:EKSPrivileged": [
+      "Bool"
+    ],
+    "batch:EKSRunAsGroup": [
+      "Numeric"
+    ],
+    "batch:EKSRunAsUser": [
+      "Numeric"
+    ],
+    "batch:EKSServiceAccountName": [
+      "String"
+    ],
+    "batch:Image": [
+      "String"
+    ],
+    "batch:LogDriver": [
+      "String"
+    ],
+    "batch:Privileged": [
+      "Bool"
+    ],
     "batch:SchedulingPriority": [
       "Numeric"
+    ],
+    "batch:ShareIdentifier": [
+      "String"
+    ],
+    "batch:User": [
+      "String"
     ],
     "bedrock-agentcore:DiscoveryUrl": [
       "String"
@@ -7548,6 +7613,16 @@
         "RestApi"
       ]
     },
+    "batch:SubmitJob": {
+      "batch:ShareIdentifier": [
+        "job"
+      ]
+    },
+    "batch:SubmitServiceJob": {
+      "batch:ShareIdentifier": [
+        "service-job"
+      ]
+    },
     "ec2:ModifyApplicationStatusCheck": {
       "ec2:Attribute/Aggregation": [
         "application-status-check"
@@ -8169,6 +8244,18 @@
       "MethodResponse",
       "RestApi",
       "Tags"
+    ],
+    "batch:SubmitJob": [
+      "consumable-resource",
+      "job",
+      "job-definition",
+      "job-definition-revision",
+      "job-queue"
+    ],
+    "batch:SubmitServiceJob": [
+      "job-queue",
+      "quota-share",
+      "service-job"
     ],
     "ec2:ModifyApplicationStatusCheck": [
       "application-status-check",
@@ -9056,9 +9143,103 @@
         "ReportSetting.FrameworkArns.*"
       ]
     },
+    "batch:RegisterJobDefinition": {
+      "batch:AWSLogsCreateGroup": [
+        "containerProperties.logConfiguration.options.awslogs-create-group",
+        "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group",
+        "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-create-group",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group"
+      ],
+      "batch:AWSLogsGroup": [
+        "containerProperties.logConfiguration.options.awslogs-group",
+        "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group",
+        "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-group",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group"
+      ],
+      "batch:AWSLogsRegion": [
+        "containerProperties.logConfiguration.options.awslogs-region",
+        "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region",
+        "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-region",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region"
+      ],
+      "batch:AWSLogsStreamPrefix": [
+        "containerProperties.logConfiguration.options.awslogs-stream-prefix",
+        "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix",
+        "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-stream-prefix",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix"
+      ],
+      "batch:EKSImage": [
+        "eksProperties.podProperties.containers.*.image",
+        "eksProperties.podProperties.initContainers.*.image",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.image",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.image"
+      ],
+      "batch:EKSNamespace": [
+        "eksProperties.podProperties.metadata.namespace",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.metadata.namespace"
+      ],
+      "batch:EKSPrivileged": [
+        "eksProperties.podProperties.containers.*.securityContext.privileged",
+        "eksProperties.podProperties.initContainers.*.securityContext.privileged",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.privileged",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.privileged"
+      ],
+      "batch:EKSRunAsGroup": [
+        "eksProperties.podProperties.containers.*.securityContext.runAsGroup",
+        "eksProperties.podProperties.initContainers.*.securityContext.runAsGroup",
+        "eksProperties.podProperties.securityContext.runAsGroup",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsGroup",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsGroup",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsGroup"
+      ],
+      "batch:EKSRunAsUser": [
+        "eksProperties.podProperties.containers.*.securityContext.runAsUser",
+        "eksProperties.podProperties.initContainers.*.securityContext.runAsUser",
+        "eksProperties.podProperties.securityContext.runAsUser",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsUser",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsUser",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsUser"
+      ],
+      "batch:EKSServiceAccountName": [
+        "eksProperties.podProperties.serviceAccountName",
+        "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.serviceAccountName"
+      ],
+      "batch:Image": [
+        "containerProperties.image",
+        "ecsProperties.taskProperties.*.containers.*.image",
+        "nodeProperties.nodeRangeProperties.*.container.image",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.image"
+      ],
+      "batch:LogDriver": [
+        "containerProperties.logConfiguration.logDriver",
+        "ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver",
+        "nodeProperties.nodeRangeProperties.*.container.logConfiguration.logDriver",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver"
+      ],
+      "batch:Privileged": [
+        "containerProperties.privileged",
+        "ecsProperties.taskProperties.*.containers.*.privileged",
+        "nodeProperties.nodeRangeProperties.*.container.privileged",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.privileged"
+      ],
+      "batch:User": [
+        "containerProperties.user",
+        "ecsProperties.taskProperties.*.containers.*.user",
+        "nodeProperties.nodeRangeProperties.*.container.user",
+        "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.user"
+      ]
+    },
+    "batch:SubmitJob": {
+      "batch:ShareIdentifier": [
+        "shareIdentifier"
+      ]
+    },
     "batch:SubmitServiceJob": {
       "batch:SchedulingPriority": [
         "schedulingPriority"
+      ],
+      "batch:ShareIdentifier": [
+        "shareIdentifier"
       ]
     },
     "batch:UpdateServiceJob": {
@@ -17548,8 +17729,70 @@
     "backup:UpdateReportPlan": {
       "ReportSetting.FrameworkArns.*": "string"
     },
+    "batch:RegisterJobDefinition": {
+      "containerProperties.image": "String",
+      "containerProperties.logConfiguration.logDriver": "LogDriver",
+      "containerProperties.logConfiguration.options.awslogs-create-group": "String",
+      "containerProperties.logConfiguration.options.awslogs-group": "String",
+      "containerProperties.logConfiguration.options.awslogs-region": "String",
+      "containerProperties.logConfiguration.options.awslogs-stream-prefix": "String",
+      "containerProperties.privileged": "Boolean",
+      "containerProperties.user": "String",
+      "ecsProperties.taskProperties.*.containers.*.image": "String",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver": "LogDriver",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group": "String",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group": "String",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region": "String",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix": "String",
+      "ecsProperties.taskProperties.*.containers.*.privileged": "Boolean",
+      "ecsProperties.taskProperties.*.containers.*.user": "String",
+      "eksProperties.podProperties.containers.*.image": "String",
+      "eksProperties.podProperties.containers.*.securityContext.privileged": "Boolean",
+      "eksProperties.podProperties.containers.*.securityContext.runAsGroup": "Long",
+      "eksProperties.podProperties.containers.*.securityContext.runAsUser": "Long",
+      "eksProperties.podProperties.initContainers.*.image": "String",
+      "eksProperties.podProperties.initContainers.*.securityContext.privileged": "Boolean",
+      "eksProperties.podProperties.initContainers.*.securityContext.runAsGroup": "Long",
+      "eksProperties.podProperties.initContainers.*.securityContext.runAsUser": "Long",
+      "eksProperties.podProperties.metadata.namespace": "String",
+      "eksProperties.podProperties.securityContext.runAsGroup": "Long",
+      "eksProperties.podProperties.securityContext.runAsUser": "Long",
+      "eksProperties.podProperties.serviceAccountName": "String",
+      "nodeProperties.nodeRangeProperties.*.container.image": "String",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.logDriver": "LogDriver",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-create-group": "String",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-group": "String",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-region": "String",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-stream-prefix": "String",
+      "nodeProperties.nodeRangeProperties.*.container.privileged": "Boolean",
+      "nodeProperties.nodeRangeProperties.*.container.user": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.image": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver": "LogDriver",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix": "String",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.privileged": "Boolean",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.user": "String",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.image": "String",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.privileged": "Boolean",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsGroup": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsUser": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.image": "String",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.privileged": "Boolean",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsGroup": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsUser": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.metadata.namespace": "String",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsGroup": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsUser": "Long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.serviceAccountName": "String"
+    },
+    "batch:SubmitJob": {
+      "shareIdentifier": "String"
+    },
     "batch:SubmitServiceJob": {
-      "schedulingPriority": "Integer"
+      "schedulingPriority": "Integer",
+      "shareIdentifier": "String"
     },
     "batch:UpdateServiceJob": {
       "schedulingPriority": "Integer"
@@ -21806,8 +22049,70 @@
     "backup:UpdateReportPlan": {
       "ReportSetting.FrameworkArns.*": "string"
     },
+    "batch:RegisterJobDefinition": {
+      "containerProperties.image": "string",
+      "containerProperties.logConfiguration.logDriver": "string",
+      "containerProperties.logConfiguration.options.awslogs-create-group": "boolean",
+      "containerProperties.logConfiguration.options.awslogs-group": "string",
+      "containerProperties.logConfiguration.options.awslogs-region": "string",
+      "containerProperties.logConfiguration.options.awslogs-stream-prefix": "string",
+      "containerProperties.privileged": "boolean",
+      "containerProperties.user": "string",
+      "ecsProperties.taskProperties.*.containers.*.image": "string",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver": "string",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group": "boolean",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group": "string",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region": "string",
+      "ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix": "string",
+      "ecsProperties.taskProperties.*.containers.*.privileged": "boolean",
+      "ecsProperties.taskProperties.*.containers.*.user": "string",
+      "eksProperties.podProperties.containers.*.image": "string",
+      "eksProperties.podProperties.containers.*.securityContext.privileged": "boolean",
+      "eksProperties.podProperties.containers.*.securityContext.runAsGroup": "long",
+      "eksProperties.podProperties.containers.*.securityContext.runAsUser": "long",
+      "eksProperties.podProperties.initContainers.*.image": "string",
+      "eksProperties.podProperties.initContainers.*.securityContext.privileged": "boolean",
+      "eksProperties.podProperties.initContainers.*.securityContext.runAsGroup": "long",
+      "eksProperties.podProperties.initContainers.*.securityContext.runAsUser": "long",
+      "eksProperties.podProperties.metadata.namespace": "string",
+      "eksProperties.podProperties.securityContext.runAsGroup": "long",
+      "eksProperties.podProperties.securityContext.runAsUser": "long",
+      "eksProperties.podProperties.serviceAccountName": "string",
+      "nodeProperties.nodeRangeProperties.*.container.image": "string",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.logDriver": "string",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-create-group": "boolean",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-group": "string",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-region": "string",
+      "nodeProperties.nodeRangeProperties.*.container.logConfiguration.options.awslogs-stream-prefix": "string",
+      "nodeProperties.nodeRangeProperties.*.container.privileged": "boolean",
+      "nodeProperties.nodeRangeProperties.*.container.user": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.image": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.logDriver": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-create-group": "boolean",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-group": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-region": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.logConfiguration.options.awslogs-stream-prefix": "string",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.privileged": "boolean",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*.user": "string",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.image": "string",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.privileged": "boolean",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsGroup": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*.securityContext.runAsUser": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.image": "string",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.privileged": "boolean",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsGroup": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*.securityContext.runAsUser": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.metadata.namespace": "string",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsGroup": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.securityContext.runAsUser": "long",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.serviceAccountName": "string"
+    },
+    "batch:SubmitJob": {
+      "shareIdentifier": "string"
+    },
     "batch:SubmitServiceJob": {
-      "schedulingPriority": "integer"
+      "schedulingPriority": "integer",
+      "shareIdentifier": "string"
     },
     "batch:UpdateServiceJob": {
       "schedulingPriority": "integer"
@@ -26454,6 +26759,8 @@
     "backup:PutBackupVaultLockConfiguration": "rest-json",
     "backup:UpdateRecoveryPointIndexSettings": "rest-json",
     "backup:UpdateReportPlan": "rest-json",
+    "batch:RegisterJobDefinition": "rest-json",
+    "batch:SubmitJob": "rest-json",
     "batch:SubmitServiceJob": "rest-json",
     "batch:UpdateServiceJob": "rest-json",
     "bedrock-agentcore:BatchCreateMemoryRecords": "rest-json",
@@ -29218,6 +29525,23 @@
     "sagemaker:CreateTrainingJob": "InputDataConfig",
     "securityhub:BatchImportFindings": "Findings",
     "securityhub:BatchUpdateFindings": "RelatedFindings"
+  },
+  "nestedEntries": {
+    "batch:RegisterJobDefinition": [
+      "containerProperties",
+      "ecsProperties.taskProperties.*",
+      "ecsProperties.taskProperties.*.containers.*",
+      "eksProperties.podProperties",
+      "eksProperties.podProperties.containers.*",
+      "eksProperties.podProperties.initContainers.*",
+      "nodeProperties.nodeRangeProperties.*",
+      "nodeProperties.nodeRangeProperties.*.container",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*",
+      "nodeProperties.nodeRangeProperties.*.ecsProperties.taskProperties.*.containers.*",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.containers.*",
+      "nodeProperties.nodeRangeProperties.*.eksProperties.podProperties.initContainers.*"
+    ]
   },
   "addressForms": {
     "ses:FeedbackAddress": "addrSpec",

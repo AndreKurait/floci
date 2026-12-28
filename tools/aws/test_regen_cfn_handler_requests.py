@@ -133,6 +133,15 @@ def test_a_condition_member_inside_a_structure_is_matched_letter_case_aside_and_
         "variables[].value": "Variables[]/Value"}
 
 
+def test_a_condition_member_that_is_an_entry_of_a_map_is_given_by_the_entry_of_its_key():
+    shapes = {THING: {"members": {"Logs": "L", "Boxes": "B"}},
+              "L": {"type": "structure", "members": {"Options": "O"}}, "O": {"type": "map", "value": "String"},
+              "B": {"type": "list", "member": "L"}}
+    keys = {"test:LogGroup": ["logs.options.log-group", "boxes.*.options.log-group"], "test:Kind": ["logs.log-group"]}
+    assert r.conditions(keys, {}, ["Logs", "Boxes"], None, r.holding(shapes, THING)) == {
+        "boxes[].options.log-group": "Boxes[]/Options/log-group", "logs.options.log-group": "Logs/Options/log-group"}
+
+
 def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has_its_shapes():
     keys = json.loads(r.CONDITIONS.read_text())
     shapes = r.property_shapes()

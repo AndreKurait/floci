@@ -1414,6 +1414,9 @@ class CfnHandlerAccessTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:artifacts.encryptionDisabled | {"Name": "p", "Artifacts": {"EncryptionDisabled": %s}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:Privileged | {"Type": "container", "ContainerProperties": {"Image": "i", "Privileged": %s}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:Privileged | {"Type": "multinode", "NodeProperties": {"NumNodes": 2, "MainNode": 0, "NodeRangeProperties": [{"TargetNodes": "0", "Container": {"Image": "i"}}, {"TargetNodes": "1", "Container": {"Image": "i", "Privileged": %s}}]}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:EKSPrivileged | {"Type": "container", "EksProperties": {"PodProperties": {"Containers": [{"Image": "i"}], "InitContainers": [{"Image": "i", "SecurityContext": {"Privileged": %s}}]}}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | {"Name": "p", "Environment": {"PrivilegedMode": %s}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | {"ExportConfig": {"S3Destination": {"EncryptionDisabled": %s}}}
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | {"Family": "f", "ContainerDefinitions": [{"Name": "a"}, {"Name": "b", "Privileged": %s}]}

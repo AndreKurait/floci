@@ -1823,6 +1823,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_sagemaker_conditions.py \
 	tools/aws/sources/bedrock-agentcore-condition-keys.json tools/aws/fetch_bedrock_agentcore_conditions.py \
 	tools/aws/test_fetch_bedrock_agentcore_conditions.py \
+	tools/aws/sources/batch-condition-keys.json tools/aws/fetch_batch_conditions.py \
+	tools/aws/test_fetch_batch_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py tools/aws/test_fetch_ram_conditions.py \
