@@ -596,7 +596,13 @@ public class IamConditionContextResolver {
         return resourceTags(null, resource);
     }
 
-    /** The resource's stored tags under its own and the caller's keys, excluding keys the action does not read. */
+    /**
+     * The condition keys {@link #resourceTags(String)} gives the resource {@code resource} names, as a request for
+     * {@code action} reads them: without the keys the generated IAM condition-key table does not read for the action
+     * (it reads no resource tag for {@code iam:PassRole}). Null when none is left. The tags of another service's
+     * resource are read under the keys the action's own service gives its type: an instance's under
+     * {@code ssm:resourceTag/} for {@code ssm:SendCommand}, under {@code ec2:ResourceTag/} for EC2's own actions.
+     */
     public Map<String, List<String>> resourceTags(String action, String resource) {
         if (!AwsArnUtils.isArn(resource)) {
             return null;
@@ -612,13 +618,12 @@ public class IamConditionContextResolver {
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
         Map<String, String> tags = withInheritedTags(resource, own, inherited -> storedTags(inherited, stored));
-        Set<String> prefixes = new LinkedHashSet<>(resourceTagPrefixes(namespace, resource, types));
-        if (action != null && action.contains(":")) {
-            String callerNamespace = action.substring(0, action.indexOf(':'));
-            Map<String, List<String>> callerTypes = RequestResourceMembers.table().resourceTagKeys()
-                    .getOrDefault(callerNamespace, Map.of());
-            prefixes.addAll(resourceTagPrefixes(callerNamespace, resource, callerTypes));
-        }
+        String actionNamespace = action != null && action.contains(":") ? action.substring(0, action.indexOf(':'))
+                : namespace;
+        List<String> underAction = actionNamespace.equals(namespace) ? List.of()
+                : resourceTagPrefixes(actionNamespace, resource, RequestResourceMembers.table().resourceTagKeys()
+                        .getOrDefault(actionNamespace, Map.of()));
+        List<String> prefixes = underAction.isEmpty() ? resourceTagPrefixes(namespace, resource, types) : underAction;
         Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         tags.forEach((key, value) -> prefixes.forEach(prefix ->
                 conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
