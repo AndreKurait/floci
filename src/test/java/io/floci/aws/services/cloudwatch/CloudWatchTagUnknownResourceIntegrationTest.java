@@ -233,6 +233,7 @@ class CloudWatchTagUnknownResourceIntegrationTest {
                 .body(not(containsString("<Message")));
     }
 
+    /** A Contributor Insights rule that does not exist is refused as any other resource is, without a message. */
     @Test
     void aMissingInsightRuleUsesItsSupportedResourceHandler() {
         query("TagResource")
@@ -244,7 +245,7 @@ class CloudWatchTagUnknownResourceIntegrationTest {
             .then()
                 .statusCode(404)
                 .body("ErrorResponse.Error.Code", equalTo("ResourceNotFoundException"))
-                .body("ErrorResponse.Error.Message", containsString("No CloudWatch resource matches the ARN"));
+                .body(not(containsString("<Message")));
     }
 
     /**
