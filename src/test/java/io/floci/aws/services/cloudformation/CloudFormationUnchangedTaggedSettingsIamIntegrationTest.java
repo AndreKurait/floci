@@ -27,6 +27,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -60,9 +62,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                   "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
         Names names = new Names("kept-" + suffix.toLowerCase(), account, role, "");
         kept.before.forEach(call -> send(call, names));
-        String template = "{\"Resources\":{\"Resource\":{\"Type\":\"" + kept.type + "\",\"Properties\":{"
-                + names.in(kept.properties) + "}}" + names.in(kept.with) + "},\"Outputs\":{\"Id\":{\"Value\":"
-                + kept.id + "}}}";
+        String template = names.template(kept);
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         Names made = new Names(names.name, account, role, physicalId());
         Matcher version = VERSION.matcher(send(kept.read, made));
@@ -86,24 +86,51 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         }
     }
 
-    /** An update makes a resource that was deleted outside the stack again, which takes more than the right to tag. */
+    /** An update makes a resource that was deleted outside the stack again, which takes more than what it changes. */
     @ParameterizedTest
     @MethodSource("gone")
     void aResourceThatIsGoneIsMadeAgainOnlyWithTheRightTo(Kept gone) {
         Names names = new Names("gone-" + suffix.toLowerCase(), account, "", "");
-        String template = resource(gone.type, names.in(gone.properties));
-        String retagged = template.replace(names.in(gone.given), names.in(gone.changed));
-        assertTrue(!retagged.equals(template));
+        String template = names.template(gone);
+        String changed = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!changed.equals(template));
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
-        send(gone.change, names);
+        Names made = new Names(names.name, account, "", physicalId());
+        send(gone.change, made);
 
-        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction)), retagged, "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction)), changed, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: " + gone.action));
-        assertThat(send(gone.read, names), not(containsString(names.name)));
+        assertThat(send(gone.read, made), not(containsString(made.fill(gone.outside))));
 
-        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), retagged, "UPDATE_COMPLETE");
-        assertThat(send(gone.read, names), containsString(names.name));
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), changed, "UPDATE_COMPLETE");
+        assertThat(send(gone.read, made), containsString(made.fill(gone.outside)));
+    }
+
+    /** An update of a deployment makes another one and deletes the one before. */
+    @Test
+    void anUpdateMakesAnotherDeploymentOnlyWithTheRightTo() {
+        String template = """
+                {"Resources":{"Api":{"Type":"AWS::ApiGateway::RestApi","Properties":{"Name":"api"}},
+                "Method":{"Type":"AWS::ApiGateway::Method","Properties":{"RestApiId":{"Ref":"Api"},
+                "ResourceId":{"Fn::GetAtt":["Api","RootResourceId"]},"HttpMethod":"GET","AuthorizationType":"NONE",
+                "Integration":{"Type":"MOCK"}}},
+                "Resource":{"Type":"AWS::ApiGateway::Deployment","DependsOn":"Method","Properties":{
+                "RestApiId":{"Ref":"Api"},"Description":"first"}}},
+                "Outputs":{"Id":{"Value":{"Ref":"Resource"}}}}""";
+        String changed = template.replace("first", "second");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String first = physicalId();
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE")), changed,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: apigateway:POST"));
+        assertEquals(first, physicalId());
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE", "apigateway:POST")),
+                changed, "UPDATE_COMPLETE");
+        assertNotEquals(first, physicalId());
     }
 
     /** An update puts a dashboard's body without its tags, but gives them to one that it has to make again. */
@@ -135,10 +162,18 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> gone() {
         String watch = "GraniteServiceVersion20100801.";
-        return watchers().filter(kept -> GONE.containsKey(kept.type)).map(kept -> kept.then("'red'", "'blue'",
-                "cloudwatch:Put" + GONE.get(kept.type)).change(json("monitoring", watch
-                        + (kept.type.endsWith("Rule") ? "DeleteInsightRules" : "DeleteAlarms"),
-                        kept.type.endsWith("Rule") ? "{'RuleNames':['{name}']}" : "{'AlarmNames':['{name}']}")));
+        return Stream.concat(watchers().filter(kept -> GONE.containsKey(kept.type)).map(kept -> kept.then("'red'",
+                "'blue'", "cloudwatch:Put" + GONE.get(kept.type)).read(kept.read, "{name}").change(json("monitoring",
+                        watch + (kept.type.endsWith("Rule") ? "DeleteInsightRules" : "DeleteAlarms"),
+                        kept.type.endsWith("Rule") ? "{'RuleNames':['{name}']}" : "{'AlarmNames':['{name}']}"))),
+                Stream.of(kept("AWS::ApiGatewayV2::DomainName", """
+                        'DomainName':'{name}.example.com','DomainNameConfigurations':[{'EndpointType':'REGIONAL',
+                        'IpAddressType':'ipv4',
+                        'CertificateArn':'arn:aws:acm:us-east-1:{account}:certificate/test'}]""" + MAP)
+                        .tags("apigateway:PATCH")
+                        .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
+                        .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
+                        .then("'ipv4'", "'dualstack'", "apigateway:POST")));
     }
 
     private String physicalId() {
@@ -875,6 +910,11 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         /** As JSON, which is written with single quotes here. */
         String in(String text) {
             return fill(text).replace('\'', '"');
+        }
+
+        String template(Kept kept) {
+            return "{\"Resources\":{\"Resource\":{\"Type\":\"" + kept.type + "\",\"Properties\":{" + in(kept.properties)
+                    + "}}" + in(kept.with) + "},\"Outputs\":{\"Id\":{\"Value\":" + kept.id + "}}}";
         }
     }
 

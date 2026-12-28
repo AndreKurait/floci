@@ -1692,6 +1692,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("canarySettings", canary);
         }
 
+        // An update makes another deployment, too.
+        ctx.requireCreate(r, props);
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
         r.getAttributes().put("DeploymentId", deployment.id());
