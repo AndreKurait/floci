@@ -115,8 +115,6 @@ import java.util.stream.Stream;
  */
 final class TrinoSqlCompatibility {
 
-    /** What opens, and closes, DuckDB's dollar-quoted literal. */
-    private static final Pattern DOLLAR_QUOTE = Pattern.compile("\\$(?:[\\p{L}_][\\p{L}\\p{N}_]*)?\\$");
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
     private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
     private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
@@ -3190,15 +3188,15 @@ final class TrinoSqlCompatibility {
      * starts there. A backtick-quoted identifier is skipped like a double-quoted one: Trino's lexer reads it as
      * one token (and rejects it in a query), and Hive DDL names columns with it. A block comment ends at its
      * first {@code *}{@code /}, as in Trino, or, with {@code asDuckDb}, at the one matching its opening. The
-     * literals only DuckDB has are then skipped too, and names, since a {@code $} inside one opens no literal.
+     * tokens {@link DuckDbTokens} knows are then skipped too.
      */
     private static int skipLiteralOrComment(String sql, int i, boolean asDuckDb) {
         char c = sql.charAt(i);
-        if (asDuckDb && c == '$') {
-            return skipDollarQuoted(sql, i);
-        }
-        if (asDuckDb && (Character.isLetter(c) || c == '_')) {
-            return skipNameOrEscapeString(sql, i);
+        if (asDuckDb) {
+            int end = DuckDbTokens.skip(sql, i);
+            if (end > i) {
+                return end;
+            }
         }
         if (c == '\'' || c == '"' || c == '`') {
             return skipQuoted(sql, i);
@@ -3234,33 +3232,6 @@ final class TrinoSqlCompatibility {
             return sql.length();
         }
         return i;
-    }
-
-    /** Index just past DuckDB's {@code $$...$$} or {@code $tag$...$tag$} starting at {@code i}, or {@code i}. */
-    private static int skipDollarQuoted(String sql, int i) {
-        Matcher opening = DOLLAR_QUOTE.matcher(sql).region(i, sql.length());
-        if (!opening.lookingAt()) {
-            return i;
-        }
-        int close = sql.indexOf(opening.group(), opening.end());
-        return close < 0 ? sql.length() : close + opening.group().length();
-    }
-
-    /** Index just past the name starting at {@code i}, or past DuckDB's {@code E'...'}, where a backslash escapes. */
-    private static int skipNameOrEscapeString(String sql, int i) {
-        int end = i + 1;
-        while (end < sql.length() && (Character.isLetterOrDigit(sql.charAt(end)) || sql.charAt(end) == '_'
-                || sql.charAt(end) == '$')) {
-            end++;
-        }
-        if (end > i + 1 || Character.toLowerCase(sql.charAt(i)) != 'e' || !sql.startsWith("'", end)) {
-            return end;
-        }
-        end++;
-        while (end < sql.length() && (sql.charAt(end) != '\'' || sql.startsWith("''", end))) {
-            end += sql.charAt(end) == '\\' || sql.charAt(end) == '\'' ? 2 : 1;
-        }
-        return Math.min(end + 1, sql.length());
     }
 
     /** Index just past the literal or quoted identifier starting at {@code i}, doubled quotes included. */

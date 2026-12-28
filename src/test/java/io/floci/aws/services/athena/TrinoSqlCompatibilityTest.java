@@ -1305,7 +1305,14 @@ class TrinoSqlCompatibilityTest {
             "INSERT INTO t VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
             "INSERT INTO t VALUES (1$q$'$q$); INSERT INTO t VALUES ($q$'$q$)",
             "INSERT INTO t VALUES (E'\\''); INSERT INTO t VALUES (e'')",
-            "INSERT INTO a$$ VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)"})
+            "INSERT INTO a$$ VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (1_0$$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (1.5e3$$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t VALUES (E'a' -- b\n -- c\n '\\''); INSERT INTO t VALUES (e'')",
+            "INSERT INTO t VALUES (E'a'\u00A0\r'\\''); INSERT INTO t VALUES (e'')",
+            "INSERT INTO t VALUES ($\u2460$'$\u2460$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO \u2460$$ VALUES ($$'$$); INSERT INTO t VALUES ($$'$$)",
+            "INSERT INTO t SELECT a\u00A0$$'$$; INSERT INTO t VALUES ($$'$$)"})
     void aSecondStatementAfterADuckDbLiteralCounts(String sql) {
         assertTrue(TrinoSqlCompatibility.holdsSeveralStatements(sql));
     }
@@ -1315,6 +1322,7 @@ class TrinoSqlCompatibilityTest {
             "SELECT $$it$$ AS a, $q$ $$ $q$ AS b;",
             "SELECT E'it\\\\' AS a, e'' AS b, type'c' AS c",
             "SELECT 'a;b' LIKE 'a;%' ESCAPE'\\'",
+            "SELECT E'a' '\\', 1_0 AS \u2460, E'a'\n';' AS b",
             "SELECT * FROM \"t$files\" WHERE a = '$$;' AND b$$ = $1"})
     void oneStatementWithDuckDbLiteralsIsOne(String sql) {
         assertFalse(TrinoSqlCompatibility.holdsSeveralStatements(sql));
