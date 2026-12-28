@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTagKeys;
@@ -55,8 +56,24 @@ final class CfnStackTags {
             "AWS::SSM::Document", "Floci creates none with tags");
 
     private static final Logger LOG = Logger.getLogger(CfnStackTags.class);
+    /** "A maximum number of 50 tags can be specified", says the page of CreateStack, and that of a nested stack. */
+    private static final int MOST = 50;
 
     private CfnStackTags() {
+    }
+
+    /**
+     * Refuses {@code tags} for a stack, also a nested one, with the answers AWS gives CreateStack: a key only
+     * AWS may give, in any letter case, and more tags than a stack can have.
+     */
+    static void require(Map<String, String> tags) {
+        if (tags.keySet().stream().anyMatch(ReservedTagKeys::isReserved)) {
+            throw new AwsException("ValidationError",
+                    "aws: prefixed tag key names are not allowed for external use.", 400);
+        }
+        if (tags.size() > MOST) {
+            throw new AwsException("ValidationError", "Tags must have length less than or equal to " + MOST, 400);
+        }
     }
 
     /** Whether a resource of {@code type} is given the tags of its stack. */

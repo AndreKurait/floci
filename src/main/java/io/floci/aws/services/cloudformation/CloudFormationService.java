@@ -8822,7 +8822,8 @@ public class CloudFormationService implements ResourceProvider {
             });
         }
         Map<String, String> childTags = new LinkedHashMap<>(inheritedTags);
-        childTags.putAll(ProvisionContext.resolveTags(props, "Tags", engine));
+        Map<String, String> ownTags = ProvisionContext.resolveTags(props, "Tags", engine);
+        childTags.putAll(ownTags);
         String childTemplate;
         try {
             childTemplate = fetchTemplateFromS3(templateUrl, region);
@@ -8838,9 +8839,13 @@ public class CloudFormationService implements ResourceProvider {
         // CloudFormation creates or updates the child with these values, so the call fails as a
         // CreateStack or UpdateStack would, before the child is created or changed: a parameter
         // without a value, or a Fn::GetStackOutput where the child's template may not hold one
-        // (measured: the Child resource fails with the template error, and the parent rolls back).
+        // (measured: the Child resource fails with the template error, and the parent rolls back). Tags
+        // the parent already has are not refused again.
         String childStackId = childCreate ? newStackId(childStackName, region, accountId) : childStack.getStackId();
         try {
+            if (!ownTags.isEmpty()) {
+                CfnStackTags.require(childTags);
+            }
             requireParameterValues(childTemplate, childParams);
             validateGetStackOutputPlacement(childTemplate, childParams, childStackName,
                     childStackId, region, accountId);

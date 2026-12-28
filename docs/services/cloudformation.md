@@ -1827,7 +1827,11 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
 - An Auto Scaling group gives them to its instances too, "regardless of the
   [`PropagateAtLaunch`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
   setting".
-- A nested stack has the tags of its parent and gives them to its own resources.
+- A nested stack has the tags of its parent and gives them to its own resources. The `Tags` its resource has in the
+  template are held to what the tags of a stack are.
+- A key that begins with `aws:`, in any letter case, and more than
+  [50 tags](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStack.html) are refused with
+  `ValidationError`.
 - A resource of a stack that was made before Floci did this gets the tags with the next update that changes the resource
   or the tags of the stack.
 - With IAM enforcement on they need the [right to tag](#permissions-for-a-stacks-resources), as the template's do.

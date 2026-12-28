@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.tags;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -57,6 +58,49 @@ class CloudFormationUpdateStackTagsIntegrationTest {
             cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);
         }
+    }
+
+    /** The answers are those AWS gave. */
+    @Test
+    void aKeyOnlyAwsMayGiveAndMoreThanFiftyTagsAreRefused() {
+        String stackName = "cfn-refused-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String template = "{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}}}";
+        assertRefused("CreateStack", stackName, template);
+        cfn("DescribeStacks", stackName).when().post("/").then().statusCode(400)
+                .body(containsString("Stack with id " + stackName + " does not exist"));
+
+        withTags(cfn("CreateStack", stackName).formParam("TemplateBody", template), 50)
+                .when().post("/").then().statusCode(200);
+        try {
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertEquals(50, tags(stackName).size());
+
+            assertRefused("UpdateStack", stackName, template);
+            assertRefused("CreateChangeSet", stackName, template);
+            assertEquals(50, tags(stackName).size());
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+        } finally {
+            cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stackName);
+        }
+    }
+
+    private static void assertRefused(String action, String stackName, String template) {
+        cfn(action, stackName).formParam("TemplateBody", template).formParam("ChangeSetName", "refused")
+                .formParam("Tags.member.1.Key", "aws:cloudformation:stack-name")
+                .formParam("Tags.member.1.Value", "other")
+                .when().post("/").then().statusCode(400).body(containsString("<Code>ValidationError</Code>"),
+                        containsString("aws: prefixed tag key names are not allowed for external use."));
+        withTags(cfn(action, stackName).formParam("TemplateBody", template).formParam("ChangeSetName", "refused"), 51)
+                .when().post("/").then().statusCode(400).body(containsString("<Code>ValidationError</Code>"),
+                        containsString("Tags must have length less than or equal to 50"));
+    }
+
+    private static RequestSpecification withTags(RequestSpecification request, int count) {
+        for (int i = 1; i <= count; i++) {
+            request.formParam("Tags.member." + i + ".Key", "k" + i).formParam("Tags.member." + i + ".Value", "v");
+        }
+        return request;
     }
 
     @Test
