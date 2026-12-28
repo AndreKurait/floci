@@ -277,6 +277,7 @@ class HttpAuthorizerPermissionTest {
 
     private ApiGatewayExecuteController controller(String version, boolean simpleResponses) {
 
+        authorizer.setAuthorizerId("auth");
         authorizer.setAuthorizerType("REQUEST");
         authorizer.setAuthorizerUri("arn:aws:lambda:us-west-2:444455556666:function:authorizer:live");
         authorizer.setAuthorizerPayloadFormatVersion(version);
