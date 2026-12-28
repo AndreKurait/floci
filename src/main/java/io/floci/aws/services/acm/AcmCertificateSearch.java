@@ -119,9 +119,12 @@ public class AcmCertificateSearch {
         boolean imported = certificate.getType() == CertificateType.IMPORTED;
         ObjectNode node = JsonNodeFactory.instance.objectNode();
         putTime(node, "CreatedAt", certificate.getCreatedAt());
-        node.put("Exported", Boolean.TRUE.equals(certificate.getExported()));
+        node.put("Exported", certificate.isExported());
         node.put("InUse", inUse);
-        node.put("RenewalEligibility", "INELIGIBLE");
+        node.put("RenewalEligibility", AcmJsonHandler.renewalEligibility(certificate));
+        if (certificate.getRenewalStatus() != null) {
+            node.put("RenewalStatus", certificate.getRenewalStatus());
+        }
         putTime(node, "RevokedAt", certificate.getRevokedAt());
         node.put("Status", certificate.getStatus().name());
         node.put("Type", certificate.getType().name());
@@ -274,12 +277,13 @@ public class AcmCertificateSearch {
             case "ISSUED_AT" -> metadataOf(result).path("IssuedAt");
             case "MANAGED_BY" -> metadataOf(result).path("ManagedBy");
             case "RENEWAL_ELIGIBILITY" -> metadataOf(result).path("RenewalEligibility");
+            case "RENEWAL_STATUS" -> metadataOf(result).path("RenewalStatus");
             case "REVOKED_AT" -> metadataOf(result).path("RevokedAt");
             case "STATUS" -> metadataOf(result).path("Status");
             case "TYPE" -> metadataOf(result).path("Type");
             case "VALIDATION_METHOD" -> metadataOf(result).path("ValidationMethod");
             case "CERTIFICATE_KEY_PAIR_ORIGIN" -> metadataOf(result).path("CertificateKeyPairOrigin");
-            // Floci renews no certificate and issues none over ACME, so these sort by ARN alone.
+            // Floci issues no certificate over ACME, so the ACME members sort by ARN alone.
             default -> JsonNodeFactory.instance.missingNode();
         };
         return value.isNumber() ? String.format(Locale.ROOT, "%020.3f", JsonNodes.decimalValue(value).add(YEAR_ONE))

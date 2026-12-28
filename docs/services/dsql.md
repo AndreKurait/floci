@@ -84,7 +84,8 @@ When Floci runs in Docker, publish `5432` alongside `4566`.
   role, an ECS task's role with `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED`, an `AssumeRole`
   session, an IAM user's key), its ARN with its path.
 - The signature is verified like any other Floci IAM token: the `test` key, or a key or session
-  Floci issued. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
+  Floci issued. The token has to be signed for the service `dsql` and the cluster's Region, on the date
+  its credential names, and for no longer than a week. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
   `dsql:DbConnectAdmin` or `dsql:DbConnect` on the cluster ARN, and the cluster's resource-based
   policy is evaluated as DSQL evaluates it on connect, with the client's address as
   `aws:SourceIp`, one of the keys DSQL's guide lists for it ("Use condition keys like
@@ -214,7 +215,9 @@ list of one value written as that value, condition values as text, an account id
 and `2008-10-17` when it has no `Version`. A policy's version is the time it was set, in epoch
 milliseconds. With IAM enforcement on, the cluster's policy is evaluated for every control plane
 call on the cluster, as DSQL evaluates it, and when a client connects (see
-[Authentication](#authentication)). Each control plane call is checked against the cluster it names,
+[Authentication](#authentication)), except for the root of the cluster's account, whom
+[no cluster policy restricts](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html).
+Each control plane call is checked against the cluster it names,
 and `CreateCluster` and `ListClusters` against `cluster/*`.
 
 ## CloudFormation
@@ -382,8 +385,8 @@ Floci serves clusters on `5432`):
 | `FLOCI_SERVICES_DSQL_MOCK` | `false` | Clusters without a database, `ACTIVE` at once and without Docker: enough for the control plane and CloudFormation |
 | `FLOCI_SERVICES_DSQL_PORT` | `5432` | Port every cluster endpoint is served on |
 | `FLOCI_SERVICES_DSQL_ENDPOINT_SUFFIX` | `localhost.floci.io` | Domain the endpoints are named under, `<cluster-id>.dsql.<region>.<suffix>` |
-| `FLOCI_SERVICES_DSQL_IMAGE` | `postgres:16-alpine` | Image each cluster's database runs in |
-| `FLOCI_SERVICES_DSQL_DOCKER_NETWORK` | Floci's network | Docker network for the databases |
+| `FLOCI_SERVICES_DSQL_IMAGE` | `postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` | Image each cluster's database runs in |
+| `FLOCI_SERVICES_DSQL_DOCKER_NETWORK` | `floci-aws-backend-dsql`, made for them | Docker network for the databases; see [Backend networks](../configuration/docker.md#backend-networks) |
 | `FLOCI_SERVICES_DSQL_BACKEND` | `docker` | `docker` (a container per cluster) or `external` (a server that already runs, see [External PostgreSQL backend](#external-postgresql-backend)) |
 | `FLOCI_SERVICES_DSQL_EXTERNAL_HOST` | none | Host of the external server; required with `external` |
 | `FLOCI_SERVICES_DSQL_EXTERNAL_PORT` | `5432` | Port of the external server |
@@ -395,6 +398,16 @@ With the Docker backend, a cluster's data lives in a Docker volume of its own, o
 persistent path, and is removed with the cluster under the same policy as RDS's
 (`prune-volumes-on-delete`). With persistent storage a cluster comes back, with its data, when
 Floci restarts.
+
+`POST /_floci/state/reset` removes the databases of every account's clusters as deleting each
+cluster does, on an external server too, before the clusters go. While it runs, requests that
+create, change, tag or delete a cluster answer `ServiceUnavailable` (503). It waits up to 15
+seconds for databases still starting or being removed and answers 503 when they take longer. When a
+database cannot be removed the reset fails, keeps that cluster and the rest of the state, and can
+be sent again. A container that Floci has not started since its own start is left behind, with a
+warning in the log, when no Docker daemon answers. An external server that does not answer fails
+the reset, since its databases may still be there. If that server is gone for good, start Floci
+with `FLOCI_SERVICES_DSQL_BACKEND=docker` once and reset then.
 
 See the [Aurora DSQL API Reference](https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/Welcome.html)
 and the [Aurora DSQL User Guide](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html).

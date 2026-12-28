@@ -4,20 +4,27 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CsvParser;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.athena.model.AclConfiguration;
 import io.floci.aws.services.athena.model.CreateWorkGroupConfigurationRequest;
 import io.floci.aws.services.athena.model.CreateWorkGroupRequest;
 import io.floci.aws.services.athena.model.DataCatalog;
+import io.floci.aws.services.athena.model.EncryptionConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfiguration;
 import io.floci.aws.services.athena.model.ManagedQueryResultsConfigurationUpdates;
+import io.floci.aws.services.athena.model.PreparedStatement;
 import io.floci.aws.services.athena.model.QueryExecution;
 import io.floci.aws.services.athena.model.QueryExecutionContext;
 import io.floci.aws.services.athena.model.QueryExecutionState;
@@ -37,7 +44,12 @@ import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3ConditionKeys;
+import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
 import io.smallrye.common.vertx.VertxContext;
@@ -49,6 +61,7 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -56,6 +69,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -66,8 +80,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class AthenaService {
@@ -97,8 +114,8 @@ public class AthenaService {
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
     private static final long MIN_BYTES_SCANNED_CUTOFF_PER_QUERY = 10_000_000L;
-    private static final String WORKGROUP_RESOURCE = "workgroup/";
-    private static final String DATA_CATALOG_RESOURCE = "datacatalog/";
+    private static final String WORKGROUP_RESOURCE = AthenaResourceType.WORKGROUP.prefix();
+    private static final String DATA_CATALOG_RESOURCE = AthenaResourceType.DATA_CATALOG.prefix();
     private static final Set<String> CATALOG_TYPES = Set.of("LAMBDA", "GLUE", "HIVE", "FEDERATED");
     private static final Set<String> CONNECTION_TYPES = Set.of(
             "DYNAMODB", "MYSQL", "POSTGRESQL", "REDSHIFT", "ORACLE", "SYNAPSE", "SQLSERVER", "DB2",
@@ -138,8 +155,7 @@ public class AthenaService {
     private final StorageBackend<String, DataCatalog> dataCatalogStore;
     private final StorageBackend<String, List<String>> resultColumnTypeStore;
     // The Region each query execution was started in, by its id: the execution's own record is the API's shape, which
-    // carries none. Athena answers the execution in that Region alone, and IAM checks a request naming it on its
-    // workgroup there.
+    // carries none, and IAM checks a request naming the execution on its workgroup in that Region alone.
     private final StorageBackend<String, String> queryRegionStore;
     private final FlociDuckClient duckClient;
     private final GlueService glueService;
@@ -152,6 +168,7 @@ public class AthenaService {
     private final AthenaCreateTableAsExecutor createTableAsExecutor;
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final AthenaResultEncryption resultEncryption;
     /** Bounded by the length Athena's model allows a token, as a Glue table name may take more. */
     private final SignedMarkers tableListingMarkers = new SignedMarkers(1024);
 
@@ -165,7 +182,8 @@ public class AthenaService {
                          GlueViewDdlBuilder ddlBuilder,
                          RegionResolver regionResolver,
                          AthenaIcebergStatements icebergStatements,
-                         IamEnforcementFilter iamEnforcementFilter) {
+                         IamEnforcementFilter iamEnforcementFilter,
+                         IamConditionContextResolver conditions) {
         this.queryStore = storageFactory.create("athena", "queries.json",
                 new TypeReference<>() {});
         this.workGroupStore = storageFactory.create("athena", "workgroups.json",
@@ -185,6 +203,7 @@ public class AthenaService {
         this.regionResolver = regionResolver;
         this.icebergStatements = icebergStatements;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.resultEncryption = new AthenaResultEncryption(conditions, s3Service, regionResolver);
         this.hiveDdlExecutor = new AthenaHiveDdlExecutor(glueService, s3Service, icebergStatements);
         this.createTableAsExecutor = new AthenaCreateTableAsExecutor(glueService, s3Service, duckClient,
                 hiveDdlExecutor);
@@ -250,15 +269,16 @@ public class AthenaService {
         boolean producesRows = producesResultRows(query);
         // AWS reports the result object itself as the OutputLocation, not a directory prefix, for every statement:
         // the same key is written and returned to the client.
-        ConfiguredLocation configured = configuredOutputLocation(queryWorkGroup, resultConfiguration);
+        ResultSettings configured = resultSettings(queryWorkGroup, resultConfiguration);
         String configuredLocation = configured.location();
         String reportedLocation = outputObject(configuredLocation,
                 id + resultFileExtension(producesRows, ddl));
         // Statements that do not return rows must not be wrapped in a result COPY.
         String outputLocation = producesRows ? reportedLocation : null;
 
-        QueryExecution execution = new QueryExecution(id, query, workGroup, new ResultConfiguration(reportedLocation),
-                resolvedContext);
+        QueryExecution execution = new QueryExecution(id, query, workGroup,
+                configured.reportedAt(reportedLocation), resolvedContext);
+        execution.storeRegion(regionResolver.getRegion());
         if (ddl) {
             execution.setStatementType("DDL");
         }
@@ -278,12 +298,16 @@ public class AthenaService {
                 if (s3TablesBucket == null) {
                     requireGluePermissions(hiveDdl, database);
                 }
-                requireResultWrite(configuredLocation, reportedLocation);
-                List<String> rows = hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database);
+                requireResultWrite(configured, reportedLocation);
+                AthenaIcebergStatements.CallerAccess access = callerAccess(regionResolver.getAccountId(),
+                        iamEnforcementFilter.forwardableCaller());
+                List<String> rows = access == null
+                        ? hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database)
+                        : hiveDdlExecutor.execute(hiveDdl, resolvedContext.getCatalog(), database, access);
                 if (outputLocation != null) {
-                    writeSingleColumnResult(id, outputLocation, "partition", rows);
+                    writeSingleColumnResult(id, outputLocation, "partition", rows, configured);
                 } else {
-                    writeEmptyResult(reportedLocation);
+                    writeEmptyResult(configured, reportedLocation);
                 }
                 markSucceeded(id, execution);
             } catch (Exception e) {
@@ -302,7 +326,7 @@ public class AthenaService {
                     requireGluePermissions("CREATE DATABASE",
                             Map.of("database", GlueService.normalizeName(createDatabaseDdl.name())), false);
                 }
-                requireResultWrite(configuredLocation, reportedLocation);
+                requireResultWrite(configured, reportedLocation);
                 if (s3TablesBucket != null) {
                     // In an S3 Tables catalog a database is a namespace of the table bucket.
                     icebergStatements.createNamespace(s3TablesBucket, createDatabaseDdl.name(),
@@ -310,12 +334,24 @@ public class AthenaService {
                 } else {
                     createGlueDatabase(createDatabaseDdl);
                 }
-                writeEmptyResult(reportedLocation);
+                writeEmptyResult(configured, reportedLocation);
                 markSucceeded(id, execution);
             } catch (Exception e) {
                 markFailed(id, execution, e);
             }
             return id;
+        }
+
+        if (configuredLocation != null) {
+            try {
+                if (iamEnforcementFilter.enforces()) {
+                    requireS3Path(configuredLocation);
+                }
+                requireExpectedOwner(configured, reportedLocation);
+            } catch (AwsException e) {
+                markFailed(id, execution, e);
+                return id;
+            }
         }
 
         if (config.services().athena().mock()) {
@@ -324,6 +360,7 @@ public class AthenaService {
             return id;
         }
 
+        ResultSettings ofEngine = configured.ofEngine();
         // Read here, in the caller's request, since the caller's permissions on the table's location are checked in it.
         AthenaCreateTableAs createTableAs;
         AthenaCreateTableAsExecutor.Target createTarget;
@@ -333,13 +370,14 @@ public class AthenaService {
                             resolvedContext.getCatalog())
                     : null;
             createTarget = createTableAs == null ? null : new AthenaCreateTableAsExecutor.Target(id, database,
-                    reportedLocation, configured.enforced(), tableWriteCheck(createTableAs, configuredLocation));
+                    reportedLocation, configured.enforced(),
+                    tableWriteCheck(createTableAs, configuredLocation, ofEngine.encryption()));
             if (createTableAs != null) {
-                requireResultWrite(configuredLocation, reportedLocation);
+                requireResultWrite(ofEngine, reportedLocation);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
                     requireS3Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
-                            TableLocation.of(createTableAs.properties().location()).bucket());
+                            TableLocation.of(createTableAs.properties().location()).bucket(), Map.of());
                 }
             }
         } catch (AwsException e) {
@@ -353,13 +391,20 @@ public class AthenaService {
         // decide the Glue catalog it reads and the stores its record and result column types go to.
         String accountId = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
+        // Read here, from the request's own credential: the query's S3 reads and writes are the caller's.
+        Optional<String> caller = iamEnforcementFilter.forwardableCaller();
         VertxContext.createNewDuplicatedContext(vertx.getOrCreateContext()).executeBlocking(() ->
                 RequestScopes.callAsChecked(accountId, region, () -> {
                     // Athena fails a query that reads a table with an incomplete location template, or that
                     // leaves an injected partition column unconstrained. It fails the query rather than the
                     // submission, which is what throwing here produces.
                     if (vacuum != null) {
-                        icebergStatements.vacuum(vacuum.ref(), database);
+                        AthenaIcebergStatements.CallerAccess access = callerAccess(accountId, caller);
+                        if (access == null) {
+                            icebergStatements.vacuum(vacuum.ref(), database);
+                        } else {
+                            icebergStatements.vacuum(vacuum.ref(), database, access);
+                        }
                         return null;
                     }
                     // The parameters are bound into the statement, so the Iceberg rewrite and the engine both read
@@ -384,32 +429,56 @@ public class AthenaService {
                     // S3 Tables catalogs the query names are attached under their own names; a write to an Iceberg
                     // table of the default catalog goes through the engine's attachment of Glue's Iceberg catalog.
                     AthenaIcebergStatements.S3TablesAttachment s3Tables = icebergStatements.s3TablesAttachment(
-                            statement, resolvedContext.getCatalog(), database);
+                            statement, resolvedContext.getCatalog(), database, caller.orElse(null));
                     AthenaIcebergStatements.IcebergWrite icebergWrite = null;
                     try {
-                        icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database);
-                        String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
+                        icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database,
+                                caller.orElse(null));
+                        // S3 Tables encrypts a table's files as the table is set up, not as a request asks.
+                        boolean tableBucketWrite = s3Tables != null && icebergWrite == null && outputLocation == null;
+                        String setupDdl = (tableBucketWrite ? ""
+                                : AthenaResultEncryption.engineSetup(ofEngine.encryption()))
+                                + (s3Tables != null ? s3Tables.attachSql() : "")
                                 + (icebergWrite != null ? icebergWrite.setupSql() : "")
                                 + TrinoSqlCompatibility.FUNCTION_MACROS + ddlBuilder.build(database, statement)
                                 + (s3Tables != null ? s3Tables.searchPathSql() : "");
                         if (createTableAs != null) {
-                            ensureOutputBucket(reportedLocation);
-                            createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
+                            if (configuredLocation == null || !iamEnforcementFilter.enforces()) {
+                                ensureOutputBucket(reportedLocation);
+                            }
+                            // The query's reads and the table's files are the caller's, as a query's result is.
+                            try (QueryCredentials credentials = queryCredentials(accountId, caller,
+                                    createTableAs.query(), setupDdl,
+                                    AthenaCreateTableAsExecutor.location(createTableAs, createTarget), null)) {
+                                createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, credentials);
+                            }
                             return null;
                         }
-                        String duckQuery = outputLocation != null
-                                ? withColumnNames(statement, setupDdl, accountId)
-                                : TrinoSqlCompatibility.translate(
-                                        icebergWrite != null ? icebergWrite.query() : statement);
-                        if (outputLocation != null) {
-                            ensureOutputBucket(outputLocation);
-                        }
-                        // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
-                        // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
-                                outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
-                        if (outputLocation != null) {
-                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
+                        AthenaColumnNames.Named named = outputLocation != null ? AthenaColumnNames.name(statement)
+                                : new AthenaColumnNames.Named(
+                                        icebergWrite != null ? icebergWrite.query() : statement, null);
+                        String translated = TrinoSqlCompatibility.translate(named.sql());
+                        List<String> statementTypes = outputLocation != null ? List.of()
+                                : engineStatementTypes(translated);
+                        // Naming the columns only wraps the query, so its credentials reach what it reads either way.
+                        try (QueryCredentials credentials = queryCredentials(accountId, caller, translated, setupDdl,
+                                outputLocation, icebergWrite)) {
+                            String duckQuery = withColumnNames(translated, named.placeholder(), setupDdl, credentials);
+                            if (outputLocation != null && !iamEnforcementFilter.enforces()) {
+                                ensureOutputBucket(outputLocation);
+                            }
+                            // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
+                            // comment ending the query would comment out the ) TO ... after it; a line break ends it.
+                            String engineQuery = duckQuery + "\n";
+                            if (credentials.forwarded()) {
+                                duckClient.execute(engineQuery, setupDdl, outputLocation, credentials.accessKeyId(),
+                                        credentials.secretAccessKey(), credentials.sessionToken(), statementTypes);
+                            } else {
+                                duckClient.execute(engineQuery, setupDdl, outputLocation, accountId, statementTypes);
+                            }
+                            if (outputLocation != null) {
+                                resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, credentials));
+                            }
                         }
                     } finally {
                         if (icebergWrite != null) {
@@ -448,33 +517,138 @@ public class AthenaService {
 
     /** The stored query execution of the id; empty for one Athena holds none of. */
     public Optional<QueryExecution> findQueryExecution(String id) {
-        return id == null ? Optional.empty() : queryStore.get(id);
+        return id == null ? Optional.empty() : batchScopedRead(queryStore, id, value -> true, false);
     }
 
-    /** The Region the query execution of the id was started in; empty for one whose Region Athena did not record. */
+    /** The recorded execution Region, or the admission Region retained when an unscoped legacy row was adopted. */
     public Optional<String> findQueryExecutionRegion(String id) {
-        return id == null ? Optional.empty() : queryRegionStore.get(id);
+        return id == null ? Optional.empty() : batchScopedRead(queryRegionStore, id, value -> true, false)
+                .or(() -> findQueryExecution(id).map(QueryExecution::storedRegion));
     }
 
-    /**
-     * The query execution of the id, as Athena answers a request sent to the Region: one started there, or one stored
-     * before Athena recorded each execution's Region, which it answers in every Region as it did then. AWS keeps query
-     * executions per account and Region, so one started in another Region is not found.
-     */
+    /** Only an unscoped legacy row may infer its original Region from the configured legacy default. */
+    Optional<String> findLegacyQueryExecutionRegion(String id) {
+        String account = regionResolver.getAccountId();
+        if (id == null || !Objects.equals(account, regionResolver.getDefaultAccountId())
+                || !(queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts)) {
+            return Optional.empty();
+        }
+        return accounts.getLegacyForAccount(account, id)
+                .map(execution -> Objects.requireNonNullElse(execution.storedRegion(),
+                        regionResolver.getDefaultRegion()));
+    }
+
+    public QueryExecution getQueryExecution(String id) {
+        return getQueryExecution(regionResolver.getRegion(), id);
+    }
+
     public QueryExecution getQueryExecution(String region, String id) {
-        return queryStore.get(id)
-                .filter(execution -> answeredIn(id, region))
-                .orElseThrow(() -> new AwsException("InvalidRequestException",
-                        "QueryExecution " + id + " was not found", 400));
+        QueryExecution execution = readScopedQuery(region, id, true)
+                .filter(found -> queryInRegion(found, region, false)).orElse(null);
+        if (execution == null) {
+            throw new AwsException("InvalidRequestException", "QueryExecution " + id + " was not found", 400);
+        }
+        return execution;
     }
 
-    /** Whether Athena answers the query execution of the id in the Region: started there, or in one it did not record. */
-    private boolean answeredIn(String id, String region) {
-        return queryRegionStore.get(id).map(startedIn -> startedIn.equals(region)).orElse(true);
+    /** Unscoped legacy rows belong to the default account; their missing region means the configured default. */
+    QueryExecution findBatchQueryExecution(String region, String id) {
+        return findBatchQueryExecution(region, id, true);
+    }
+
+    /** IAM target discovery cannot write or migrate rows before the permission decision. */
+    QueryExecution findBatchQueryExecutionForAuthorization(String region, String id) {
+        return findBatchQueryExecution(region, id, false);
+    }
+
+    private QueryExecution findBatchQueryExecution(String region, String id, boolean migrateLegacy) {
+        Optional<QueryExecution> execution = readScopedQuery(region, id, migrateLegacy);
+        return execution.filter(found -> queryInRegion(found, region, true)).orElse(null);
+    }
+
+    /** Preserve the established import scope when an authorized request adopts an unscoped legacy execution. */
+    private Optional<QueryExecution> readScopedQuery(String region, String id, boolean migrateLegacy) {
+        Predicate<QueryExecution> legacyInRegion = execution -> queryInRegion(execution, region, true);
+        if (migrateLegacy && queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts
+                && Objects.equals(regionResolver.getAccountId(), regionResolver.getDefaultAccountId())
+                && !AccountAwareStorageBackend.hasAccountPrefix(id)) {
+            synchronized (accounts) {
+                String account = regionResolver.getAccountId();
+                Optional<QueryExecution> scoped = accounts.getForAccount(account, id);
+                if (scoped.isPresent()) {
+                    return scoped;
+                }
+                Optional<QueryExecution> legacy = accounts.getLegacyForAccount(account, id).filter(legacyInRegion);
+                if (legacy.isEmpty()) {
+                    return Optional.empty();
+                }
+                if (findQueryExecutionRegion(id).isEmpty()) {
+                    // This is the legacy row's established admission scope, not a recovered execution start region.
+                    // Persist it before migration: a failed provenance write must leave the raw legacy row in place.
+                    queryRegionStore.put(id, regionResolver.getDefaultRegion());
+                }
+                return accounts.getForAccountMigratingLegacy(account, id, legacyInRegion);
+            }
+        }
+        return batchScopedRead(queryStore, id, legacyInRegion, migrateLegacy);
+    }
+
+    synchronized List<WorkGroupTag> batchWorkGroupTags(String region, String name) {
+        return batchScopedRead(workGroupStore, workGroupKey(region, name), group -> true, false)
+                .map(group -> group.getTags() == null ? List.<WorkGroupTag>of() : List.copyOf(group.getTags()))
+                .orElse(List.of());
+    }
+
+    private <T> Optional<T> batchScopedRead(StorageBackend<String, T> backend, String key,
+                                             Predicate<T> legacyScope, boolean migrateLegacy) {
+        if (backend instanceof AccountAwareStorageBackend<T> accounts) {
+            String account = regionResolver.getAccountId();
+            if (!account.equals(regionResolver.getDefaultAccountId()) || AccountAwareStorageBackend.hasAccountPrefix(key)) {
+                return accounts.getForAccount(account, key);
+            }
+            if (migrateLegacy) {
+                return accounts.getForAccountMigratingLegacy(account, key, legacyScope);
+            }
+            return accounts.getForAccount(account, key)
+                    .or(() -> accounts.getLegacyForAccount(account, key).filter(legacyScope));
+        }
+        return backend.get(key);
     }
 
     public List<QueryExecution> listQueryExecutions() {
         return queryStore.scan(k -> true);
+    }
+
+    private boolean queryInRegion(QueryExecution execution, String region, boolean unscopedLegacy) {
+        String startedIn = findQueryExecutionRegion(execution.getQueryExecutionId()).orElse(execution.storedRegion());
+        if (startedIn != null) {
+            return startedIn.equals(region);
+        }
+        return !unscopedLegacy || Objects.equals(region, regionResolver.getDefaultRegion());
+    }
+
+    /** Listing reads eligible legacy rows in place, with explicitly scoped records taking precedence. */
+    private List<QueryExecution> queryHistory(String region) {
+        if (queryStore instanceof AccountAwareStorageBackend<QueryExecution> accounts) {
+            String account = regionResolver.getAccountId();
+            Map<String, QueryExecution> records = new LinkedHashMap<>();
+            for (QueryExecution execution : accounts.scanForAccount(account, key -> true)) {
+                records.put(execution.getQueryExecutionId(), execution);
+            }
+            Set<String> scopedIds = Set.copyOf(records.keySet());
+            if (account.equals(regionResolver.getDefaultAccountId())) {
+                for (QueryExecution execution : accounts.scanUnscopedLegacy(value -> true)) {
+                    if (queryInRegion(execution, region, true)) {
+                        records.putIfAbsent(execution.getQueryExecutionId(), execution);
+                    }
+                }
+            }
+            return records.values().stream()
+                    .filter(execution -> queryInRegion(execution, region,
+                            !scopedIds.contains(execution.getQueryExecutionId())))
+                    .toList();
+        }
+        return listQueryExecutions().stream().filter(execution -> queryInRegion(execution, region, false)).toList();
     }
 
     public PaginatedResult<QueryExecution> listQueryExecutionsPage(String region, String workGroup,
@@ -487,15 +661,21 @@ public class AthenaService {
         }
         String group = workGroup == null ? DEFAULT_WORKGROUP : workGroup;
         validateWorkGroupName(group);
-        getWorkGroup(group, region);
-        List<QueryExecution> executions = listQueryExecutions().stream()
+        if (!DEFAULT_WORKGROUP.equals(group)
+                && batchScopedRead(workGroupStore, workGroupKey(region, group), value -> true, false).isEmpty()) {
+            throw new AwsException("InvalidRequestException", "WorkGroup " + group + " is not found.", 400);
+        }
+        List<QueryExecution> executions = queryHistory(region).stream()
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
-                .filter(execution -> answeredIn(execution.getQueryExecutionId(), region))
                 .toList();
         int limit = maxResults == null || maxResults == 0 ? DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
                 AthenaService::invalidNextToken);
+    }
+
+    public void stopQueryExecution(String id) {
+        stopQueryExecution(regionResolver.getRegion(), id);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -517,7 +697,7 @@ public class AthenaService {
                 || state == QueryExecutionState.CANCELLED;
     }
 
-    public WorkGroup createWorkGroup(CreateWorkGroupRequest request, String region) {
+    public synchronized WorkGroup createWorkGroup(CreateWorkGroupRequest request, String region) {
         validateWorkGroupName(request.getName());
         if (DEFAULT_WORKGROUP.equals(request.getName())) {
             throw new AwsException("InvalidRequestException",
@@ -571,9 +751,52 @@ public class AthenaService {
         workGroupStore.put(workGroupKey(region, workGroup.getName()), workGroup);
     }
 
+    /** Gives a workgroup what it had before an update; its tags and prepared statements stay as they are. */
+    public synchronized void restoreWorkGroup(String region, String name, String description, String state,
+                                              WorkGroupConfiguration configuration) {
+        WorkGroup workGroup = requireWorkGroup(region, name);
+        workGroup.setDescription(description);
+        workGroup.setState(state);
+        workGroup.setConfiguration(configuration);
+        workGroupStore.put(workGroupKey(region, name), workGroup);
+    }
+
     void removeWorkGroup(String name, String region) {
         workGroupStore.delete(workGroupKey(region, name));
     }
+
+    public void deleteWorkGroup(String name, String region) {
+        deleteWorkGroup(name, region, false);
+    }
+
+    public synchronized void deleteWorkGroup(String name, String region, boolean recursive) {
+        validatePreparedStatementDeletion(name, region, recursive);
+        workGroupStore.deleteAllAtomically(Set.of(workGroupKey(region, name)));
+    }
+
+    // Return the target monitor even when this service is accessed through a CDI client proxy.
+    Object workGroupLock() {
+        return this;
+    }
+
+    synchronized WorkGroup preparedStatementWorkGroup(String region, String name) {
+        return DEFAULT_WORKGROUP.equals(name) ? primaryWorkGroup(region) : requireWorkGroup(region, name);
+    }
+
+    synchronized void savePreparedStatements(String region, WorkGroup current,
+                                              Map<String, PreparedStatement> statements) {
+        workGroupStore.putAllAtomically(Map.of(workGroupKey(region, current.getName()),
+                current.withPreparedStatements(statements)));
+    }
+
+    synchronized void validatePreparedStatementDeletion(String name, String region, boolean recursive) {
+        if (!recursive && workGroupStore.get(workGroupKey(region, name))
+                .map(group -> !group.getPreparedStatements().isEmpty()).orElse(false)) {
+            throw new AwsException("InvalidRequestException",
+                    "WorkGroup contains prepared statements. Set RecursiveDeleteOption to true to delete it.", 400);
+        }
+    }
+
 
     /**
      * github.com/floci-io/floci/issues/2791: terraform-provider-aws calls this on every
@@ -644,14 +867,17 @@ public class AthenaService {
         if (arn.resource().startsWith(WORKGROUP_RESOURCE)) {
             String name = requireTaggableWorkGroupName(arn.resource());
             WorkGroup workGroup = requireWorkGroup(arn.region(), name);
-            workGroup.setTags(mergeTags(workGroup.getTags(), tags));
-            workGroupStore.put(workGroupKey(arn.region(), name), workGroup);
+            List<WorkGroupTag> previous = workGroup.getTags();
+            workGroup.setTags(mergeTags(previous, tags));
+            TagCommits.putList(workGroupStore, workGroupKey(arn.region(), name), workGroup, previous,
+                    workGroup::setTags);
             return;
         }
         String name = requireTaggableCatalogName(arn.resource());
         DataCatalog catalog = requireTaggedDataCatalog(arn.region(), name, resourceArn);
-        catalog.setTags(mergeTags(catalog.getTags(), tags));
-        dataCatalogStore.put(catalogKey(arn.region(), name), catalog);
+        List<WorkGroupTag> previous = catalog.getTags();
+        catalog.setTags(mergeTags(previous, tags));
+        TagCommits.putList(dataCatalogStore, catalogKey(arn.region(), name), catalog, previous, catalog::setTags);
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
@@ -662,14 +888,17 @@ public class AthenaService {
         if (arn.resource().startsWith(WORKGROUP_RESOURCE)) {
             String name = requireTaggableWorkGroupName(arn.resource());
             WorkGroup workGroup = requireWorkGroup(arn.region(), name);
-            workGroup.setTags(removeTags(workGroup.getTags(), tagKeys));
-            workGroupStore.put(workGroupKey(arn.region(), name), workGroup);
+            List<WorkGroupTag> previous = workGroup.getTags();
+            workGroup.setTags(removeTags(previous, tagKeys));
+            TagCommits.putList(workGroupStore, workGroupKey(arn.region(), name), workGroup, previous,
+                    workGroup::setTags);
             return;
         }
         String name = requireTaggableCatalogName(arn.resource());
         DataCatalog catalog = requireTaggedDataCatalog(arn.region(), name, resourceArn);
-        catalog.setTags(removeTags(catalog.getTags(), tagKeys));
-        dataCatalogStore.put(catalogKey(arn.region(), name), catalog);
+        List<WorkGroupTag> previous = catalog.getTags();
+        catalog.setTags(removeTags(previous, tagKeys));
+        TagCommits.putList(dataCatalogStore, catalogKey(arn.region(), name), catalog, previous, catalog::setTags);
     }
 
     public List<Map<String, Object>> listWorkGroups(String region) {
@@ -860,6 +1089,10 @@ public class AthenaService {
                 e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
     }
 
+    public ResultSet getQueryResults(String id) {
+        return getQueryResults(regionResolver.getRegion(), id);
+    }
+
     public ResultSet getQueryResults(String region, String id) {
         QueryExecution execution = getQueryExecution(region, id);
 
@@ -877,7 +1110,7 @@ public class AthenaService {
         }
 
         List<String> columnTypes = resultColumnTypeStore.get(id).orElse(List.of());
-        return readResultsFromS3(execution.getResultConfiguration().getOutputLocation(), id, columnTypes);
+        return readResultsFromS3(execution.getResultConfiguration(), id, columnTypes);
     }
 
     /**
@@ -1059,43 +1292,110 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        String refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names, partitioned)
-                .orElse(null);
+        String refusal = iamEnforcementFilter.statementRefusal(ATHENA_PRINCIPAL, START_QUERY_EXECUTION, statement,
+                names, partitioned).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
     }
 
     /**
-     * Fails a DDL statement, before it changes anything, when the caller may not write its result to the location
-     * configured for it. With none configured Floci chose where the result goes, so it needs no permission.
+     * Fails a statement whose configured result location is not an S3 path: Athena refuses it, and it names no bucket
+     * for the caller's permission to be decided on. The bucket is read from the location as configured: the result's
+     * own object is appended to it, so a location with no bucket, such as {@code s3://}, would otherwise name the file
+     * as one.
      */
-    private void requireResultWrite(String configuredLocation, String location) {
-        if (configuredLocation == null) {
+    private void requireS3Path(String configuredLocation) {
+        String bucket = extractBucket(configuredLocation);
+        if (bucket == null || bucket.isEmpty()) {
+            throw new AwsException("InvalidRequestException",
+                    "The query results location must be an S3 path such as s3://path/to/query/bucket/", 400);
+        }
+    }
+
+    /**
+     * Fails a DDL statement under IAM enforcement, before it changes anything, when the location configured for its
+     * result is not an S3 path, when the caller may not write its result there, or when that location's bucket does not
+     * exist: as for a query, Floci does not create one for the caller. The permission is decided before the bucket is
+     * looked up, so a missing bucket is reported only to a caller who may write to it. With none configured Floci
+     * chose where the result goes, so it needs none of this. A bucket of another account than the one expected and a
+     * result S3 could not encrypt with the key asked for fail the statement here too, with enforcement off as well.
+     */
+    private void requireResultWrite(ResultSettings configured, String location) {
+        boolean ownBucket = configured.location() == null || !iamEnforcementFilter.enforces();
+        if (!ownBucket) {
+            requireCallersResultWrite(configured, location);
+        }
+        requireExpectedOwner(configured, location);
+        if (AthenaResultEncryption.usesKey(configured.encryption())) {
+            if (ownBucket) {
+                ensureOutputBucket(location);
+            }
+            asCaller(() -> {
+                s3Service.requireDataKey(extractBucket(location), extractKey(location), configured.options());
+                return null;
+            });
+        }
+    }
+
+    /**
+     * Refuses a configured location whose bucket another account than the expected one owns: "Athena uses the value for
+     * ExpectedBucketOwner when it makes Amazon S3 calls to your specified output location" (API reference,
+     * ResultConfiguration). The query engine cannot send it, so a query is refused before the engine starts.
+     */
+    private void requireExpectedOwner(ResultSettings configured, String location) {
+        String bucket = extractBucket(location);
+        if (configured.location() == null || configured.expectedOwner() == null || bucket == null) {
             return;
         }
-        requireS3Permission(PUT_OBJECT, extractBucket(location) + "/" + extractKey(location));
+        if (!iamEnforcementFilter.enforces()) {
+            ensureOutputBucket(location);
+        }
+        s3Service.requireExpectedBucketOwner(bucket, extractKey(location), configured.expectedOwner());
+    }
+
+    private void requireCallersResultWrite(ResultSettings configured, String location) {
+        requireS3Path(configured.location());
+        String bucket = extractBucket(location);
+        Map<String, List<String>> requestKeys = writeConditions(configured, bucket);
+        requireS3Permission(PUT_OBJECT, bucket + "/" + extractKey(location), requestKeys);
+        for (String action : S3ObjectActions.settingActions(PUT_OBJECT, configured::header)) {
+            requireS3Permission(action, bucket + "/" + extractKey(location), requestKeys);
+        }
+        if (!s3Service.bucketExists(bucket)) {
+            throw new AwsException("NoSuchBucket", "The specified bucket does not exist", 404);
+        }
+    }
+
+    /** The condition keys of the write of a result to {@code bucket}, as {@link ResultSettings#options} asks for it. */
+    private Map<String, List<String>> writeConditions(ResultSettings configured, String bucket) {
+        Map<String, List<String>> keys = new HashMap<>(resultEncryption.conditions(configured.encryption(), bucket));
+        keys.putAll(S3ObjectActions.cannedAclConditions(configured::header));
+        return keys;
     }
 
     /**
      * Fails a {@code CREATE TABLE AS} when the caller of this request may not write a file of the table, asked while
      * the query runs; null when it needs no permission, as for a location Floci chose.
      */
-    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation) {
-        if (!iamEnforcementFilter.enforces()
-                || create.properties().location() == null && configuredLocation == null) {
+    private BiConsumer<String, String> tableWriteCheck(AthenaCreateTableAs create, String configuredLocation,
+                                                       EncryptionConfiguration encryption) {
+        String location = create.properties().location() == null ? configuredLocation
+                : create.properties().location();
+        if (!iamEnforcementFilter.enforces() || location == null) {
             return null;
         }
-        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
+        BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck(ATHENA_PRINCIPAL,
+                resultEncryption.conditions(encryption, extractBucket(location)));
         return (bucket, key) -> check.apply(PUT_OBJECT, regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });
     }
 
-    private void requireS3Permission(String action, String resource) {
-        String refusal = iamEnforcementFilter.serviceRequestRefusal(action,
-                regionResolver.buildGlobalArn("s3", "", resource)).orElse(null);
+    private void requireS3Permission(String action, String resource, Map<String, List<String>> requestKeys) {
+        String refusal = iamEnforcementFilter.serviceRequestRefusal(ATHENA_PRINCIPAL, action,
+                regionResolver.buildGlobalArn("s3", "", resource), requestKeys).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1129,6 +1429,7 @@ public class AthenaService {
             }
             execution.getStatus().setState(QueryExecutionState.FAILED);
             execution.getStatus().setStateChangeReason(failure.getMessage());
+            execution.getStatus().setCompletionDateTime(Instant.now());
             queryStore.put(id, execution);
         }
     }
@@ -1156,25 +1457,86 @@ public class AthenaService {
     }
 
     /**
-     * Where a query's result is written: the query's own location, else its work group's, and the work group's
-     * first when it enforces its configuration.
+     * Where a query's result is written and how: by the query's own settings, else its work group's, and by the
+     * work group's first when it enforces its configuration. "If the client-side settings are not set, the
+     * workgroup-wide settings apply" (Athena user guide, "Override client-side settings"), read of each setting.
      *
      * <p>Athena refuses a query that has a location in neither, for which this is null.
      *
      * <p>Synchronized with {@link #updateWorkGroup}, which changes the location and the enforce flag in place:
      * a read between the two would pair one configuration's location with the other's flag.
      */
-    private synchronized ConfiguredLocation configuredOutputLocation(WorkGroup workGroup, ResultConfiguration rc) {
+    private synchronized ResultSettings resultSettings(WorkGroup workGroup, ResultConfiguration rc) {
         String queryLocation = outputLocation(rc);
         WorkGroupConfiguration configuration = workGroup.getConfiguration();
-        String workGroupLocation = configuration == null ? null : outputLocation(configuration.getResultConfiguration());
-        boolean enforced = configuration != null && workGroupLocation != null
+        ResultConfiguration ofGroup = configuration == null || configuration.getResultConfiguration() == null
+                ? new ResultConfiguration() : configuration.getResultConfiguration();
+        ResultConfiguration ofQuery = rc == null ? new ResultConfiguration() : rc;
+        String workGroupLocation = outputLocation(ofGroup);
+        boolean enforces = configuration != null
                 && Boolean.TRUE.equals(configuration.getEnforceWorkGroupConfiguration());
-        return new ConfiguredLocation(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced);
+        boolean enforced = enforces && workGroupLocation != null;
+        return new ResultSettings(queryLocation == null || enforced ? workGroupLocation : queryLocation, enforced,
+                setting(AthenaResultEncryption.accepted(ofQuery.getEncryptionConfiguration()),
+                        ofGroup.getEncryptionConfiguration(), enforced, enforces),
+                setting(ofQuery.getExpectedBucketOwner(), ofGroup.getExpectedBucketOwner(), enforced, enforces),
+                setting(ofQuery.getAclConfiguration(), ofGroup.getAclConfiguration(), enforced, enforces));
     }
 
-    /** The location configured for a query's result, null for none, and whether its work group enforces it. */
-    private record ConfiguredLocation(String location, boolean enforced) {
+    /**
+     * One setting of a query's results. A work group that enforces its configuration but names no location still
+     * decides the settings it has, for the location a query names.
+     */
+    private static <T> T setting(T ofQuery, T ofGroup, boolean enforced, boolean enforces) {
+        return ofQuery == null || enforced || enforces && ofGroup != null ? ofGroup : ofQuery;
+    }
+
+    /**
+     * How a query's result is written: the location configured for it, null for none, whether its work group enforces
+     * that, and the encryption, expected bucket owner and canned ACL configured for it, each null for none.
+     */
+    private record ResultSettings(String location, boolean enforced, EncryptionConfiguration encryption,
+                                  String expectedOwner, AclConfiguration acl) {
+
+        /** What the query engine does of these: it asks S3 for a KMS key only, and for no canned ACL. */
+        ResultSettings ofEngine() {
+            return new ResultSettings(location, enforced, AthenaResultEncryption.ofEngine(encryption), expectedOwner,
+                    null);
+        }
+
+        /** As the execution reports them, with the result object's own location. */
+        ResultConfiguration reportedAt(String resultLocation) {
+            return new ResultConfiguration(resultLocation, encryption, expectedOwner, acl);
+        }
+
+        /** What a result Floci writes itself asks S3 for. A bucket Floci chose has no owner to expect. */
+        PutObjectOptions options() {
+            return AthenaResultEncryption.options(encryption).withAcl(cannedAcl())
+                    .withExpectedBucketOwner(location == null ? null : expectedOwner);
+        }
+
+        /** A header of that write, null for one it does not have or that is not the canned ACL's. */
+        String header(String name) {
+            return CANNED_ACL_HEADER.equals(name) ? cannedAcl() : null;
+        }
+
+        /** The canned ACL as S3 names it, {@code BUCKET_OWNER_FULL_CONTROL} being the one Athena has. */
+        private String cannedAcl() {
+            return acl == null || acl.getS3AclOption() == null ? null
+                    : acl.getS3AclOption().toLowerCase(Locale.ROOT).replace('_', '-');
+        }
+    }
+
+    /** {@code results} as a work group keeps it, null when that is nothing. */
+    private static ResultConfiguration keptResultConfiguration(ResultConfiguration results) {
+        if (results == null) {
+            return null;
+        }
+        ResultConfiguration kept = new ResultConfiguration(outputLocation(results),
+                AthenaResultEncryption.accepted(results.getEncryptionConfiguration()),
+                results.getExpectedBucketOwner(), results.getAclConfiguration());
+        return Stream.of(kept.getOutputLocation(), kept.getEncryptionConfiguration(), kept.getExpectedBucketOwner(),
+                kept.getAclConfiguration()).allMatch(Objects::isNull) ? null : kept;
     }
 
     /**
@@ -1208,12 +1570,7 @@ public class AthenaService {
             return normalized;
         }
 
-        if (configuration.getResultConfiguration() != null
-                && configuration.getResultConfiguration().getOutputLocation() != null
-                && !configuration.getResultConfiguration().getOutputLocation().isBlank()) {
-            normalized.setResultConfiguration(
-                    new ResultConfiguration(configuration.getResultConfiguration().getOutputLocation()));
-        }
+        normalized.setResultConfiguration(keptResultConfiguration(configuration.getResultConfiguration()));
         if (configuration.getEnforceWorkGroupConfiguration() != null) {
             normalized.setEnforceWorkGroupConfiguration(configuration.getEnforceWorkGroupConfiguration());
         }
@@ -1258,11 +1615,7 @@ public class AthenaService {
 
         ResultConfigurationUpdates resultUpdates = updates.getResultConfigurationUpdates();
         if (resultUpdates != null) {
-            if (Boolean.TRUE.equals(resultUpdates.getRemoveOutputLocation())) {
-                configuration.setResultConfiguration(null);
-            } else if (resultUpdates.getOutputLocation() != null) {
-                configuration.setResultConfiguration(new ResultConfiguration(resultUpdates.getOutputLocation()));
-            }
+            mergeResultConfiguration(configuration, resultUpdates);
         }
         if (updates.getEnforceWorkGroupConfiguration() != null) {
             configuration.setEnforceWorkGroupConfiguration(updates.getEnforceWorkGroupConfiguration());
@@ -1291,6 +1644,36 @@ public class AthenaService {
                 configuration.setEngineVersion(engineVersion);
             }
         }
+    }
+
+    private static void mergeResultConfiguration(WorkGroupConfiguration configuration,
+                                                 ResultConfigurationUpdates updates) {
+        boolean changesNothing = Stream.of(updates.getOutputLocation(), updates.getEncryptionConfiguration(),
+                updates.getExpectedBucketOwner(), updates.getAclConfiguration()).allMatch(Objects::isNull)
+                && Stream.of(updates.getRemoveOutputLocation(), updates.getRemoveEncryptionConfiguration(),
+                updates.getRemoveExpectedBucketOwner(), updates.getRemoveAclConfiguration())
+                .noneMatch(Boolean.TRUE::equals);
+        if (changesNothing) {
+            return;
+        }
+        ResultConfiguration current = configuration.getResultConfiguration() == null ? new ResultConfiguration()
+                : configuration.getResultConfiguration();
+        configuration.setResultConfiguration(keptResultConfiguration(new ResultConfiguration(
+                updated(current.getOutputLocation(), updates.getOutputLocation(), updates.getRemoveOutputLocation()),
+                updated(current.getEncryptionConfiguration(), updates.getEncryptionConfiguration(),
+                        updates.getRemoveEncryptionConfiguration()),
+                updated(current.getExpectedBucketOwner(), updates.getExpectedBucketOwner(),
+                        updates.getRemoveExpectedBucketOwner()),
+                updated(current.getAclConfiguration(), updates.getAclConfiguration(),
+                        updates.getRemoveAclConfiguration()))));
+    }
+
+    /** A setting after an update of it, which its removal wins over. */
+    private static <T> T updated(T current, T update, Boolean removes) {
+        if (Boolean.TRUE.equals(removes)) {
+            return null;
+        }
+        return update == null ? current : update;
     }
 
     private static void mergeManagedQueryResults(WorkGroupConfiguration configuration,
@@ -1596,7 +1979,7 @@ public class AthenaService {
         return region + ":" + name;
     }
 
-    private void validateWorkGroupName(String name) {
+    static void validateWorkGroupName(String name) {
         if (name == null || name.isBlank()) {
             throw new AwsException("InvalidRequestException", "WorkGroup name is required", 400);
         }
@@ -1623,6 +2006,9 @@ public class AthenaService {
         if (updates == null) {
             return;
         }
+        if (updates.getResultConfigurationUpdates() != null) {
+            AthenaResultEncryption.accepted(updates.getResultConfigurationUpdates().getEncryptionConfiguration());
+        }
         Long bytesScannedCutoff = updates.getBytesScannedCutoffPerQuery();
         if (bytesScannedCutoff != null && bytesScannedCutoff < MIN_BYTES_SCANNED_CUTOFF_PER_QUERY) {
             throw new AwsException("InvalidRequestException",
@@ -1638,21 +2024,162 @@ public class AthenaService {
     }
 
     /** Writes {@code rows} as a one-column result CSV, the shape the query engine writes, typed varchar. */
-    private void writeSingleColumnResult(String id, String outputLocation, String column, List<String> rows) {
-        ensureOutputBucket(outputLocation);
+    private void writeSingleColumnResult(String id, String outputLocation, String column, List<String> rows,
+                                         ResultSettings configured) {
+        if (iamEnforcementFilter.enforces()) {
+            // The caller writes the result, as the engine's results are written, into a bucket that has to exist.
+            iamEnforcementFilter.authorizeDelegatedResource(PUT_OBJECT, S3ResourceArns.object(
+                    AwsRegions.partitionFor(regionResolver.getRegion()), extractBucket(outputLocation),
+                    extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(
+                            writeConditions(configured, extractBucket(outputLocation)), ATHENA_PRINCIPAL));
+        } else {
+            ensureOutputBucket(outputLocation);
+        }
         StringBuilder csv = new StringBuilder(column).append('\n');
         for (String row : rows) {
             csv.append('"').append(row.replace("\"", "\"\"")).append("\"\n");
         }
-        s3Service.putObject(extractBucket(outputLocation), extractKey(outputLocation),
-                csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", null);
+        putResult(outputLocation, csv.toString().getBytes(StandardCharsets.UTF_8), "text/csv", configured);
         resultColumnTypeStore.put(id, List.of("VARCHAR"));
     }
 
-    /** Writes the empty text file Athena leaves for DDL that returns nothing, which clients read back. */
-    private void writeEmptyResult(String location) {
-        ensureOutputBucket(location);
-        s3Service.putObject(extractBucket(location), extractKey(location), new byte[0], "text/plain", null);
+    private static final String CANNED_ACL_HEADER = "x-amz-acl";
+    /** What S3 answers for a result, or a bucket of results, that was deleted since. */
+    private static final Set<String> MISSING_RESULT = Set.of("NoSuchBucket", "NoSuchKey");
+    /** The service a query's S3 reads and writes come through, as AWS names it in {@code aws:CalledVia}. */
+    static final String ATHENA_PRINCIPAL = ServicePrincipals.of("athena");
+    /** The longest a query's forward access session lives, Athena's default DML query timeout. */
+    static final Duration FORWARD_ACCESS_LIFETIME = Duration.ofMinutes(30);
+
+    /**
+     * The credentials floci-duck reads and writes S3 with for one query. Under IAM enforcement they are a forward
+     * access session of the caller, whose permissions "pass through Athena to determine what Athena can access", as the
+     * Athena user guide says, so each request is the caller's, with {@code aws:CalledVia} naming Athena; they reach
+     * only the paths the query names and end with it. Otherwise they are the account's id, which nothing checks.
+     */
+    record QueryCredentials(String accessKeyId, String secretAccessKey, String sessionToken, String accountId,
+                            IamEnforcementFilter enforcement) implements AutoCloseable {
+
+        /** The credentials of a query whose S3 calls nothing checks: its account's id. */
+        static QueryCredentials ofAccount(String accountId) {
+            return new QueryCredentials(accountId, null, null, accountId, null);
+        }
+
+        boolean forwarded() {
+            return enforcement != null;
+        }
+
+        @Override
+        public void close() {
+            if (enforcement != null) {
+                enforcement.endForwardAccessSession(accountId, accessKeyId);
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "QueryCredentials[accessKeyId=" + accessKeyId + "]";
+        }
+    }
+
+    /**
+     * The credentials of a query that sends floci-duck {@code sql}, {@code setupDdl} and {@code outputLocation}: under
+     * IAM enforcement a forward access session of {@code caller} reaching what those name, and, for a write to an
+     * Iceberg table, the table's location, the output and the written table being the paths it may write. A query
+     * with no caller to act for fails, and never falls back to the account.
+     */
+    private QueryCredentials queryCredentials(String accountId, Optional<String> caller, String sql, String setupDdl,
+                                              String outputLocation, AthenaIcebergStatements.IcebergWrite icebergWrite) {
+        if (!iamEnforcementFilter.enforces()) {
+            return QueryCredentials.ofAccount(accountId);
+        }
+        String callerKey = caller.orElseThrow(() -> new AwsException("AccessDenied",
+                "The query has no caller to read and write Amazon S3 as.", 403));
+        List<String> writePaths = new ArrayList<>(FlociDuckClient.s3Paths(outputLocation));
+        if (icebergWrite != null && icebergWrite.location() != null) {
+            writePaths.addAll(FlociDuckClient.s3Paths(icebergWrite.location()));
+        }
+        List<String> readPaths = FlociDuckClient.s3Paths(sql, setupDdl);
+        IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId, callerKey,
+                ATHENA_PRINCIPAL, readPaths, writePaths, FORWARD_ACCESS_LIFETIME);
+        return new QueryCredentials(session.accessKeyId(), session.secretAccessKey(), session.sessionToken(),
+                accountId, iamEnforcementFilter);
+    }
+
+    /**
+     * How a statement Floci runs itself (CREATE TABLE, VACUUM and DROP TABLE of an Iceberg table, MSCK REPAIR TABLE)
+     * reaches a table's files under IAM enforcement: Glue's Iceberg catalog reads and writes metadata files as
+     * {@code caller}, the query engine reads metadata with a forward access session of {@code caller}
+     * reaching the paths the read names and the table's location, a listing needs the caller's {@code s3:ListBucket}
+     * with {@code s3:prefix} the folder listed, and a delete the caller's {@code s3:DeleteObject}, as Athena reaches S3
+     * as its caller. Null with enforcement off, when nothing is checked.
+     */
+    private AthenaIcebergStatements.CallerAccess callerAccess(String accountId, Optional<String> caller) {
+        if (!iamEnforcementFilter.enforces()) {
+            return null;
+        }
+        String callerKey = caller.orElseThrow(() -> new AwsException("AccessDenied",
+                "The query has no caller to read and write Amazon S3 as.", 403));
+        String region = regionResolver.getRegion();
+        String partition = AwsRegions.partitionFor(region);
+        return new AthenaIcebergStatements.CallerAccess() {
+            @Override
+            public <T> T asCaller(Supplier<T> call) {
+                return RequestScopes.callForwarded(accountId, region, callerKey, ATHENA_PRINCIPAL, call);
+            }
+
+            @Override
+            public List<Map<String, Object>> query(String sql, String setup, String location) {
+                IamService.ForwardAccessCredentials session = iamEnforcementFilter.forwardAccessSession(accountId,
+                        callerKey, ATHENA_PRINCIPAL, FlociDuckClient.s3Paths(sql, setup, location), List.of(),
+                        FORWARD_ACCESS_LIFETIME);
+                try {
+                    return duckClient.query(sql, setup, session.accessKeyId(), session.secretAccessKey(),
+                            session.sessionToken());
+                } finally {
+                    iamEnforcementFilter.endForwardAccessSession(accountId, session.accessKeyId());
+                }
+            }
+
+            @Override
+            public boolean mayList(String bucket, String prefix) {
+                return iamEnforcementFilter.allowsForwarded(callerKey, ATHENA_PRINCIPAL, "s3:ListBucket",
+                        S3ResourceArns.bucket(partition, bucket), S3ConditionKeys.listing(prefix));
+            }
+
+            @Override
+            public boolean mayDelete(String bucket, String key) {
+                return iamEnforcementFilter.allowsForwarded(callerKey, ATHENA_PRINCIPAL, "s3:DeleteObject",
+                        S3ResourceArns.object(partition, bucket, key));
+            }
+        };
+    }
+
+    /**
+     * Writes the empty text file Athena leaves for DDL that returns nothing, which clients read back. Its bucket is
+     * created only where creating it takes no permission of the caller's: with IAM enforcement off, or where no
+     * location was configured and the file goes to Floci's own bucket.
+     */
+    private void writeEmptyResult(ResultSettings configured, String location) {
+        if (configured.location() == null || !iamEnforcementFilter.enforces()) {
+            ensureOutputBucket(location);
+        }
+        putResult(location, new byte[0], "text/plain", configured);
+    }
+
+    private void putResult(String location, byte[] data, String contentType, ResultSettings configured) {
+        asCaller(() -> s3Service.putObject(extractBucket(location), extractKey(location), data, contentType, null,
+                configured.options()));
+    }
+
+    /** Has S3 ask KMS for a result's key as the caller of this request, through Athena. */
+    private <T> T asCaller(Supplier<T> call) {
+        Optional<String> caller = iamEnforcementFilter.forwardableCaller();
+        if (caller.isEmpty()) {
+            return call.get();
+        }
+        return RequestScopes.callForwarded(regionResolver.getAccountId(), regionResolver.getRegion(), caller.get(),
+                ATHENA_PRINCIPAL, call);
     }
 
     private void ensureOutputBucket(String s3Path) {
@@ -1664,17 +2191,26 @@ public class AthenaService {
         }
     }
 
-    /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
-    private String withColumnNames(String query, String setupDdl, String accountId) {
-        AthenaColumnNames.Named named = AthenaColumnNames.name(query);
-        String duckQuery = TrinoSqlCompatibility.translate(named.sql());
-        if (named.placeholder() == null) {
-            return duckQuery;
+    /**
+     * {@code query}, in DuckDB's syntax, with its columns named as Athena names them: as it is when {@code placeholder}
+     * is null, or else by the names DuckDB describes it with, read with the query's own credentials.
+     */
+    private String withColumnNames(String query, String placeholder, String setupDdl, QueryCredentials credentials) {
+        if (placeholder == null) {
+            return query;
         }
-        List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
+        List<String> columns = describe(query, setupDdl, credentials).stream()
                 .map(column -> String.valueOf(column.get("column_name")))
                 .toList();
-        return AthenaColumnNames.renamed(duckQuery, columns, named.placeholder());
+        return AthenaColumnNames.renamed(query, columns, placeholder);
+    }
+
+    /** DuckDB's description of the result columns of {@code query}, which reads what the query reads, as its caller. */
+    private List<Map<String, Object>> describe(String query, String setupDdl, QueryCredentials credentials) {
+        return credentials.forwarded()
+                ? duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId(),
+                        credentials.secretAccessKey(), credentials.sessionToken())
+                : duckClient.query("DESCRIBE " + query, setupDdl, credentials.accessKeyId());
     }
 
     /**
@@ -1682,9 +2218,10 @@ public class AthenaService {
      * so the types come from DuckDB describing the same query, as the account that ran it. The query has already succeeded, so a
      * failure here only costs the types: its columns are reported as varchar.
      */
-    private List<String> describeColumnTypes(String query, String setupDdl, String accountId) {
+    private List<String> describeColumnTypes(String query, String setupDdl, QueryCredentials credentials) {
         try {
-            return duckClient.query("DESCRIBE " + query, setupDdl, accountId).stream()
+            List<Map<String, Object>> columns = describe(query, setupDdl, credentials);
+            return columns.stream()
                     .map(column -> String.valueOf(column.get("column_type")))
                     .toList();
         } catch (RuntimeException e) {
@@ -1738,29 +2275,61 @@ public class AthenaService {
         };
     }
 
-    private ResultSet readResultsFromS3(String outputLocation, String queryId, List<String> columnTypes) {
+    /**
+     * The rows of a query's result, read as the caller of this request, through Athena. A result that is gone reads as
+     * an empty one; one S3 or AWS KMS refuses to hand out is the request's error, and never taken for no rows.
+     */
+    private ResultSet readResultsFromS3(ResultConfiguration results, String queryId, List<String> columnTypes) {
         try {
-            String bucket = extractBucket(outputLocation);
-            String prefix = extractKey(outputLocation);
+            String bucket = extractBucket(results.getOutputLocation());
+            String prefix = extractKey(results.getOutputLocation());
             if (bucket == null) {
                 return emptyResultSet();
+            }
+            if (!DEFAULT_OUTPUT_BUCKET.equals(bucket)) {
+                s3Service.requireExpectedBucketOwner(bucket, prefix, results.getExpectedBucketOwner());
             }
 
             List<S3Object> objects = s3Service.listObjects(bucket, prefix, null, 10);
             Optional<S3Object> csv = objects.stream()
                     .filter(o -> o.getKey().endsWith(".csv"))
                     .findFirst()
-                    .map(o -> s3Service.getObject(bucket, o.getKey()));
+                    .map(o -> {
+                        requireResultRead(bucket, o.getKey());
+                        return asCaller(() -> s3Service.getObject(bucket, o.getKey()));
+                    });
 
             if (csv.isEmpty()) {
                 return emptyResultSet();
             }
 
             return parseCsv(csv.get().getData(), columnTypes);
+        } catch (AwsException e) {
+            if (!MISSING_RESULT.contains(e.getErrorCode())) {
+                throw new AwsException(e.getErrorCode().contains("AccessDenied") ? "AccessDeniedException"
+                        : "InvalidRequestException", e.getMessage(), 400);
+            }
+            LOG.warnv("The results of query {0} are gone: {1}", queryId, e.getMessage());
+            return emptyResultSet();
         } catch (Exception e) {
             LOG.warnv("Could not read query results for {0}: {1}", queryId, e.getMessage());
             return emptyResultSet();
         }
+    }
+
+    /**
+     * Refuses a caller that may not read a result's object: "the IAM principal with permission to call GetQueryResults
+     * also must have permissions to the Amazon S3 GetObject action for the Athena query results location" (API
+     * reference, GetQueryResults). A result in the bucket Floci chose for want of a location needs none.
+     */
+    private void requireResultRead(String bucket, String key) {
+        if (DEFAULT_OUTPUT_BUCKET.equals(bucket)) {
+            return;
+        }
+        iamEnforcementFilter.serviceRequestRefusal(ATHENA_PRINCIPAL, "s3:GetObject",
+                regionResolver.buildGlobalArn("s3", "", bucket + "/" + key)).ifPresent(refusal -> {
+                    throw new AwsException("AccessDeniedException", refusal, 400);
+                });
     }
 
     private ResultSet parseCsv(byte[] data, List<String> columnTypes) {

@@ -13,6 +13,9 @@
 | `ListStreams` | List all streams |
 | `DescribeStream` | Get stream details and shard info |
 | `DescribeStreamSummary` | Lightweight stream description |
+| `GetResourcePolicy` | Read the resource policy of a stream or consumer |
+| `PutResourcePolicy` | Attach or replace the resource policy of a stream or consumer |
+| `DeleteResourcePolicy` | Remove the resource policy of a stream or consumer |
 | `RegisterStreamConsumer` | Register an enhanced fan-out consumer |
 | `DeregisterStreamConsumer` | Remove a consumer |
 | `DescribeStreamConsumer` | Get consumer details |
@@ -24,9 +27,6 @@
 | `TagResource` | Add or update tags on a stream or consumer |
 | `UntagResource` | Remove tags from a stream or consumer |
 | `ListTagsForResource` | List tags on a stream or consumer |
-| `PutResourcePolicy` | Attach or replace the resource policy of a stream or consumer |
-| `GetResourcePolicy` | Read the resource policy of a stream or consumer |
-| `DeleteResourcePolicy` | Remove the resource policy of a stream or consumer |
 | `StartStreamEncryption` | Enable KMS encryption |
 | `StopStreamEncryption` | Disable encryption |
 | `SplitShard` | Split a shard into two |
@@ -43,6 +43,8 @@
 | `UpdateStreamMode` | - |
 | `UpdateMaxRecordSize` | - |
 | `UpdateShardCount` | - |
+| `UpdateStreamRecordDistributionStrategy` | Choose whether an on-demand stream places records by partition key |
+| `UpdateStreamWarmThroughput` | Set the warm throughput of an on-demand stream |
 <!-- floci:actions:end -->
 
 ## Encrypted Streams under IAM Enforcement
@@ -123,6 +125,21 @@ aws kinesis describe-stream --stream-name events --endpoint-url $AWS_ENDPOINT_UR
 # By ARN
 aws kinesis describe-stream --stream-arn arn:aws:kinesis:us-east-1:000000000000:stream/events --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+## Record Distribution and Warm Throughput
+
+An on-demand stream has two settings of its own, given to `CreateStream`, changed with their own
+`Update` call and returned by `DescribeStreamSummary`. A provisioned stream refuses both, and a stream
+that is switched to provisioned loses them.
+
+- `RecordDistributionStrategy`: with `USER_PARTITION_KEY`, the default, a record needs a partition key,
+  which chooses its shard. With `AUTO` the records go to the open shards in turn: the partition key is
+  optional, and it and `ExplicitHashKey` are ignored. `GetRecords` returns the partition key a record was
+  written with, and none for a record written without one.
+- `WarmThroughputMiBps`: 0 to 10240. It is kept and reported as both the target and the current warm
+  throughput, and changes neither the shards nor any limit. AWS takes it only in accounts that have
+  `MinimumThroughputBillingCommitment` enabled. Floci does not have that account setting and takes it in
+  every account.
 
 ## Shard Iterators
 
@@ -264,3 +281,123 @@ aws kinesis get-records \
   --shard-iterator $ITERATOR \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+## The stream's KMS key
+
+With `floci.services.iam.enforcement-enabled` on, a put to or a read of a stream encrypted with a customer managed KMS
+key also needs the permissions the
+[developer guide](https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html) gives for it: producers
+"must have the `kms:GenerateDataKey` permission" and consumers "must have the `kms:Decrypt` permission". The stream's
+key is the one `StartStreamEncryption` (or `CreateStream`) named: a key ID, an alias name or an ARN of a key or alias.
+
+| Operation | KMS permission | On the key |
+|-----------|----------------|------------|
+| `PutRecord`, `PutRecords` | `kms:GenerateDataKey` | the stream's key |
+| `GetRecords`, `SubscribeToShard` | `kms:Decrypt` | the stream's key |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `kinesis.<Region>.amazonaws.com` and `aws:CalledVia` naming `kinesis.amazonaws.com`. A `PutRecords` batch is checked
+  once. The request carries the encryption context `aws:kinesis:arn`, the stream's ARN, which the guide gives as the key
+  policy condition `kms:EncryptionContext:aws:kinesis:arn`.
+- A refusal is answered as `KMSAccessDeniedException`, the code the `PutRecord`, `PutRecords` and `GetRecords` pages
+  give, with HTTP status 400, naming the action and the key. A key that KMS no longer uses, disabled or pending
+  deletion, refuses a request as `KMSDisabledException` or `KMSInvalidStateException`, with IAM enforcement on or off,
+  except for an EventBridge rule target, which is checked only with IAM enforcement on. With IAM enforcement on, a key
+  that KMS holds nothing under is refused as `KMSNotFoundException`; with it off, a stream named after a key that does
+  not exist still works.
+- The AWS managed key `alias/aws/kinesis` needs no permission of a caller in the stream's account, as the guide says of
+  the default service key; an explicit Deny on the managed key still refuses the caller.
+- A stream encrypted with a key of another account is checked on the key's policy as for any cross-account use of a key:
+  the caller's policies and the key's policy both have to allow it.
+- Only the stream's current key is asked. Records put before a stream was encrypted, or under a key it has been moved
+  off, are read under the current key's permissions, and with no check at all once encryption has been stopped.
+  Every operation other than the four above asks nothing of the key.
+  The AWS pages say that `StartStreamEncryption`, `StopStreamEncryption` and the key administration need KMS
+  permissions of their own; Floci does not check those.
+- The guide does not say whether a request answered from a data key Kinesis holds skips the caller's permissions, so
+  every request is checked and a permission removed takes effect on the next one.
+
+Callers that put records to, or read records from, an encrypted stream as a role are checked as that role, on the key's
+policy and the role's own, as the guide's consumers (Amazon Managed Service for Apache Flink, AWS Lambda) are given
+`kms:Decrypt` through their role. Each is listed with the AWS page that covers it:
+
+| Caller | Checked as | AWS page |
+|--------|------------|----------|
+| API clients over JSON and CBOR | the signer | the guide's [user-generated KMS keys](https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html) |
+| API Gateway AWS integration | the integration's caller | the API Gateway AWS service integration page, which says nothing about KMS, so the caller is checked as it is on a direct call |
+| Lambda event source mappings | the function's execution role (`kms:Decrypt`, once per poll) | the same guide page: "add the `kms:Decrypt` permission to the roles that these consumers use" |
+| EventBridge Pipes, as source and as target | the pipe's role | the [Pipes permissions page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-pipes-permissions.html) says nothing about KMS for Kinesis, so this is inferred from the guide above |
+| Redshift streaming ingestion | the external schema's `IamRole` (`kms:Decrypt`, once per refresh, after the role's Kinesis actions) | [Getting started with streaming ingestion](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html): the policy it gives for an encrypted stream allows `kms:Decrypt` on the key |
+| EventBridge rule targets | the target's `RoleArn` | the [EventBridge identity-based policies page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-identity-based.html) says nothing about KMS for Kinesis, so this is inferred from the guide above |
+| IoT rule `kinesis` action | the action's `roleArn` (`kms:GenerateDataKey`) | the [Kinesis rule action](https://docs.aws.amazon.com/iot/latest/developerguide/kinesis-rule-action.html) page: "the service must have permission to use the AWS KMS key on the caller's behalf", with no KMS action named and no word on whose permission it is, so the role the action names is inferred, as for the SQS and SNS actions, and the action is the one a producer needs |
+| Firehose delivery stream with a Kinesis source | the source's `RoleARN` (`kms:Decrypt`, once per poll) | the [Firehose encryption page](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html) says only that "Kinesis Data Streams first decrypts the data and then sends it to Amazon Data Firehose", and the role policy in [Controlling access](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) has no KMS statement, so this is inferred from the guide above |
+| CloudWatch Logs logical destinations and subscription filters to a stream | the `roleArn` of the destination or of the filter (`kms:GenerateDataKey`, at `PutDestination` or `PutSubscriptionFilter` and on each delivery) | the [Subscription filters](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html) role policy has no KMS statement, so this is inferred from the guide above |
+
+Not checked, because the AWS page for the caller does not say what it needs of the key, or the caller writes as the
+service:
+
+| Caller | Page |
+|--------|------|
+| DynamoDB Kinesis streaming destinations | [Streaming to Kinesis](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds.html): writes as the service, and the page says only that the stream data is encrypted at rest |
+| `ReceiveQueueRecords`, `ReceiveDeadLetterQueueRecords` | the guide lists them for Kinesis queues, which Floci does not implement |
+
+## Resource policy configuration
+
+`PutResourcePolicy`, `GetResourcePolicy`, and `DeleteResourcePolicy` store resource policy
+documents on streams and registered consumers. Put replaces the document and Get preserves
+its original string, including whitespace. Get on an existing resource without a policy
+returns `Policy: "{}"`; Delete without a policy returns `ResourceNotFoundException`.
+The document must contain statements with valid Allow/Deny effects, principals, and actions.
+The local size ceiling is 20,480 UTF-8 bytes, including submitted whitespace, as an
+implementation interpretation of AWS's documented 20 KB limit. Action and principal
+values cannot contain `*` wildcards, including `NotAction` and `NotPrincipal`.
+Principal objects support only `AWS` account, user or role values; service,
+federated, canonical-user and unknown principal types are rejected.
+Rejected replacements preserve the previous document and do not migrate legacy rows.
+This validates the supported policy structure, not the full IAM policy language or service
+action catalog.
+
+The three policy APIs require the exact stream or consumer ARN in the caller's account,
+Region, and partition. With IAM enforcement enabled, each API checks its own action on that ARN and
+supports `aws:ResourceTag/<key>` conditions. Stream tags come from the stream; consumer tags
+are retained from `RegisterStreamConsumer.Tags` and are not inherited from the parent.
+Policies use the existing Kinesis storage mode. Memory, persistent, and WAL backends publish
+a detached policy replacement atomically; hybrid retains its asynchronous disk durability.
+
+Consumer registration validates the exact parent ARN, account and generation under the
+stream lifecycle lock before publishing the consumer. Refusal does not adopt a foreign
+legacy parent. Legacy tag lookups use stored ownership without migrating data, including
+entries owned by nondefault accounts. A present scoped row takes precedence over a legacy
+row even when ownership validation refuses it. This read boundary is not a transaction
+covering both IAM evaluation and the subsequent service operation.
+
+Deleting a stream removes its policies. Retained consumer records from an earlier stream
+generation cannot receive policies or tags after recreating the same stream name:
+`TagResource`, `UntagResource` and `ListTagsForResource` answer `ResourceNotFoundException`
+for them, and IAM reads no `aws:ResourceTag` values from them. Consumer
+registration and deregistration clear that consumer's prior policy before updating the
+separate consumer store. These two stores do not share a transaction: if the consumer write
+fails after policy removal, the previous consumer may remain without its policy. Legacy
+account-key migration retains the existing storage migration semantics.
+
+With IAM enforcement enabled, the policy of a stream or registered consumer is evaluated for
+every signed request on it, as the Amazon Kinesis Data Streams Developer Guide describes
+[resource-based policies](https://docs.aws.amazon.com/streams/latest/dev/controlling-access.html).
+For a caller of the same account, a Deny in the policy refuses the request and an Allow that
+names the caller is enough. For a caller of another account, both sides must allow: the
+policy on the stream (or consumer) and the caller's own identity-based policies, and a Deny
+on either side refuses the request. A stream or consumer that does not exist has no policy,
+so a request of another account on it is refused. Floci's API serves the streams of the caller's
+own account in the request's Region only: a `StreamARN` naming a stream of another account,
+which its policy may have let past IAM, answers `ResourceNotFoundException`, and one of another
+Region `InvalidArgumentException`, as on AWS. Neither ever acts on the stream of the same name in
+the caller's account. A `GetRecords` is checked on the stream its `ShardIterator`
+reads, and a `ListShards` that continues with a `NextToken` on the stream the token belongs to,
+besides any stream the request names, so the policy of that stream counts for a request that
+sends only the cursor. A `GetRecords` whose `StreamARN` names another stream than its
+iterator reads is answered `InvalidArgumentException`. Channel resources are not included.
+A stack sets the policy with [`AWS::Kinesis::ResourcePolicy`](cloudformation.md#resource-policy-types).
+
+The reserved `StreamId` field is not used as a selector. IAM refusals retain the existing
+protocol behavior: Java SDK CBOR requests receive HTTP 403, and JSON 1.1 requests receive
+HTTP 400, both with `AccessDeniedException`.

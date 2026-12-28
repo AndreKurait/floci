@@ -1,5 +1,6 @@
 package io.floci.aws.services.applicationautoscaling.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ public class ScalingPolicy {
     private String scalableDimension;
     private double creationTime;
     private List<Alarm> alarms = new ArrayList<>();
+    private List<Alarm> pendingAlarmDeletions = new ArrayList<>();
     private TargetTrackingConfiguration targetTrackingConfiguration;
     private StepScalingConfiguration stepScalingConfiguration;
     private PredictiveScalingConfiguration predictiveScalingConfiguration;
@@ -58,6 +60,11 @@ public class ScalingPolicy {
     public List<Alarm> getAlarms() { return alarms; }
     public void setAlarms(List<Alarm> v) { this.alarms = v == null ? new ArrayList<>() : new ArrayList<>(v); }
 
+    public List<Alarm> getPendingAlarmDeletions() { return pendingAlarmDeletions; }
+    public void setPendingAlarmDeletions(List<Alarm> v) {
+        this.pendingAlarmDeletions = v == null ? new ArrayList<>() : new ArrayList<>(v);
+    }
+
     public TargetTrackingConfiguration getTargetTrackingConfiguration() { return targetTrackingConfiguration; }
     public void setTargetTrackingConfiguration(TargetTrackingConfiguration v) { this.targetTrackingConfiguration = v; }
 
@@ -65,6 +72,9 @@ public class ScalingPolicy {
     public void setStepScalingConfiguration(StepScalingConfiguration v) { this.stepScalingConfiguration = v; }
 
     public PredictiveScalingConfiguration getPredictiveScalingConfiguration() { return predictiveScalingConfiguration; }
+    /** The {@code PredictiveScalingPolicyConfiguration} of a predictive scaling policy, null for any other type. A stored
+     * policy of the earlier form, which kept the request as it was spelled, loads into this member too. */
+    @JsonAlias("predictiveScalingPolicyConfiguration")
     public void setPredictiveScalingConfiguration(PredictiveScalingConfiguration v) { this.predictiveScalingConfiguration = v; }
 
     /** Epoch seconds of this policy's last scale-out action; 0 if it has never scaled out.

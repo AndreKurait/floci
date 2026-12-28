@@ -59,6 +59,13 @@ Pagination uses the operation-specific AWS limits. `DescribeBudgets` and `Descri
 
 The current period follows the calendar in UTC (day, month, quarter or year), cut to the budget's own start and end, and its `End` is the start of the next period. A `CUSTOM` budget has one period, its `TimePeriod`.
 
+## CloudFormation
+
+A stack makes `AWS::Budgets::Budget` and `AWS::Budgets::BudgetsAction`. A budget without a `BudgetName` gets a
+generated one, and other `NotificationsWithSubscribers` replace the budget. The `Start` and `End` of a `TimePeriod`
+are epoch seconds or ISO 8601 date-times; anything else fails the resource. An action without an `ApprovalModel` is
+made with `MANUAL`.
+
 ## AWS-compatible failures
 
 Floci validates account IDs, budget names, budget/filter unions, spend attributions and limit dimensions, tags, notification thresholds, subscriber quotas, action definitions, role ownership, action identifiers, and pagination. Deterministic failures use modeled AWS errors such as `InvalidParameterException`, `NotFoundException`, `DuplicateRecordException`, `CreationLimitExceededException`, `ServiceQuotaExceededException`, and `InvalidNextTokenException`.

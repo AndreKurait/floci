@@ -162,8 +162,7 @@ public class ApiGatewayV2JsonHandler {
 
     private Response handleUpdateApi(JsonNode request, String region) {
         String apiId = JsonNodes.asText(request.path("ApiId"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> map = toLowerCamelCase(objectMapper.convertValue(request, Map.class));
+        Map<String, Object> map = toLowerCamelCase(JsonNodes.members(objectMapper, request));
         Api api = service.updateApi(region, apiId, map);
         return Response.ok(toApiNode(api).toString()).build();
     }
@@ -300,7 +299,7 @@ public class ApiGatewayV2JsonHandler {
             map.put("requestParameters",
                     objectMapper.convertValue(requestParameters, new TypeReference<Map<String, Object>>() {}));
         }
-        if (request.has("ResponseParameters")) {
+        if (request.hasNonNull("ResponseParameters")) {
             map.put("responseParameters", objectMapper.convertValue(request.get("ResponseParameters"), Object.class));
         }
         return map;
@@ -603,6 +602,12 @@ public class ApiGatewayV2JsonHandler {
         if (api.getVersion() != null) {
             node.put("Version", api.getVersion());
         }
+        if (api.isDisableSchemaValidation()) {
+            node.put("DisableSchemaValidation", true);
+        }
+        if (api.getIpAddressType() != null) {
+            node.put("IpAddressType", api.getIpAddressType());
+        }
         if (api.getWarnings() != null && !api.getWarnings().isEmpty()) {
             ArrayNode warnings = node.putArray("Warnings");
             api.getWarnings().forEach(warnings::add);
@@ -663,6 +668,9 @@ public class ApiGatewayV2JsonHandler {
                 auth.getJwtConfiguration().audience().forEach(aud::add);
             }
         }
+        if (auth.getIdentityValidationExpression() != null) {
+            node.put("IdentityValidationExpression", auth.getIdentityValidationExpression());
+        }
         if (auth.getAuthorizerCredentialsArn() != null) {
             node.put("AuthorizerCredentialsArn", auth.getAuthorizerCredentialsArn());
         }
@@ -695,6 +703,19 @@ public class ApiGatewayV2JsonHandler {
         if (r.getRouteResponseSelectionExpression() != null) {
             node.put("RouteResponseSelectionExpression", r.getRouteResponseSelectionExpression());
         }
+        if (r.isApiGatewayManaged()) {
+            node.put("ApiGatewayManaged", true);
+        }
+        node.put("ApiKeyRequired", r.isApiKeyRequired());
+        if (r.getModelSelectionExpression() != null) {
+            node.put("ModelSelectionExpression", r.getModelSelectionExpression());
+        }
+        if (r.getOperationName() != null) {
+            node.put("OperationName", r.getOperationName());
+        }
+        if (r.getRequestModels() != null) {
+            r.getRequestModels().forEach(node.putObject("RequestModels")::put);
+        }
         putRequestParameters(node, "RequestParameters", "Required", r);
         return node;
     }
@@ -719,6 +740,9 @@ public class ApiGatewayV2JsonHandler {
     private ObjectNode toIntegrationNode(Integration i) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("IntegrationId", i.getIntegrationId());
+        if (i.isApiGatewayManaged()) {
+            node.put("ApiGatewayManaged", true);
+        }
         if (i.getDescription() != null) {
             node.put("Description", i.getDescription());
         }
@@ -776,6 +800,9 @@ public class ApiGatewayV2JsonHandler {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("StageName", s.getStageName());
         node.put("AutoDeploy", s.isAutoDeploy());
+        if (s.isApiGatewayManaged()) {
+            node.put("ApiGatewayManaged", true);
+        }
         node.put("CreatedDate", EpochSeconds.fromMillis(s.getCreatedDate()));
         node.put("LastUpdatedDate", EpochSeconds.fromMillis(s.getLastUpdatedDate()));
         if (s.getDeploymentId() != null) node.put("DeploymentId", s.getDeploymentId());
@@ -789,6 +816,9 @@ public class ApiGatewayV2JsonHandler {
         }
         if (s.getDescription() != null) {
             node.put("Description", s.getDescription());
+        }
+        if (s.getClientCertificateId() != null) {
+            node.put("ClientCertificateId", s.getClientCertificateId());
         }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("AccessLogSettings");
@@ -853,8 +883,7 @@ public class ApiGatewayV2JsonHandler {
             rr.getResponseModels().forEach(responseModels::put);
         }
         if (rr.getResponseParameters() != null) {
-            ObjectNode responseParameters = node.putObject("ResponseParameters");
-            rr.getResponseParameters().forEach(responseParameters::put);
+            node.set("ResponseParameters", objectMapper.valueToTree(rr.getResponseParameters()));
         }
         return node;
     }

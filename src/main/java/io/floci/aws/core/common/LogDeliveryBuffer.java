@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The records of logs a service delivers on a schedule, such as S3 server access logs or load balancer access logs,
@@ -103,6 +104,11 @@ public final class LogDeliveryBuffer<K, R> {
         worker.pause();
     }
 
+    /** Drops the records that wait for a delivery of the logs that {@code logs} accepts. */
+    public void discard(Predicate<K> logs) {
+        pending.keySet().removeIf(logs);
+    }
+
     /** Drops every record waiting for a delivery. */
     public void clear() {
         pending.clear();
@@ -113,7 +119,7 @@ public final class LogDeliveryBuffer<K, R> {
         worker.resume();
     }
 
-    private void deliver(Instant now) {
+    private void deliver(Instant ignored) {
         for (K log : List.copyOf(pending.keySet())) {
             Pending<R> logPending = pending.remove(log);
             if (logPending == null) {
@@ -124,7 +130,9 @@ public final class LogDeliveryBuffer<K, R> {
                         logPending.dropped, describe.apply(log), maxPendingRecords);
             }
             if (!logPending.records.isEmpty()) {
-                writer.write(log, logPending.records, now);
+                // A previous log can take time to write while this log receives newer records.
+                // Timestamp its delivery after draining it, so the batch cannot predate those records.
+                writer.write(log, logPending.records, clock.instant());
             }
         }
     }

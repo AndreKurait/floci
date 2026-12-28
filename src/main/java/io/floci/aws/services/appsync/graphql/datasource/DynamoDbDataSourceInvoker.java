@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -253,7 +254,8 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
     private JsonNode call(DataSource dataSource, String action, ObjectNode request, String region) {
         authorizer.authorizeRequest(dataSource, DynamoDbJsonHandler.operation(action), request, region);
         try {
-            Response response = dynamoDbJsonHandler.handle(action, request, region);
+            Response response = dynamoDbJsonHandler.handle(action, request, region,
+                    Caller.role(dataSource.getServiceRoleArn()));
             Object entity = response.getEntity();
             if (entity == null) {
                 return objectMapper.createObjectNode();

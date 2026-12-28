@@ -4,20 +4,29 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
+import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer.CallerIdentity;
 import io.floci.aws.services.apigateway.IntegrationCaller;
 import io.floci.aws.services.apigateway.StageVariables;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -54,6 +63,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -94,42 +104,58 @@ public class WebSocketIntegrationInvoker {
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final ServiceRoleCallAuthorizer serviceRoleCallAuthorizer;
+    private final CallerCallAuthorizer callerCallAuthorizer;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
     private final RegionResolver regionResolver;
     private final ContextValueResolver valueResolver;
 
+    private record InvocationContext(String apiRegion, String apiId, String stageName, CallerIdentity caller,
+                                     boolean callerIdentityRequired, String uri, String credentials) {
+    }
+
+
     @Inject
     public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                       EmulatorConfig config, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
-                                       RegionResolver regionResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, regionResolver);
+                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine, EmulatorConfig config,
+                                       ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                       ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                       CallerCallAuthorizer callerCallAuthorizer,
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
+                serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName,
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer);
     }
 
-    public WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
-                                       ObjectMapper objectMapper, VtlTemplateEngine vtlEngine) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, InetAddress::getAllByName);
-    }
-
+    /** Package-private so a test can resolve an integration's host itself. */
     WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                 ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                AddressResolver addressResolver) {
-        this(lambdaService, serviceRouter, objectMapper, vtlEngine, addressResolver, null, null, null);
+                                ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
+                                ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+        this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
+                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
                                         ObjectMapper objectMapper, VtlTemplateEngine vtlEngine,
-                                        AddressResolver addressResolver, SSLContext sslContext,
-                                        ApiGatewayIntegrationAuthorizer integrationAuthorizer, RegionResolver regionResolver) {
+                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
+                                        ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
+                                        CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
+                                        SSLContext sslContext, ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
-        this.integrationAuthorizer = integrationAuthorizer;
+        this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.regionResolver = regionResolver;
+        this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
+        this.callerCallAuthorizer = callerCallAuthorizer;
+        this.integrationAuthorizer = Objects.requireNonNull(integrationAuthorizer);
         this.valueResolver = new ContextValueResolver(objectMapper);
     }
 
@@ -173,6 +199,9 @@ public class WebSocketIntegrationInvoker {
      * Invoke the integration for a route.
      *
      * @param region            the AWS region
+     * @param apiId             the source API identifier
+     * @param stageName         the source stage
+     * @param routeKey          the selected route key
      * @param integration       the Integration model
      * @param routeKey          the key of the matched route, which the event does not carry for {@code $default}
      * @param eventJson         the serialized proxy event JSON
@@ -182,18 +211,62 @@ public class WebSocketIntegrationInvoker {
      * @return the integration result
      */
     public IntegrationResult invoke(String region, Integration integration, String routeKey, String eventJson,
+                                    Map<String, String> stageVariables, Map<String, String> requestTemplates,
+                                    Map<String, String> responseTemplates) {
+        return invoke(region, null, null, routeKey, integration, eventJson, stageVariables,
+                requestTemplates, responseTemplates, null, false);
+    }
+
+    public IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
+                                    Integration integration, String eventJson, Map<String, String> stageVariables,
+                                    Map<String, String> requestTemplates, Map<String, String> responseTemplates) {
+        return invoke(region, apiId, stageName, routeKey, integration, eventJson, stageVariables,
+                requestTemplates, responseTemplates, null, false);
+    }
+
+    public IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
+                                    Integration integration, String eventJson,
                                     Map<String, String> stageVariables,
                                     Map<String, String> requestTemplates,
-                                    Map<String, String> responseTemplates) {
+                                    Map<String, String> responseTemplates, CallerIdentity caller) {
+        return invoke(region, apiId, stageName, routeKey, integration, eventJson, stageVariables,
+                requestTemplates, responseTemplates, caller, true);
+    }
+
+    private IntegrationResult invoke(String region, String apiId, String stageName, String routeKey,
+                                    Integration integration, String eventJson,
+                                    Map<String, String> stageVariables, Map<String, String> requestTemplates,
+                                    Map<String, String> responseTemplates, CallerIdentity caller,
+                                    boolean callerIdentityRequired) {
+        InvocationContext invocation = new InvocationContext(region, apiId, stageName, caller, callerIdentityRequired,
+                substituteStageVariables(integration.getIntegrationUri(), stageVariables),
+                substituteStageVariables(integration.getCredentialsArn(), stageVariables));
         String integrationType = integration.getIntegrationType();
         if (integrationType == null) {
             integrationType = "AWS_PROXY";
         }
 
+        if (("AWS_PROXY".equals(integrationType) || "AWS".equals(integrationType)) && hasLegacyAuthorization()) {
+            AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(invocation.uri());
+            String functionName = target != null && !"lambda".equals(target.service())
+                    ? null : extractFunctionName(invocation.uri());
+            if (functionName != null && !functionName.isEmpty()) {
+                String functionArn = LambdaArnUtils.functionArn(functionName, regionResolver.getPartition(),
+                        region, regionResolver.getAccountId());
+                String sourceRegion = LambdaArnUtils.invokeRegion(functionName, region);
+                String sourceArn = routeSourceArn(eventJson, sourceRegion, routeKey, invocation);
+                String credentials = invocation.credentials();
+                if (legacyDecision(credentials, "lambda:InvokeFunction", functionArn, sourceArn, invocation)
+                        == Decision.DENY) {
+                    return new IntegrationResult(500, null, "Invalid permissions on Lambda function");
+                }
+            }
+        }
+
         return switch (integrationType) {
-            case "AWS_PROXY" -> invokeAwsProxy(region, integration, routeKey, eventJson, stageVariables);
+            case "AWS_PROXY" -> invokeAwsProxy(region, integration, routeKey, eventJson, stageVariables, invocation);
             case "AWS" -> invokeAws(region, integration, routeKey, eventJson, stageVariables, requestTemplates,
-                    responseTemplates);
+                    responseTemplates, invocation);
             case "HTTP_PROXY" -> invokeHttpProxy(integration, eventJson, stageVariables);
             case "HTTP" -> invokeHttp(integration, eventJson, stageVariables, requestTemplates, responseTemplates);
             case "MOCK" -> invokeMock(integration, stageVariables, requestTemplates, responseTemplates);
@@ -208,9 +281,9 @@ public class WebSocketIntegrationInvoker {
      * Invoke a Lambda function via AWS_PROXY integration.
      */
     private IntegrationResult invokeAwsProxy(String region, Integration integration, String routeKey,
-                                             String eventJson, Map<String, String> stageVariables) {
-        String uri = integration.getIntegrationUri();
-        uri = substituteStageVariables(uri, stageVariables);
+                                             String eventJson, Map<String, String> stageVariables,
+                                             InvocationContext invocation) {
+        String uri = invocation.uri();
 
         String functionName = extractFunctionName(uri);
         if (functionName == null || functionName.isEmpty()) {
@@ -218,7 +291,8 @@ public class WebSocketIntegrationInvoker {
             return new IntegrationResult(500, null, "No Lambda function in integration URI: " + uri);
         }
 
-        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
+        functionName = qualifiedFunctionTarget(functionName, region);
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName, invocation);
 
         LOG.debugv("Invoking Lambda function {0} for AWS_PROXY integration", functionName);
 
@@ -239,7 +313,7 @@ public class WebSocketIntegrationInvoker {
                     statusCode = JsonNodes.asInt(responseNode.get("statusCode"), 200);
                 }
                 if (responseNode.has("body")) {
-                    body = JsonNodes.asText(responseNode.get("body"));
+                    body = JsonNodes.documentText(responseNode.get("body"));
                 }
                 // Extract response headers (used by $connect to propagate to upgrade response)
                 if (responseNode.has("headers") && responseNode.get("headers").isObject()) {
@@ -248,7 +322,7 @@ public class WebSocketIntegrationInvoker {
                     Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), List.of(JsonNodes.asText(field.getValue())));
+                        responseHeaders.put(field.getKey(), List.of(JsonNodes.documentText(field.getValue())));
                     }
                 }
             } catch (Exception e) {
@@ -270,9 +344,8 @@ public class WebSocketIntegrationInvoker {
     private IntegrationResult invokeAws(String region, Integration integration, String routeKey, String eventJson,
                                         Map<String, String> stageVariables,
                                         Map<String, String> requestTemplates,
-                                        Map<String, String> responseTemplates) {
-        String uri = integration.getIntegrationUri();
-        uri = substituteStageVariables(uri, stageVariables);
+                                        Map<String, String> responseTemplates, InvocationContext invocation) {
+        String uri = invocation.uri();
 
         // Use passed templates, falling back to integration model's templates
         Map<String, String> effectiveRequestTemplates = (requestTemplates != null && !requestTemplates.isEmpty())
@@ -285,7 +358,7 @@ public class WebSocketIntegrationInvoker {
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(uri);
         if (target != null && !"lambda".equals(target.service())) {
             return invokeService(region, target, integration, routeKey, eventJson, stageVariables,
-                    effectiveRequestTemplates, effectiveResponseTemplates);
+                    effectiveRequestTemplates, effectiveResponseTemplates, invocation);
         }
 
         String functionName = extractFunctionName(uri);
@@ -294,7 +367,8 @@ public class WebSocketIntegrationInvoker {
             return new IntegrationResult(500, null, "No Lambda function in integration URI: " + uri);
         }
 
-        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName);
+        functionName = qualifiedFunctionTarget(functionName, region);
+        requireLambdaAccess(integration, region, routeKey, eventJson, stageVariables, functionName, invocation);
 
         // Apply request template transformation
         String transformedPayload = applyRequestTemplate(eventJson, effectiveRequestTemplates,
@@ -324,7 +398,7 @@ public class WebSocketIntegrationInvoker {
     }
 
     /**
-     * Whether API Gateway may invoke the function of a Lambda integration. As for the SQS integration, the source
+     * Whether API Gateway may invoke the function of a Lambda integration. As for an AWS service's, the source
      * ARN names the API, the stage and the route, and an integration with {@code credentialsArn} calls as that
      * role, which has to exist in the API's account, trust API Gateway and be allowed the invocation: a role
      * without the grant is refused whatever the function policy says, and a role in another account is refused.
@@ -334,18 +408,64 @@ public class WebSocketIntegrationInvoker {
      * The Region is the function's when its reference names one, since Lambda authorizes the call
      * in the Region it is invoked in. A refusal fails the route, which answers {@code Internal server error}.
      */
-    private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
-                                     Map<String, String> stageVariables, String functionName) {
-        if (integrationAuthorizer == null) {
-            return;
+    private String qualifiedFunctionTarget(String functionName, String region) {
+        return regionResolver == null ? functionName : LambdaArnUtils.functionArn(functionName,
+                regionResolver.getPartition(), region, regionResolver.getAccountId());
+    }
+
+    private boolean hasLegacyAuthorization() {
+        return serviceCallAuthorizer != null || serviceRoleCallAuthorizer != null || callerCallAuthorizer != null;
+    }
+
+    private boolean passesCallerThrough(String credentials) {
+        return AwsArnUtils.isArnFor(credentials, "iam")
+                && (regionResolver == null || regionResolver.getPartition().equals(AwsArnUtils.parse(credentials).partition()))
+                && "*".equals(AwsArnUtils.parse(credentials).accountId())
+                && IamResourceType.USER.resource("*").equals(AwsArnUtils.parse(credentials).resource());
+    }
+
+    private Decision legacyDecision(String credentials, String action, String resource, String sourceArn,
+                                    InvocationContext invocation) {
+        if (!hasLegacyAuthorization()) {
+            return Decision.ALLOW;
         }
         String account = regionResolver.getAccountId();
+        if (credentials == null || credentials.isBlank()) {
+            return serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account);
+        }
+        if (passesCallerThrough(credentials)) {
+            CallerIdentity caller = invocation.caller();
+            if (!invocation.callerIdentityRequired()) {
+                return serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account);
+            }
+            return callerCallAuthorizer.authorizeWithResourceKeys(caller == null ? null : caller.accessKey(),
+                    caller == null ? null : caller.accountId(), caller == null ? null : caller.userArn(),
+                    action, resource, regionResolver.getPartition(),
+                    IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
+        }
+        // Every role backend call also passes the integration authorizer, which evaluates the registered session.
+        return integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
+                ? Decision.ALLOW
+                : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
+                        action, resource, account, regionResolver.getPartition());
+    }
+
+    private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
+                                     Map<String, String> stageVariables, String functionName,
+                                     InvocationContext invocation) {
+        String account = regionResolver.getAccountId();
         String region = LambdaArnUtils.invokeRegion(functionName, apiRegion);
-        String sourceArn = routeSourceArn(eventJson, region, routeKey);
+        String sourceArn = routeSourceArn(eventJson, region, routeKey, invocation);
         String functionArn = LambdaArnUtils.functionArn(functionName, AwsArnUtils.parse(sourceArn).partition(),
                 region, account);
-        String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
-        if (!integrationAuthorizer.mayInvokeFunction(credentials, functionArn, region, sourceArn, account, null)) {
+        if (integrationAuthorizer.enforcementEnabled()
+                && !AwsArnUtils.parse(functionArn).partition().equals(regionResolver.getPartition())) {
+            throw new AwsException("AccessDeniedException", "API Gateway cannot invoke a function in another partition", 403);
+        }
+        String credentials = invocation.credentials();
+        boolean callerIdentified = passesCallerThrough(credentials) && invocation.callerIdentityRequired();
+        if (!integrationAuthorizer.mayInvokeFunction(credentials, functionArn, region, sourceArn, account,
+                callerIdentified)) {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
                     + " for integration " + integration.getIntegrationId(), 403);
         }
@@ -353,11 +473,15 @@ public class WebSocketIntegrationInvoker {
 
     /**
      * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
-     * resource matches it as {@code aws:SourceArn}, and it is built in the Region the call is authorized in,
-     * which for a Lambda integration is the function's when its reference names one, and in that Region's partition
-     * as the deployment resolves it ({@link RegionResolver#partitionForRegion}), as the checked resources are.
+     * resource matches it as {@code aws:SourceArn}. Connection metadata fixes the API, owner and stage. The caller
+     * supplies the backend Region, resolved within the deployment partition. The older event-only invocation
+     * reads the API and stage from the event.
      */
-    private String routeSourceArn(String eventJson, String region, String routeKey) {
+    private String routeSourceArn(String eventJson, String region, String routeKey, InvocationContext invocation) {
+        if (invocation.apiId() != null && invocation.stageName() != null) {
+            return regionResolver.buildArn("execute-api", region, regionResolver.getAccountId(),
+                    invocation.apiId() + "/" + invocation.stageName() + "/" + routeKey);
+        }
         JsonNode context;
         try {
             context = objectMapper.readTree(eventJson).path("requestContext");
@@ -386,7 +510,7 @@ public class WebSocketIntegrationInvoker {
                                             Integration integration, String routeKey, String eventJson,
                                             Map<String, String> stageVariables,
                                             Map<String, String> requestTemplates,
-                                            Map<String, String> responseTemplates) {
+                                            Map<String, String> responseTemplates, InvocationContext invocation) {
         String service = target.service();
         if (target.action() == null && (!AwsServiceRouter.speaksQuery(service) || target.path() == null)) {
             throw new AwsException("UnsupportedOperation",
@@ -404,6 +528,10 @@ public class WebSocketIntegrationInvoker {
         boolean query = target.action() == null
                 || AwsServiceRouter.speaksQuery(service) && (formBody || !mapped.querystring().isEmpty());
 
+        String verifiedKey = invocation.callerIdentityRequired() && invocation.caller() != null
+                ? invocation.caller().accessKey() : null;
+        IntegrationCaller caller = IntegrationCaller.of(invocation.credentials(), verifiedKey,
+                routeSourceArn(eventJson, apiRegion, routeKey, invocation), regionResolver.getAccountId());
         Response response;
         if (query) {
             MultivaluedMap<String, String> params = formBody
@@ -416,17 +544,14 @@ public class WebSocketIntegrationInvoker {
                 params.putSingle("QueueUrl",
                         target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
             }
-            requireServiceAccess(integration, service, params.getFirst("Action"), SentRequest.form(params), region,
-                    apiRegion, routeKey, eventJson, stageVariables);
+            requireFormServiceAccess(integration, service, params, region, apiRegion,
+                    routeKey, eventJson, invocation);
             response = RequestScopes.callAsService(null, region,
-                    () -> serviceRouter.invokeQuery(service, params, region));
+                    () -> serviceRouter.invokeQuery(service, params, region, caller));
         } else {
             JsonNode request = readServiceRequest(body, service, target.action());
-            requireServiceAccess(integration, service, target.action(), SentRequest.json(request), region,
-                    apiRegion, routeKey, eventJson, stageVariables);
-            // A frame is signed by nobody, so credentials that pass the caller through name none.
-            IntegrationCaller caller = IntegrationCaller.of(
-                    substituteStageVariables(integration.getCredentialsArn(), stageVariables), null);
+            requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
+                    eventJson, invocation);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }
@@ -475,19 +600,97 @@ public class WebSocketIntegrationInvoker {
      * {@link ApiGatewayIntegrationAuthorizer#serviceRequestRefusal} decides it. The source ARN names the API, the
      * stage and the route. A request without an action is left for the dispatch to refuse.
      */
-    private void requireServiceAccess(Integration integration, String service, String action, SentRequest request,
+    private void requireServiceAccess(Integration integration, String service, String action, JsonNode request,
                                       String region, String apiRegion, String routeKey, String eventJson,
-                                      Map<String, String> stageVariables) {
-        if (integrationAuthorizer == null || action == null || action.isBlank()) {
+                                      InvocationContext invocation) {
+        if (action == null || action.isBlank()) {
             return;
         }
-        String credentials = substituteStageVariables(integration.getCredentialsArn(), stageVariables);
-        Optional<String> refusal = integrationAuthorizer.serviceRequestRefusal(credentials, service, action, request,
-                region, routeSourceArn(eventJson, apiRegion, routeKey), regionResolver.getAccountId());
+        requireServiceAccess(integration, service, action, region, apiRegion, routeKey, eventJson, invocation,
+                (credentials, sourceArn, account) -> integrationAuthorizer.serviceRequestRefusal(
+                        credentials, service, action, SentRequest.json(request), region, sourceArn, account),
+                (account, decision) -> integrationAuthorizer.serviceRequestRefusalAs(
+                        service, action, SentRequest.json(request), region, account, decision));
+    }
+
+    private void requireFormServiceAccess(Integration integration, String service,
+                                          MultivaluedMap<String, String> request, String region, String apiRegion,
+                                          String routeKey, String eventJson, InvocationContext invocation) {
+        String action = request.getFirst("Action");
+        if (action == null || action.isBlank()) {
+            return;
+        }
+        requireServiceAccess(integration, service, action, region, apiRegion, routeKey, eventJson, invocation,
+                (credentials, sourceArn, account) -> integrationAuthorizer.serviceFormRequestRefusal(
+                        credentials, service, action, request, region, sourceArn, account),
+                (account, decision) -> integrationAuthorizer.serviceFormRequestRefusalAs(
+                        service, action, request, region, account, decision));
+    }
+
+    @FunctionalInterface
+    private interface BackendRequestCheck {
+        Optional<String> refusal(String credentials, String sourceArn, String account);
+    }
+
+    @FunctionalInterface
+    private interface AdditionalBackendCheck {
+        Optional<String> refusal(String account, RoleResourceAccessAuthorizer.CheckDecision decision);
+    }
+
+    private void requireServiceAccess(Integration integration, String service, String action, String region,
+                                      String apiRegion, String routeKey, String eventJson, InvocationContext invocation,
+                                      BackendRequestCheck primary, AdditionalBackendCheck additional) {
+        String credentials = invocation.credentials();
+        String sourceArn = routeSourceArn(eventJson, apiRegion, routeKey, invocation);
+        String account = regionResolver.getAccountId();
+        boolean verifiedCaller = passesCallerThrough(credentials) && invocation.callerIdentityRequired();
+        Optional<String> refusal = verifiedCaller ? Optional.empty()
+                : primary.refusal(credentials, sourceArn, account);
+        if (refusal.isEmpty() && (verifiedCaller || hasLegacyAuthorization())) {
+            refusal = additional.refusal(account,
+                    (check, context) -> legacyRequestDecision(credentials, check.action(), check.resource(), region,
+                            sourceArn, invocation, context) == Decision.ALLOW ? Optional.empty()
+                            : Optional.of("The backend request is not allowed by the connection authorization"));
+        }
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", "API Gateway may not call " + service + ":" + action
                     + " for integration " + integration.getIntegrationId() + ": " + refusal.get(), 403);
         }
+    }
+
+    private Decision legacyRequestDecision(String credentials, String action, String resource, String region,
+                                            String sourceArn, InvocationContext invocation,
+                                            Map<String, List<String>> context) {
+        String account = regionResolver.getAccountId();
+        if (credentials == null || credentials.isBlank()
+                || passesCallerThrough(credentials) && !invocation.callerIdentityRequired()) {
+            return serviceCallAuthorizer == null ? Decision.DENY
+                    : serviceCallAuthorizer.authorize("apigateway", action, resource, sourceArn, account, context);
+        }
+        if (passesCallerThrough(credentials)) {
+            CallerIdentity caller = invocation.caller();
+            if (caller == null || callerCallAuthorizer == null) {
+                return Decision.DENY;
+            }
+            Map<String, List<String>> forwarded = IamConditionContextResolver.forwardedCall(context) ? context
+                    : IamEnforcementFilter.withUnnamedForwardedCall(context);
+            return "*".equals(resource)
+                    ? callerCallAuthorizer.authorizeUnscoped(caller.accessKey(), caller.accountId(),
+                            caller.userArn(), action, region, forwarded)
+                    : callerCallAuthorizer.authorizeWithResourceKeys(caller.accessKey(), caller.accountId(),
+                            caller.userArn(), action, resource, regionResolver.getPartition(), forwarded);
+        }
+        if (integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)) {
+            return Decision.ALLOW;
+        }
+        if (serviceRoleCallAuthorizer == null) {
+            return Decision.DENY;
+        }
+        return "*".equals(resource)
+                ? serviceRoleCallAuthorizer.authorizeUnscopedWithoutSourceContext("apigateway", credentials, action,
+                        account, region, context)
+                : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials, action, resource,
+                        account, regionResolver.getPartition(), context);
     }
 
     /**

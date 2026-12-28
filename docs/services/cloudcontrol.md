@@ -71,6 +71,9 @@ Cloud Control.
   parts with `|`, as Cloud Control does: an `AWS::ApiGatewayV2::ApiMapping` is
   `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
   `<PolicyId>|<PolicyStoreId>`.
+- **Delete stays in the account and Region**: an identifier that is an ARN of another
+  account or Region, or starts with one, ends `FAILED` and deletes nothing. The ARN of an
+  `AWS::SNS::Subscription` has the account of its topic, so only its Region counts.
 - **Delete needs create-time state** for `AWS::EKS::Nodegroup`, `AWS::IAM::Policy`,
   `Custom::*` and `AWS::CloudFormation::CustomResource`. If Cloud Control lacks
   the saved attributes, `DeleteResource` returns a `FAILED` progress event.
@@ -96,15 +99,28 @@ Cloud Control.
   `DeleteResource` ends `FAILED` with `GeneralServiceException` and deletes nothing, and
   `GetResource` fails with `AccessDeniedException`.
   A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
-  the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
-  on any other input of the call, such as `s3:locationconstraint`, finds no key.
-  A handler is checked only where AWS says which single call it makes: 18 resource types,
-  in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
-  reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
+  the other condition keys a property gives by name (`cloudwatch:AlarmActions`), and that of
+  a bucket the Region it is made in, except in `us-east-1`, as `s3:locationconstraint`. A
+  condition on any other input of the call, such as `s3:x-amz-acl`, finds no key. A call made
+  for the caller has `aws:ViaAWSService` true, and an `Allow` on `aws:CalledVia` does not
+  hold, since no AWS page says what it names there.
+  A handler is checked so only where AWS says which single call it makes: the resource types
+  with `operations` in `src/main/resources/aws/cfn-handler-requests.json`, whose `leftOut`
+  gives the reason for each handler left out. `make cfn-handler-requests-sync` regenerates it
   from what AWS publishes. The other types' handlers, `ListResources` and the calls a
-  handler makes only for some requests (tagging, `iam:PassRole` on a role in
-  `DesiredState`) are not checked, since the schema's permission list says what a handler
-  may call and not what a request needs.
+  handler makes only for some requests (tagging) are not checked, since the schema's
+  permission list says what a handler may call and not what a request needs, except where a
+  stack's resource needs them too: `CreateResource` and `DeleteResource` act as that role, or
+  as the caller, for the
+  [`AWS::IAM::*` types, those of the services that hold data and of AWS WAF, and the roles
+  given to other types](cloudformation.md#permissions-for-a-stacks-resources), the
+  [managed password](cloudformation.md#managed-passwords-under-iam-enforcement) of a
+  database and [dynamic references](cloudformation.md#stack-output-references-fngetstackoutput).
+  A refusal of one of these ends the request `FAILED` with the
+  [`ErrorCode`](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-test-contract-errors.html)
+  `AccessDenied`.
+  A create that Floci takes up again after a restart no longer has a caller, so all of these
+  are refused there.
 
 ## Configuration
 

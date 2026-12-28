@@ -2,11 +2,8 @@ package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
-import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
-import io.floci.core.storage.StorageQuarantine;
-import io.floci.core.storage.StorageWorkers;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
@@ -78,7 +75,8 @@ import java.util.stream.Stream;
  *
  * @param <E> the type of one map entry's value
  */
-public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>, StorageWorkers {
+public class PartitionedFileStorage<E> implements StorageBackend<String, Map<String, E>>, MapEntryWriter<E>,
+        StorageWorkerLifecycle {
 
     private static final Logger LOG = Logger.getLogger(PartitionedFileStorage.class);
 
@@ -167,6 +165,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private final E keptElsewhere = (E) new Object();
     // Runs after the mutation lock is released, before a required write coordinates with release.
     private volatile Runnable beforePersistChange = () -> { };
+    private volatile StoreFile.Sync fileSync = StoreFile::force;
 
     /**
      * @param directory       where the shard files live
@@ -296,6 +295,11 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             throw new UncheckedIOException(new IOException(
                     "Could not write " + failed + " shards of " + directory + "; see the errors logged above"));
         }
+    }
+
+    @Override
+    public void flushOrThrow() {
+        checkpoint();
     }
 
     @Override
@@ -446,6 +450,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     // ---
 
     /** Stops the flush schedule and writes what is still dirty; a journal is compacted and closed. */
+    @Override
     public void shutdown() {
         if (scheduler != null && !StorageFiles.stop(scheduler)) {
             throw new StorageException("Partitioned storage workers did not stop: " + directory);
@@ -471,6 +476,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 released = true;
                 if (journal != null) {
                     journal.close();
+                }
+                if (leftoverJournal != null) {
+                    leftoverJournal.close();
                 }
             }
             return true;
@@ -526,7 +534,8 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
             int failed = 0;
             if (mode == Mode.SYNC) {
                 for (ShardId id : changed) {
-                    if (!writeShard(id)) {
+                    // The caller waits for this write.
+                    if (!writeShard(id, false)) {
                         failed++;
                     }
                 }
@@ -657,11 +666,15 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
     private int writeDirtyShards() {
         int failed = 0;
         for (ShardId id : List.copyOf(dirty)) {
-            if (!writeShard(id)) {
+            if (!writeShard(id, true)) {
                 failed++;
             }
         }
         return failed;
+    }
+
+    void setFileSync(StoreFile.Sync sync) {
+        this.fileSync = sync;
     }
 
     void setBeforePersistChange(Runnable hook) {
@@ -803,21 +816,22 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
      * mark is cleared before the shard is read, so a change racing the write marks it again and
      * is written next.
      *
+     * @param synced whether the new file is on the disk before it replaces the old one
      * @return {@code false} when the file could not be written; the shard is then dirty again
      */
-    private boolean writeShard(ShardId id) {
+    private boolean writeShard(ShardId id, boolean synced) {
         // clear() holds the write side, so a write that read a shard before the clear cannot put
         // its file back after the clear removed it. Compaction and load already hold the write
         // side, which lets them take the read side here.
         compactionLock.readLock().lock();
         try {
-            return writeShardLocked(id);
+            return writeShardLocked(id, synced);
         } finally {
             compactionLock.readLock().unlock();
         }
     }
 
-    private boolean writeShardLocked(ShardId id) {
+    private boolean writeShardLocked(ShardId id, boolean synced) {
         if (released) {
             return true;
         }
@@ -836,7 +850,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                     return true;
                 }
                 beforeShardWrite.run();
-                StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, id.key(), entries));
+                writeShardFile(file, id.key(), entries, synced);
                 return true;
             } catch (IOException | JacksonException e) {
                 dirty.add(id);
@@ -846,8 +860,12 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         }
     }
 
-    private void writeShardFile(Path file, String key, Map<String, E> part) throws IOException {
-        StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, key, part));
+    private void writeShardFile(Path file, String key, Map<String, E> part, boolean synced) throws IOException {
+        if (synced) {
+            StoreFile.replaceSynced(file, tempFile -> writeShardContent(tempFile, key, part), fileSync);
+        } else {
+            StorageFiles.writeAtomically(file, tempFile -> writeShardContent(tempFile, key, part));
+        }
     }
 
     private void writeShardContent(Path file, String key, Map<String, E> part) throws IOException {
@@ -866,13 +884,13 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + FILE_SUFFIX)) {
             for (Path file : files) {
                 String key = readFile(file);
-                if (key != null && !isCurrentFileOf(file, key)) {
+                if (!isCurrentFileOf(file, key)) {
                     superseded.add(file);
                     markAll(key);
                 }
             }
         } catch (IOException e) {
-            LOG.errorv(e, "Failed to list {0}", directory);
+            throw new UncheckedIOException("Failed to list " + directory, e);
         }
         LOG.infov("Loaded {0} keys from {1}", store.size(), directory);
         if (superseded.isEmpty()) {
@@ -909,7 +927,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         return false;
     }
 
-    /** Merges one file into the store and returns its key, or {@code null} when it is unreadable. */
+    /** Merges one file into the store and returns its key. */
     private String readFile(Path file) {
         String key = null;
         Map<String, E> entries = null;
@@ -930,9 +948,9 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 throw new IOException("missing \"" + KEY_FIELD + "\" or \"" + ENTRIES_FIELD + "\"");
             }
         } catch (JacksonException | IOException e) {
-            StorageQuarantine.quarantine(file, JacksonExceptions.asIOException(e), LOG);
-            return null;
+            throw StoreFile.unreadable(file, e);
         }
+        StoreFile.requireEntries(file, entries);
         Shards<E> shards = store.computeIfAbsent(key, ignored -> new Shards<>(shardCount));
         entries.forEach((entryKey, entryValue) -> shards.part(shardOf(entryKey)).put(entryKey, entryValue));
         return key;
@@ -973,10 +991,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
         try {
             entries = legacy.read();
         } catch (IOException e) {
-            for (Path source : sources) {
-                StorageQuarantine.quarantine(source, e, LOG);
-            }
-            return;
+            throw new UncheckedIOException("Failed to read " + sources + ", which were left as they are", e);
         }
         // Every file is written to a staging directory that is moved in place in one step, so a
         // crash or a failed write never leaves a directory holding only part of the legacy store.
@@ -988,7 +1003,7 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                     ConcurrentHashMap<String, E> part = shards.part(shard);
                     if (!part.isEmpty()) {
                         writeShardFile(staging.resolve(fileNameFor(entry.getKey(), shard, shardCount)),
-                                entry.getKey(), part);
+                                entry.getKey(), part, true);
                     }
                 }
             }
@@ -1073,8 +1088,14 @@ public class PartitionedFileStorage<E> implements StorageBackend<String, Map<Str
                 }
 
                 @Override
-                public Map<String, Map<String, E>> read() throws IOException {
-                    return mapper.readValue(file.toFile(), type);
+                public Map<String, Map<String, E>> read() {
+                    try {
+                        Map<String, Map<String, E>> entries = mapper.readValue(file.toFile(), type);
+                        StoreFile.requireEntries(file, entries);
+                        return entries;
+                    } catch (JacksonException e) {
+                        throw StoreFile.unreadable(file, e);
+                    }
                 }
             };
         }

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -235,8 +236,9 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
     }
 
     public String arnOf(UiEntity entity) {
-        return regionResolver.buildArn(SERVICE, entity.region(), "app/" + entity.appId() + "/environment/"
-                + entity.environmentName() + "/" + entity.kind() + "/" + entity.id());
+        return regionResolver.buildArn(SERVICE, entity.region(), AmplifyUiBuilderResourceType.APP.prefix()
+                + entity.appId() + AmplifyUiBuilderResourceType.ENVIRONMENT.prefix() + entity.environmentName() + "/"
+                + entity.kind() + "/" + entity.id());
     }
 
     // -------------------------------------------------------------- metadata
@@ -283,7 +285,7 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     static void checkTagKeys(Collection<String> keys) {
         for (String key : keys) {
-            if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+            if (key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException(AmplifyUiBuilderRequestShapes.INVALID, "Invalid tag key. Customers cannot set"
                         + " tag keys starting with aws: (case insensitive)", 400);
             }

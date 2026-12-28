@@ -1,10 +1,12 @@
 package io.floci.aws.services.appconfig;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.networknt.schema.DisallowUnknownJsonMetaSchemaFactory;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaException;
 import com.networknt.schema.JsonSchemaFactory;
@@ -14,6 +16,8 @@ import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
 import io.floci.aws.core.common.AwsException;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,13 +32,16 @@ import java.util.TreeSet;
  */
 final class JsonSchemaValidation {
 
-    private static final ObjectMapper SCHEMA_TREES = new ObjectMapper();
+    private static final ObjectMapper SCHEMA_TREES = new ObjectMapper()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final JsonSchemaFactory FACTORY = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V4,
-            builder -> builder.schemaLoaders(loaders -> loaders.add(iri -> {
-                throw new IllegalArgumentException("The schema refers to another document: " + iri);
-            })));
+            builder -> builder.metaSchemaFactory(DisallowUnknownJsonMetaSchemaFactory.getInstance())
+                    .schemaLoaders(loaders -> loaders.add(iri -> {
+                        throw new IllegalArgumentException("The schema refers to another document: " + iri);
+                    })));
     private static final SchemaValidatorsConfig CONFIG =
             SchemaValidatorsConfig.builder().pathType(PathType.JSON_POINTER).build();
+    private static final JsonSchema META_SCHEMA = metaSchema();
 
     private JsonSchemaValidation() {
     }
@@ -65,7 +72,11 @@ final class JsonSchemaValidation {
             // AppConfig reads every inline schema as version 4, whichever version it names.
             object.remove("$schema");
         }
+        if (!tree.isObject() || !META_SCHEMA.validate(tree).isEmpty()) {
+            throw new IllegalArgumentException("invalid JSON Schema, cannot continue");
+        }
         JsonSchema compiled = FACTORY.getSchema(tree, CONFIG);
+        compiled.initializeValidators();
         List<String> problems = new ArrayList<>();
         Map<String, TreeSet<String>> missing = new LinkedHashMap<>();
         Map<String, TreeSet<String>> unexpected = new LinkedHashMap<>();
@@ -83,6 +94,19 @@ final class JsonSchemaValidation {
         unexpected.forEach((node, names) -> problems.add(problem(
                 "object instance has properties which are not allowed by the schema: " + quoted(names), node)));
         return problems;
+    }
+
+    private static JsonSchema metaSchema() {
+        try (InputStream resource = JsonSchemaValidation.class.getResourceAsStream("/draft-04/schema")) {
+            if (resource == null) {
+                throw new IllegalStateException("The bundled draft-04 meta-schema is missing.");
+            }
+            JsonSchema schema = FACTORY.getSchema(resource);
+            schema.initializeValidators();
+            return schema;
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not read the bundled draft-04 meta-schema.", e);
+        }
     }
 
     /** The configuration as JSON; one that is not JSON is checked as a string, as AppConfig does. */

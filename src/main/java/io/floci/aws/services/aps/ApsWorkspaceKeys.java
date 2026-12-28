@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.kms.CallerKeyRequests;
@@ -38,7 +39,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * in the key's policy refuses them, as "A grant can allow access to a KMS key, but not deny access".
  */
 @ApplicationScoped
-class ApsWorkspaceKeys {
+public class ApsWorkspaceKeys {
+
+    /** The operation whose request names a workspace's customer managed key. */
+    static final String CREATE_WORKSPACE = "CreateWorkspace";
 
     /**
      * The tenant a read of a workspace whose key AMP cannot use is served from: one no write ever reaches, so Cortex
@@ -79,26 +83,42 @@ class ApsWorkspaceKeys {
     }
 
     /** The grants AMP made on a workspace's key, by id, and what retires them. */
-    record Grants(List<String> ids, Runnable retire) {
+    public record Grants(List<String> ids, Runnable retire) {
         static final Grants NONE = new Grants(List.of(), () -> { });
+    }
+
+    /**
+     * {@link #authorize}, then {@link #make}, for the workspace {@code workspaceArn} that {@code caller} creates with
+     * the key {@code keyArn}. A null {@code caller} is one nobody checks, with IAM enforcement off.
+     */
+    public Grants create(String keyArn, String workspaceArn, Caller caller) {
+        authorize(CREATE_WORKSPACE, keyArn, workspaceArn, caller);
+        return make(CREATE_WORKSPACE, keyArn, workspaceArn);
     }
 
     /**
      * Checks the caller {@code authorization} names for each request {@code operation} has AMP make to AWS KMS for the
      * key {@code keyArn}, a KMS key's ARN as the model's pattern has it, in the order the table gives them, then the
-     * key itself. Nothing for a request naming no key, and the key alone for one naming no credential or with IAM
-     * enforcement off. The guide gives no error for either, so each is the one the model gives the operation for it.
+     * key itself. Nothing for a request naming no key, and the key alone with IAM enforcement off. The guide gives no
+     * error for either, so each is the one the model gives the operation for it.
      *
+     * @param workspaceArn the workspace the key is for, whose Region AMP sends the requests from
      * @throws AwsException {@code AccessDeniedException} with AWS KMS's message where the caller's policies or the
-     *         key's refuse one of the requests; {@code ValidationException} with AWS KMS's message for a key AWS KMS
-     *         holds nothing under, or one that is not a symmetric encryption key or not enabled
+     *         key's refuse one of the requests, or IAM cannot tell the caller; {@code ValidationException} with AWS
+     *         KMS's message for a key AWS KMS holds nothing under, or one that is not a symmetric encryption key or
+     *         not enabled
      */
-    void authorize(String operation, String keyArn, String region, String authorization) {
+    void authorize(String operation, String keyArn, String workspaceArn, String authorization) {
+        authorize(operation, keyArn, workspaceArn, Caller.signer(authorization));
+    }
+
+    private void authorize(String operation, String keyArn, String workspaceArn, Caller caller) {
         if (keyArn == null) {
             return;
         }
+        requests.authorize(namespaced(operation), caller, keyArn, workspaceArn, Map.of(),
+                ApsWorkspaceKeys::unusable);
         AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
-        requests.authorize(namespaced(operation), keyArn, key.accountId(), region, authorization, null);
         kms.dataKeyRefusal(keyArn, key.accountId(), key.region()).ifPresent(refusal -> {
             throw unusable(refusal.error());
         });
@@ -106,24 +126,23 @@ class ApsWorkspaceKeys {
 
     /**
      * Makes, as AMP, each request {@code operation} has AMP make to AWS KMS for the key {@code keyArn}, in the order
-     * the table gives them, sent to AWS KMS in the workspace's Region {@code region}, in the key's account, with none
-     * of the caller's credentials, once {@link #authorize} has passed: the DescribeKey that, the guide says, verifies
-     * "the AWS KMS customer managed key associated with your workspace exists in the account and region", so a key of
-     * another Region is refused as AWS KMS refuses its ARN there, and the grant AMP creates on the key, so ListGrants
-     * lists it.
+     * the table gives them, sent to AWS KMS in the Region of the workspace {@code workspaceArn} names, in the key's
+     * account, with none of the caller's credentials, once {@link #authorize} has passed: the DescribeKey that, the
+     * guide says, verifies "the AWS KMS customer managed key associated with your workspace exists in the account and
+     * region", so a key of another Region is refused as AWS KMS refuses its ARN there, and the grant AMP creates on the
+     * key, so ListGrants lists it.
      *
      * @return the grants made, and what retires them as AMP, for a workspace that is then not stored
      * @throws AwsException {@code ValidationException} with AWS KMS's message where AWS KMS refuses a request, the
      *         grants made before it retired
      */
-    Grants make(String operation, String keyArn, String region) {
+    Grants make(String operation, String keyArn, String workspaceArn) {
         if (keyArn == null) {
             return Grants.NONE;
         }
-        AwsArnUtils.Arn key = AwsArnUtils.parse(keyArn);
         try {
-            List<String> grants = requests.make(namespaced(operation), keyArn, key.accountId(), region, null);
-            return new Grants(grants, () -> requests.retire(grants, keyArn, key.accountId(), region));
+            List<String> grants = requests.make(namespaced(operation), keyArn, workspaceArn, Map.of());
+            return new Grants(grants, () -> requests.retire(grants, keyArn, workspaceArn));
         } catch (AwsException e) {
             throw unusable(e);
         }

@@ -4,22 +4,28 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
+import io.floci.aws.services.cloudformation.model.OperationEvent;
+import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackInstance;
+import io.floci.aws.services.cloudformation.model.StackOperation;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
+import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.IamService.CallerArns;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -41,7 +47,12 @@ public class CloudFormationQueryHandler {
     private static final Logger LOG = Logger.getLogger(CloudFormationQueryHandler.class);
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_INSTANT;
     private static final String CF_NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/";
-    private static final List<String> ON_FAILURE_VALUES = List.of("ROLLBACK", "DELETE", "DO_NOTHING");
+
+    @Inject
+    Instance<CloudFormationDriftHandler> driftHandler;
+
+    @Inject
+    CloudFormationTypes cfnTypes;
 
     private final CloudFormationService cfnService;
     /** Reads the delegation a caller holds, for the cap a stack's roles have to carry. */
@@ -49,6 +60,10 @@ public class CloudFormationQueryHandler {
     /** The caller this request signed as, which says whether a delegation caps what it creates. */
     private final RequestContext requestContext;
     private final StackSetService stackSetService;
+
+    public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService) {
+        this(cfnService, stackSetService, null, null);
+    }
 
     @Inject
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService,
@@ -66,16 +81,10 @@ public class CloudFormationQueryHandler {
      * "created or managed through temporary access".
      */
     private String delegatedRoleBoundary() {
+        if (iamService == null || requestContext == null) {
+            return null;
+        }
         return iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId()).orElse(null);
-    }
-
-    /**
-     * The IAM user or role making this request, null for another caller: the stack operation it starts acts for it, and
-     * a resource that records who created it, an EKS cluster, names it.
-     */
-    private String callerPrincipal() {
-        return iamService.resolveCallerArns(requestContext.getAccessKeyId()).map(CallerArns::userOrRoleArn)
-                .orElse(null);
     }
 
     /**
@@ -86,11 +95,24 @@ public class CloudFormationQueryHandler {
         return new CloudFormationStoredResourceArns(cfnService, stackSetService);
     }
 
+    /**
+     * As {@link #handle}, for a request a state machine's task makes as {@code roleArn}, whose permissions the stack
+     * operation it starts has where the stack has no service role.
+     */
+    public Response handleAsRole(String action, MultivaluedMap<String, String> params, String region,
+                                 String roleArn) {
+        return cfnService.servedAsRole(roleArn, region, () -> handle(action, params, region));
+    }
+
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         return switch (action) {
+            case "DetectStackDrift", "DetectStackResourceDrift",
+                    "DescribeStackDriftDetectionStatus", "DescribeStackResourceDrifts" ->
+                    driftHandler.get().handle(action, params, region);
             case "DescribeStacks" -> describeStacks(params, region);
             case "CreateStack" -> createStack(params, region);
             case "UpdateStack" -> updateStack(params, region);
+            case "SignalResource" -> signalResource(params, region);
             case "DeleteStack" -> deleteStack(params, region);
             case "ContinueUpdateRollback" -> continueUpdateRollback(params, region);
             case "RollbackStack" -> rollbackStack(params, region);
@@ -101,11 +123,12 @@ public class CloudFormationQueryHandler {
             case "DeleteChangeSet" -> deleteChangeSet(params, region);
             case "ListChangeSets" -> listChangeSets(params, region);
             case "DescribeStackEvents" -> describeStackEvents(params, region);
+            case "DescribeEvents" -> describeEvents(params, region);
             case "DescribeStackResources" -> describeStackResources(params, region);
             case "ListStackResources" -> listStackResources(params, region);
             case "GetTemplate" -> getTemplate(params, region);
             case "GetTemplateSummary" -> getTemplateSummary(params, region);
-            case "ValidateTemplate" -> validateTemplate(params);
+            case "ValidateTemplate" -> validateTemplate(params, region);
             case "ListStacks" -> listStacks(params, region);
             case "ListExports" -> listExports(params, region);
             case "SetStackPolicy" -> setStackPolicy(params, region);
@@ -113,10 +136,10 @@ public class CloudFormationQueryHandler {
             case "DescribeStackResource" -> describeStackResource(params, region);
             case "DescribeOrganizationsAccess" -> describeOrganizationsAccess();
             case "ActivateOrganizationsAccess" -> activateOrganizationsAccess();
-            case "CreateStackSet" -> createStackSet(params);
+            case "CreateStackSet" -> createStackSet(params, region);
             case "DescribeStackSet" -> describeStackSet(params, region);
             case "ListStackSets" -> listStackSets();
-            case "UpdateStackSet" -> updateStackSet(params);
+            case "UpdateStackSet" -> updateStackSet(params, region);
             case "DeleteStackSet" -> deleteStackSet(params);
             case "CreateStackInstances" -> createStackInstances(params, region);
             case "ListStackInstances" -> listStackInstances(params);
@@ -125,6 +148,8 @@ public class CloudFormationQueryHandler {
             case "ListStackSetOperations" -> listStackSetOperations(params);
             case "DescribeStackSetOperation" -> describeStackSetOperation(params);
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
+            case "ListTypes" -> listTypes(params, region);
+            case "DescribeType" -> describeType(params, region);
             default -> xmlError("UnknownAction", "Action " + action + " is not supported.", 400);
         };
     }
@@ -154,26 +179,33 @@ public class CloudFormationQueryHandler {
     // ── CreateStack ───────────────────────────────────────────────────────────
 
     private Response createStack(MultivaluedMap<String, String> params, String region) {
+        OnFailure onFailure = OnFailure.from(params.getFirst("OnFailure"));
+        if (params.containsKey("DisableRollback") && params.containsKey("OnFailure")) {
+            throw new AwsException("ValidationError",
+                    "You can specify either DisableRollback or OnFailure, but not both.", 400);
+        }
+        if (Boolean.parseBoolean(params.getFirst("DisableRollback"))) {
+            onFailure = OnFailure.DO_NOTHING;
+        }
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
         Map<String, String> parameters = extractParameters(params);
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
-                params.getFirst("StackPolicyURL"), " to be applied after stack creation");
+                params.getFirst("StackPolicyURL"), " to be applied after stack creation", region);
 
         boolean terminationProtection = Boolean.parseBoolean(params.getFirst("EnableTerminationProtection"));
-        String onFailure = onFailure(params.getFirst("OnFailure"), params.getFirst("DisableRollback"));
         ChangeSet initial = cfnService.createChangeSetForCreateStack(stackName, "initial-create",
                 templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
-                terminationProtection, stackPolicy);
+                params.getFirst("RoleARN"), terminationProtection, stackPolicy);
+        initial.setDisableValidation(disablesValidation(params));
         cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
-        cfnService.recordOnFailure(initial.getStackId(), region, onFailure);
         try {
-            cfnService.executeChangeSetWithToken(initial.getStackId(), initial.getChangeSetId(), region,
-                    params.getFirst("ClientRequestToken"), callerPrincipal(), false);
+            cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
+                    params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             if (terminationProtection) {
                 cfnService.clearProtectionAfterRejectedCreate(stackName, initial, region);
@@ -185,6 +217,7 @@ public class CloudFormationQueryHandler {
                 .start("CreateStackResponse", CF_NS)
                 .start("CreateStackResult")
                 .elem("StackId", initial.getStackId())
+                .elem("OperationId", initial.getExecutionOperationId())
                 .end("CreateStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("CreateStackResponse")
@@ -192,26 +225,21 @@ public class CloudFormationQueryHandler {
         return Response.ok(xml).type("text/xml").build();
     }
 
-    /** The request's {@code OnFailure}, with {@code DisableRollback=true} read as {@code DO_NOTHING}. */
-    private static String onFailure(String onFailure, String disableRollback) {
-        if (onFailure == null) {
-            return Boolean.parseBoolean(disableRollback) ? "DO_NOTHING" : null;
-        }
-        if (disableRollback != null) {
-            throw new AwsException("ValidationError",
-                    "You can specify either DisableRollback or OnFailure, but not both.", 400);
-        }
-        if (!ON_FAILURE_VALUES.contains(onFailure)) {
-            throw SmithyValidationErrors.validationError(
-                    SmithyValidationErrors.notInEnum(onFailure, "onFailure", ON_FAILURE_VALUES));
-        }
-        return onFailure;
+    /** Whether the request leaves out what CloudFormation validates before it provisions anything. */
+    private static boolean disablesValidation(MultivaluedMap<String, String> params) {
+        return Boolean.parseBoolean(params.getFirst("DisableValidation"));
     }
 
     /** An optional boolean, false when absent; a value that is not a boolean is refused, not read as false. */
     private static boolean booleanParam(MultivaluedMap<String, String> params, String name) {
         String value = params.getFirst(name);
         return value != null && AwsQueryBooleans.parse(value);
+    }
+
+    private Response signalResource(MultivaluedMap<String, String> params, String region) {
+        cfnService.signalResource(params.getFirst("StackName"), params.getFirst("LogicalResourceId"),
+                params.getFirst("UniqueId"), params.getFirst("Status"), region);
+        return Response.ok(emptyResult("SignalResourceResponse")).type("text/xml").build();
     }
 
     // ── UpdateStack ───────────────────────────────────────────────────────────
@@ -222,39 +250,41 @@ public class CloudFormationQueryHandler {
         String templateUrl = params.getFirst("TemplateURL");
         boolean usePreviousTemplate = Boolean.parseBoolean(params.getFirst("UsePreviousTemplate"));
         cfnService.validateTemplateSource(templateBody, templateUrl, usePreviousTemplate);
+        boolean disableRollback = booleanParam(params, "DisableRollback");
+        cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
-                params.getFirst("StackPolicyURL"), " to be applied after stack update");
-
-        boolean disableRollback = booleanParam(params, "DisableRollback");
-        cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
+                params.getFirst("StackPolicyURL"), " to be applied after stack update", region);
 
         String changeSetName = "update-" + UUID.randomUUID().toString().substring(0, 8);
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetFromPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, resourceTypes, tags, region, stackPolicy)
+                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"), stackPolicy)
                 : cfnService.createChangeSetForUpdateStack(stackName, changeSetName,
-                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region, stackPolicy);
+                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
+                        params.getFirst("RoleARN"), stackPolicy);
         // An update that submits what the stack already has is refused, and leaves no change set
         // behind, as UpdateStack does on AWS.
         if (CloudFormationService.NO_CHANGES_REASON.equals(cs.getStatusReason())) {
             cfnService.deleteChangeSet(stackName, cs.getChangeSetName(), region);
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
+        cs.setDisableValidation(disablesValidation(params));
         // An update is managing the stack's roles, which the guide caps the same way as creating
         // them, so the cap this caller's delegation registers travels with the stack from here too.
         cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
-        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
-                params.getFirst("ClientRequestToken"), callerPrincipal(), disableRollback);
+        cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region, disableRollback,
+                params.getFirst("ClientRequestToken"));
 
         String xml = new XmlBuilder()
                 .start("UpdateStackResponse", CF_NS)
                 .start("UpdateStackResult")
                 .elem("StackId", cs.getStackId())
+                .elem("OperationId", cs.getExecutionOperationId())
                 .end("UpdateStackResult")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("UpdateStackResponse")
@@ -268,7 +298,8 @@ public class CloudFormationQueryHandler {
         String stackName = params.getFirst("StackName");
         List<String> retainResources = extractList(params, "RetainResources.member.");
         try {
-            cfnService.deleteStackForRequest(stackName, retainResources, region, params.getFirst("ClientRequestToken"));
+            cfnService.deleteStackWithRole(stackName, retainResources, region, params.getFirst("RoleARN"),
+                    params.getFirst("ClientRequestToken"));
             String xml = new XmlBuilder()
                     .start("DeleteStackResponse", CF_NS)
                     .raw(AwsQueryResponse.responseMetadata())
@@ -280,18 +311,39 @@ public class CloudFormationQueryHandler {
         }
     }
 
+    // ── RollbackStack ─────────────────────────────────────────────────────────
+
+    private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
+        CloudFormationService.ClaimedRollback rollback;
+        try {
+            rollback = cfnService.rollbackStack(params.getFirst("StackName"),
+                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("RoleARN"),
+                    params.getFirst("ClientRequestToken"), delegatedRoleBoundary());
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+        String xml = new XmlBuilder()
+                .start("RollbackStackResponse", CF_NS)
+                .start("RollbackStackResult")
+                .elem("StackId", rollback.stackId())
+                .elem("OperationId", rollback.operationId())
+                .end("RollbackStackResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("RollbackStackResponse")
+                .build();
+        return Response.ok(xml).type("text/xml").build();
+    }
+
     // ── ContinueUpdateRollback ───────────────────────────────────────────────
 
     private Response continueUpdateRollback(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
         List<String> resourcesToSkip = extractList(params, "ResourcesToSkip.member.");
         boolean forceRollback = Boolean.parseBoolean(params.getFirst("ForceRollback"));
-        // RoleARN is accepted and has no effect: Floci assumes no role for stack operations.
-        // ClientRequestToken goes on the status events the operation sends; a repeated one is not
-        // refused, as Floci does not deduplicate retried requests.
+        // ClientRequestToken is accepted; retried requests are not deduplicated.
         try {
             cfnService.continueUpdateRollback(stackName, resourcesToSkip, forceRollback, region,
-                    params.getFirst("ClientRequestToken"));
+                    params.getFirst("RoleARN"), params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -300,27 +352,6 @@ public class CloudFormationQueryHandler {
                 .raw("<ContinueUpdateRollbackResult/>")
                 .raw(AwsQueryResponse.responseMetadata())
                 .end("ContinueUpdateRollbackResponse")
-                .build();
-        return Response.ok(xml).type("text/xml").build();
-    }
-
-    // ── RollbackStack ─────────────────────────────────────────────────────────
-
-    private Response rollbackStack(MultivaluedMap<String, String> params, String region) {
-        String stackId;
-        try {
-            stackId = cfnService.rollbackStack(params.getFirst("StackName"),
-                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("ClientRequestToken"));
-        } catch (AwsException e) {
-            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
-        }
-        String xml = new XmlBuilder()
-                .start("RollbackStackResponse", CF_NS)
-                .start("RollbackStackResult")
-                .elem("StackId", stackId)
-                .end("RollbackStackResult")
-                .raw(AwsQueryResponse.responseMetadata())
-                .end("RollbackStackResponse")
                 .build();
         return Response.ok(xml).type("text/xml").build();
     }
@@ -393,15 +424,17 @@ public class CloudFormationQueryHandler {
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
 
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
                 ? cfnService.createChangeSetForRequestUsingPreviousTemplate(stackName, changeSetName,
-                        parameters, capabilities, resourceTypes, tags, region)
+                        parameters, capabilities, resourceTypes, tags, region, params.getFirst("RoleARN"),
+                        changeSetType, extractResourcesToImport(params), disablesValidation(params))
                 : cfnService.createChangeSetForRequest(stackName, changeSetName, changeSetType,
-                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region);
+                        templateBody, templateUrl, parameters, capabilities, resourceTypes, tags, region,
+                        params.getFirst("RoleARN"), extractResourcesToImport(params), disablesValidation(params));
 
         String xml = new XmlBuilder()
                 .start("CreateChangeSetResponse", CF_NS)
@@ -440,7 +473,7 @@ public class CloudFormationQueryHandler {
                    .start("ResourceChange")
                    .elem("Action", change.action())
                    .elem("LogicalResourceId", change.logicalResourceId())
-                   .elem("PhysicalResourceId", change.physicalResourceId())
+                   .elem("PhysicalResourceId", cfnService.publicPhysicalId(change.resourceType(), change.physicalResourceId()))
                    .elem("ResourceType", change.resourceType())
                    .elem("Replacement", change.replacement())
                    .raw(scopeAndDetails(change))
@@ -493,8 +526,7 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    params.getFirst("ClientRequestToken"), callerPrincipal(),
-                    booleanParam(params, "DisableRollback"));
+                    booleanParam(params, "DisableRollback"), params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -570,12 +602,14 @@ public class CloudFormationQueryHandler {
                    .elem("EventId", e.getEventId())
                    .elem("StackId", e.getStackId())
                    .elem("StackName", e.getStackName())
+                    .elem("ClientRequestToken", e.getClientRequestToken())
+                   .elem("OperationId", e.getOperationId())
                    .elem("LogicalResourceId", e.getLogicalResourceId())
-                   .elem("PhysicalResourceId", e.getPhysicalResourceId())
+                   .elem("PhysicalResourceId", cfnService.publicPhysicalId(e.getResourceType(), e.getPhysicalResourceId()))
                    .elem("ResourceType", e.getResourceType())
                    .elem("ResourceStatus", e.getResourceStatus())
                    .elem("ResourceStatusReason", e.getResourceStatusReason())
-                   .elem("ClientRequestToken", e.getClientRequestToken())
+                   .elem("DetailedStatus", e.getDetailedStatus())
                    .elem("Timestamp", ISO.format(e.getTimestamp()))
                    .end("member");
             }
@@ -586,6 +620,82 @@ public class CloudFormationQueryHandler {
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
+    }
+
+    // ── DescribeEvents ────────────────────────────────────────────────────────
+
+    private Response describeEvents(MultivaluedMap<String, String> params, String region) {
+        StackOperations.Page page = cfnService.describeEvents(params.getFirst("StackName"),
+                params.getFirst("ChangeSetName"), params.getFirst("OperationId"),
+                Boolean.parseBoolean(params.getFirst("Filters.FailedEvents")), params.getFirst("NextToken"), region);
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeEventsResponse", CF_NS)
+                .start("DescribeEventsResult")
+                .start("OperationEvents");
+        for (OperationEvent row : page.events()) {
+            StackOperation operation = row.operation();
+            StackEvent event = row.progress();
+            ValidationFinding finding = row.finding();
+            xml.start("member")
+               .elem("EventId", row.eventId())
+               .elem("OperationId", operation.getOperationId())
+               .elem("Timestamp", ISO.format(row.timestamp()));
+            if (finding != null) {
+                xml.elem("StackId", page.stackId())
+                   .elem("EventType", "VALIDATION_ERROR")
+                   .elem("OperationType", operation.getOperationType())
+                   .elem("LogicalResourceId", finding.logicalResourceId())
+                   .elem("PhysicalResourceId", "")
+                   .elem("ResourceType", finding.resourceType())
+                   .elem("ValidationName", finding.validationName())
+                   .elem("ValidationStatus", "FAILED")
+                   .elem("ValidationFailureMode", "FAIL")
+                   .elem("ValidationStatusReason", finding.reason())
+                   .elem("ValidationPath", finding.path());
+            } else if (event == null) {
+                xml.elem("StackId", page.stackId())
+                   .elem("EventType", "STACK_EVENT")
+                   .elem("OperationType", operation.getOperationType())
+                   .elem("OperationStatus", row.end() ? operation.getStatus() : StackOperation.IN_PROGRESS)
+                   .elem("StartTime", ISO.format(operation.getStartTime()));
+                if (row.end()) {
+                    xml.elem("EndTime", ISO.format(operation.getEndTime()));
+                }
+            } else {
+                String physicalId = cfnService.publicPhysicalId(event.getResourceType(), event.getPhysicalResourceId());
+                xml.elem("StackId", event.getStackId())
+                   .elem("EventType", row.failure() ? "PROVISIONING_ERROR" : "PROGRESS")
+                   .elem("ClientRequestToken", event.getClientRequestToken())
+                   .elem("LogicalResourceId", event.getLogicalResourceId())
+                   .elem("PhysicalResourceId", physicalId == null ? "" : physicalId)
+                   .elem("ResourceType", event.getResourceType())
+                   .elem("ResourceStatus", event.getResourceStatus())
+                   .elem("ResourceStatusReason", event.getResourceStatusReason())
+                   .elem("DetailedStatus", event.getDetailedStatus());
+            }
+            xml.end("member");
+        }
+        return Response.ok(xml.end("OperationEvents")
+                .elem("NextToken", page.nextToken())
+                .end("DescribeEventsResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeEventsResponse")
+                .build()).type("text/xml").build();
+    }
+
+    private static void lastOperations(XmlBuilder xml, Stack stack) {
+        List<StackOperation> latest = StackOperations.latest(stack);
+        if (latest.isEmpty()) {
+            return;
+        }
+        xml.start("LastOperations");
+        for (StackOperation operation : latest) {
+            xml.start("member")
+               .elem("OperationType", operation.getOperationType())
+               .elem("OperationId", operation.getOperationId())
+               .end("member");
+        }
+        xml.end("LastOperations");
     }
 
     // ── DescribeStackResources ────────────────────────────────────────────────
@@ -614,7 +724,7 @@ public class CloudFormationQueryHandler {
             for (StackResource r : resources) {
                 xml.start("member")
                    .elem("LogicalResourceId", r.getLogicalId())
-                   .elem("PhysicalResourceId", r.getPhysicalId())
+                   .elem("PhysicalResourceId", cfnService.publicPhysicalId(r.getResourceType(), r.getPhysicalId()))
                    .elem("ResourceType", r.getResourceType())
                    .elem("ResourceStatus", r.getStatus())
                    .elem("LastUpdatedTimestamp", ISO.format(r.getTimestamp()))
@@ -657,7 +767,7 @@ public class CloudFormationQueryHandler {
                     .elem("StackName", view.stackName())
                     .elem("StackId", view.stackId())
                     .elem("LogicalResourceId", res.getLogicalId())
-                    .elem("PhysicalResourceId", res.getPhysicalId())
+                    .elem("PhysicalResourceId", cfnService.publicPhysicalId(res.getResourceType(), res.getPhysicalId()))
                     .elem("ResourceType", res.getResourceType())
                     .elem("ResourceStatus", res.getStatus())
                     .elem("ResourceStatusReason", res.getStatusReason())
@@ -680,7 +790,7 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         String templateStage = params.getFirst("TemplateStage");
         try {
-            CloudFormationService.StagedTemplate template =
+            CloudFormationService.TemplateResponse template =
                     cfnService.getTemplate(stackName, changeSetName, templateStage, region);
             XmlBuilder xml = new XmlBuilder()
                     .start("GetTemplateResponse", CF_NS)
@@ -758,7 +868,15 @@ public class CloudFormationQueryHandler {
             }
             xml.end("DeclaredTransforms");
 
-            xml.start("ResourceIdentifierSummaries").end("ResourceIdentifierSummaries");
+            xml.start("ResourceIdentifierSummaries");
+            for (TemplateSummary.ResourceIdentifierSummary identifiers : summary.resourceIdentifierSummaries()) {
+                xml.start("member").elem("ResourceType", identifiers.resourceType()).start("ResourceIdentifiers");
+                identifiers.resourceIdentifiers().forEach(identifier -> xml.elem("member", identifier));
+                xml.end("ResourceIdentifiers").start("LogicalResourceIds");
+                identifiers.logicalResourceIds().forEach(logicalId -> xml.elem("member", logicalId));
+                xml.end("LogicalResourceIds").end("member");
+            }
+            xml.end("ResourceIdentifierSummaries");
             xml.elem("Metadata", summary.metadata());
 
             xml.end("GetTemplateSummaryResult")
@@ -772,9 +890,9 @@ public class CloudFormationQueryHandler {
 
     // ── ValidateTemplate ──────────────────────────────────────────────────────
 
-    private Response validateTemplate(MultivaluedMap<String, String> params) {
+    private Response validateTemplate(MultivaluedMap<String, String> params, String region) {
         try {
-            cfnService.validateTemplate(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"));
+            cfnService.validateTemplate(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"), region);
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -810,6 +928,7 @@ public class CloudFormationQueryHandler {
             if (s.getDeletionTime() != null) {
                 xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
             }
+            lastOperations(xml, s);
             xml.end("member");
         }
         xml.end("StackSummaries").end("ListStacksResult")
@@ -839,6 +958,62 @@ public class CloudFormationQueryHandler {
         return Response.ok(xml.build()).type("text/xml").build();
     }
 
+    // ── ListTypes / DescribeType ──────────────────────────────────────────────
+
+    private Response listTypes(MultivaluedMap<String, String> params, String region) {
+        try {
+            String maxResults = params.getFirst("MaxResults");
+            PaginatedResult<CloudFormationTypes.TypeInfo> page = cfnTypes.list(params.getFirst("Visibility"),
+                    params.getFirst("Type"), params.getFirst("DeprecatedStatus"), params.getFirst("ProvisioningType"),
+                    maxResults == null ? null : Integer.valueOf(maxResults), params.getFirst("NextToken"));
+            XmlBuilder xml = new XmlBuilder().start("ListTypesResponse", CF_NS).start("ListTypesResult")
+                    .start("TypeSummaries");
+            for (CloudFormationTypes.TypeInfo info : page.items()) {
+                xml.start("member")
+                        .elem("Type", "RESOURCE")
+                        .elem("TypeName", info.typeName())
+                        .elem("DefaultVersionId", "00000001")
+                        .elem("TypeArn", CloudFormationTypes.arn(region, info.typeName()))
+                        .elem("Description", info.description())
+                        .elem("IsActivated", "true")
+                        .end("member");
+            }
+            xml.end("TypeSummaries");
+            if (page.nextToken() != null) {
+                xml.elem("NextToken", page.nextToken());
+            }
+            xml.end("ListTypesResult").raw(AwsQueryResponse.responseMetadata()).end("ListTypesResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
+        } catch (NumberFormatException invalid) {
+            return xmlError("ValidationError", "MaxResults must be a number.", 400);
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    private Response describeType(MultivaluedMap<String, String> params, String region) {
+        try {
+            CloudFormationTypes.TypeInfo info = cfnTypes.describe(params.getFirst("Type"), params.getFirst("TypeName"));
+            String xml = new XmlBuilder().start("DescribeTypeResponse", CF_NS).start("DescribeTypeResult")
+                    .elem("Arn", CloudFormationTypes.arn(region, info.typeName()))
+                    .elem("Type", "RESOURCE")
+                    .elem("TypeName", info.typeName())
+                    .elem("DefaultVersionId", "00000001")
+                    .elem("IsDefaultVersion", "true")
+                    .elem("Description", info.description())
+                    .elem("Schema", CloudFormationTypes.schema(info))
+                    .elem("ProvisioningType", "FULLY_MUTABLE")
+                    .elem("DeprecatedStatus", "LIVE")
+                    .elem("Visibility", "PUBLIC")
+                    .elem("IsActivated", "true")
+                    .end("DescribeTypeResult").raw(AwsQueryResponse.responseMetadata()).end("DescribeTypeResponse")
+                    .build();
+            return Response.ok(xml).type("text/xml").build();
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private String stackToXml(Stack s) {
@@ -848,9 +1023,8 @@ public class CloudFormationQueryHandler {
                 .elem("StackId", s.getStackId())
                 .elem("StackName", s.getStackName())
                 .elem("StackStatus", status)
+                .elem("DisableRollback", String.valueOf(s.isDisableRollback()))
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
-                .elem("DisableRollback",
-                        String.valueOf(s.isRollbackDisabled() || "DO_NOTHING".equals(s.getOnFailure())))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
             xml.elem("LastUpdatedTime", ISO.format(s.getLastUpdatedTime()));
@@ -860,6 +1034,9 @@ public class CloudFormationQueryHandler {
         }
         if (reason != null) {
             xml.elem("StackStatusReason", reason);
+        }
+        if (s.getRoleArn() != null) {
+            xml.elem("RoleARN", s.getRoleArn());
         }
         xml.start("Capabilities");
         for (String cap : s.getCapabilities()) {
@@ -893,6 +1070,7 @@ public class CloudFormationQueryHandler {
                    .elem("Value", v)
                    .end("member"));
         xml.end("Tags");
+        lastOperations(xml, s);
         xml.end("member");
         return xml.build();
     }
@@ -907,7 +1085,7 @@ public class CloudFormationQueryHandler {
                .elem("StackName", view.stackName())
                .elem("StackId", view.stackId())
                .elem("LogicalResourceId", r.getLogicalId())
-               .elem("PhysicalResourceId", r.getPhysicalId())
+               .elem("PhysicalResourceId", cfnService.publicPhysicalId(r.getResourceType(), r.getPhysicalId()))
                .elem("ResourceType", r.getResourceType())
                .elem("ResourceStatus", r.getStatus())
                .elem("Timestamp", ISO.format(r.getTimestamp()))
@@ -917,6 +1095,38 @@ public class CloudFormationQueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeStackResourcesResponse");
         return Response.ok(xml.build()).type("text/xml").build();
+    }
+
+    private List<ResourceToImport> extractResourcesToImport(MultivaluedMap<String, String> params) {
+        List<ResourceToImport> resources = new ArrayList<>();
+        for (int index = 1; ; index++) {
+            String prefix = "ResourcesToImport.member." + index + ".";
+            if (params.keySet().stream().noneMatch(key -> key.startsWith(prefix))) {
+                break;
+            }
+            String type = params.getFirst(prefix + "ResourceType");
+            String logicalId = params.getFirst(prefix + "LogicalResourceId");
+            if (type == null || type.isBlank() || logicalId == null || logicalId.isBlank()) {
+                throw new AwsException("ValidationError",
+                        "Each ResourcesToImport member requires ResourceType and LogicalResourceId", 400);
+            }
+            Map<String, String> identifiers = new HashMap<>();
+            for (int entry = 1; ; entry++) {
+                String identifierPrefix = prefix + "ResourceIdentifier.entry." + entry + ".";
+                if (params.keySet().stream().noneMatch(key -> key.startsWith(identifierPrefix))) {
+                    break;
+                }
+                String key = params.getFirst(identifierPrefix + "key");
+                String value = params.getFirst(identifierPrefix + "value");
+                if (key == null || key.isBlank() || value == null || value.isBlank()
+                        || identifiers.putIfAbsent(key, value) != null) {
+                    throw new AwsException("ValidationError",
+                            "ResourceIdentifier must contain unique, nonempty keys and values", 400);
+                }
+            }
+            resources.add(new ResourceToImport(type, logicalId, identifiers));
+        }
+        return resources;
     }
 
     private Map<String, String> extractParameters(MultivaluedMap<String, String> params) {
@@ -949,6 +1159,15 @@ public class CloudFormationQueryHandler {
             result.put(key, value != null ? value : "");
         }
         return result;
+    }
+
+    /** The tags a request gives a stack, or null where it gives none. */
+    private Map<String, String> stackTags(MultivaluedMap<String, String> params) {
+        Map<String, String> tags = extractTags(params);
+        if (tags != null) {
+            CfnStackTags.require(tags);
+        }
+        return tags;
     }
 
     private Map<String, String> extractTags(MultivaluedMap<String, String> params) {
@@ -1040,11 +1259,12 @@ public class CloudFormationQueryHandler {
         }
     }
 
-    private Response createStackSet(MultivaluedMap<String, String> params) {
+    private Response createStackSet(MultivaluedMap<String, String> params, String region) {
         try {
             StackSet ss = stackSetService.createStackSet(
                     params.getFirst("StackSetName"),
-                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL")),
+                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"),
+                            region),
                     extractParameters(params),
                     extractList(params, "Capabilities.member."),
                     extractTags(params),
@@ -1052,7 +1272,9 @@ public class CloudFormationQueryHandler {
                     params.getFirst("PermissionModel"),
                     Boolean.parseBoolean(params.getFirst("AutoDeployment.Enabled")),
                     Boolean.parseBoolean(params.getFirst("AutoDeployment.RetainStacksOnAccountRemoval")),
-                    Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")));
+                    Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")),
+                    params.getFirst("AdministrationRoleARN"),
+                    params.getFirst("ExecutionRoleName"));
             String xml = new XmlBuilder()
                     .start("CreateStackSetResponse", CF_NS)
                     .start("CreateStackSetResult")
@@ -1081,6 +1303,12 @@ public class CloudFormationQueryHandler {
                     .elem("Description", ss.getDescription())
                     .elem("TemplateBody", ss.getTemplateBody())
                     .elem("PermissionModel", ss.getPermissionModel());
+            if (ss.getAdministrationRoleArn() != null) {
+                xml.elem("AdministrationRoleARN", ss.getAdministrationRoleArn());
+            }
+            if (ss.getExecutionRoleName() != null) {
+                xml.elem("ExecutionRoleName", ss.getExecutionRoleName());
+            }
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 xml.start("AutoDeployment")
                         .elem("Enabled", Boolean.toString(ss.isAutoDeploymentEnabled()))
@@ -1129,7 +1357,7 @@ public class CloudFormationQueryHandler {
         return Response.ok(xml.build()).type("text/xml").build();
     }
 
-    private Response updateStackSet(MultivaluedMap<String, String> params) {
+    private Response updateStackSet(MultivaluedMap<String, String> params, String region) {
         try {
             String stackSetName = params.getFirst("StackSetName");
             StackSet current = stackSetService.describeStackSet(stackSetName);
@@ -1137,7 +1365,8 @@ public class CloudFormationQueryHandler {
                     cfnService.parametersWithDefaults(current.getTemplateBody(), current.getParameters());
             StackSetOperation op = stackSetService.updateStackSet(
                     stackSetName,
-                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL")),
+                    cfnService.resolveTemplateBody(params.getFirst("TemplateBody"), params.getFirst("TemplateURL"),
+                            region),
                     extractParameters(params, previousParameters),
                     extractList(params, "Capabilities.member."),
                     extractTags(params),
@@ -1148,7 +1377,10 @@ public class CloudFormationQueryHandler {
                     params.containsKey("AutoDeployment.RetainStacksOnAccountRemoval")
                             ? Boolean.parseBoolean(params.getFirst("AutoDeployment.RetainStacksOnAccountRemoval")) : null,
                     params.containsKey("ManagedExecution.Active")
-                            ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null);
+                            ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null,
+                    params.getFirst("AdministrationRoleARN"),
+                    params.getFirst("ExecutionRoleName"),
+                    operationPreferences(params));
             return operationResponse("UpdateStackSet", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1171,7 +1403,8 @@ public class CloudFormationQueryHandler {
                     extractList(params, "Accounts.member."),
                     resolveRegions(params, region),
                     extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
-                    params.getFirst("OperationId"));
+                    params.getFirst("OperationId"),
+                    operationPreferences(params));
             return operationResponse("CreateStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1248,7 +1481,8 @@ public class CloudFormationQueryHandler {
                     extractList(params, "Accounts.member."),
                     extractList(params, "Regions.member."),
                     extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
-                    Boolean.parseBoolean(params.getFirst("RetainStacks")));
+                    Boolean.parseBoolean(params.getFirst("RetainStacks")),
+                    operationPreferences(params));
             return operationResponse("DeleteStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1297,12 +1531,69 @@ public class CloudFormationQueryHandler {
             if (op.getEndTimestamp() != null) {
                 xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
             }
+            appendOperationPreferences(xml, op.getOperationPreferences());
             xml.end("StackSetOperation").end("DescribeStackSetOperationResult")
                .raw(AwsQueryResponse.responseMetadata())
                .end("DescribeStackSetOperationResponse");
             return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    /** The {@code OperationPreferences} a stack set request carries, or null when it sets none of its members. */
+    private StackSetOperationPreferences operationPreferences(MultivaluedMap<String, String> params) {
+        StackSetOperationPreferences preferences = new StackSetOperationPreferences();
+        preferences.setRegionConcurrencyType(params.getFirst("OperationPreferences.RegionConcurrencyType"));
+        preferences.setRegionOrder(extractList(params, "OperationPreferences.RegionOrder.member."));
+        preferences.setFailureToleranceCount(preferenceInteger(params, "FailureToleranceCount"));
+        preferences.setFailureTolerancePercentage(preferenceInteger(params, "FailureTolerancePercentage"));
+        preferences.setMaxConcurrentCount(preferenceInteger(params, "MaxConcurrentCount"));
+        preferences.setMaxConcurrentPercentage(preferenceInteger(params, "MaxConcurrentPercentage"));
+        preferences.setConcurrencyMode(params.getFirst("OperationPreferences.ConcurrencyMode"));
+        return preferences.setsNothing() ? null : preferences;
+    }
+
+    private static Integer preferenceInteger(MultivaluedMap<String, String> params, String member) {
+        String value = params.getFirst("OperationPreferences." + member);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "OperationPreferences." + member + " must be an integer.", 400);
+        }
+    }
+
+    private static void appendOperationPreferences(XmlBuilder xml, StackSetOperationPreferences preferences) {
+        if (preferences == null) {
+            return;
+        }
+        xml.start("OperationPreferences");
+        if (preferences.getRegionConcurrencyType() != null) {
+            xml.elem("RegionConcurrencyType", preferences.getRegionConcurrencyType());
+        }
+        if (!preferences.getRegionOrder().isEmpty()) {
+            xml.start("RegionOrder");
+            for (String region : preferences.getRegionOrder()) {
+                xml.elem("member", region);
+            }
+            xml.end("RegionOrder");
+        }
+        appendPreferenceInteger(xml, "FailureToleranceCount", preferences.getFailureToleranceCount());
+        appendPreferenceInteger(xml, "FailureTolerancePercentage", preferences.getFailureTolerancePercentage());
+        appendPreferenceInteger(xml, "MaxConcurrentCount", preferences.getMaxConcurrentCount());
+        appendPreferenceInteger(xml, "MaxConcurrentPercentage", preferences.getMaxConcurrentPercentage());
+        if (preferences.getConcurrencyMode() != null) {
+            xml.elem("ConcurrencyMode", preferences.getConcurrencyMode());
+        }
+        xml.end("OperationPreferences");
+    }
+
+    private static void appendPreferenceInteger(XmlBuilder xml, String name, Integer value) {
+        if (value != null) {
+            xml.elem(name, value.longValue());
         }
     }
 

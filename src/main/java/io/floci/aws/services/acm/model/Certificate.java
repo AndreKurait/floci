@@ -3,6 +3,7 @@ package io.floci.aws.services.acm.model;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -23,11 +24,14 @@ public class Certificate {
     private String arn;
     private String domainName;
     private List<String> subjectAlternativeNames;
-    private CertificateStatus status;
+    /** Volatile, since a TLS handshake reads it without AcmService's monitor and ISSUED shows the key set before it. */
+    private volatile CertificateStatus status;
     private CertificateType type;
     private ValidationMethod validationMethod;
     /** The service that manages the certificate, {@code CLOUDFRONT} for one a distribution tenant requested. */
     private String managedBy;
+    /** Null for a certificate that is no Amazon N2 one. */
+    private AmazonN2 amazonN2;
     private Instant createdAt;
     private Instant issuedAt;
     private Instant importedAt;
@@ -45,11 +49,15 @@ public class Certificate {
     private String certificateChain;
     private CertificateOptions certOptions;
     private String certAuthorityArn;
+    private boolean managedPrivateAuthority;
+    private String failureReason;
     private List<DomainValidation> domainValidationOptions;
     private String idempotencyToken;
-    /** True once the certificate has been exported. */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean exported;
+    /** Whether ExportCertificate has returned this certificate's private key (the events' Exported). */
+    private boolean exported;
+    /** The RenewalSummary of the last managed or requested renewal; null before the first one. */
+    private String renewalStatus;
+    private Instant renewalUpdatedAt;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Instant revokedAt;
 
@@ -107,6 +115,14 @@ public class Certificate {
 
     public void setManagedBy(String managedBy) {
         this.managedBy = managedBy;
+    }
+
+    public AmazonN2 getAmazonN2() {
+        return amazonN2;
+    }
+
+    public void setAmazonN2(AmazonN2 amazonN2) {
+        this.amazonN2 = amazonN2;
     }
 
     public ValidationMethod getValidationMethod() {
@@ -245,12 +261,29 @@ public class Certificate {
         this.certOptions = certOptions;
     }
 
+    public boolean isManagedPrivateAuthority() {
+        return managedPrivateAuthority;
+    }
+
+    public void setManagedPrivateAuthority(boolean managedPrivateAuthority) {
+        this.managedPrivateAuthority = managedPrivateAuthority;
+    }
+
     public String getCertAuthorityArn() {
         return certAuthorityArn;
     }
 
     public void setCertAuthorityArn(String certAuthorityArn) {
         this.certAuthorityArn = certAuthorityArn;
+    }
+
+    /** Why a FAILED certificate was not issued, as {@code DescribeCertificate}'s {@code FailureReason} names it. */
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public void setFailureReason(String failureReason) {
+        this.failureReason = failureReason;
     }
 
     public List<DomainValidation> getDomainValidationOptions() {
@@ -269,14 +302,6 @@ public class Certificate {
         this.idempotencyToken = idempotencyToken;
     }
 
-    public Boolean getExported() {
-        return exported;
-    }
-
-    public void setExported(Boolean exported) {
-        this.exported = exported;
-    }
-
     public Instant getRevokedAt() {
         return revokedAt;
     }
@@ -285,9 +310,8 @@ public class Certificate {
         this.revokedAt = revokedAt;
     }
 
-    @JsonIgnore
-    public boolean isExpired() {
-        return notAfter != null && Instant.now().isAfter(notAfter);
+    public boolean isExpired(Instant now) {
+        return notAfter != null && now.isAfter(notAfter);
     }
 
     @JsonIgnore
@@ -303,7 +327,30 @@ public class Certificate {
 
     /** The id at the end of a certificate ARN. A value with no {@code /} is taken as the id itself. */
     public static String idFromArn(String arn) {
-        int lastSlash = arn.lastIndexOf('/');
-        return lastSlash >= 0 ? arn.substring(lastSlash + 1) : arn;
+        return AwsArnUtils.afterLastSlash(arn);
+    }
+
+    public boolean isExported() {
+        return exported;
+    }
+
+    public void setExported(boolean exported) {
+        this.exported = exported;
+    }
+
+    public String getRenewalStatus() {
+        return renewalStatus;
+    }
+
+    public void setRenewalStatus(String renewalStatus) {
+        this.renewalStatus = renewalStatus;
+    }
+
+    public Instant getRenewalUpdatedAt() {
+        return renewalUpdatedAt;
+    }
+
+    public void setRenewalUpdatedAt(Instant renewalUpdatedAt) {
+        this.renewalUpdatedAt = renewalUpdatedAt;
     }
 }

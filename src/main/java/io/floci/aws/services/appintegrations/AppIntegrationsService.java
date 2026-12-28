@@ -43,10 +43,6 @@ public class AppIntegrationsService implements TagHandler {
     private static final Logger LOG = Logger.getLogger(AppIntegrationsService.class);
 
     static final String SERVICE = "app-integrations";
-    private static final String EVENT_INTEGRATION_RESOURCE = "event-integration";
-    private static final String DATA_INTEGRATION_RESOURCE = "data-integration";
-    private static final String DATA_INTEGRATION_ASSOCIATION_RESOURCE = "data-integration-association";
-    private static final String APPLICATION_RESOURCE = "application";
     static final String SERVICE_APPLICATION = "SERVICE";
     private static final String STANDARD_APPLICATION = "STANDARD";
     private static final String MCP_SERVER_APPLICATION = "MCP_SERVER";
@@ -102,7 +98,7 @@ public class AppIntegrationsService implements TagHandler {
         integration.setName(name);
         integration.setDescription(description);
         integration.setEventIntegrationArn(
-                regionResolver.buildArn(SERVICE, region, EVENT_INTEGRATION_RESOURCE + "/" + name));
+                regionResolver.buildArn(SERVICE, region, AppIntegrationsResourceType.EVENT_INTEGRATION.resource(name)));
         integration.setEventBridgeBus(eventBridgeBus);
         integration.setEventFilterSource(JsonNodes.asText(eventFilter.get("Source")));
         integration.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
@@ -114,7 +110,7 @@ public class AppIntegrationsService implements TagHandler {
     }
 
     public EventIntegration getEventIntegration(String name, String region) {
-        String resolved = resolveIdentifier(name, EVENT_INTEGRATION_RESOURCE);
+        String resolved = resolveIdentifier(name, AppIntegrationsResourceType.EVENT_INTEGRATION.prefix());
         return eventIntegrations.get(key(region, resolved))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Event integration " + name + " does not exist.", 404));
@@ -129,6 +125,13 @@ public class AppIntegrationsService implements TagHandler {
         description.ifPresent(integration::setDescription);
         eventIntegrations.put(key(region, integration.getName()), integration);
         return integration;
+    }
+
+    /** Gives the integration {@code description}, null for none, which an update cannot take away. */
+    public void describeEventIntegrationAs(String name, String description, String region) {
+        EventIntegration integration = getEventIntegration(name, region);
+        integration.setDescription(description);
+        eventIntegrations.put(key(region, integration.getName()), integration);
     }
 
     public void deleteEventIntegration(String name, String region) {
@@ -158,7 +161,8 @@ public class AppIntegrationsService implements TagHandler {
         String id = UUID.randomUUID().toString();
         DataIntegration integration = new DataIntegration();
         integration.setId(id);
-        integration.setArn(regionResolver.buildArn(SERVICE, region, DATA_INTEGRATION_RESOURCE + "/" + id));
+        integration.setArn(regionResolver.buildArn(SERVICE, region,
+                AppIntegrationsResourceType.DATA_INTEGRATION.resource(id)));
         integration.setName(name);
         integration.setDescription(description);
         integration.setKmsKey(kmsKey);
@@ -175,7 +179,7 @@ public class AppIntegrationsService implements TagHandler {
     }
 
     public DataIntegration getDataIntegration(String identifier, String region) {
-        String id = resolveIdentifier(identifier, DATA_INTEGRATION_RESOURCE);
+        String id = resolveIdentifier(identifier, AppIntegrationsResourceType.DATA_INTEGRATION.prefix());
         return dataIntegrations.get(key(region, id))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Data integration " + identifier + " does not exist.", 404));
@@ -225,7 +229,8 @@ public class AppIntegrationsService implements TagHandler {
             DataIntegrationAssociation association = new DataIntegrationAssociation();
             association.setId(UUID.randomUUID().toString());
             association.setArn(regionResolver.buildArn(SERVICE, region,
-                    DATA_INTEGRATION_ASSOCIATION_RESOURCE + "/" + integration.getId() + "/" + association.getId()));
+                    AppIntegrationsResourceType.DATA_INTEGRATION_ASSOCIATION.resource(integration.getId() + "/"
+                            + association.getId())));
             association.setDataIntegrationId(integration.getId());
             association.setDataIntegrationArn(integration.getArn());
             association.setClientId(textOrNull(request, "ClientId"));
@@ -293,7 +298,7 @@ public class AppIntegrationsService implements TagHandler {
             Application application = new Application();
             application.setId(UUID.randomUUID().toString());
             application.setArn(regionResolver.buildArn(SERVICE, region,
-                    APPLICATION_RESOURCE + "/" + application.getId()));
+                    AppIntegrationsResourceType.APPLICATION.resource(application.getId())));
             application.setName(name);
             application.setNamespace(textOrNull(request, "Namespace"));
             application.setApplicationType(type);
@@ -399,7 +404,8 @@ public class AppIntegrationsService implements TagHandler {
         int version = resource.indexOf(':');
         String unversioned = version < 0 || resource.equals(identifier) && AwsArnUtils.looksLikeArn(identifier)
                 ? identifier : identifier.substring(0, identifier.length() - resource.length() + version);
-        return applications.get(key(region, resolveIdentifier(unversioned, APPLICATION_RESOURCE)))
+        return applications.get(key(region,
+                        resolveIdentifier(unversioned, AppIntegrationsResourceType.APPLICATION.prefix())))
                 .filter(application -> !AwsArnUtils.looksLikeArn(unversioned)
                         || unversioned.equals(application.getArn()))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
@@ -528,9 +534,9 @@ public class AppIntegrationsService implements TagHandler {
 
     /**
      * The tags AppIntegrations holds on the application, event or data integration, or data integration association
-     * the ARN names, read in place in the ARN's account and Region, a pre-multi-account entry of the default account included, so reading them leaves the store
-     * as it is; empty for any other ARN, one that is not the integration's own (another partition's) included, as
-     * {@code findByArn} answers, or an integration it does not hold.
+     * the ARN names, read in place in the ARN's account and Region, a pre-multi-account entry of the default account
+     * included, so reading them leaves the store as it is; empty for any other ARN, one that is not the resource's own
+     * (another partition's) included, as {@code findByArn} answers, or a resource it does not hold.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
@@ -542,22 +548,23 @@ public class AppIntegrationsService implements TagHandler {
             return Map.of();
         }
         String key = key(parsed.region(), resource[1]);
-        Optional<Map<String, String>> tags = switch (resource[0]) {
-            case EVENT_INTEGRATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(eventIntegrations, parsed.accountId(), key)
+        Optional<Map<String, String>> tags;
+        if (AppIntegrationsResourceType.EVENT_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(eventIntegrations, parsed.accountId(), key)
                     .filter(event -> arn.equals(event.getEventIntegrationArn())).map(EventIntegration::getTags);
-            case DATA_INTEGRATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(dataIntegrations, parsed.accountId(), key)
+        } else if (AppIntegrationsResourceType.DATA_INTEGRATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(dataIntegrations, parsed.accountId(), key)
                     .filter(data -> arn.equals(data.getArn())).map(DataIntegration::getTags);
-            case APPLICATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(applications, parsed.accountId(), key)
+        } else if (AppIntegrationsResourceType.APPLICATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(applications, parsed.accountId(), key)
                     .filter(application -> arn.equals(application.getArn())).map(Application::getTags);
-            case DATA_INTEGRATION_ASSOCIATION_RESOURCE -> AccountAwareStorageBackend
-                    .readInAccount(dataIntegrationAssociations, parsed.accountId(),
-                            key(parsed.region(), resource[1].substring(resource[1].indexOf('/') + 1)))
+        } else if (AppIntegrationsResourceType.DATA_INTEGRATION_ASSOCIATION.prefix().equals(resource[0] + "/")) {
+            tags = AccountAwareStorageBackend.readInAccount(dataIntegrationAssociations, parsed.accountId(),
+                            key(parsed.region(), AwsArnUtils.afterLastSlash(resource[1])))
                     .filter(association -> arn.equals(association.getArn())).map(DataIntegrationAssociation::getTags);
-            default -> Optional.empty();
-        };
+        } else {
+            tags = Optional.empty();
+        }
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
@@ -625,7 +632,7 @@ public class AppIntegrationsService implements TagHandler {
      * An ARN naming a different AppIntegrations resource type is rejected rather than
      * silently resolving against the wrong store.
      */
-    private String resolveIdentifier(String identifier, String expectedResourceType) {
+    private String resolveIdentifier(String identifier, String expectedPrefix) {
         if (identifier == null || identifier.isBlank()) {
             throw new AwsException("InvalidRequestException", "Identifier is required", 400);
         }
@@ -640,7 +647,7 @@ public class AppIntegrationsService implements TagHandler {
         }
         int slash = resource.indexOf('/');
         if (slash < 0 || slash == resource.length() - 1
-                || !expectedResourceType.equals(resource.substring(0, slash))) {
+                || !expectedPrefix.equals(resource.substring(0, slash + 1))) {
             throw new AwsException("InvalidRequestException", "Invalid ARN: " + identifier, 400);
         }
         return resource.substring(slash + 1);

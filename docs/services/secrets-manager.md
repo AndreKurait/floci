@@ -69,8 +69,7 @@ say it needs beside its own, as each operation's page gives them:
   `Errors`, as `AccessDeniedException` under the id it was requested as (its ARN for a read using `Filters`), and the
   others are returned, as AWS does, rather than the whole call being refused.
 
-A tagged `CreateSecret` needs `secretsmanager:TagResource`, which the tagging check gives already. Not checked yet: the
-KMS permissions of a secret encrypted with a customer managed key, but for those of cross-account replication.
+A tagged `CreateSecret` needs `secretsmanager:TagResource`, which the tagging check gives already.
 
 Cross-account replication is checked as the
 [user guide](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_cross-account-replication.html)
@@ -82,12 +81,96 @@ gives each account owner's permissions, vendored by `tools/aws/fetch_secretsmana
 - `AssociateCrossAccountReplica` needs `secretsmanager:GetSecretValue` on the primary,
   `secretsmanager:AcceptCrossAccountReplication` on the replica, which the replica's managed policy allows the primary's
   account, `kms:Decrypt` on the primary's key and `kms:Encrypt` on the replica's. Passing `ReplicationRoleARN` needs
-  `iam:PassRole` on the role.
+  `iam:PassRole` on the role. Only the signer of a request can associate a replica: the accept's condition keys are not
+  read for a role, a session or a service, so such an association is refused.
 - Each later copy needs the two KMS permissions again, of the replication role or, where the association gives none, of
-  the caller whose change is copied. A caller without them still changes the primary, and both secrets report
-  `Failed`. A change no caller signed, such as one a managed rotation makes, is copied unchecked.
+  the caller whose change is copied, a signer, a role or a session by their policies. A caller without them still
+  changes the primary, and both secrets report `Failed`, as they do for a service principal, which is not checked. A
+  change no request made, such as one a managed rotation makes, is copied unchecked.
 
 The accept carries no `secretsmanager:SecretId` condition key: no AWS page says which of the two secrets it holds.
+
+### The secret's KMS key
+
+With IAM enforcement enabled, the caller also needs the AWS KMS permissions Secrets Manager uses the secret's key with:
+"When Secrets Manager uses a KMS key in cryptographic operations, it
+[acts on behalf of the user](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html) who
+is accessing or updating the secret value". Each operation's API reference page gives them, and the encryption page
+where it gives none (`PutSecretValue`):
+
+| Operation | KMS permissions | On the key |
+|-----------|-----------------|------------|
+| `GetSecretValue`, `BatchGetSecretValue` | `kms:Decrypt` | each version read is encrypted with |
+| `CreateSecret`, `UpdateSecret` with a `KmsKeyId` | `kms:GenerateDataKey`, `kms:Decrypt` | the request names |
+| `CreateSecret`, `PutSecretValue`, `UpdateSecret` with a secret value | `kms:GenerateDataKey` | the secret names |
+| `CreateSecret`, `PutSecretValue` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
+| `ReplicateSecretToRegions`, `CreateSecret` with `AddReplicaRegions` | `kms:Decrypt` | each version is encrypted with |
+| | `kms:GenerateDataKey`, `kms:Encrypt` | the replica names, in its Region |
+
+- Each request is checked against the caller's policies and the key's, with `kms:ViaService` naming
+  `secretsmanager.<Region>.amazonaws.com`, `aws:CalledVia` naming `secretsmanager.amazonaws.com`, and the encryption
+  context naming the secret (`kms:EncryptionContext:SecretARN`) and the version
+  (`kms:EncryptionContext:SecretVersionId`). A request naming a key is checked with `RequestToValidateKeyAccess` as
+  that version, with a value or without one: "When you establish or change the KMS key for a secret, Secrets Manager
+  sends GenerateDataKey and Decrypt requests to AWS KMS to validate that the caller has permission to use the KMS key
+  for these operations".
+- A key ID or alias is read in the secret's own account, so another account reading the secret is checked on the key
+  the secret is encrypted with.
+- The AWS managed key `aws/secretsmanager` needs no permission of the caller's own: its key policy lets the principals
+  of its account use it through Secrets Manager. An explicit Deny still refuses the caller, and another account cannot
+  use it at all: "you can't use the AWS managed key (aws/secretsmanager) for cross-account access".
+- A version keeps the key it was stored with. Pointing the secret's alias at another key, or deleting it, changes only
+  what new versions are encrypted with, in a replica as in the secret.
+- `UpdateSecret` with a `KmsKeyId` encrypts the versions labelled `AWSCURRENT`, `AWSPENDING` or `AWSPREVIOUS` with the
+  new key too where the caller has `kms:Decrypt` on the key they are under and `kms:Encrypt` on the new one, and leaves
+  the others as they are: "If you don't have kms:Encrypt permission to the new key, Secrets Manager does not re-encrypt
+  existing secret versions with the new key". Either key then reads such a version: "you can decrypt AWSCURRENT,
+  AWSPENDING, and AWSPREVIOUS versions with the previous key or the new key". Floci keeps the new key and the one
+  before it, not older ones. A version stored before Floci recorded its key is read with the key the secret names.
+- An API Gateway integration is checked as the role its credentials name, or as the caller where they pass it through.
+  One without credentials calls as `apigateway.amazonaws.com`, which has no policies of its own, so the secret's
+  resource policy and the key policy both have to allow that principal. That follows from how key policies work; the AWS
+  pages do not say it for this case. The policy of the AWS managed key cannot be changed, so such an integration never
+  reads a secret encrypted with that key.
+- A new value of a secret replicated to other Regions is copied to its replicas without checking the caller on their
+  keys: AWS's pages do not say whose permission that copy needs. Replicating a secret that has no value yet does not
+  check the caller on the replica's key either. A replica in another account is checked as described above.
+
+These services read a secret for their caller or as a role. They check that caller or role for
+`secretsmanager:GetSecretValue` on the full ARN of the secret found, however the request names it, with the secret's
+tags and resource policy, and for `kms:Decrypt` on its key:
+
+- Parameter Store's [references](ssm.md#secrets-manager-references), for the signer or an API Gateway integration's role.
+- The [RDS Data API](rds-data.md) and the [Redshift Data API](redshift-data.md), for the signer of a request, the role
+  of a Step Functions task or AppSync data source, and the role an EventBridge rule, a pipe or a schedule delivers as.
+- DMS endpoints and Redshift federated queries, for the role they read the secret with.
+- [ECS container secrets](ecs.md#container-secrets), for the task execution role.
+- [CodeBuild buildspec variables](codebuild.md#buildspec-secrets-under-iam-enforcement), for the build's service role.
+- [Firehose](firehose.md) deliveries to Redshift, for the destination's role.
+- [Glue](glue.md) JDBC crawlers, for the crawler's role.
+- [EventBridge V2](eventbridgev2.md#iam) webhook event sources, for the source's role.
+- [CloudFormation](cloudformation.md) dynamic references, for the stack's execution role or the operation's caller.
+
+**Not covered.** These still read a secret without checking the role or caller for `secretsmanager:GetSecretValue` or
+for the secret's key, and still get a value whose key is disabled or deleted: CloudFormation secret resources, but for
+[the keys of their replicas](cloudformation.md#secret-replicas-under-iam-enforcement).
+[RDS](rds.md#managed-passwords-under-iam-enforcement), [Redshift](redshift.md#managed-passwords-under-iam-enforcement)
+and Redshift Serverless check who has them manage a password, through CloudFormation too.
+[MSK](msk.md#reading-the-secret-under-iam-enforcement) reads its SCRAM secrets by their resource policy, without a check
+of their key.
+
+A refusal is answered as `AccessDeniedException`, in the response's `Errors` for a secret of a `BatchGetSecretValue`.
+The message AWS gives was not measured; Floci gives KMS's, naming the action and the key. A replica the caller may not
+have encrypted is reported in its `ReplicationStatus` as `Failed`, "No permissions available on the KMS key to complete
+the replication", the words of AWS's
+[troubleshooting page](https://docs.aws.amazon.com/secretsmanager/latest/userguide/replicate-secrets_troubleshoot.html).
+
+A key KMS no longer uses, disabled, pending deletion or deleted, is answered as Secrets Manager answers it with IAM
+enforcement on or off: reading a value encrypted with it fails with `DecryptionFailure`, storing one with
+`EncryptionFailure`, and replicating one leaves the Region `Failed`, "The KMS key is disabled or not found".
+
+A replication refused for a Region that already holds a replica changes nothing there: the replica keeps its key and its
+`InSync` status, and new values keep reaching it. AWS's pages do not say what it answers then.
 
 ## Secret write events
 
@@ -258,7 +341,14 @@ aws secretsmanager validate-resource-policy \
   is not gets `AccessDeniedException` with HTTP 400, as Secrets Manager reports it, and the secret is
   left as it was. A function in another account is checked as any cross-account call is: its
   function policy must allow the caller too. Rotations started by the background sweep have no
-  caller and are not checked.
+  caller to check.
+- **The rotation function's policy has to let Secrets Manager invoke it under IAM enforcement**, whoever
+  starts the rotation. As [AWS documents](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotate-secrets_turn-on-for-other.html),
+  it needs a statement that allows `secretsmanager.amazonaws.com` `lambda:InvokeFunction`, where a
+  condition may name the secret's account in `aws:SourceAccount` and the secret in `aws:SourceArn`. Without
+  it `RotateSecret` answers `AccessDeniedException` (HTTP 400), "Secrets Manager cannot invoke the
+  specified Lambda function", and the secret is left as it was. The policy is asked again before each step
+  of a rotation, those of the background sweep included.
 - **A rotation function that does not exist** is reported as AWS reports it: `AccessDeniedException`
   (HTTP 400), "Secrets Manager cannot invoke the specified Lambda function". The function is looked
   up where the rotation runs it, in the account its ARN names and as the version or alias the ARN
@@ -291,7 +381,12 @@ aws secretsmanager validate-resource-policy \
   the error for a second replica, which Floci answers with `LimitExceededException`.
 - **Secret values are stored in the clear.** `KmsKeyId` is validated — a missing key is rejected,
   and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
-  encrypted, since encrypting with the emulator's own KMS would protect nothing.
+  encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
+  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`.
+- **A secret's `Type` is kept, not acted on.** `CreateSecret`, `UpdateSecret` and `AWS::SecretsManager::Secret` take
+  the partner that holds a managed external secret, and `DescribeSecret` and `ListSecrets` return it, for a replica
+  too. Floci neither checks that it is one of AWS's partners nor asks a partner for a new secret, so such a secret has
+  no managed rotation.
 - **`ValidateResourcePolicy` and `BlockPublicPolicy` check for wildcard principals only.** AWS runs
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —

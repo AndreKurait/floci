@@ -81,6 +81,11 @@ final class BcmDataExportsTables {
     private BcmDataExportsTables() {
     }
 
+    /** Whether Data Exports has a table of this name: "The column names and table names are case-sensitive". */
+    static boolean has(String name) {
+        return Holder.TABLES.stream().anyMatch(table -> table.name().equals(name));
+    }
+
     static Table table(String name) {
         return Holder.TABLES.stream().filter(table -> table.name().equals(name)).findFirst()
                 .orElseThrow(() -> invalid("Table " + name + " does not exist."));

@@ -16,7 +16,7 @@ management surfaces over one underlying export pipeline.
 | `CreateExport` | Creates an export; rejects duplicate `Name` with `ValidationException` |
 | `GetExport` | Returns one export by ARN; missing ARN returns `ResourceNotFoundException` |
 | `ListExports` | Returns a page of exports owned by the calling account |
-| `UpdateExport` | Replaces mutable fields on an existing export |
+| `UpdateExport` | Replaces mutable fields on an existing export; the table its query selects from is not one |
 | `DeleteExport` | Idempotent; deletes orphan executions too |
 | `ListExecutions` | Returns a page of execution records for an export |
 | `GetExecution` | Returns one execution record |
@@ -51,9 +51,17 @@ table, property or value returns `ValidationException` (400).
 ## Validation rules
 
 - `Export.Name`: alphanumerics + `-_`, max 128 chars
-- `Export.DataQuery.QueryStatement`: required (free-form SQL — Floci does
-  not parse it; the export shape is determined by the bundled FOCUS
-  schema)
+- `Export.DataQuery.QueryStatement`: required, and has to select from one
+  table (`FROM <table>`), as the user guide's syntax has it. Floci reads
+  the table's name and no more of the SQL; the export shape is determined
+  by the bundled FOCUS schema
+- The table has to be one the user guide's
+  [table dictionary](https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html)
+  names, in capitals as it does: `CARBON_EMISSIONS`,
+  `COST_AND_USAGE_DASHBOARD`, `COST_AND_USAGE_REPORT`,
+  `COST_OPTIMIZATION_RECOMMENDATIONS`, `FOCUS_1_0_AWS` or
+  `FOCUS_1_2_AWS`. An `UpdateExport` cannot change it. Both return
+  `ValidationException`, as on AWS
 - `Export.DestinationConfigurations.S3Destination`: required;
   `S3Bucket` + `S3Region` mandatory
 - `S3OutputConfigurations.Format`: `PARQUET` (CSV emission not yet implemented; `TEXT_OR_CSV` returns `ValidationException`)
@@ -96,6 +104,21 @@ staged as NDJSON in `floci-cur-staging`, and written as Parquet by the
 `floci-duck` sidecar via `COPY ... TO ... (FORMAT PARQUET)`. Each
 execution produces an artifact at
 `s3://<S3Bucket>/<S3Prefix>/<Name>/<runId>.parquet`.
+
+With IAM enforcement on, the artifact is written only when the destination bucket's policy grants
+`bcm-data-exports.amazonaws.com` `s3:PutObject` on its key, with `aws:SourceArn` the export's ARN and
+`aws:SourceAccount` its account; otherwise the execution fails with `AccessDenied`. The limits listed for
+[CUR's emission](cur.md#emission) apply here too.
+
+A `CreateExport` is checked on the table its query selects from
+(`arn:aws:bcm-data-exports:<region>:<account>:table/<table>`), and an `UpdateExport` on that table and on the export, also
+when a stack makes them. The billing view a table configuration may name is not checked: Floci keeps no billing views.
+
+A `CreateExport` or an `UpdateExport` on `COST_AND_USAGE_REPORT` or `COST_AND_USAGE_DASHBOARD` also needs
+`cur:PutReportDefinition`, checked on `*`, also when a stack makes it. The user guide's
+[page on access](https://docs.aws.amazon.com/cur/latest/userguide/bcm-data-exports-access.html) names the action for
+`CreateExport` alone in its table of additional actions, but says of a user without it "that IAM user will be blocked from
+creating or updating exports of these two tables". Its sample policies allow it on `*`.
 
 ### `FLOCI_SERVICES_BCM_DATA_EXPORTS_EMIT_MODE`
 
@@ -170,10 +193,16 @@ resp = client.create_export(Export={
 print(resp["ExportArn"])
 ```
 
+## CloudFormation
+
+A stack makes `AWS::BCMDataExports::Export`, whose `Ref` is its ARN. An update sends the whole definition with
+`UpdateExport` and gives the export the tags of the template. A create or an update writes the export as the API's calls
+do.
+
 ## Out of Scope
 
-- Custom SQL evaluation in `DataQuery.QueryStatement` — Floci ignores
-  the SQL and emits the FOCUS shape directly. The query string is
+- Custom SQL evaluation in `DataQuery.QueryStatement` — Floci reads no
+  more of the SQL than its table and emits the FOCUS shape directly. The query string is
   persisted faithfully so SDK round-trips work, but it has no effect on
   the Parquet output.
 - Cost categories, billing views, and pricing-model overrides

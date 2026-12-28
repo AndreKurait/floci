@@ -1,6 +1,8 @@
 # AWS Network Firewall
 
 **Protocol:** AWS JSON 1.0  
+**Smithy RPC v2 CBOR:** `POST /service/NetworkFirewall_20201112/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
+
 **Signing name:** `network-firewall`
 
 Floci persists Network Firewall rule groups, firewall policies, firewalls, and
@@ -73,6 +75,8 @@ mints, and its required `ResourceArn`, because an ARN naming no taggable resourc
 `InvalidRequestException` and one naming nothing Floci keeps with `ResourceNotFoundException`. A
 cursor within the modeled lengths that this listing did not mint is `InvalidRequestException`.
 
+`CreateFirewall` without a `FirewallName` or a `FirewallPolicyArn` is a `ValidationException` naming each one left out.
+
 `DescribeRuleGroupSummary` reads the rules from the `Rules` string, the `RulesString` or the
 `StatefulRules` of the rule group. The `RuleOptions` of its `SummaryConfiguration` select which of the
 sid, msg and metadata come back. Without them the summary is empty, as is that of a domain list, which
@@ -81,11 +85,27 @@ has no such rules.
 A resource policy is returned with an account ID principal written as the account's root ARN, as AWS
 does, and is deleted with its resource.
 
+## CloudFormation
+
+A stack creates, updates and deletes
+[`AWS::NetworkFirewall::Firewall`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-firewall.html),
+[`LoggingConfiguration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-loggingconfiguration.html),
+[`FirewallPolicy`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-firewallpolicy.html) and
+[`RuleGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-networkfirewall-rulegroup.html).
+
+- `DeleteProtection`, `SubnetChangeProtection` and `FirewallPolicyChangeProtection` are on unless the template sets
+  them to `false`. A firewall with `DeleteProtection` on stays when its stack is deleted, which ends in
+  `DELETE_FAILED`.
+- An update first turns off the protections that the template takes away and last turns on those it adds. It fails if
+  it changes the policy, subnets or Availability Zones of a firewall that keeps the protection against that.
+- An update that drops `Description` removes it from a firewall and leaves it on a policy or rule group.
+- A `TransitGatewayId` can't change, as no operation changes it.
+- A logging configuration for a firewall that has one already is refused.
+- The properties of proxy mode firewalls are ignored. `AWS::NetworkFirewall::TLSInspectionConfiguration` and
+  `VpcEndpointAssociation` are stubs.
+
 ## Limitations
 
 - **A resource policy shares nothing.** It is stored and returned, but another account does not see the
   resource because of it, and no AWS RAM share is made.
 - **AWS managed rule groups are not served**, so their metadata and summaries are not either.
-- **`AssociateFirewallPolicy` does not validate `FirewallPolicyChangeProtection`.**
-  AWS rejects the call when the firewall has policy-change protection enabled; Floci
-  applies the new `FirewallPolicyArn` unconditionally.

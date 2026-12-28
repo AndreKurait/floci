@@ -167,8 +167,8 @@ Bucket and index names follow the same rules, as S3 Vectors applies them: 3 to 6
 characters, labels of lowercase letters, numbers and hyphens that begin and end with a
 letter or number, joined by single dots, not an IPv4 address, and without the prefix
 `sthree-` or the suffixes `-s3alias` and `--x-s3`. `CreateVectorBucket` and
-`CreateIndex` refuse any other name with a `ValidationException`, CloudFormation with a
-`ValidationError`.
+`CreateIndex` refuse any other name, and a request without one, with a `ValidationException`,
+CloudFormation with a `ValidationError`.
 
 Index dimensions must be between 1 and 4096. Metadata configuration accepts up to
 10 unique non-filterable keys, each a non-blank string of 1 to 63 characters.
@@ -215,7 +215,8 @@ Tag changes use the configured storage backend and survive restarts in persisten
 `AWS::S3Vectors::VectorBucket` and `AWS::S3Vectors::Index` create real S3 Vectors
 resources. Both return their ARN from `Ref` and expose `CreationTime` through
 `Fn::GetAtt`. The ARN attributes are `VectorBucketArn` and `IndexArn`, respectively.
-An index accepts either `VectorBucketName` or `VectorBucketArn`.
+An index accepts either `VectorBucketName` or `VectorBucketArn`. A bucket's policy is set with
+[`AWS::S3Vectors::VectorBucketPolicy`](cloudformation.md#resource-policy-types).
 
 ```yaml
 Resources:
@@ -241,7 +242,9 @@ Resources:
 Omitted names are generated in lowercase. Tag changes preserve resource identity
 and vector data, including removing tags dropped from the template. A vector bucket's
 `LoggingConfiguration` and an index's `TextSearchConfigurations` are applied, changed and
-removed in place too. Other property
+removed in place too. The logging is set as `PutVectorBucketLogging` sets it, with the permissions of whoever the
+stack acts as; [removing the property](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3vectors-vectorbucket.html)
+turns it off. Other property
 changes replace the resource; a custom-named resource needs a different name when
 replacement would otherwise reuse its existing identity. Replacement cleanup and
 rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.

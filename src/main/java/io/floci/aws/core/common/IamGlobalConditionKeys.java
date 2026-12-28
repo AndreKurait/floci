@@ -86,8 +86,9 @@ public final class IamGlobalConditionKeys {
 
     /**
      * What a key takes its value from, as the sentence of its entry in the guide says, by the name the generator gives
-     * it: the principal that made the request, the service principal calling on a resource's behalf, the temporary
-     * credentials the request was made with, the request itself, and the resource it acts on.
+     * it: the principal that made the request, the service principal calling on a resource's behalf, the services that
+     * made a call on the principal's behalf, the temporary credentials the request was made with, the request itself,
+     * and the resource it acts on.
      */
     public enum ValueSource {
         /** The ARN of the principal that made the request. */

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -22,6 +23,7 @@ import jakarta.ws.rs.core.UriInfo;
  * {@link V1TagsController} (mounted at {@code /v1/tags}).
  */
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
+@RegisterForReflection(fields = false)
 public abstract class AbstractTagsController {
 
     private final TagDispatcher dispatcher;
@@ -37,7 +39,7 @@ public abstract class AbstractTagsController {
     @GET
     @Path("/{arn: .+}")
     public Response listTags(@Context HttpHeaders headers, @Context UriInfo uriInfo, @PathParam("arn") String arn) {
-        dispatcher.resolveHandler(arn, uriInfo, HttpMethod.GET);
+        dispatcher.resolveHandler(headers, arn, uriInfo, HttpMethod.GET);
         return dispatcher.listTagsForArn(headers, arn);
     }
 
@@ -48,7 +50,7 @@ public abstract class AbstractTagsController {
                                     @Context UriInfo uriInfo,
                                     @PathParam("arn") String arn,
                                     String body) {
-        TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.POST);
+        TagHandler handler = dispatcher.resolveHandler(headers, arn, uriInfo, HttpMethod.POST);
         return dispatcher.tagResourcePost(headers, arn, body, success(handler, handler.tagResourceSuccessStatus()));
     }
 
@@ -59,7 +61,7 @@ public abstract class AbstractTagsController {
                                    @Context UriInfo uriInfo,
                                    @PathParam("arn") String arn,
                                    String body) {
-        TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.PUT);
+        TagHandler handler = dispatcher.resolveHandler(headers, arn, uriInfo, HttpMethod.PUT);
         return dispatcher.tagResourcePut(headers, arn, body, success(handler, handler.tagResourceSuccessStatus()));
     }
 
@@ -68,7 +70,7 @@ public abstract class AbstractTagsController {
     public Response untagResource(@Context HttpHeaders headers,
                                   @Context UriInfo uriInfo,
                                   @PathParam("arn") String arn) {
-        TagHandler handler = dispatcher.resolveHandler(arn, uriInfo, HttpMethod.DELETE);
+        TagHandler handler = dispatcher.resolveHandler(headers, arn, uriInfo, HttpMethod.DELETE);
         return dispatcher.untagResourceForArn(headers, uriInfo, arn,
                 success(handler, handler.untagResourceSuccessStatus()), handler);
     }

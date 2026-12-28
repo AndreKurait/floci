@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.lambda.LambdaResourceType;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -55,18 +56,22 @@ final class PassedNetworkConnectors {
 
     /** The connectors a request for {@code operation} passes, in the order AWS checks them; empty when it passes none. */
     static List<String> of(String operation, ContainerRequestContext ctx, String region) {
+        return table().containsKey(operation) ? ofBody(operation, PassedRoles.jsonBody(ctx), region) : List.of();
+    }
+
+    /** The same for a request made for its sender, such as a stack's, from its JSON {@code body}. */
+    static List<String> ofBody(String operation, JsonNode body, String region) {
         List<Member> members = Holder.TABLE.operations().get(operation);
         if (members == null) {
             return List.of();
         }
-        JsonNode body = PassedRoles.jsonBody(ctx);
         List<String> connectors = new ArrayList<>();
         for (Member member : members) {
             List<String> named = new ArrayList<>();
             PassedRoles.collect(body, member.steps(), 0, named);
             if (named.isEmpty() && member.whenAbsent() != null) {
-                named.add(AwsArnUtils.Arn.of("lambda", region, "aws", "network-connector:" + member.whenAbsent())
-                        .toString());
+                named.add(AwsArnUtils.Arn.of("lambda", region, "aws",
+                        LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent()).toString());
             }
             connectors.addAll(named);
         }

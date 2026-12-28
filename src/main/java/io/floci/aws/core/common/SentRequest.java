@@ -16,18 +16,26 @@ import java.util.Map;
  * value as a Query handler reads it. The tables read it as the enforcement filter reads the same request made
  * directly, from its form where it has one and from its body otherwise.
  *
- * @param body the JSON body, or null for a Query request
- * @param form the Query form, or empty for a JSON request
+ * @param body     the JSON body, or null for a Query request
+ * @param form     the Query form, or empty for a JSON request
+ * @param added    parameters of a Query request that give what it makes the tags the service sending it puts there
+ *                 itself, or empty: the request's own action is checked with them over those of {@code form}, and no
+ *                 tagging action is needed for them, as for the tags an Auto Scaling group gives its instances
  * @param endpoint the endpoint prefix of the service it is sent to, or null where the sender does not say
  */
-public record SentRequest(JsonNode body, Map<String, String> form, String endpoint) {
+public record SentRequest(JsonNode body, Map<String, String> form, Map<String, String> added, String endpoint) {
 
     public SentRequest {
         form = Map.copyOf(form);
+        added = Map.copyOf(added);
     }
 
     public SentRequest(JsonNode body, Map<String, String> form) {
-        this(body, form, null);
+        this(body, form, Map.of());
+    }
+
+    public SentRequest(JsonNode body, Map<String, String> form, Map<String, String> added) {
+        this(body, form, added, null);
     }
 
     /** A JSON request of {@code body}. */
@@ -37,7 +45,7 @@ public record SentRequest(JsonNode body, Map<String, String> form, String endpoi
 
     /** This request, sent to the service of the endpoint prefix {@code endpoint}. */
     public SentRequest sentTo(String endpoint) {
-        return new SentRequest(body, form, endpoint);
+        return new SentRequest(body, form, added, endpoint);
     }
 
     /** A Query request of {@code params}, each parameter's first value. */
@@ -51,6 +59,11 @@ public record SentRequest(JsonNode body, Map<String, String> form, String endpoi
         return new SentRequest(null, form);
     }
 
+    /** This request with {@code added} too. */
+    public SentRequest adding(Map<String, String> added) {
+        return new SentRequest(body, form, added, endpoint);
+    }
+
     /**
      * The values the request gives the member at {@code member}, a path into it: a form's parameter, or a list's
      * members, as the filter reads a Query request's ({@link IamConditionContextResolver#formValues}), or a body's. A
@@ -59,6 +72,17 @@ public record SentRequest(JsonNode body, Map<String, String> form, String endpoi
     public List<String> values(String member) {
         return form.isEmpty() ? IamConditionContextResolver.bodyValues(member, body)
                 : IamConditionContextResolver.formValues(form, member);
+    }
+
+    /**
+     * The value the request gives {@code member}, a member named on its own: a form's parameter, or a body's member
+     * as text. Null when the request does not name it, or names it as null.
+     */
+    public String value(String member) {
+        if (form.containsKey(member)) {
+            return form.get(member);
+        }
+        return body == null ? null : JsonNodes.asText(body.path(member), null);
     }
 
     /**
@@ -74,7 +98,7 @@ public record SentRequest(JsonNode body, Map<String, String> form, String endpoi
                     kept.put(name, value);
                 }
             });
-            return new SentRequest(null, kept, endpoint);
+            return new SentRequest(null, kept, added, endpoint);
         }
         ObjectNode kept = JsonNodeFactory.instance.objectNode();
         for (String member : members) {

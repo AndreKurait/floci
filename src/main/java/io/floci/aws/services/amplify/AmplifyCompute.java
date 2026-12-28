@@ -288,7 +288,8 @@ class AmplifyCompute implements ContainerTeardown, AccountPurgeable {
         // The app's own variables are for its builds: a server gets none of them (User Guide, "Making environment
         // variables accessible to server-side runtimes").
         return containerBuilder.newContainer(image(compute.runtime()))
-                .withEnv(awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), Optional.empty(), job.accountId()))
+                .withEnv(awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), Optional.empty(), job.accountId(),
+                        LaunchedContainerAwsEnv.Launch.of("Amplify")))
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of(compute.entrypoint()))
                 .withWorkingDir("/" + FOLDER)

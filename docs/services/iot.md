@@ -8,11 +8,11 @@ Status: complete for the local emulator slice.
 
 Supported MVP 1 behavior:
 
-- Thing CRUD with idempotent identical `CreateThing`, duplicate-conflict semantics, `UpdateThing.expectedVersion`, and list pagination. `UpdateThing` honours `attributePayload.merge` (an empty value removes an attribute), `thingTypeName` and `removeThingType`, and `DeleteThing` honours `expectedVersion`.
+- Thing CRUD with idempotent identical `CreateThing`, duplicate-conflict semantics, `UpdateThing.expectedVersion`, and list pagination. `UpdateThing` honours `attributePayload.merge` (an empty value removes an attribute), `thingTypeName` and `removeThingType`, and `DeleteThing` honours `expectedVersion`. An `AWS::IoT::Thing` in a stack fails with `AlreadyExists` when a thing of its name exists, whatever its attributes, and leaves that thing as it is.
 - Certificate basics: `CreateKeysAndCertificate`, `CreateCertificateFromCsr`, `DescribeCertificate`, `ListCertificates`, `UpdateCertificate`, and `DeleteCertificate` with active/attached delete constraints. `CreateKeysAndCertificate` returns a real X.509 client certificate issued by Floci's local CA (`GET /_floci/ca.pem`) with a fresh RSA 2048 key pair, valid until 2049-12-31T23:59:59Z as on AWS, and `certificateId` is the SHA-256 of the certificate's DER encoding as on AWS. `DescribeCertificate` reports `validity` and `certificateMode`. `CreateCertificateFromCsr` signs the request's public key (RSA of at least 2048 bits, or EC on P-256, P-384 or P-521) with the same CA and, as on AWS, returns no private key. `RegisterCertificateWithoutCA` registers a certificate from any issuer, as on AWS: no CA is checked, the status defaults to `INACTIVE`, `DescribeCertificate` reports `certificateMode` `SNI_ONLY`, a certificate already registered is `ResourceAlreadyExistsException`, and a PEM that does not parse is `CertificateValidationException`.
 - Policy basics: `CreatePolicy`, `GetPolicy`, `ListPolicies`, `DeletePolicy`, policy version lifecycle, `AttachPolicy`, `DetachPolicy`, `ListAttachedPolicies`, and `ListTargetsForPolicy`.
 - Thing principal basics: `AttachThingPrincipal`, `DetachThingPrincipal`, `ListThingPrincipals`, `ListPrincipalThings`, and the paginated `ListThingPrincipalsV2` and `ListPrincipalThingsV2`. Exclusive attachment is not modelled, so the V2 lists report every attachment as `NON_EXCLUSIVE_THING`, and a `thingPrincipalType` filter of `EXCLUSIVE_THING` returns none.
-- Tags for things, certificates, policies, and topic rules.
+- Tags for things, thing types, thing groups, certificates, policies, topic rules, commands and job templates.
 - IoT Data retained messages: retained `Publish`, `GetRetainedMessage`, and paginated `ListRetainedMessages`. Both read actions report `lastModifiedTime` as integer epoch milliseconds, as required by the IoT Data API.
 - Shadow null-delete and version-conflict behavior for HTTP and shared service paths.
 - Topic rule duplicate/delete/replace semantics, plus `republish`, `sqs`, `sns`, `s3`, `dynamoDBv2`, `kinesis`, `lambda`, `firehose`, and `cloudwatchLogs` action dispatch.
@@ -30,8 +30,9 @@ Supported MVP 2 behavior:
 
 - Thing types: `CreateThingType`, `DescribeThingType`, `ListThingTypes`, `UpdateThingType`, `DeprecateThingType`, and `DeleteThingType` with typed `CreateThing` association and in-use delete protection.
 - Static thing groups: `CreateThingGroup`, `DescribeThingGroup`, `ListThingGroups`, `UpdateThingGroup`, `DeleteThingGroup`, `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `ListThingsInThingGroup`, and `ListThingGroupsForThing`.
-- Jobs control plane: `CreateJob`, `DescribeJob`, and `ListJobs`, including thing ARN targets and static thing group targets.
+- Jobs control plane: `CreateJob`, `DescribeJob`, `ListJobs`, and `DeleteJob`, including thing ARN targets and static thing group targets.
 - Jobs data plane: pending-job listing, `StartNextPendingJobExecution`, `DescribeJobExecution`, and `UpdateJobExecution` with version conflicts and terminal-state checks.
+- A snapshot job becomes `COMPLETED` after every stored execution reaches a terminal state. Continuous jobs remain open. Deletion removes the job and all its executions within its account and region; deleting an in-progress job requires `force=true`. Deletion finishes synchronously. `DeleteJob` enforces IAM grants against the job ARN. Customer-managed namespace jobs and their Greengrass notifications remain unsupported; passing `namespaceId` is refused without deleting anything.
 - Endpoint discovery accepts `iot:Jobs` and `iot:CredentialProvider` in addition to IoT Data endpoint types.
 - MQTT clients can use QoS 1 subscribe/publish paths with broker PUBACK and delivery behavior.
 - MQTT persistent sessions: a connection with MQTT 3.1.1 `cleanSession=0`, or MQTT 5 with a Session Expiry Interval above 0, keeps its subscriptions when it disconnects, and each QoS 1 message matching one of its QoS 1 subscriptions is stored for it and expires after the Message Expiry Interval on the MQTT 5 `PUBLISH`, if set. As on AWS, 0 counts as 1 second. A reconnect with `cleanSession=0` (MQTT 5 `Clean Start=0`) gets `sessionPresent=1` and the stored messages after the `CONNACK`, without subscribing again; a clean connect discards the session. An MQTT 3.1.1 session expires after AWS's default persistent session expiry period of one hour, an MQTT 5 session after its Session Expiry Interval, at most that hour; a longer interval is lowered to it and the `CONNACK` reports the lowered value. An MQTT 5 `DISCONNECT` with a Session Expiry Interval replaces the one from `CONNECT`, and 0 ends the session, but cannot make a session that connected with 0 persistent. As on AWS, a session is resumed only from the account and Region that created it and over the MQTT version that created it, and QoS 0 messages are not stored.
@@ -88,7 +89,7 @@ Status: control plane, `TestInvokeAuthorizer` and MQTT `CONNECT` enforcement.
 - Tags work through `TagResource`, `UntagResource` and `ListTagsForResource` on the authorizer ARN.
 - CloudFormation provisions `AWS::IoT::Authorizer`: `Ref` is the name and `Fn::GetAtt Arn` the ARN.
 
-The function is invoked synchronously with the event AWS IoT sends (`protocolData`, `protocols`, `token` for a signed authorizer, `signatureVerified`, `connectionMetadata`), and its answer is checked as AWS checks it: `isAuthenticated`, a `principalId` of 1 to 128 letters and digits, at most 10 `policyDocuments` of at most 2048 characters each that parse as JSON objects, and TTLs from 300 to 86400 seconds. Omitted TTLs become 300 (`refreshAfterInSeconds`) and 86400 (`disconnectAfterInSeconds`), and a policy returned as a JSON object becomes one compact string. A signed authorizer verifies the token's SHA256withRSA signature against each of its keys before the function is invoked.
+The function is invoked synchronously with the event AWS IoT sends (`protocolData`, `protocols`, `token` for a signed authorizer, `signatureVerified`, `connectionMetadata`), and its answer is checked as AWS checks it: `isAuthenticated`, a `principalId` of 1 to 128 letters and digits, at most 10 `policyDocuments` of at most 2048 characters each that parse as JSON objects, and TTLs from 300 to 86400 seconds. Omitted TTLs become 300 (`refreshAfterInSeconds`) and 86400 (`disconnectAfterInSeconds`), and a policy returned as a JSON object becomes one compact string. A signed authorizer verifies the token's SHA256withRSA signature against each of its keys before the function is invoked. With [IAM enforcement](iam.md) on, the function's policy has to let `iot.amazonaws.com` invoke it, where a condition may name the authorizer in `aws:SourceArn` and its account in `aws:SourceAccount`, as [AWS documents](https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-troubleshooting.html). Without that the function is not invoked: `TestInvokeAuthorizer` answers `UnauthorizedException` and a client is refused.
 
 - `TestInvokeAuthorizer` works on `ACTIVE` and `INACTIVE` authorizers. It returns the request errors (`InvalidRequestException`) and answer errors (`InvalidResponseException`) with AWS's messages, and passes the contexts on as given: header case is kept and `queryString` keeps its leading `?`.
 - An MQTT `CONNECT` on the plaintext listener or on [MQTT over WebSocket](#mqtt-over-websocket) that names an authorizer, in the username (`<clientId>?x-amz-customauthorizer-name=<name>`), the WebSocket URL query or the `x-amz-customauthorizer-name` upgrade header, is admitted only when the authorizer exists and is `ACTIVE`, the signature verifies for a signed authorizer, the answer is valid, `isAuthenticated` is `true`, and the returned policies allow `iot:Connect` on `arn:aws:iot:<region>:<account>:client/<clientId>`. Before invoking the authorizer the broker refuses a will with QoS above 1 (MQTT 5 reason code `0x9B` or `0x81`), a wildcard in its topic or a disallowed `$` topic; afterwards the returned policies must allow `iot:Publish` on the will topic. The event carries the username with its query, the password in base64, and for WebSocket the lower-cased upgrade headers, the query string without `?` and, over TLS, the server name.
@@ -100,7 +101,6 @@ Current limitations:
 
 - HTTPS publish does not invoke authorizers, and `enableCachingForHttp` has no effect.
 - `refreshAfterInSeconds` and `disconnectAfterInSeconds` are returned but do not schedule a re-invocation or a disconnect.
-- The function's resource policy is not checked, so `AddPermission` for `iot.amazonaws.com` is not required.
 - A WebSocket upgrade without the `mqtt` subprotocol is not answered with AWS's 426.
 - A refused WebSocket client sees a close frame with status `1000`. AWS sends an empty close frame to an MQTT 3.1.1 client and closes the connection without a close frame after the MQTT 5 `CONNACK`.
 - An accepting MQTT 5 `CONNACK` carries no properties.
@@ -202,11 +202,11 @@ Limitations: artifacts are not read from S3, `clientToken` is not used for idemp
 - Membership is evaluated when it is read: `ListThingsInThingGroup`, `ListThingGroupsForThing` and `CreateJob` targeting the group see the things that match at that moment. A `SNAPSHOT` or `CONTINUOUS` job gets executions only for the members it had when it was created.
 - `DescribeThingGroup` reports `queryString`, `indexName`, `queryVersion` and `status` `ACTIVE`.
 - `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `UpdateThingGroup` and `DeleteThingGroup` are refused on a dynamic group.
-- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only. Tags on dynamic groups are not stored.
+- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only.
 
 ## Job Templates
 
-`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. Template tags and AWS managed templates are not supported.
+`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. AWS managed templates are not supported.
 
 Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot`: other requests on those paths are left to S3.
 
@@ -219,7 +219,7 @@ Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot
 - **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT` with the reason code `$NO_RESPONSE_FROM_DEVICE`. As only a device report completes an execution, `completedAt` is never set. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
 - `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
 - `ListCommandExecutions` needs `startedTimeFilter`, read against the creation time, or `completedTimeFilter`, which matches nothing here.
-- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+- Value conditions are not evaluated and `payloadTemplate` is not substituted.
 
 Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
 
@@ -236,6 +236,42 @@ Status: control plane only.
 - `eventConfigurations` (the per-event-type `eventType`, `logLevel` and `logDestination` overrides) is not modeled: `SetV2LoggingOptions` accepts and drops it, and `GetV2LoggingOptions` reports none.
 - The `verbose` query parameter of `GetV2LoggingOptions` is accepted and ignored: Floci has no catalog of event types to list.
 - The options are stored only: Floci writes no IoT logs to CloudWatch Logs.
+
+## CloudFormation
+
+Beside things, policies, topic rules, authorizers and domain configurations, a stack makes these:
+
+| Type | `Ref` | Attributes | What an update changes |
+|---|---|---|---|
+| `AWS::IoT::ThingGroup` | name | `Arn`, `Id` | description, attributes, query and tags |
+| `AWS::IoT::ThingType` | name | `Arn`, `Id` | the deprecation and tags |
+| `AWS::IoT::Certificate` | ID | `Arn`, `Id` | the status |
+| `AWS::IoT::PolicyPrincipalAttachment` | `<policy>\|<principal>` | none | nothing, a change makes another one |
+| `AWS::IoT::ThingPrincipalAttachment` | `<thing>\|<principal>` | none | nothing, a change makes another one |
+| `AWS::IoT::JobTemplate` | ID | `Arn` | nothing, a change makes another one |
+| `AWS::IoT::Command` | ID | `CommandArn` | display name, description, deprecation and tags |
+| `AWS::IoT::Logging` | account ID | none | role and level |
+| `AWS::IoT::SoftwarePackage` | name | `PackageArn` | description and tags |
+| `AWS::IoT::SoftwarePackageVersion` | `<package>\|<version>` | `PackageVersionArn`, `Status` | description and tags, and of a draft the attributes, artifact and recipe |
+
+- What is already there under the name a template gives is not taken over: the resource fails.
+- A group with a `QueryString` is a [dynamic one](#dynamic-thing-groups), so thing indexing must be on. An update does not
+  turn one kind into the other.
+- A certificate comes from a `CertificateSigningRequest`, from a `CertificatePem` with the `CACertificatePem` that signed
+  it, or from a `CertificatePem` with the mode `SNI_ONLY`. The CA certificate need not be registered. Deleting the
+  resource deactivates an active certificate first.
+- `Payload` of a command has its `Content` in base64. Deleting the resource deletes the command as `DeleteCommand` does,
+  so its ID stays taken for 12 hours.
+- `AWS::IoT::Logging` is only made where no logging is set or all of it is disabled, and deleting it disables all of it.
+- A stack makes a package version as a draft and never publishes it. A package is not deleted while it has versions, also
+  ones the stack did not make.
+- `ParentGroupName` of a group, `Mqtt5Configuration` of a type, `ThingPrincipalType` of an attachment,
+  `EventConfigurations` of the logging and `Sbom` of a package version are ignored.
+
+A stack asks for the request it makes: `iot:CreateDynamicThingGroup` and `iot:DeleteDynamicThingGroup` for a dynamic group,
+`iot:DeprecateThingType` for a deprecation, `iot:RegisterCertificateWithoutCA` for the mode `SNI_ONLY`,
+`iot:UpdateCertificate` to delete an active certificate, and `iam:PassRole` for the role of a job template, a command and
+the logging.
 
 ## IoT Data API {#iot-data}
 
@@ -498,9 +534,18 @@ topic rule, a job, a thing group, a thing type, an authorizer or a package by th
 domain configuration named by its name alone on the ARN Floci minted for it. A request naming a role passes it to IoT
 and needs `iam:PassRole` on it (a topic rule action's `roleArn`, a role alias, a job's presigned URL configuration, the
 logging options), a create carrying tags needs `iot:TagResource`, and an `aws:ResourceTag` condition reads the tags
-Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a package or a package version. A topic
-rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
-sends.
+Floci holds on a policy, a topic rule, a thing group, a thing type, a command, a job template, an authorizer, a domain
+configuration, a package or a package version. A topic rule's payload sent wrapped under `topicRulePayload`, which Floci
+also takes, is checked as the body AWS's wire form sends.
+
+Attaching and detaching is checked on what is attached to. `AttachPolicy` and `DetachPolicy` are checked on the
+certificate or thing group in the body's `target`, and `AttachThingPrincipal`, `DetachThingPrincipal`,
+`ListPrincipalThings` and `ListPrincipalThingsV2` on the certificate in the `x-amzn-principal` header. Floci reads them
+nowhere else, and refuses a request without one or with more than one principal with `InvalidRequestException` (400).
+`AttachThingPrincipal` and `DetachThingPrincipal` also carry `iot:thingArn`, the ARN of the thing in their path, so a
+statement on a certificate can name the things it may be attached to or detached from. A stack's
+`AWS::IoT::ThingPrincipalAttachment` is decided the same way.
+`ListAttachedPolicies` acts on no resource, as on AWS, so only a statement on `*` allows it.
 
 The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
 checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
@@ -556,7 +601,8 @@ Supported rule behavior:
 - `CreateTopicRule`, `GetTopicRule`, `ListTopicRules`, `EnableTopicRule`, `DisableTopicRule`, and `DeleteTopicRule` through AWS SDK-compatible IoT control-plane paths.
 - `CreateTopicRule` applies the tags its request sends in the `x-amz-tagging` header (`key1=value1&key2=value2`), so
   `ListTagsForResource` on the rule's ARN returns them, and refuses more than the 50 tags IoT keeps on a resource as
-  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags.
+  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags. Both refuse a rule without a `sql`, as
+  `CreatePolicy` does a policy without a `policyDocument`, with `InvalidRequestException`.
 - Rule SQL parsing and evaluation for the subset described under [Rule SQL](#rule-sql): the `SELECT` projection,
   the `FROM` topic filter, and the `WHERE` predicate.
 - MQTT-style topic filter matching for exact topics, `+`, and terminal `#`.
@@ -565,12 +611,41 @@ Supported rule behavior:
 - Publishes that carry no region (MQTT, or an IoT Data `Publish` whose `Authorization` header is absent or not SigV4) are evaluated against every region's rules.
 - Device shadow events on the `$aws/things/...` response topics reach rules as well, evaluated only against the rules of the shadow's region; see [Shadow Events](#shadow-events).
 - Actions receive the projected document, which is the payload itself for a statement that selects only `*`.
-- `republish` action republishes to another MQTT topic through `IotMqttBrokerService`.
+- `republish` action republishes to another MQTT topic through `IotMqttBrokerService`. A reserved topic is written with
+  `$$`, as the [Republish action page](https://docs.aws.amazon.com/iot/latest/developerguide/republish-rule-action.html)
+  says: `$$aws/things/MyThing/shadow/update` republishes to `$aws/things/MyThing/shadow/update`.
 - `sqs` action sends to an SQS queue through Floci's SQS service boundary.
 - `sns` action publishes to an SNS topic through Floci's SNS service boundary.
+- With IAM enforcement on, every action runs as the role its `roleArn` names, as the developer guide says
+  ([Granting an AWS IoT rule the access it requires](https://docs.aws.amazon.com/iot/latest/developerguide/iot-create-role.html)):
+  a role of the rule's account that trusts `iot.amazonaws.com`, with the rule's ARN as `aws:SourceArn` and its account
+  as `aws:SourceAccount`, and is allowed the request the action sends: `iot:Publish` on the topic it republishes to,
+  `sqs:SendMessage`, `sns:Publish`, `s3:PutObject`, `kinesis:PutRecord`, `dynamodb:PutItem`, `firehose:PutRecord`
+  and `logs:CreateLogStream` and `logs:PutLogEvents`. With `batchMode` a `firehose` action sends `PutRecordBatch`, so
+  Floci asks for `firehose:PutRecordBatch`; the guide's
+  [Firehose action page](https://docs.aws.amazon.com/iot/latest/developerguide/kinesis-firehose-rule-action.html) names
+  `firehose:PutRecord` only. The guide also gives a CloudWatch Logs role `logs:DescribeLogStreams`, which Floci never
+  calls and does not ask. A `lambda` action
+  names no role: the function's policy has to let `iot.amazonaws.com` invoke it for the rule, as the
+  [Lambda action page](https://docs.aws.amazon.com/iot/latest/developerguide/lambda-rule-action.html) says. An action
+  that is refused fails like any other failed action, and the rule's `errorAction` receives it.
+- An `s3` action to a bucket whose default encryption is SSE-KMS needs `kms:GenerateDataKey` on the bucket's key for
+  the action's role too, as the
+  [S3 action page](https://docs.aws.amazon.com/iot/latest/developerguide/s3-rule-action.html) says: "the service must
+  have permission to use the AWS KMS key on the caller's behalf".
+- With IAM enforcement on, an `sqs`, `sns` or `kinesis` action to a queue, topic or stream encrypted with a customer
+  managed KMS key is checked as the role the action's `roleArn` names, on that key's policy and the role's policies, as
+  for the [SQS](sqs.md#the-queues-kms-key), [SNS](sns.md#the-topics-kms-key) and
+  [Kinesis](kinesis.md#the-streams-kms-key) send. The AWS IoT `sqs`, `sns` and `kinesis` rule action pages
+  (`sqs-rule-action.html`, `sns-rule-action.html`, `kinesis-rule-action.html`) say that for a queue, topic or stream
+  encrypted with a customer managed key "the service must have permission to use the AWS KMS key on the caller's
+  behalf", and point to the key management section of the SQS, SNS and Kinesis guides, which name the actions. They do
+  not say whose permission that is, so taking it to be the role the action names, which the pages have make the send,
+  is inferred. An action the role may not make fails like any other failed action, and the rule's `errorAction`
+  receives it.
 - `s3` action writes to the configured bucket/key through Floci's S3 service boundary.
 - `dynamoDBv2` action writes JSON object fields as DynamoDB attribute values through Floci's DynamoDB service boundary, as the account that owns the rule.
-- `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary.
+- `kinesis` action puts the document into a Kinesis stream through Floci's Kinesis service boundary, as the account that owns the rule.
 - `lambda` action invokes the configured function ARN through Floci's Lambda service boundary.
 - `firehose` action puts the document into a Kinesis Data Firehose delivery stream through Floci's Firehose service boundary, with `separator` appended to each record; the separator must be `\n`, `\t`, `\r\n` or `,`, as the API model requires, or the rule is rejected with `InvalidRequestException`. With `batchMode`, a JSON array document becomes one record per element.
 - `cloudwatchLogs` action writes the document as a log event through Floci's CloudWatch Logs service boundary, into a log stream named after the rule that is created in `logGroupName` on first use. The log group must exist. With `batchMode`, a JSON array document becomes one event per element, and each element supplies its own `timestamp` (epoch milliseconds) and `message`, as the AWS message format for batched device logs requires; an element without them is logged as its JSON text at publish time.

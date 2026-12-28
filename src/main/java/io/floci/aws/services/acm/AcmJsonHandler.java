@@ -9,9 +9,11 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
+import io.floci.aws.services.acm.model.CertificateType;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ListResult;
@@ -187,7 +189,12 @@ public class AcmJsonHandler {
                     + "constraint: Member must have length greater than or equal to 1");
         }
         List<String> sans = parseStringList(sanNode);
-        ValidationMethod validationMethod = parseValidationMethod(JsonNodes.asText(request.path("ValidationMethod"), null));
+        AmazonN2 amazonN2 = AmazonN2.requested(JsonNodes.asText(request.path("RootHierarchyType"), null),
+            JsonNodes.asText(request.path("CertificateUsage"), null));
+        String requestedMethod = JsonNodes.asText(request.path("ValidationMethod"), null);
+        // An N2 certificate has no default method: the service refuses a request that names none.
+        ValidationMethod validationMethod = amazonN2 != null && requestedMethod == null
+            ? null : parseValidationMethod(requestedMethod);
         String idempotencyToken = JsonNodes.asText(request.path("IdempotencyToken"), null);
         KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(JsonNodes.asText(request.path("KeyAlgorithm"), null));
         String certAuthorityArn = JsonNodes.asText(request.path("CertificateAuthorityArn"), null);
@@ -196,7 +203,7 @@ public class AcmJsonHandler {
         Map<String, String> validationDomains = parseDomainValidationOptions(request.path("DomainValidationOptions"));
 
         Certificate cert = service.requestCertificate(domainName, sans, validationMethod,
-            idempotencyToken, keyAlgorithm, certAuthorityArn, options, tags, validationDomains, region);
+            idempotencyToken, keyAlgorithm, certAuthorityArn, options, tags, validationDomains, amazonN2, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("CertificateArn", cert.getArn());
@@ -221,6 +228,9 @@ public class AcmJsonHandler {
             throw new AwsException("RequestInProgressException",
                 "Certificate " + certificateArn + " in account " + AwsArnUtils.parse(certificateArn).accountId()
                     + " not yet issued", 400);
+        }
+        if (cert.getCertificateBody() == null) {
+            throw AcmService.notIssued(cert);
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -322,7 +332,7 @@ public class AcmJsonHandler {
             for (JsonNode tagNode : tagsNode) {
                 Map<String, String> spec = new HashMap<>();
                 spec.put("Key", JsonNodes.asText(tagNode.path("Key")));
-                if (tagNode.has("Value")) {
+                if (tagNode.hasNonNull("Value")) {
                     spec.put("Value", JsonNodes.asText(tagNode.path("Value")));
                 }
                 tagSpecs.add(spec);
@@ -446,9 +456,16 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        if (cert.getFailureReason() != null) {
+            node.put("FailureReason", cert.getFailureReason());
+        }
+        if (cert.getCertAuthorityArn() != null && !cert.getCertAuthorityArn().isEmpty()) {
+            node.put("CertificateAuthorityArn", cert.getCertAuthorityArn());
+        }
         if (cert.getManagedBy() != null) {
             node.put("ManagedBy", cert.getManagedBy());
         }
+        putAmazonN2(node, cert);
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -513,7 +530,15 @@ public class AcmJsonHandler {
             node.set("DomainValidationOptions", validations);
         }
 
-        node.put("RenewalEligibility", "INELIGIBLE");
+        node.put("RenewalEligibility", renewalEligibility(cert));
+        if (cert.getRenewalStatus() != null) {
+            ObjectNode renewal = objectMapper.createObjectNode();
+            renewal.put("RenewalStatus", cert.getRenewalStatus());
+            if (cert.getRenewalUpdatedAt() != null) {
+                renewal.put("UpdatedAt", EpochSeconds.fromInstant(cert.getRenewalUpdatedAt()));
+            }
+            node.set("RenewalSummary", renewal);
+        }
 
         CertificateDetails details = CertificateDetails.of(cert);
         ArrayNode keyUsages = node.putArray("KeyUsages");
@@ -550,6 +575,7 @@ public class AcmJsonHandler {
         if (cert.getManagedBy() != null) {
             node.put("ManagedBy", cert.getManagedBy());
         }
+        putAmazonN2(node, cert);
 
         if (cert.getKeyAlgorithm() != null) {
             node.put("KeyAlgorithm", cert.getKeyAlgorithm().getAwsName());
@@ -577,10 +603,18 @@ public class AcmJsonHandler {
             node.put("NotAfter", EpochSeconds.fromInstant(cert.getNotAfter()));
         }
 
-        node.put("RenewalEligibility", "INELIGIBLE");
+        node.put("RenewalEligibility", renewalEligibility(cert));
         node.put("InUse", !consumers.isEmpty());
 
         return node;
+    }
+
+    /** The members only an Amazon N2 certificate has. */
+    private static void putAmazonN2(ObjectNode node, Certificate cert) {
+        if (cert.getAmazonN2() != null) {
+            node.put("RootHierarchyType", cert.getAmazonN2().rootHierarchyType().name());
+            node.put("CertificateUsage", cert.getAmazonN2().certificateUsage().name());
+        }
     }
 
     private List<String> parseStringList(JsonNode node) {
@@ -687,5 +721,15 @@ public class AcmJsonHandler {
             }
         }
         return list.isEmpty() ? null : list;
+    }
+
+    /**
+     * ELIGIBLE for a private certificate ACM requested from a private CA, which ACM renews 60 days before it
+     * expires (and on RenewCertificate); INELIGIBLE otherwise, as imported certificates and the public ones
+     * Floci cannot validate again are not renewed.
+     */
+    static String renewalEligibility(Certificate cert) {
+        return cert.getType() == CertificateType.PRIVATE && cert.getCertAuthorityArn() != null
+                && !cert.getCertAuthorityArn().isEmpty() ? "ELIGIBLE" : "INELIGIBLE";
     }
 }

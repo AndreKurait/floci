@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -29,12 +30,14 @@ SOURCES = {
     'services/cur/CurNonDefaultAccountEmissionDockerNightlyIntegrationTest': '',
     'services/cur/ParquetEmitterDockerNightlyIntegrationTest': 'import io.floci.aws.services.s3.S3Service;\n',
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
+    'services/appconfig/AppConfigAgentDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
     'services/emr/EmrHueNightlyIntegrationTest': '',
     'services/emr/EmrJupyterHubNightlyIntegrationTest': '',
     'services/emr/EmrOozieNightlyIntegrationTest': '',
     'services/emr/EmrZeppelinNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
+    'services/eks/EksStackDockerNightlyIntegrationTest': '',
 }
 E2E = sorted('io/floci/aws/' + name for name in SOURCES if name.endswith('DockerNightlyIntegrationTest'))
 
@@ -49,8 +52,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body + 'class Fixture {}\n')
 
-    def select(self, files=None):
-        """The selected classes per group, for a pull request changing files, or for a scheduled run when None."""
+    def matrix(self, files=None):
+        """The matrix the script writes, for a pull request changing files, or for a scheduled run when None."""
         output = self.root / 'output.txt'
         output.write_text('')
         env = dict(os.environ, GITHUB_OUTPUT=str(output))
@@ -61,11 +64,39 @@ class SelectNightlyChecksTest(unittest.TestCase):
             env.update(PR='1', SELECT_NIGHTLY_FILES=str(fixture))
         result = subprocess.run(['bash', str(PATH)], cwd=self.root, capture_output=True, text=True, env=env)
         self.assertEqual(0, result.returncode, result.stderr)
-        matrix = json.loads(output.read_text().strip().removeprefix('matrix='))
-        return {entry['group']: sorted(entry['classes'].split()) for entry in matrix}
+        return json.loads(output.read_text().strip().removeprefix('matrix='))
+
+    def select(self, files=None):
+        """The selected classes per group, the docker-e2e jobs together, for a pull request or (None) a schedule."""
+        groups = {}
+        for entry in self.matrix(files):
+            group = 'docker-e2e' if re.fullmatch(r'docker-e2e-\d+', entry['group']) else entry['group']
+            groups.setdefault(group, []).extend(entry['classes'].split())
+        return {group: sorted(classes) for group, classes in groups.items()}
 
     def e2e(self, files):
         return self.select(files).get('docker-e2e', [])
+
+    def e2e_jobs(self, files=None):
+        """The docker-e2e jobs in matrix order: [(group, timeout, classes)]."""
+        return [(entry['group'], entry['timeout'], entry['classes'].split()) for entry in self.matrix(files)
+                if entry['group'].startswith('docker-e2e')]
+
+    def add_checks(self, count):
+        """Adds count docker-e2e checks: every third on the default profile, the rest on one of ten shared profiles,
+        and the last four each on a profile of their own. Returns the profile of every added class path."""
+        profiles = {}
+        for number in range(count):
+            profile = None if number % 3 == 0 else 'Shared%d' % (number % 10)
+            if number >= count - 4:
+                profile = 'Own%d' % number
+            name = 'io/floci/aws/services/bulk/Bulk%03dDockerNightlyIntegrationTest' % number
+            path = self.root / 'src/test/java' / (name + '.java')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            annotation = '' if profile is None else '@TestProfile(%s.class)\n' % profile
+            path.write_text(annotation + 'class Fixture {}\n')
+            profiles[name] = profile
+        return profiles
 
     def test_dnsChangesStartThePullRequestWorkflow(self):
         workflow = PATH.parent.parent / 'workflows' / 'nightly-checks.yml'
@@ -84,7 +115,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
     def test_changingTheSelectorOrItsWorkflowRunsEveryCheck(self):
         for path in ('.github/workflows/nightly-checks.yml', '.github/ci/select-nightly-checks.sh',
-                     '.github/ci/test_select_nightly_checks.py'):
+                     '.github/ci/test_select_nightly_checks.py', '.github/ci/run-nightly-checks.sh',
+                     '.github/ci/test_run_nightly_checks.py'):
             with self.subTest(path=path):
                 self.assertEqual(4, len(self.select({path: '+x'})))
 
@@ -119,6 +151,18 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/redshift/RedshiftS3AutoCopyDockerNightlyIntegrationTest'],
                          self.e2e({MAIN + '/services/s3/S3Service.java': '+x'}))
 
+    def test_aCloudFormationChangeSelectsTheEksStackCheck(self):
+        self.assertEqual(['io/floci/aws/services/eks/EksStackDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/cloudformation/CloudFormationService.java': '+x'}))
+
+    def test_anEksChangeSelectsTheEksStackCheck(self):
+        self.assertEqual(['io/floci/aws/services/eks/EksStackDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/eks/EksService.java': '+x'}))
+
+    def test_aLambdaLauncherChangeSelectsTheAppConfigAgentCheck(self):
+        self.assertEqual(['io/floci/aws/services/appconfig/AppConfigAgentDockerNightlyIntegrationTest'],
+                         self.e2e({MAIN + '/services/lambda/launcher/ContainerLauncher.java': '+x'}))
+
     def test_anImagePinSelectsEveryContainerCheck(self):
         pins = (('src/main/resources/application.yml',
                  '@@ -1 +1 @@\n-      image: postgres:16\n+      image: postgres:17'),
@@ -152,6 +196,146 @@ class SelectNightlyChecksTest(unittest.TestCase):
     def test_aServiceWithoutContainerChecksSelectsNothing(self):
         self.assertEqual({}, self.select({MAIN + '/services/sqs/SqsService.java': '+x'}))
 
+    def test_everyDockerE2eCheckRunsInExactlyOneOfFourJobs(self):
+        added = self.add_checks(150)
+        jobs = self.e2e_jobs()
+        self.assertEqual(['docker-e2e-1', 'docker-e2e-2', 'docker-e2e-3', 'docker-e2e-4'], [job[0] for job in jobs])
+        classes = [name for _, _, names in jobs for name in names]
+        self.assertEqual(sorted(E2E + list(added)), sorted(classes))
+        self.assertEqual(len(classes), len(set(classes)))
+        for group, timeout, names in jobs:
+            with self.subTest(group=group):
+                self.assertTrue(names)
+                self.assertEqual(jobs[0][1], timeout)
+
+    def test_theDockerE2eSplitNeverUsesMoreThanFourJobs(self):
+        self.add_checks(300)
+        self.assertEqual(4, len(self.e2e_jobs()))
+
+    def test_theSameSelectionIsSplitTheSameWay(self):
+        self.add_checks(150)
+        self.assertEqual(self.matrix(), self.matrix())
+        pin = {'src/main/resources/application.yml': None}
+        self.assertEqual(self.matrix(pin), self.matrix(pin))
+
+    def test_aSmallSelectionStaysInOneJob(self):
+        self.add_checks(150)
+        jobs = self.e2e_jobs({MAIN + '/services/rds/RdsService.java': '+x'})
+        self.assertEqual(['docker-e2e-1'], [job[0] for job in jobs])
+        self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',
+                          'io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest'],
+                         sorted(jobs[0][2]))
+
+    def test_aJobTakesFortyChecksBeforeASecondJobStarts(self):
+        pin = {'src/main/resources/application.yml': None}
+        self.add_checks(40 - len(E2E))
+        self.assertEqual(['docker-e2e-1'], [job[0] for job in self.e2e_jobs(pin)])
+        self.add_checks(41 - len(E2E))
+        jobs = self.e2e_jobs(pin)
+        self.assertEqual(['docker-e2e-1', 'docker-e2e-2'], [job[0] for job in jobs])
+        self.assertTrue(all(job[2] for job in jobs))
+
+    def test_aProfileIsSplitOverJobsOnlyAtACut(self):
+        added = self.add_checks(150)
+        jobs = self.e2e_jobs()
+        job_of = {name: group for group, _, names in jobs for name in names}
+        spread = {}
+        for name, profile in added.items():
+            if profile is not None:
+                spread.setdefault(profile, set()).add(job_of[name])
+        # Consecutive slices of checks sorted by profile cut at most one profile at each of their boundaries.
+        self.assertLessEqual(sum(len(groups) - 1 for groups in spread.values()), len(jobs) - 1)
+
+    def test_theOtherGroupsAreTheSameWhateverTheDockerE2eSplit(self):
+        self.add_checks(150)
+        matrix = self.matrix()
+        self.assertEqual(['standard', 'docker-runner'], [entry['group'] for entry in matrix[:2]])
+        self.assertEqual([{'group': 'standard', 'timeout': 359,
+                           'classes': 'io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'},
+                          {'group': 'docker-runner', 'timeout': 359,
+                           'classes': 'io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'}], matrix[:2])
+
+    def test_theWorkflowRunsEveryDockerE2eJob(self):
+        workflow = (PATH.parent.parent / 'workflows' / 'nightly-checks.yml').read_text()
+        self.assertNotIn("matrix.group == 'docker-e2e'", workflow)
+        self.assertIn("startsWith(matrix.group, 'docker-e2e') && contains(matrix.classes, 'DynamoDbLocal", workflow)
+        packaged = checks_steps()['Package Floci']
+        self.assertIn("contains(matrix.classes, 'Ec2ControlNetworkRestartDockerNightlyIntegrationTest')", packaged)
+        self.assertIn('maven_compile.py package', packaged)
+        # One artifact per job: a name without the group would collide across the docker-e2e jobs.
+        self.assertIn('name: nightly-checks-${{ matrix.group }}', workflow)
+
+
+WORKFLOWS = PATH.parent.parent / 'workflows'
+RUN_SCRIPT = PATH.parent / 'run-nightly-checks.sh'
+MAVEN_KEY = "maven-all-${{ runner.os }}-${{ hashFiles('pom.xml') }}"
+
+
+def checks_steps():
+    """The steps of the nightly workflow's checks job without their comments, in order. A step is named by its name,
+    or, when it has none, by its action and path ('actions/cache/restore ~/.m2/repository')."""
+    body = (WORKFLOWS / 'nightly-checks.yml').read_text().split('\n  checks:\n', 1)[1].split('\n    steps:\n', 1)[1]
+    steps = {}
+    for text in re.split(r'\n(?=      - )', '\n' + body)[1:]:
+        text = '\n'.join(line for line in text.split('\n') if not line.lstrip().startswith('#'))
+        name = re.search(r'^      - name: (.+)$', text, re.MULTILINE)
+        if name:
+            steps[name.group(1)] = text
+        else:
+            action = re.search(r'^      - uses: ([^@\s]+)', text, re.MULTILINE).group(1)
+            path = re.search(r'^          path: (.+)$', text, re.MULTILINE)
+            steps[action + (' ' + path.group(1) if path else '')] = text
+    return steps
+
+
+class NightlyWorkflowTest(unittest.TestCase):
+    def test_theHangGuardEndsTheTestJvmBeforeTheJobsOwnTimeout(self):
+        steps = checks_steps()
+        self.assertEqual('Note when the job started', next(iter(steps)))
+        self.assertIn('echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"', steps['Note when the job started'])
+        run = steps['Run the nightly checks']
+        self.assertIn('JOB_TIMEOUT_MINUTES: ${{ matrix.timeout }}', run)
+        self.assertTrue(run.rstrip().endswith('.github/ci/run-nightly-checks.sh'), run)
+        script = RUN_SCRIPT.read_text()
+        self.assertIn('budget=$(( JOB_TIMEOUT_MINUTES * 60 - ($(date +%s) - JOB_STARTED) - reserve ))', script)
+        self.assertIn('reserve="${RESERVE_SECONDS:-600}"', script)
+        self.assertIn('-Dsurefire.timeout="$budget"', script)
+        # Only the test run is guarded: a slow Maven download must not end a compile with a thread dump.
+        self.assertEqual(0, sum('surefire.timeout' in text for text in steps.values()))
+
+    def test_theWorkflowSetsAClassLimitOnlyForTheDockerE2eGroups(self):
+        run = checks_steps()['Run the nightly checks']
+        self.assertIn("CLASS_TIMEOUT_MINUTES: ${{ startsWith(matrix.group, 'docker-e2e') && '20' || '0' }}", run)
+        self.assertIn('-Dnightly.class.timeout.minutes="${CLASS_TIMEOUT_MINUTES:-0}"', RUN_SCRIPT.read_text())
+
+    def test_aHungGroupStillUploadsWhatTheRunScriptKept(self):
+        upload = checks_steps()["Upload the checks' results"]
+        self.assertIn('if: always()', upload)
+        for path in ('nightly-pass-*.txt', 'nightly-hung.txt', 'target/surefire-reports/'):
+            self.assertIn('            ' + path + '\n', upload + '\n')
+
+    def test_theTestRunGoesOfflineOnlyAfterAnExactCacheHit(self):
+        steps = checks_steps()
+        self.assertIn('id: maven-cache', steps['actions/cache/restore ~/.m2/repository'])
+        run = steps['Run the nightly checks']
+        self.assertIn("MAVEN_OFFLINE: ${{ steps.maven-cache.outputs.cache-hit == 'true' && '-o' || '' }}", run)
+        self.assertIn('"$mvnw" surefire:test -B ${MAVEN_OFFLINE:-}', RUN_SCRIPT.read_text())
+        # The steps before it fetch what the cache lacks, retrying on a Maven Central refusal: none is offline.
+        for name in ('Compile', 'Build the Floci image'):
+            self.assertIn('python3 .github/ci/maven_compile.py', steps[name])
+            self.assertNotIn(' -o ', steps[name])
+
+    def test_theGroupsRestoreTheCopyTheMavenCacheJobSavedAndCiPruneKeeps(self):
+        steps = checks_steps()
+        self.assertIn('key: ' + MAVEN_KEY, steps['actions/cache/restore ~/.m2/repository'])
+        self.assertNotIn('cache/save', '\n'.join(steps))
+        nightly = (WORKFLOWS / 'nightly-checks.yml').read_text()
+        self.assertIn('    needs: [select, maven-cache]\n', nightly.split('\n  checks:\n', 1)[1].split('\n    steps:\n', 1)[0])
+        # The prune job lists main's entries by this prefix and keeps the entry of the current pom.xml.
+        ci = (WORKFLOWS / 'ci.yml').read_text()
+        self.assertIn("KEEP: maven-all-Linux-${{ hashFiles('pom.xml') }}", ci)
+        self.assertIn('--key maven-all-Linux-', ci)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / 'src/test/java'
@@ -173,7 +357,7 @@ class DnsGuestNightlyTest(unittest.TestCase):
                 env.update(PR='1', SELECT_NIGHTLY_FILES=str(files))
             result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
                                     env=env, capture_output=True, text=True, check=True)
-            return {name for group in json.loads(result.stdout) if group['group'] == 'docker-e2e'
+            return {name for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')
                     for name in group['classes'].split()}
 
     def test_schedule_discovers_all_five_guests(self):
@@ -224,6 +408,123 @@ class DnsGuestNightlyTest(unittest.TestCase):
                                env=env, capture_output=True, text=True, check=True)
                 self.assertEqual({python_image, 'alpine:3.21'}, set(pulls.read_text().splitlines()))
                 self.assertNotIn('stale prefetch key', log.read_text())
+
+
+class DockerE2eSplitRepositoryTest(unittest.TestCase):
+    def test_every_docker_e2e_check_of_the_repository_runs_in_exactly_one_of_at_most_four_jobs(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+        result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
+                                env=env, capture_output=True, text=True, check=True)
+        jobs = [group for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')]
+        self.assertTrue(1 <= len(jobs) <= 4)
+        self.assertEqual(['docker-e2e-%d' % number for number in range(1, len(jobs) + 1)],
+                         [job['group'] for job in jobs])
+        selected = sorted(name for job in jobs for name in job['classes'].split())
+        on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
+                         for path in TESTS.rglob('*DockerNightlyIntegrationTest.java'))
+        self.assertEqual(on_disk, selected)
+
+
+# Gates that read a property or variable nothing in CI sets, so the class is selected and skips wherever CI runs it.
+# Each is deliberate and says why it is left out; a new one fails the inventory below until it is listed here.
+OPT_IN_GATES = {
+    'eks.worker.integration.namespace':
+        'the private guest-worker harness supplies the cluster and these properties, and no hosted runner has it',
+    'floci.test.isolated-helper-docker':
+        'it replaces a shared base image tag, so it runs only against a disposable Docker daemon',
+}
+# What ci.yml's "Compute shard include list" step picks; pom.xml leaves the *NightlyIntegrationTest ones out of it.
+SHARD_NAME = re.compile(r'(Test.*|.*Test|.*Tests|.*TestCase)')
+TEST_METHOD = re.compile(r'^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b', re.MULTILINE)
+DECLARATION = re.compile(r'^((?:(?:public|protected|private|abstract|final|sealed|non-sealed|static)\s+)*)'
+                         r'(class|interface)\s+(\w+)', re.MULTILINE)
+GATE = re.compile(r'@Enabled(?:IfSystemProperty|IfEnvironmentVariable)\(\s*named\s*=\s*("[^"]+"|[\w.]+)')
+
+
+def sources_of_tests():
+    """Every file under src/test/java: {class path: source}."""
+    return {str(path.relative_to(TESTS))[:-len('.java')]: path.read_text(encoding='utf-8')
+            for path in sorted(TESTS.rglob('*.java'))}
+
+
+def gate_names(source):
+    """The properties and variables a class's @EnabledIf... annotations read, a constant read from its own source."""
+    names = []
+    for token in GATE.findall(source):
+        if token.startswith('"'):
+            names.append(token.strip('"'))
+            continue
+        constant = re.search(r'\b%s\s*=\s*"([^"]+)"' % re.escape(token.rsplit('.', 1)[-1]), source)
+        names.append(constant.group(1) if constant else token)
+    return names
+
+
+class TestInventoryRepositoryTest(unittest.TestCase):
+    """Every test class of the repository is picked by a shard or by a nightly group, and none waits on a gate that
+    nothing sets without saying so. The shards pick *Test, Test*, *Tests and *TestCase files, the nightly workflow every
+    *NightlyIntegrationTest file."""
+
+    def test_aTestMethodIsInAClassTheShardsOrTheNightlyChecksPick(self):
+        sources = sources_of_tests()
+        # {class path: abstract} for every class; withTests holds those that declare a test method.
+        abstract = {}
+        withTests = set()
+        for path, source in sources.items():
+            declaration = DECLARATION.search(source)
+            if declaration:
+                abstract[path] = 'abstract' in declaration.group(1).split() or declaration.group(2) == 'interface'
+                if TEST_METHOD.search(source):
+                    withTests.add(path)
+        simple = {path: path.rsplit('/', 1)[-1] for path in abstract}
+        runs = {simple[path] for path in abstract if not abstract[path] and SHARD_NAME.fullmatch(simple[path])}
+        left_out = sorted(path for path in withTests if not abstract[path] and not SHARD_NAME.fullmatch(simple[path]))
+        self.assertEqual([], left_out, 'a test class no shard or nightly group picks: name it *Test or '
+                                       '*NightlyIntegrationTest')
+        # A base class with test methods runs through its subclasses, so one of them has to run.
+        bases = {path for path in withTests if abstract[path]}
+        found = True
+        while found:
+            found = False
+            for path in sorted(bases):
+                pattern = re.compile(r'\b(?:extends|implements)\s+%s\b' % re.escape(simple[path]))
+                if any(pattern.search(source) and other.rsplit('/', 1)[-1] in runs
+                       for other, source in sources.items() if other != path):
+                    bases.discard(path)
+                    runs.add(simple[path])
+                    found = True
+        self.assertEqual([], sorted(bases), 'a base class with test methods that no class running in a shard or '
+                                            'nightly group extends')
+
+    def test_theNightlyFlagIsReadOnlyByClassesNamedAsNightlyChecks(self):
+        offenders = [path for path, source in sources_of_tests().items()
+                     if 'nightly.checks.enabled' in source and not path.endswith('NightlyIntegrationTest')]
+        self.assertEqual([], offenders, 'a class that skips without -Dnightly.checks.enabled=true but is not named '
+                                        '*NightlyIntegrationTest: no shard runs it and no nightly group picks it')
+
+    def test_everyNightlyCheckOfTheRepositoryRunsInExactlyOneGroupOfAScheduledRun(self):
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+        result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
+                                env=env, capture_output=True, text=True, check=True)
+        selected = sorted(name for group in json.loads(result.stdout) for name in group['classes'].split())
+        on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
+                         for path in TESTS.rglob('*NightlyIntegrationTest.java'))
+        self.assertEqual(on_disk, selected)
+
+    def test_aGateNothingInCiSetsIsListedWithItsReason(self):
+        setters = ''.join(path.read_text(encoding='utf-8') for path in
+                          [ROOT / 'Makefile', ROOT / 'pom.xml', *sorted((ROOT / '.github/workflows').glob('*.yml')),
+                           *sorted((ROOT / '.github/ci').glob('*.sh'))])
+        read = set()
+        for source in sources_of_tests().values():
+            read.update(gate_names(source))
+        read.discard('nightly.checks.enabled')
+        unset = {name for name in read if name not in setters}
+        self.assertEqual(set(OPT_IN_GATES), unset,
+                         'a gate that no workflow, script, Makefile target or pom.xml sets leaves its class skipped '
+                         'in every run: set it where the class should run, or list it in OPT_IN_GATES with the '
+                         'reason it is left out (and drop a listed gate that is now set or no longer read)')
 
 
 if __name__ == '__main__':

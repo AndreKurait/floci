@@ -77,6 +77,12 @@ fails with `InvalidRequestException`. AWS has no operation that deletes an assoc
 associated data integration stays. Floci stores the execution configuration but moves no data, so
 `ListDataIntegrationAssociations` returns no `LastExecutionStatus`.
 
+## CloudFormation
+
+A stack makes `AWS::AppIntegrations::EventIntegration`, whose `Ref` is its name. The description and the tags change in
+place, everything else makes another integration. A description that the template no longer has stays, as after an
+`UpdateEventIntegration` without one.
+
 ## Configuration
 
 | Variable | Default | Description |

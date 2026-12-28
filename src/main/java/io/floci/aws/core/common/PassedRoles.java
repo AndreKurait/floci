@@ -1,10 +1,11 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.apigateway.ApiGatewayResourceType;
+import io.floci.aws.services.apigateway.ExecuteApiResourceType;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -12,15 +13,18 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -40,14 +44,9 @@ import java.util.regex.Pattern;
  * such a member.
  *
  * <p>An EC2 request names an instance profile rather than a role, and passes the roles the profile
- * holds: the table reads the profile's ARN and name, as the vendored EC2 role source gives them ("Use an instance
- * profile to pass an IAM role to an EC2 instance"), each looked up on its own, and so does a Spot Fleet request's
- * launch specifications beside its fleet role. A flow log passes its delivery role to
- * {@code vpc-flow-logs.amazonaws.com}, but not its cross-account role, which the source account's role assumes.
- * Launching from a launch template passes nothing here: the EC2 user guide warns that a user
- * who can create launch template versions "can potentially update a launch template to pass an IAM
- * role to an instance even if they don't have the iam:PassRole permission", so the role is checked
- * where the template is created.
+ * holds. A direct RunInstances call also passes the profile inherited from its selected launch
+ * template version, unless the request overrides it. The EC2 guide's warning about unchecked
+ * later launches concerns fleets fulfilling capacity without another caller request.
  *
  * <p>IAM's {@code AddRoleToInstanceProfile} passes the role it adds to {@code ec2.amazonaws.com}, since
  * every instance running with the profile then gets that role's credentials: "The caller of this
@@ -73,6 +72,11 @@ import java.util.regex.Pattern;
  * definition's task role. Each role goes to the service the trust policies on its guide page name:
  * {@code ecs.amazonaws.com} for an infrastructure, load balancer or lifecycle hook role,
  * {@code ecs-tasks.amazonaws.com} for a task role.
+ *
+ * <p>A container instance registered with Floci's own attribute {@code floci.iam-instance-profile} serves the tasks
+ * on it the credentials of that profile's role, as an EC2 instance launched with the profile does. So the
+ * registration passes the role to {@code ec2.amazonaws.com}, as the launch does; the attribute is Floci's, so the
+ * table has nothing on it.
  *
  * <p>EKS's cluster, node group, Fargate profile, add-on and Pod Identity association roles are read from the
  * table, a cluster's {@code roleArn} going to {@code eks.amazonaws.com} and its EKS Auto Mode
@@ -155,14 +159,14 @@ final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** Reads a request's body, within the limits the handlers' mapper has. */
+    private static final ObjectMapper BODY_MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
      */
     private static final ObjectReader WHOLE_JSON = MAPPER.readerFor(JsonNode.class)
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
-    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The body a request sends, kept by {@link #sentJsonBody}. */
     private static final String SENT_JSON_BODY = "floci.sentJsonBody";
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
@@ -170,7 +174,59 @@ final class PassedRoles {
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
 
     /** An IAM role ARN, the only resource {@code iam:PassRole} acts on. */
-    private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:role/.+");
+    private static final Pattern ROLE_ARN = Pattern.compile("^arn:[a-z0-9-]+:iam::\\d{12}:" // partition-literal[arn-regex]: accepts any partition id
+            + IamResourceType.ROLE.prefix() + ".+");
+
+    private static final Pattern V2_API = Pattern.compile(
+            "^/v2"
+            + Pattern.quote(ApiGatewayResourceType.API.prefix())
+            + "[^/]+$");
+    private static final Pattern REST_API = Pattern.compile(
+            "^"
+            + Pattern.quote(ApiGatewayResourceType.REST_API.prefix())
+            + "[^/]+$");
+    private static final Pattern REST_INTEGRATION = Pattern.compile(
+            "^"
+            + Pattern.quote(ApiGatewayResourceType.REST_API.prefix())
+            + "[^/]+/resources/[^/]+/methods/[^/]+/integration$");
+    private static final Pattern REST_AUTHORIZERS = Pattern.compile(
+            "^"
+            + Pattern.quote(ApiGatewayResourceType.REST_API.prefix())
+            + "[^/]+"
+            + Pattern.quote(ExecuteApiResourceType.AUTHORIZER.stem())
+            + "$");
+    private static final Pattern REST_AUTHORIZER = Pattern.compile(
+            "^"
+            + Pattern.quote(ApiGatewayResourceType.REST_API.prefix())
+            + "[^/]+"
+            + Pattern.quote(ExecuteApiResourceType.AUTHORIZER.prefix())
+            + "[^/]+$");
+    private static final Pattern V2_INTEGRATIONS = Pattern.compile(
+            "^/v2"
+            + Pattern.quote(ApiGatewayResourceType.API.prefix())
+            + "[^/]+/integrations$");
+    private static final Pattern V2_INTEGRATION = Pattern.compile(
+            "^/v2"
+            + Pattern.quote(ApiGatewayResourceType.API.prefix())
+            + "[^/]+/integrations/[^/]+$");
+    private static final Pattern V2_AUTHORIZERS = Pattern.compile(
+            "^/v2"
+            + Pattern.quote(ApiGatewayResourceType.API.prefix())
+            + "[^/]+"
+            + Pattern.quote(ExecuteApiResourceType.AUTHORIZER.stem())
+            + "$");
+    private static final Pattern V2_AUTHORIZER = Pattern.compile(
+            "^/v2"
+            + Pattern.quote(ApiGatewayResourceType.API.prefix())
+            + "[^/]+"
+            + Pattern.quote(ExecuteApiResourceType.AUTHORIZER.prefix())
+            + "[^/]+$");
+    private static final String API_GATEWAY = ServicePrincipals.of("apigateway");
+
+    private static final String EC2 = ServicePrincipals.of("ec2");
+
+    /** The attribute of a RegisterContainerInstance request that names the instance profile its tasks get. */
+    private static final String INSTANCE_PROFILE_ATTRIBUTE = "floci.iam-instance-profile";
     // A runbook parameter as a runbook's assumeRole names it, "{{ AutomationAssumeRole }}".
     private static final Pattern RUNBOOK_PARAMETER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_]+)\\s*}}");
 
@@ -180,6 +236,16 @@ final class PassedRoles {
 
     /** What a request names that holds the roles it passes, looked up in the request's account and Region. */
     interface Lookups {
+
+        /** Execution roles assigned by an HTTP API import in the request account and region. */
+        default List<String> importedHttpApiRoles(String document) {
+            return List.of();
+        }
+
+        default List<String> importedRestApiRoles(String document) {
+            return List.of();
+        }
+
 
         /** The ARNs of the roles an EC2 instance profile holds, looked up by its name or its ARN. */
         List<String> instanceProfileRoleArns(String profileName, String profileArn);
@@ -201,6 +267,12 @@ final class PassedRoles {
          * group launches from when it names this template and version; empty when there is none.
          */
         Optional<String> launchTemplateInstanceProfile(String templateId, String templateName, String version);
+
+        /**
+         * The instance profiles, each by its ARN or else its name, the launches a Query request for {@code operation}
+         * makes take from the launch template versions they launch from.
+         */
+        List<String> launchedInstanceProfiles(String operation, Map<String, String> form);
 
         /** The instance profile, by its ARN, a launch configuration made from this EC2 instance takes from it. */
         Optional<String> launchConfigurationInstanceProfile(String instanceId);
@@ -270,6 +342,39 @@ final class PassedRoles {
      * passes none or the request names none.
      */
     static List<PassedRole> of(String operation, ContainerRequestContext ctx, Lookups lookups) {
+        if (operation.startsWith("apigateway:") && ctx.getUriInfo() != null
+                && ctx.getUriInfo().getRequestUri() != null) {
+            String path = IamActionRegistry.routedPath(ctx);
+            String method = switch (operation) {
+                case "apigateway:CreateApi" -> "/v2/apis".equals(path) ? "POST" : null;
+                case "apigateway:ImportApi", "apigateway:ReimportApi" ->
+                        "/v2/apis".equals(path) || V2_API.matcher(path).matches() ? "PUT" : null;
+                case "apigateway:ImportRestApi" -> "/restapis".equals(path) ? "POST" : null;
+                case "apigateway:PutRestApi" -> REST_API.matcher(path).matches() ? "PUT" : null;
+                default -> null;
+            };
+            if (method != null) {
+                // The owning importer knows which assignments it consumes; the model also contains
+                // credentials in ignored extensions and quick-create requests with no AWS target.
+                return apiGatewayRoles("apigateway:" + method, ctx, lookups);
+            }
+        }
+        // API Gateway importers and launch templates require their owning service's view.
+        // Other requests use the generated rules, including their conditions, defaults and role exclusions.
+        return switch (operation) {
+            case "apigateway:POST", "apigateway:PUT", "apigateway:PATCH" -> apiGatewayRoles(operation, ctx, lookups);
+            case "ec2:RunInstances", "ec2:CreateFleet" -> {
+                Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
+                yield form.isEmpty() ? fromRequest(operation, ctx, lookups)
+                        : ofForm(operation, form, lookups);
+            }
+            case "ecs:RegisterContainerInstance" -> containerInstanceProfile(jsonBody(ctx), lookups);
+            default -> fromRequest(operation, ctx, lookups);
+        };
+    }
+
+    /** The roles the table's members for {@code operation} name, in the body and outside it. */
+    private static List<PassedRole> fromRequest(String operation, ContainerRequestContext ctx, Lookups lookups) {
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         if (members == null) {
             return List.of();
@@ -402,16 +507,34 @@ final class PassedRoles {
      * direct Query request's are: an SNS Subscribe passes the role its {@code SubscriptionRoleArn} attribute names.
      */
     static List<PassedRole> ofRequest(String operation, SentRequest request, Lookups lookups) {
+        if ("ecs:RegisterContainerInstance".equals(operation)) {
+            return containerInstanceProfile(request.body(), lookups);
+        }
+        if (!request.form().isEmpty()) {
+            return ofForm(operation, request.form(), lookups);
+        }
         List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
         if (members == null) {
             return List.of();
         }
-        if (!request.form().isEmpty()) {
-            return fromTable(operation, members, request.form(), null, null, List.of(), lookups);
-        }
         String raw = request.body() == null ? null : request.body().toString();
         return fromTable(operation, members, Map.of(), request.body(), raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups);
+    }
+
+    /**
+     * The same generated role members, read from a Query request's original parameter names, and the roles of the
+     * instance profiles its launches take from their launch templates
+     * ({@link Lookups#launchedInstanceProfiles}), which EC2 is passed as it is one the request names.
+     */
+    static List<PassedRole> ofForm(String operation, Map<String, String> form, Lookups lookups) {
+        List<PassedRoleMembers.Member> members = PassedRoleMembers.of(operation);
+        Set<PassedRole> passed = new LinkedHashSet<>(members == null ? List.of()
+                : fromTable(operation, members, form, null, null, List.of(), lookups));
+        for (String profile : lookups.launchedInstanceProfiles(operation, form)) {
+            passed.addAll(passed(instanceProfileRoles(lookups, profile), EC2));
+        }
+        return List.copyOf(passed);
     }
 
     /**
@@ -451,6 +574,8 @@ final class PassedRoles {
                 }
                 passed.addAll(openApiRoles(member, texts.stream()
                         .map(text -> document(text, "OpenAPI definition")).toList()));
+                importedRoles(operation, texts, lookups).stream().filter(role -> !passed.contains(role))
+                        .forEach(passed::add);
                 continue;
             }
             if (!whenHolds(operation, member, form, body, lookups) || namesAny(member.unless(), form, body)) {
@@ -918,6 +1043,19 @@ final class PassedRoles {
     }
 
     /**
+     * The roles the import of a REST API gives its methods and authorizers, found with the parser it uses, so a role
+     * that parser alone finds in a definition is not passed unasked.
+     */
+    private static List<PassedRole> importedRoles(String operation, List<String> definitions, Lookups lookups) {
+        if (!"apigateway:ImportRestApi".equals(operation) && !"apigateway:PutRestApi".equals(operation)) {
+            return List.of();
+        }
+        return definitions.stream().filter(Objects::nonNull)
+                .flatMap(definition -> passed(lookups.importedRestApiRoles(definition), API_GATEWAY).stream())
+                .toList();
+    }
+
+    /**
      * The roles each pipeline configuration names, read as CloudWatch pipelines lay one out: its {@code pipeline}
      * holds its {@code source}, keyed by the source's type ("Each pipeline must have exactly one source"), its
      * {@code processor} and its {@code sink}, each a list of entries keyed by their type, and its {@code extension}
@@ -1028,6 +1166,84 @@ final class PassedRoles {
         }
     }
 
+    /** Direct integration and authorizer credential assignments, as the API Gateway service references list. */
+    private static List<PassedRole> apiGatewayRoles(String action, ContainerRequestContext ctx, Lookups lookups) {
+        String path = IamActionRegistry.routedPath(ctx);
+        boolean importRequest = "apigateway:POST".equals(action) && "/restapis".equals(path)
+                && ctx.getUriInfo().getQueryParameters() != null
+                && "import".equals(ctx.getUriInfo().getQueryParameters().getFirst("mode"));
+        boolean replaceRequest = "apigateway:PUT".equals(action) && REST_API.matcher(path).matches();
+        if (importRequest || replaceRequest) {
+            byte[] body = IamConditionContextResolver.bufferEntity(ctx);
+            return body == null ? List.of() : passed(lookups.importedRestApiRoles(
+                    new String(body, StandardCharsets.UTF_8)), API_GATEWAY);
+        }
+        if ("apigateway:PUT".equals(action)
+                && ("/v2/apis".equals(path) || V2_API.matcher(path).matches())) {
+            // The definition is found in the body's text as the import finds it, in its envelope or as the whole body.
+            String text = IamConditionContextResolver.bodyText(ctx);
+            return text == null ? List.of() : lookups.openApiDefinitions("apigateway:ImportApi", text).stream()
+                    .flatMap(definition -> passed(lookups.importedHttpApiRoles(definition), API_GATEWAY).stream())
+                    .distinct().toList();
+        }
+        return switch (action) {
+            case "apigateway:PUT" -> REST_INTEGRATION.matcher(path).matches()
+                    ? fromJson(ctx, API_GATEWAY, "credentials") : List.of();
+            case "apigateway:POST" -> {
+                if ("/v2/apis".equals(path)) {
+                    JsonNode body = jsonBody(ctx);
+                    if (body != null && (!body.has("protocolType") || "HTTP".equals(JsonNodes.asText(body.path("protocolType"))))
+                            && JsonNodes.asText(body.path("target")).startsWith("arn:")) { // partition-literal: match quick-create's legacy ARN prefix.
+                        yield passed(values(body, "credentialsArn"), API_GATEWAY);
+                    }
+                    yield List.of();
+                }
+                if (REST_AUTHORIZERS.matcher(path).matches()) {
+                    yield fromJson(ctx, API_GATEWAY, "authorizerCredentials");
+                }
+                if (V2_INTEGRATIONS.matcher(path).matches()) {
+                    yield fromJson(ctx, API_GATEWAY, "credentialsArn");
+                }
+                yield V2_AUTHORIZERS.matcher(path).matches()
+                        ? fromJson(ctx, API_GATEWAY, "authorizerCredentialsArn") : List.of();
+            }
+            case "apigateway:PATCH" -> {
+                if ("/account".equals(path)) {
+                    yield patchedRoles(ctx, "/cloudwatchRoleArn");
+                }
+                if (REST_INTEGRATION.matcher(path).matches()) {
+                    yield patchedRoles(ctx, "/credentials");
+                }
+                if (REST_AUTHORIZER.matcher(path).matches()) {
+                    yield patchedRoles(ctx, "/authorizerCredentials");
+                }
+                if (V2_INTEGRATION.matcher(path).matches()) {
+                    yield fromJson(ctx, API_GATEWAY, "credentialsArn");
+                }
+                yield V2_AUTHORIZER.matcher(path).matches()
+                        ? fromJson(ctx, API_GATEWAY, "authorizerCredentialsArn") : List.of();
+            }
+            default -> List.of();
+        };
+    }
+
+    private static List<PassedRole> patchedRoles(ContainerRequestContext ctx, String credentialPath) {
+        JsonNode body = jsonBody(ctx);
+        JsonNode operations = body == null ? null : body.get("patchOperations");
+        if (operations == null || !operations.isArray()) {
+            return List.of();
+        }
+        List<String> roles = new ArrayList<>();
+        for (JsonNode operation : operations) {
+            String op = JsonNodes.asText(operation.path("op"));
+            if (("add".equals(op) || "replace".equals(op))
+                    && credentialPath.equals(JsonNodes.asText(operation.path("path")))) {
+                roles.addAll(values(operation, "value"));
+            }
+        }
+        return passed(roles, API_GATEWAY);
+    }
+
     /**
      * A member's value as the text a handler's {@code asText()} reads it as, a number or a Boolean included, as the
      * request resources and condition keys read a body's values: a handler that takes {@code 123456} as the name
@@ -1094,7 +1310,7 @@ final class PassedRoles {
     }
 
     /** The roles that are IAM role ARNs; anything else is left for the operation to refuse. */
-    private static List<PassedRole> passed(List<String> roleArns, String service) {
+    static List<PassedRole> passed(List<String> roleArns, String service) {
         List<PassedRole> passed = new ArrayList<>();
         for (String roleArn : roleArns) {
             if (roleArn != null && ROLE_ARN.matcher(roleArn).matches()) {
@@ -1105,9 +1321,8 @@ final class PassedRoles {
     }
 
     /**
-     * The request's JSON or CBOR body, read once and kept where the other request readers look for it.
-     * A gzip-encoded body is decompressed first, as {@code AwsJsonCborController} decompresses it before
-     * running the request.
+     * The request's JSON or CBOR body, read once and kept where the other request readers look for it. One that is no
+     * document is refused where its operation takes one ({@link RequestBodyReader#document}).
      */
     static JsonNode jsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
@@ -1116,7 +1331,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), BODY_MAPPER);
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1126,7 +1341,7 @@ final class PassedRoles {
     /**
      * The JSON or CBOR body the request sends, read once, whatever its members are read as: a request a route a page
      * documents takes reads as naming none ({@link IamConditionContextResolver#readNoMembers}), yet its route may
-     * locate one at a position of its body.
+     * locate one at a position of its body, so a body that is no document is refused.
      */
     static JsonNode sentJsonBody(ContainerRequestContext ctx) {
         if (ctx.getProperty(SENT_JSON_BODY) instanceof JsonNode cached) {
@@ -1135,33 +1350,169 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
+        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx),
+                BODY_MAPPER);
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
     }
 
-    /** A JSON or CBOR body, decompressed first where gzip-encoded; none for an empty one or one that is neither. */
-    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
-        if (body == null || body.length == 0) {
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    /**
+     * The roles an XML body names in the members the table gives, read as a REST-XML request's condition keys are
+     * ({@link XmlParser#valuesAt}): each member at the elements its path names below the document element, by the
+     * names they are serialized under, a list's elements under the name its shape gives them or as {@code member}.
+     * An element's text is read without the whitespace around it, which S3 keeps in a {@code Role} it accepts. None
+     * when the body does not parse, which its operation refuses.
+     */
+    private static List<PassedRole> fromXml(List<PassedRoleMembers.Member> members, String xml, UnaryOperator<String> named, Function<String, List<String>> profiles) {
+        Map<PassedRoleMembers.Member, String> paths = new LinkedHashMap<>();
+        for (PassedRoleMembers.Member member : members) {
+            xmlPath(member.steps()).ifPresent(path -> paths.put(member, path));
+        }
+        Map<String, List<String>> read = paths.isEmpty() ? null : XmlParser.valuesAt(xml, paths.values());
+        if (read == null) {
+            return List.of();
+        }
+        List<PassedRole> passed = new ArrayList<>();
+        paths.forEach((member, path) -> {
+            List<String> values = read.getOrDefault(path, List.of()).stream().map(String::strip).toList();
+            passed.addAll(memberRoles(member, values, named, profiles));
+        });
+        return passed;
+    }
+
+    /**
+     * The roles the members the table gives name in a form, a JSON body or, for a member holding an OpenAPI
+     * definition, each definition its service says the request's body carries ({@code served}), read once for all
+     * such members, or else the definition the member holds, the whole body ({@code raw}) where it is the payload.
+     */
+    private static List<PassedRole> fromTable(List<PassedRoleMembers.Member> members, Map<String, String> form, JsonNode body, String raw, List<String> served, UnaryOperator<String> named, Function<String, List<String>> profiles) {
+        List<PassedRole> passed = new ArrayList<>();
+        boolean servedRead = false;
+        for (PassedRoleMembers.Member member : members) {
+            if (member.openApi() != null) {
+                List<String> texts = new ArrayList<>();
+                if (!served.isEmpty()) {
+                    if (servedRead) {
+                        continue;
+                    }
+                    servedRead = true;
+                    texts.addAll(served);
+                } else if (member.payload()) {
+                    texts.add(raw);
+                } else {
+                    collect(form.isEmpty() ? body : null, member.steps(), 0, texts);
+                }
+                passed.addAll(openApiRoles(member, texts.stream().map(PassedRoles::openApiDocument).toList()));
+                continue;
+            }
+            List<String> roles = new ArrayList<>();
+            if (!form.isEmpty()) {
+                if (member.queryKeys() != null) {
+                    form.forEach((key, value) -> {
+                        if (member.queryKeys().matcher(key).matches()) {
+                            roles.add(value);
+                        }
+                    });
+                }
+            } else {
+                collect(body, member.steps(), 0, roles);
+            }
+            passed.addAll(memberRoles(member, roles, named, profiles));
+        }
+        return passed;
+    }
+
+    /**
+     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile passes
+     * the roles of the profile each value names, by its name or its ARN, as {@code profiles} finds them; one taking a
+     * role by name the role {@code named} gives for a name; any other the role ARNs it holds.
+     */
+    private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values, UnaryOperator<String> named, Function<String, List<String>> profiles) {
+        List<String> roles;
+        if (member.instanceProfile()) {
+            roles = new ArrayList<>();
+            for (String profile : values) {
+                roles.addAll(profiles.apply(profile));
+            }
+        } else {
+            roles = member.byName() ? heldOrNamedRoles(values, named) : values;
+        }
+        return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+    }
+
+    /**
+     * An OpenAPI definition, JSON or YAML, as API Gateway takes one ("Currently, only OpenAPI definition JSON/YAML
+     * files are supported"); null for one that does not parse, which the import refuses.
+     */
+    private static JsonNode openApiDocument(String text) {
+        if (text == null || text.isBlank()) {
             return null;
         }
         try {
-            String encoding = ctx.getHeaderString(HttpHeaders.CONTENT_ENCODING);
-            if (encoding != null && AwsJsonCborController.isGZipped(List.of(encoding))) {
-                body = AwsJsonCborController.decodeBody(body);
+            return MAPPER.readTree(text);
+        } catch (JacksonException expected) {
+            // Not JSON, which YAML would also take but for JSON indented with tabs: read as YAML.
+            try {
+                return YamlHolder.MAPPER.readTree(text);
+            } catch (JacksonException e) {
+                LOG.debugv(e, "OpenAPI definition does not parse, so it passes no role");
+                return null;
             }
-            MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            return (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
-        } catch (JacksonException | AwsException e) {
-            // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
-            LOG.debugv(e, "Request body cannot be read, so it passes no role");
+        }
+    }
+
+    /**
+     * The JSON document a string member holds; null when the member holds no JSON.
+     */
+    private static JsonNode embeddedJson(JsonNode member) {
+        if (member == null || !member.isString()) {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(JsonNodes.asText(member));
+        } catch (JacksonException e) {
+            // A document that is not JSON has no member to name a role in.
+            LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
             return null;
         }
     }
 
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
+    private static List<PassedRole> fromJson(ContainerRequestContext ctx, String service, String... path) {
+        return passed(values(jsonBody(ctx), path), service);
+    }
+
+    /** The roles of each instance profile the attributes of a RegisterContainerInstance request name. */
+    private static List<PassedRole> containerInstanceProfile(JsonNode body, Lookups lookups) {
+        if (body == null) {
+            return List.of();
+        }
+        List<PassedRole> passed = new ArrayList<>();
+        for (JsonNode attribute : body.path("attributes")) {
+            if (INSTANCE_PROFILE_ATTRIBUTE.equals(text(attribute, "name"))) {
+                passed.addAll(fromInstanceProfile(lookups, text(attribute, "value")));
+            }
+        }
+        return passed;
+    }
+
+    /**
+     * The roles of the instance profile {@code profile}, given by its name or its ARN.
+     */
+    private static List<PassedRole> fromInstanceProfile(Lookups lookups, String profile) {
+        return passed(instanceProfileRoles(lookups, profile), EC2);
+    }
+
+    /**
+     * The string {@code member} of {@code body}; null when it is none.
+     */
+    private static String text(JsonNode body, String member) {
+        List<String> found = values(body, member);
+        return found.isEmpty() ? null : found.getFirst();
     }
 }

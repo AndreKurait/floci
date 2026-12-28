@@ -106,5 +106,5 @@ recorded behavior. If you know what AWS does, please open an issue or a pull req
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` | `node:22-alpine` | Image the code generation jobs run in; it needs Node.js and npm |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` | Image the code generation jobs run in; it needs Node.js and npm |
 | `FLOCI_SERVICES_AMPLIFYUIBUILDER_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of code generation jobs |

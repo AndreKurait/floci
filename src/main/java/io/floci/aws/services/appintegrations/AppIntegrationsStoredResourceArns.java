@@ -11,13 +11,13 @@ import java.util.Optional;
 /**
  * What IAM asks Amazon AppIntegrations of the resources a request names: the data integration or application of the
  * name a create gives, which the request-resources table asks to be found, its ARN carrying the id AppIntegrations
- * mints; and the tags it keeps on an application, event or data integration, or data integration association, which the table's resource-tag keys for
- * the type take as their values ({@code aws:ResourceTag/<key>}).
+ * mints; and the tags it keeps on an application, event or data integration, or data integration association, which
+ * the table's resource-tag keys for the type take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class AppIntegrationsStoredResourceArns implements StoredResourceArns {
 
-    private static final String DATA_INTEGRATION = "data-integration";
+    private static final String DATA_INTEGRATION = AppIntegrationsResourceType.DATA_INTEGRATION.stem();
     private static final String APPLICATION = "application";
 
     private final AppIntegrationsService appIntegrations;
@@ -50,11 +50,10 @@ public class AppIntegrationsStoredResourceArns implements StoredResourceArns {
         if (names.size() != 1 || names.getFirst() == null) {
             return Optional.empty();
         }
-        return switch (type) {
-            case DATA_INTEGRATION -> appIntegrations.findDataIntegration(names.getFirst(), region);
-            case APPLICATION -> appIntegrations.findApplication(names.getFirst(), region);
-            default -> Optional.empty();
-        };
+        if (DATA_INTEGRATION.equals(type)) {
+            return appIntegrations.findDataIntegration(names.getFirst(), region);
+        }
+        return APPLICATION.equals(type) ? appIntegrations.findApplication(names.getFirst(), region) : Optional.empty();
     }
 
     @Override

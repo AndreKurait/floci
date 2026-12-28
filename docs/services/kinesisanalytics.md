@@ -37,6 +37,9 @@ state backed by a live Flink job on Floci's Docker network.
 | `UpdateApplicationMaintenanceConfiguration` | Moves the 8 hour maintenance window |
 <!-- floci:actions:end -->
 
+`StartApplication`, `UpdateApplication`, `CreateApplicationSnapshot` and `CreateApplicationPresignedUrl` answer a
+request without a member they require, or with a null one, with `ValidationException`, naming every such member.
+
 ## How it works
 
 Application names are scoped by the signing region. The same name can exist in multiple regions,
@@ -191,6 +194,18 @@ when Floci stops has what survives of its cluster removed at the next start, and
 While Docker refuses to remove that cluster, the application stays `STOPPING` and the next start
 tries again.
 
+### State reset
+
+`POST /_floci/state/reset` removes the Flink clusters of every account's applications, and their
+savepoints volumes as `DeleteApplication` does, before the applications go. While it runs,
+`CreateApplication`, `StartApplication`, `StopApplication` and `DeleteApplication` answer
+`ServiceUnavailable` (503). It waits up to 15 seconds for those under way, and for applications coming
+back after a restart, and answers 503 when they take longer. When a container or volume cannot be
+removed the reset fails, keeps that application and the rest of the state, and can be sent again. The
+containers and volume of an earlier run of Floci are left behind, with a warning in the log, when no
+Docker daemon answers. Closing an account with Organizations removes its applications' clusters and
+volumes the same way.
+
 ### Versions, logging options and VPC configurations
 
 Every change of an application makes a new version. `ListApplicationVersions` lists them and
@@ -201,10 +216,12 @@ before Floci kept versions only has the ones made since. A change names the vers
 The logs of a running application go to the log stream of its first CloudWatch logging option, set by
 `CreateApplication` or `AddApplicationCloudWatchLoggingOption`. An added, moved or deleted option takes
 effect at once, for what is logged from then on. Without an option the logs go to the
-`/aws/kinesis-analytics/<application name>` group.
+`/aws/kinesis-analytics/<application name>` group. Under IAM enforcement they are written as the
+application's [execution role](#configuration).
 
 A VPC configuration is checked against Floci's EC2 subnets and security groups and returned with its
-VPC. It does not change the network the Flink containers run in, so the job's access is not restricted.
+VPC. The Flink containers join no network of that VPC. From the next `StartApplication` on, Floci counts them as a
+workload in the VPC and security groups of the first configuration where it decides what a workload reaches in a VPC.
 
 `UpdateApplicationMaintenanceConfiguration` moves the 8 hour maintenance window, which starts at the hour
 AWS documents for the Region. Floci does no maintenance in it.
@@ -271,6 +288,10 @@ The set mirrors the runtimes AWS Managed Service for Apache Flink offers; `FLINK
 are not offered by AWS and are rejected. The SQL (`SQL-1_0`) and Studio (`ZEPPELIN-FLINK-*`) runtimes
 have no plain Flink image and are also rejected with `InvalidArgumentException`.
 
+Each image is pinned to the digest of its tag, so a runtime always starts the image Floci was tested with.
+The `apache/flink` 1.15, 1.18 and 1.19 images are published for amd64 only, so on arm64 hosts Docker runs
+them under emulation. `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` replaces the images as you set it.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -278,6 +299,25 @@ have no plain Flink image and are also rejected with `InvalidArgumentException`.
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_MOCK` | `false` | Skip the Flink container; `StartApplication` comes up `RUNNING` immediately (useful without a Docker daemon) |
 | `FLOCI_SERVICES_KINESIS_ANALYTICS_DEFAULT_IMAGE` | _(unset)_ | Optional override pinning **every** application to one image regardless of `RuntimeEnvironment`. When unset, the image is chosen from the runtime (see above) |
+
+With IAM enforcement on, the application's code is read from S3 as its `ServiceExecutionRole`, which
+[needs `s3:GetObject`](https://docs.aws.amazon.com/managed-flink/latest/java/get-started-exercise.html) on it, and
+`s3:GetObjectVersion` for an `ObjectVersion`. The role has to trust `kinesisanalytics.amazonaws.com`, with the
+application's ARN as
+[`aws:SourceArn`](https://docs.aws.amazon.com/managed-flink/latest/java/iam-cross-service-confused-deputy-prevention.html).
+Without, `StartApplication` and an `UpdateApplication` that replaces the code fail with `InvalidArgumentException`
+naming what is missing, and a running job is left alone.
+
+The application's logs are written as the same role, which
+[needs `logs:PutLogEvents`](https://docs.aws.amazon.com/managed-flink/latest/java/cloudwatch-logs.html) on
+`/aws/kinesis-analytics/<application>`, or on the log stream its first logging option names. The log group and stream
+under `/aws/kinesis-analytics` are Floci's own to create, as on AWS they are there before the application writes to them.
+One that a logging option names and that does not exist is created as the role, which then needs `logs:CreateLogGroup`
+and `logs:CreateLogStream` for it. Lines the role may not write are in Floci's own log alone, and the application runs
+on.
+
+The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
+credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 
 ## Example
 

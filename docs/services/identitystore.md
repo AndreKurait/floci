@@ -51,6 +51,15 @@ An identity store an IAM Identity Center instance holds belongs to that instance
 
 `ListIdentityStores` returns the identity store of the account's IAM Identity Center instance and, for a member account, that of its organization's instance. Every operation takes the store's ARN in place of its ID. `UpdateIdentityStore` checks and keeps the `NetworkConfiguration`, each request replacing the one before it, and `DescribeIdentityStore` returns it. Floci does not apply it: a request is not refused for the network it comes from.
 
+## CloudFormation
+
+A stack creates, updates and deletes users, groups and memberships as
+[`AWS::IdentityStore::User`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-identitystore-user.html),
+[`Group`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-identitystore-group.html) and
+[`GroupMembership`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-identitystore-groupmembership.html).
+Each is held to the rules of the direct call: the stack's account has to be one that may change the store, and with
+IAM enforcement whoever runs the stack operation needs the action, such as `identitystore:CreateGroupMembership`.
+
 ## IAM Identity Center SCIM
 
 Floci also accepts IAM Identity Center SCIM v2 requests under `/{tenant_id}/scim/v2`. SCIM requests require the AWS-supported `Authorization: Bearer <token>` authentication shape. Because Floci does not provision real IAM Identity Center access tokens, it validates against the configured local token. The default is `floci-scim-token`; set `FLOCI_SERVICES_IDENTITYSTORE_SCIM_BEARER_TOKEN` to override it. The tenant must also resolve to an existing IAM Identity Center identity store.

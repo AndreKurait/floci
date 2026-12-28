@@ -30,7 +30,8 @@ class AccountEventPublisher {
     void regionStatusChanged(String callerAccountId, String accountId, String partition, String regionName,
                              String status) {
         String eventRegion = AwsRegions.globalRegionFor(regionName);
-        String arn = AwsArnUtils.Arn.global(partition, "account", accountId, "account").toString();
+        String arn = AwsArnUtils.Arn.global(partition, "account", accountId,
+                AccountResourceType.ACCOUNT.stem()).toString();
         String detail = objectMapper.createObjectNode().put("accountId", accountId).put("regionName", regionName)
                 .put("status", status).toString();
         RequestScopes.runAs(callerAccountId, eventRegion, () -> eventBridgeService.publishServiceEvent(

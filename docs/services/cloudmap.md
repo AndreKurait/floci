@@ -2,6 +2,7 @@
 
 **Protocol:** JSON 1.1
 **Header:** `X-Amz-Target: Route53AutoNaming_v20170314.<Action>`
+**Smithy RPC v2 CBOR:** `POST /service/Route53AutoNaming_v20170314/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
 **Endpoint prefix:** `servicediscovery`
 
 Floci emulates the AWS Cloud Map (service discovery) control plane in-process:
@@ -21,6 +22,8 @@ and report its id as `HostedZoneId`, so `route53 get-hosted-zone` and
 `aws_route53_record` against it work. `DeleteNamespace` deletes the zone with the
 namespace; if you added records of your own to the zone, the delete fails with
 `HostedZoneNotEmpty` and the namespace is kept. HTTP namespaces have no zone.
+The zone's SOA record has the TTL the create request gives in
+`Properties.DnsProperties.SOA`, or 15 without one, as `GetNamespace` reports it.
 
 A namespace or a service can be named by its id or its ARN wherever a request takes one,
 except in the `NAMESPACE_ID` and `SERVICE_ID` filters, which compare ids.
@@ -32,6 +35,12 @@ operations and the rest) answers it only in the region it was created in, and
 returns `NamespaceNotFound`, `ServiceNotFound`, `OperationNotFound` or
 `ResourceNotFoundException` for one created in another region. A record stored
 before Floci recorded its region is answered in every region.
+
+With IAM enforcement on, `GetOperation` is authorized on the namespace its operation acts on and, for
+`RegisterInstance` and `DeregisterInstance`, on the service and the service's namespace, as the Service
+Authorization Reference lists a required `namespace` and an optional `service` for it. The operation of an
+instance names its service in `Targets` beside the instance. An instance's operation stored before Floci recorded
+its service is authorized on `*`.
 
 CloudFormation uses the stack Region for namespace and service updates, tags,
 rollback and deletion. ECS instance cleanup and Service Connect target refresh
@@ -76,13 +85,15 @@ from that status, as AWS replaces its health check.
 
 ### DNS resolution
 
-For a querying workload with a known VPC, private namespace answers require an
-association with the namespace's backing Route 53 zone. Additional associations
-and their removal take effect on subsequent queries. An unrelated known VPC cannot
-read private registrations. Callers without a known VPC retain unscoped private
-answers for compatibility. Conflicting runtime identities return DNS REFUSED
-before any record lookup or forwarding. The most specific visible private zone wins, and its
-negative answers do not fall back to a public namespace.
+Private namespace answers require a querying managed workload in a VPC associated
+with the namespace's backing Route 53 zone. Additional VPC associations and their
+removal take effect on subsequent queries. An unrelated VPC or an unknown caller
+cannot read private registrations. The most specific associated private zone wins,
+and its negative answers do not fall back to a public namespace.
+
+Public registrations participate in the backing zone's authoritative lookup.
+Explicit Route 53 records, delegations and more specific public zones retain
+authority over the same name; ambiguous public zones remain refused.
 
 A DNS namespace is answerable, not just storable. Floci's embedded DNS server
 resolves `<service>.<namespace>` to the `AWS_INSTANCE_IPV4` of the instances
@@ -123,14 +134,13 @@ still resolve their explicitly configured A records.
 
 UDP replies respect the legacy 512-byte limit or the client's EDNS payload size,
 capped at 4096 bytes. Oversized answers are truncated at whole-record boundaries
-and carry the DNS truncation flag. The embedded server remains UDP-only; TCP
-retry is not implemented.
+and carry the DNS truncation flag. Clients can retry truncated UDP answers over TCP to retrieve the complete record set.
 
 `HTTP` namespaces do not resolve, matching AWS, where they are reachable only
 through `DiscoverInstances`.
 
 When Floci itself runs in Docker, the containers it launches resolve these names
-through it, and publishing the Floci container's port 53/udp lets the host's
+through it, and publishing the Floci container's ports 53/udp and 53/tcp lets the host's
 resolver use it too. When Floci runs natively, the containers it launches resolve
 them through a listener on the Docker bridge, which needs a Linux host and
 permission to bind port 53, and the host's own resolver can be pointed at a
@@ -154,9 +164,9 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 | `GetService` | Returns a service by `Id` |
 | `ListServices` | Lists services, optionally filtered by `NamespaceId` |
 | `UpdateService` | Replaces the description, DNS record TTLs and health check of a service in a DNS namespace |
-| `GetServiceAttributes` | Returns the attributes of a service |
-| `UpdateServiceAttributes` | Adds or replaces attributes of a service |
-| `DeleteServiceAttributes` | Removes attributes of a service by key |
+| `GetServiceAttributes` | Returns the attributes of a service, with its `ServiceArn` and `ResourceOwner` |
+| `UpdateServiceAttributes` | Adds attributes to a service and replaces the value of a key it has; a service holds at most 30, and the 31st fails with `ServiceAttributesLimitExceededException` |
+| `DeleteServiceAttributes` | Removes the attributes of the given keys from a service; a key it does not have is ignored |
 | `DeleteService` | Deletes a service with no instances; fails with `ResourceInUse` otherwise |
 | `RegisterInstance` | Registers an instance under a service; requires `InstanceId` and `Attributes`, bumps service revision |
 | `DeregisterInstance` | Removes a registered instance and bumps service revision |
@@ -181,14 +191,15 @@ key/value pair supplied in `QueryParameters`.
 Floci provisions these resource types:
 
 - `AWS::ServiceDiscovery::HttpNamespace`
+- `AWS::ServiceDiscovery::Instance`
 - `AWS::ServiceDiscovery::PrivateDnsNamespace`
 - `AWS::ServiceDiscovery::PublicDnsNamespace`
 - `AWS::ServiceDiscovery::Service`
 
-`Ref` returns the namespace or service id. `Fn::GetAtt` exposes `Id` and `Arn` on all of them,
+`Ref` returns the namespace or service id. `Fn::GetAtt` exposes `Id` and `Arn` on both,
 `HostedZoneId` on a DNS namespace, and `Name` on a service.
 
-`Description`, `DnsConfig`, `HealthCheckConfig`, and `Tags` update in place and keep the id. Only
+`Description`, `DnsConfig`, `HealthCheckConfig`, `ServiceAttributes`, and `Tags` update in place and keep the id. Only
 the TTLs in `DnsConfig` can change, as on AWS: an update that changes anything else in it, such as
 the record types or `RoutingPolicy`, fails with `InvalidInput`. A change to a createOnly property
 (`Name`, and `Vpc` on a private DNS namespace; `Name`, `NamespaceId`, `Type`, or
@@ -196,7 +207,15 @@ the record types or `RoutingPolicy`, fails with `InvalidInput`. A change to a cr
 one is deleted once the stack update completes. As on AWS, a replacement that keeps the same name
 fails, since the name is still taken.
 
-`ServiceAttributes` and `Properties.DnsProperties.SOA` are accepted but ignored.
+`ServiceAttributes`, when a template declares it, is the whole set of attributes: one that the template no longer lists
+is deleted on update. A template that does not declare it leaves the service's attributes as they are.
+
+`Ref` of an `AWS::ServiceDiscovery::Instance` returns the instance's ID, which Floci generates when the template has no
+`InstanceId`. `ServiceId` takes the ID or the ARN of a service in the stack's account and Region. A change of
+`InstanceAttributes` registers the instance again with only the attributes that the template lists; another `InstanceId`
+or `ServiceId` replaces it. An instance that the service has already is
+[updated, as on AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-servicediscovery-instance.html),
+and gets its attributes back when the stack operation fails.
 
 ## Configuration
 
@@ -268,5 +287,5 @@ print(found["Instances"])
 - Route 53 record sets managed by Cloud Map. A namespace's hosted zone exists, but instances are answered from Cloud Map state rather than written into it as records.
 - Route 53 health checks backing `HealthCheckConfig` (custom health status is stored, not actively probed).
 - `AWS_EC2_INSTANCE_ID` on `RegisterInstance`. It is stored as given and does not fill in `AWS_INSTANCE_IPV4`.
-- `Properties.DnsProperties.SOA` on the create operations. A new namespace reports an SOA TTL of 15 until an update sets one.
+
 - Cross-region namespace and service discovery. A DNS query carries no region, so a name resolves through whichever namespace copy holds instances.

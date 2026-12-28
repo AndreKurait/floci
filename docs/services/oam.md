@@ -30,6 +30,13 @@ Floci emulates the CloudWatch Observability Access Manager control plane for cro
 
 `PutSinkPolicy` accepts IAM-style JSON policies. `CreateLink` and `UpdateLink` are allowed only where the sink's policy allows the source account, whether or not IAM enforcement is on. Floci evaluates the policy as it does every resource-based policy, with the caller's principal, the requested types as `oam:ResourceTypes`, the tags of a new link, and the global condition keys: `aws:PrincipalOrgID` allows the accounts of an organization created with AWS Organizations.
 
+## Sinks of an account that Floci does not hold
+
+In an organization the sink is usually in a central monitoring account, and the template of every source account names it
+by its ARN. A Floci without that account refuses the link, as AWS refuses one to a sink that is not there. With
+`FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS=true` it records the link, to a sink of another account in the link's
+Region. The sink's policy is taken to admit every link, for IAM enforcement too. Nothing is shared through it.
+
 ## Resource types and filters
 
 Floci accepts the resource types modeled by the current OAM API:
@@ -56,11 +63,23 @@ Metric and log-group filters are persisted with the link. Updating a filter to `
 
 Floci resolves the account-derived label variables to the local account ID because the emulator has no AWS account email/name directory attached to OAM itself.
 
+## CloudFormation
+
+A stack creates `AWS::Oam::Sink` and `AWS::Oam::Link` with the checks of the API and changes them in place. `Ref` returns
+the ARN, and `Label` of a link is the resolved label. A `Policy` that the template of a sink drops stays, as OAM has no
+request that takes it away. A `LinkConfiguration` that the template of a link drops goes, as in `UpdateLink`. Another sink,
+another `LabelTemplate` or another `Name` makes a new resource. An account has one sink per Region, so a sink cannot get
+another name.
+
+With IAM enforcement on, the stack's caller needs `oam:PutSinkPolicy` for the policy and the action of every other request
+on the ARN of the sink or link.
+
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_OAM_ENABLED` | `true` | Enable or disable OAM |
+| `FLOCI_SERVICES_OAM_ACCEPT_EXTERNAL_SINK_ARNS` | `false` | Record a link to a sink of another account that Floci does not hold, instead of refusing it |
 
 ## Example
 

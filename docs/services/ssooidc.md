@@ -45,6 +45,7 @@ service (`arn:${Partition}:sso::${AccountId}:application/${InstanceId}/${Applica
 application holds for that application alone. The IAM Identity Center User Guide says the application's own policy
 "defines which IAM principals are authorized to call IAM authentication method API actions such as
 CreateTokenWithIAM", its `Resource` "*" meaning "this application"; Floci reads that policy as well.
+A `CreateToken` a caller signs names a registered client and no application, so it is checked on `*`.
 
 ## Configuration
 

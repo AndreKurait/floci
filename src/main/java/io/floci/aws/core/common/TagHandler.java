@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Per-service handler for the REST tag endpoints that share the {@code /tags/{resourceArn}}
@@ -35,6 +36,9 @@ import java.util.Map;
  */
 public interface TagHandler {
 
+    /** The answer AWS is recorded to give a {@code resourceArn} that is no ARN, for the services that name it. */
+    String BAD_ARN_SYNTAX = "Invalid input resource arn: bad syntax";
+
     /**
      * The ARN {@code service} segment this handler responds to (e.g. {@code "apigateway"},
      * {@code "scheduler"}, {@code "eks"}). The {@code SharedTagsController} dispatcher
@@ -42,6 +46,15 @@ public interface TagHandler {
      * handler whose {@code serviceKey()} equals that value.
      */
     String serviceKey();
+
+    /**
+     * The message that refuses a {@code resourceArn} which is no ARN, in a request signed for this service. Such a
+     * value names no service, so the signature has to. A service overrides it only with an answer AWS is recorded to
+     * give, as {@link #BAD_ARN_SYNTAX}.
+     */
+    default String malformedArnMessage(String value) {
+        return "Invalid resource ARN: " + value;
+    }
 
     /**
      * JSON key for the tag payload on {@code TagResource} and {@code ListTagsForResource}.
@@ -147,6 +160,16 @@ public interface TagHandler {
     /** HTTP status for successful path-based UntagResource requests. */
     default int untagResourceSuccessStatus() {
         return 204;
+    }
+
+    /**
+     * Optionally parses the original TagResource body for this exact ARN before the shared
+     * parser changes its shape. Empty selects the existing parser; a present empty map is an
+     * accepted empty payload. Implementations must be read-only and throw AwsException for
+     * their own validation failures. Other resource kinds must return Optional.empty().
+     */
+    default Optional<Map<String, String>> parseTagResourceBody(String arn, String body) {
+        return Optional.empty();
     }
 
     /** Whether ListTagsForResource answers with the {@code ResourceArn} beside the tags. CloudWatch RUM does. */

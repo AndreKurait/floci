@@ -39,6 +39,9 @@ import java.util.Set;
  * they do for any caller ({@link ResourcePolicyProviders#withGrants}): a grant naming the service
  * allows what the policy does not, and an explicit Deny in the policy still refuses it.
  *
+ * <p>{@code aws:RequestedRegion} is the target's own Region, else the one the request keys name, else that of
+ * {@code aws:SourceArn}: the ARN of an S3 bucket holds none. A call whose Region is not known is denied.
+ *
  * <p>Only active with IAM enforcement on. With it off, every call is allowed, as every API call is.
  * The decision is returned rather than thrown, because what a refusal means is the caller's to
  * decide: a notification that is not delivered, a delivery that is retried, or an error.
@@ -58,7 +61,7 @@ public class ServiceCallAuthorizer {
                                  Instance<ResourcePolicyProvider> resourcePolicyProviders) {
         this.config = config;
         this.evaluator = evaluator;
-        this.resourcePolicyProviders = resourcePolicyProviders;
+        this.resourcePolicyProviders = BeansOnce.of(resourcePolicyProviders);
     }
 
     /**
@@ -90,6 +93,20 @@ public class ServiceCallAuthorizer {
      */
     public Decision authorize(String service, String action, String resourceArn, String sourceArn,
                               String sourceAccount, Map<String, List<String>> requestKeys) {
+        Decision decision = decide(service, action, resourceArn, sourceArn, sourceAccount, requestKeys);
+        if (decision == Decision.DENY) {
+            LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
+                    principalOf(service, sourceArn, resourceArn), action, resourceArn, sourceArn);
+        }
+        return decision;
+    }
+
+    /**
+     * As {@link #authorize(String, String, String, String, String, Map)}, but logs no refusal: for a call that another
+     * principal may be let in for, so that one refusal alone does not decide it.
+     */
+    public Decision decide(String service, String action, String resourceArn, String sourceArn, String sourceAccount,
+                           Map<String, List<String>> requestKeys) {
         if (!enforces()) {
             return Decision.ALLOW;
         }
@@ -97,20 +114,19 @@ public class ServiceCallAuthorizer {
         TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
                 servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
+        IamConditionContextResolver.putServiceCallTransport(context);
         context.putAll(requestKeys);
+        if (!putRegionCalled(context, resourceArn, sourceArn)) {
+            return Decision.DENY;
+        }
         RequestPrincipal principal = RequestPrincipal.service(servicePrincipal, AwsArnUtils.isArn(resourceArn)
                 ? IamAuthorizedActions.optInServicePrincipals(service, AwsArnUtils.parse(resourceArn).service())
                 : Set.of());
         ResourcePolicyDecision onResource = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
                 evaluator.evaluateResourcePolicyFor(target.documents(), principal, action, resourceArn, context),
                 principal, action, resourceArn, context, null);
-        Decision decision = onResource == ResourcePolicyDecision.ALLOW || onResource == ResourcePolicyDecision.GRANT
+        return onResource == ResourcePolicyDecision.ALLOW || onResource == ResourcePolicyDecision.GRANT
                 ? Decision.ALLOW : Decision.DENY;
-        if (decision == Decision.DENY) {
-            LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
-                    servicePrincipal, action, resourceArn, sourceArn);
-        }
-        return decision;
     }
 
     /**
@@ -144,26 +160,39 @@ public class ServiceCallAuthorizer {
      * {@code resourceArn}, as Elastic Load Balancing writes access logs as its Region's ELB account where a bucket
      * policy grants that account. The target's resource policy decides alone, as for a service principal: an Allow
      * that names the account, by its root ARN or its ID, allows, since the account belongs to AWS and never to the
-     * resource's owner.
+     * resource's owner. Like {@link #decide}, it logs no refusal.
      */
     public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
                                      String sourceAccount) {
-        if (!config.services().iam().enforcementEnabled()) {
+        return authorizeAccount(principalArn, action, resourceArn, sourceArn, sourceAccount, Map.of());
+    }
+
+    /** As above, with the keys the target service adds for the request, such as {@code s3:x-amz-acl} for an upload. */
+    public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
+                                     String sourceAccount, Map<String, List<String>> requestKeys) {
+        if (!enforces()) {
             return Decision.ALLOW;
         }
         TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.accountCallContext(
                 principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
-        Decision decision = switch (evaluator.evaluateResourcePolicy(
-                target.documents(), principalArn, action, resourceArn, context)) {
-            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT -> Decision.ALLOW;
+        IamConditionContextResolver.putServiceCallTransport(context);
+        context.putAll(requestKeys);
+        ResourcePolicyDecision resourcePolicy = putRegionCalled(context, resourceArn, sourceArn)
+                ? evaluator.evaluateResourcePolicy(target.documents(), principalArn, action, resourceArn, context)
+                : ResourcePolicyDecision.NEUTRAL;
+        return switch (resourcePolicy) {
+            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT, GRANT, GRANT_TO_SESSION -> Decision.ALLOW;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> Decision.DENY;
         };
-        if (decision == Decision.DENY) {
-            LOG.infov("IAM enforcement DENY: principal={0} action={1} resource={2} source={3}",
-                    principalArn, action, resourceArn, sourceArn);
-        }
-        return decision;
+    }
+
+    /** Sets the Region the call is made in ({@link ResourcePolicyProviders#regionCalled}); false when it is not known. */
+    private boolean putRegionCalled(Map<String, List<String>> context, String resourceArn, String sourceArn) {
+        String region = ResourcePolicyProviders.regionCalled(resourcePolicyProviders, resourceArn, context,
+                AwsArnUtils.regionOrDefault(sourceArn, null));
+        IamConditionContextResolver.putRegionCalled(context, region);
+        return region != null;
     }
 
     // The resource policies on the target and the account that owns it; documents is null when it has none.

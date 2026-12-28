@@ -234,7 +234,7 @@ ARN of each.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | The image builds run in. It needs a shell, Bash and Git |
+| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63` | The image builds run in. It needs a shell, Bash and Git |
 | `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of builds and servers |
 
 ## Examples

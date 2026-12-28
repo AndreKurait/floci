@@ -28,6 +28,9 @@ import java.util.regex.Pattern;
  * <p>The check answers either way. {@link #check} throws the first violation in the service's own
  * wording, {@link #violations} collects all of them in the Smithy wording.
  *
+ * <p>A tag CloudFormation gives a resource itself, for as long as {@link SystemTags} lets it, breaks no rule of a tag's
+ * key and does not count towards the size of what holds it.
+ *
  * <p>Paths start with the operation name: {@code PutReplicationConfiguration.replicationConfiguration.rules[]},
  * with {@code []} for a list element and {@code .key} for a map key. A service whose {@link Messages#element} says
  * otherwise has the elements {@link #check} names by their index.
@@ -295,6 +298,12 @@ public final class RequestConstraintCheck {
         checkValue(JsonNodes.asText(model.path("operations").path(operation)), request, operation);
     }
 
+    /** Whether the input of {@code operation} declares a top-level member {@code member}. */
+    public boolean declares(String operation, String member) {
+        String input = JsonNodes.asText(model.path("operations").path(operation));
+        return model.path("shapes").path(input).path("members").has(member);
+    }
+
     /** Whether the model holds the input shape of {@code operation}. */
     public boolean holds(String operation) {
         return model.path("operations").has(operation);
@@ -316,6 +325,23 @@ public final class RequestConstraintCheck {
             throw new IllegalArgumentException(operation + "." + member + " is not a modeled member");
         }
         checkValue(shape, value, operation + "." + member);
+    }
+
+    /**
+     * Checks {@code operation}'s top-level {@code members} in the order given: a required one that {@code request}
+     * leaves out or gives as null, and what a given one's value breaks. The rest of the request is not checked.
+     */
+    public void check(String operation, List<String> members, JsonNode request) {
+        JsonNode input = model.path("shapes").path(JsonNodes.asText(model.path("operations").path(operation)));
+        Set<String> required = new HashSet<>();
+        input.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+        for (String member : members) {
+            if (request.hasNonNull(member)) {
+                checkMember(operation, member, request.get(member));
+            } else if (required.contains(member)) {
+                throw messages.required(operation + "." + member);
+            }
+        }
     }
 
     /** Checks a modeled request list's count without validating its members as one batch error. */
@@ -352,10 +378,11 @@ public final class RequestConstraintCheck {
             case "blob" -> value.binaryValue().length;
             case "integer", "long" -> JsonNodes.longValue(value);
             case "float", "double" -> JsonNodes.doubleValue(value);
-            default -> value.size();
+            default -> counted(shape, value);
         };
         checkBounds(shape, path, type, size);
-        if (patterns.containsKey(name) && !patterns.get(name).matcher(JsonNodes.asText(value)).matches()) {
+        if (patterns.containsKey(name) && !patterns.get(name).matcher(JsonNodes.asText(value)).matches()
+                && !SystemTags.given(JsonNodes.asText(value))) {
             throw messages.pattern(path, VendoredPatterns.quoted(shape));
         }
         if (shape.has("enum")) {
@@ -627,8 +654,10 @@ public final class RequestConstraintCheck {
                 if (!value.isString()) {
                     throw messages.type(errorPath, type);
                 }
-                found.addAll(VendoredShapes.stringViolations(shape, patterns.get(name), value.stringValue(null), path,
-                        form, order.patternBeforeLength()));
+                if (!SystemTags.given(value.stringValue(null))) {
+                    found.addAll(VendoredShapes.stringViolations(shape, patterns.get(name), value.stringValue(null), path,
+                            form, order.patternBeforeLength()));
+                }
             }
             case "integer", "long" -> collectInteger(shape, type, value, path, errorPath, form, found);
             case "float", "double" -> {
@@ -684,7 +713,7 @@ public final class RequestConstraintCheck {
             return;
         }
         String listText = elementsText(value);
-        String size = sizeViolation(shape, value.size());
+        String size = sizeViolation(shape, counted(shape, value));
         if (size != null) {
             found.add(form.constraint(path, listText, size));
         }
@@ -710,7 +739,7 @@ public final class RequestConstraintCheck {
             collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
-        String size = sizeViolation(shape, value.size());
+        String size = sizeViolation(shape, counted(shape, value));
         if (size != null) {
             found.add((memberForm == SmithyValidationErrors.Violations.OF_THE_INPUT ? memberForm
                     : SmithyValidationErrors.Violations.WITHOUT_VALUES).constraint(path, null, size));
@@ -735,7 +764,7 @@ public final class RequestConstraintCheck {
             texts.add(item.isNull() ? "null" : structureText.text(memberName, item));
         }
         String listText = texts.toString();
-        String size = sizeViolation(shape, value.size());
+        String size = sizeViolation(shape, counted(shape, value));
         if (size != null) {
             found.add(form.constraint(path, listText, size));
         }
@@ -755,7 +784,7 @@ public final class RequestConstraintCheck {
             throw messages.type(errorPath, "map");
         }
         String mapText = mapText(value);
-        String size = sizeViolation(shape, value.size());
+        String size = sizeViolation(shape, counted(shape, value));
         if (size != null) {
             found.add(form.constraint(path, mapText, size));
         }
@@ -792,7 +821,7 @@ public final class RequestConstraintCheck {
         if (!fits) {
             throw messages.type(errorPath, type);
         }
-        if (!"string".equals(type)) {
+        if (!"string".equals(type) || SystemTags.given(item.stringValue(null))) {
             return false;
         }
         return !VendoredShapes.stringViolations(shape, patterns.get(name), item.stringValue(null), errorPath,
@@ -824,6 +853,15 @@ public final class RequestConstraintCheck {
             rules.add("Member must not be null");
         }
         return rules;
+    }
+
+    /**
+     * How many entries of the list or map {@code value} the size rules of {@code shape} see. The tags CloudFormation
+     * gives do not count towards the most it may have, but they do towards the least.
+     */
+    private static int counted(JsonNode shape, JsonNode value) {
+        int least = Math.min(value.size(), JsonNodes.asInt(shape.path("min"), 0));
+        return Math.max(least, value.size() - SystemTags.givenIn(value));
     }
 
     private static String sizeViolation(JsonNode shape, int size) {

@@ -63,7 +63,9 @@ public class ConfigurationProfile {
     public void setRetrievalRoleArn(String retrievalRoleArn) { this.retrievalRoleArn = retrievalRoleArn; }
 
     public List<Validator> getValidators() { return validators; }
-    public void setValidators(List<Validator> validators) { this.validators = validators; }
+    public void setValidators(List<Validator> validators) {
+        this.validators = validators == null || validators.isEmpty() ? null : List.copyOf(validators);
+    }
 
     public String getKmsKeyIdentifier() { return kmsKeyIdentifier; }
     public void setKmsKeyIdentifier(String kmsKeyIdentifier) { this.kmsKeyIdentifier = kmsKeyIdentifier; }
@@ -72,5 +74,7 @@ public class ConfigurationProfile {
     public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
 
     public Map<String, String> getTags() { return tags; }
-    public void setTags(Map<String, String> tags) { this.tags = tags != null ? tags : new HashMap<>(); }
+    public void setTags(Map<String, String> tags) {
+        this.tags = tags == null ? new HashMap<>() : new HashMap<>(tags);
+    }
 }

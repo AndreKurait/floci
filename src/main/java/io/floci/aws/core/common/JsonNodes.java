@@ -1,6 +1,8 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
@@ -8,17 +10,22 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Jackson 2's lenient {@link JsonNode} accessors, for code that reads AWS input with them.
  *
  * <p>Jackson 3 throws where Jackson 2 coerced: {@code asString()} on an object or array,
  * {@code stringValue()} on a value that is not a string, and {@code intValue()}, {@code longValue()},
- * {@code doubleValue()}, {@code decimalValue()} and {@code booleanValue()} on a value of another type. It also coerces a JSON
- * {@code null} to {@code ""} where Jackson 2's {@code asText()} gave {@code "null"}. Request parsing and
+ * {@code doubleValue()}, {@code decimalValue()} and {@code booleanValue()} on a value of another type. Request parsing and
  * the document engines (Step Functions, CloudFormation, EventBridge, API Gateway mapping templates) were
  * written against the Jackson 2 results, so a client sending the wrong type gets the same answer as
  * before instead of an internal error.
+ *
+ * <p>A JSON {@code null} is where the two readers of text part. In a request it is a member left out: AWS's
+ * protocols have a server drop it (Smithy's protocol tests, "Null structure values are dropped"), so
+ * {@link #asText(JsonNode)} reads it as it reads a missing one. In a document that a customer writes, such as an
+ * event, a state's input or a function's answer, null is a value, and {@link #documentText(JsonNode)} gives its text.
  */
 public final class JsonNodes {
 
@@ -26,10 +33,18 @@ public final class JsonNodes {
     }
 
     /**
-     * Jackson 2's {@code asText()}: a scalar's text, {@code "null"} for a JSON null, {@code ""} for a
-     * missing node, an object or an array.
+     * A request member's text: a scalar's text, {@code ""} for a JSON null as for a missing node, and for an object
+     * or an array.
      */
     public static String asText(JsonNode node) {
+        return asText(node, "");
+    }
+
+    /**
+     * Jackson 2's {@code asText()}, for a value inside a document: a scalar's text, {@code "null"} for a JSON null,
+     * {@code ""} for a missing node, an object or an array.
+     */
+    public static String documentText(JsonNode node) {
         if (node.isNull()) {
             return "null";
         }
@@ -42,13 +57,46 @@ public final class JsonNodes {
 
     /**
      * Jackson 2's {@code asText(String)}: {@code defaultValue} for a JSON null or a missing node,
-     * {@link #asText(JsonNode)} otherwise.
+     * the value's text otherwise.
      */
     public static String asText(JsonNode node, String defaultValue) {
         if (node.isNull() || node.isMissingNode()) {
             return defaultValue;
         }
-        return asText(node);
+        return documentText(node);
+    }
+
+    /**
+     * {@code request} without the members that are null, its own and those of the structures in it, which is how a
+     * server reads them. A null in a list stays. Not for a request that holds a document, whose nulls are values.
+     */
+    public static JsonNode dropNulls(JsonNode request) {
+        if (request instanceof ObjectNode structure) {
+            structure.properties().removeIf(member -> member.getValue().isNull());
+        }
+        request.forEach(JsonNodes::dropNulls);
+        return request;
+    }
+
+    /**
+     * The members of the request {@code body} as {@code mapper} reads them, without its own that are null, which is how a
+     * server reads them. The nulls of a member stay: it may be a map or a document, whose nulls are values.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> members(ObjectMapper mapper, String body) {
+        Map<String, Object> members = mapper.readValue(body, Map.class);
+        if (members != null) {
+            members.values().removeIf(Objects::isNull);
+        }
+        return members;
+    }
+
+    /** {@link #members(ObjectMapper, String)} of a {@code request} that is parsed already. */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> members(ObjectMapper mapper, JsonNode request) {
+        Map<String, Object> members = mapper.convertValue(request, Map.class);
+        members.values().removeIf(Objects::isNull);
+        return members;
     }
 
     /** The {@link #asText(JsonNode)} of each element of {@code list}, none for a scalar, a null or a missing node. */

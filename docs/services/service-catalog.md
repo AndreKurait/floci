@@ -1,6 +1,8 @@
 # AWS Service Catalog
 
 **Protocol:** AWS JSON 1.1  
+**Smithy RPC v2 CBOR:** `POST /service/AWS242ServiceCatalogService/operation/<Action>` with `smithy-protocol: rpc-v2-cbor`, which the service model lists first
+
 **Signing name:** `servicecatalog`
 
 Floci persists portfolios, products and provisioning-artifact metadata, TagOptions,
@@ -63,7 +65,7 @@ earlier version, which is still removed so that it cannot block
 | `UpdatePortfolioShare` | Create or overwrite a portfolio share with a fresh token; identical to `CreatePortfolioShare` and no existing share is required. |
 | `CreatePortfolioShare` | Share a portfolio with an account or organization node; completes immediately. |
 | `DescribePortfolioShareStatus` | Report the status of a share operation by its token; always terminal. |
-| `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`, and a `Name` given instead of `Id` is still resolved as an id. |
+| `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`. |
 | `DescribePortfolioShares` | List a portfolio's shares with `PageSize` / `PageToken` pagination; every share reports `Accepted: true`. |
 | `ListPortfoliosForProduct` | List the portfolios a product is associated with. |
 | `CopyProduct` | Copy a product's metadata synchronously; the returned copy token is already terminal. |
@@ -76,14 +78,14 @@ earlier version, which is still removed so that it cannot block
 | `AssociateServiceActionWithProvisioningArtifact` | Store a service-action/provisioning-artifact association; no list operation ever reads it back. |
 | `BatchAssociateServiceActionWithProvisioningArtifact` | Store several service-action associations in one call, reporting per-entry failures; no list operation ever reads them back. |
 | `BatchDisassociateServiceActionFromProvisioningArtifact` | Remove multiple service-action associations in one call. |
-| `CreateConstraint` | Create a constraint on a product/portfolio pair; `Parameters` is echoed back in the response but never persisted. |
+| `CreateConstraint` | Create a constraint on a product/portfolio pair; `Parameters` is stored as given and not enforced. |
 | `CreateProvisionedProductPlan` | Create a provisioned product plan record; no `ResourceChanges` preview is computed. |
 | `CreateServiceAction` | Create a self-service action definition. |
 | `DeleteConstraint` | Delete a constraint. |
 | `DeleteProvisionedProductPlan` | Delete a provisioned product plan. |
 | `DeleteProvisioningArtifact` | Delete a provisioning artifact from a product. |
 | `DeleteServiceAction` | Delete a service action. |
-| `DescribeConstraint` | Return a constraint's details; `ConstraintParameters` is never returned. |
+| `DescribeConstraint` | Return a constraint's details and its `ConstraintParameters`. |
 | `DescribeProductView` | Return a product's consumer view; product-view ids are not modelled, so `Id` must be a product or provisioning-artifact id. |
 | `DescribeProvisionedProduct` | Return a provisioned product's details. |
 | `DescribeProvisionedProductPlan` | Return a provisioned product plan's identity fields; no `Status` or `ResourceChanges` is reported. |
@@ -144,7 +146,18 @@ the Region the request is sent to.
 
 `ProvisionProduct` resolves the product named by `ProductId` or `ProductName` and rejects one the catalog does not hold with `ResourceNotFoundException`; a request naming neither is rejected with `InvalidParametersException`. A supplied `ProvisioningArtifactId` or `ProvisioningArtifactName` must belong to that product, and when neither is supplied the product's first artifact is used.
 
+`DescribeProduct`, `DescribeProductAsAdmin`, `DescribeProvisioningArtifact` and `DescribeProvisioningParameters` find
+their product the same way. An ID given decides alone: when no product has it, the request is refused whatever name
+stands beside it, and an artifact's ID finds no product here. A name several products have is rejected with
+`DuplicateResourceException`.
+A `DescribeProvisioningArtifact` without `ProductId` and `ProductName` is rejected with `InvalidParametersException`.
+[AWS's page](https://docs.aws.amazon.com/servicecatalog/latest/dg/API_DescribeProvisioningArtifact.html) gives the
+artifact "for the specified product" but requires neither; what AWS answers to a request with neither was not measured.
+
 When the resolved product is the Account Factory product, `ProvisionProduct` creates a real Organizations member account through the Organizations service — reusing an existing account when `AccountEmail` already matches one — moves it under the OU named by the `ManagedOrganizationalUnit` provisioning parameter, and persists an `AVAILABLE` provisioned product of type `CONTROL_TOWER_ACCOUNT`. Organizational-unit display labels such as `Infrastructure (ou-...)` are resolved to their underlying OU IDs. Any other product persists an `AVAILABLE` provisioned product of type `CFN_STACK` and never touches Organizations.
+
+`CreateProduct` without its `Name`, `Owner`, `ProductType` or `IdempotencyToken` is a `ValidationException` naming each
+one left out. The AWS SDKs and the AWS CLI fill in an `IdempotencyToken` a caller gives none for.
 
 ## Limitations
 
@@ -248,3 +261,33 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_SERVICECATALOG_ENABLED` | `true` | Enable or disable AWS Service Catalog |
+
+## CloudFormation
+
+A stack creates, updates and deletes these types:
+
+| Type | `Ref` | Attributes |
+| --- | --- | --- |
+| `AWS::ServiceCatalog::Portfolio` | ID | `Id`, `PortfolioName` |
+| `AWS::ServiceCatalog::CloudFormationProduct` | ID | `Id`, `ProductName`, `ProvisioningArtifactIds`, `ProvisioningArtifactNames` (the last two comma-separated) |
+| `AWS::ServiceCatalog::ServiceAction`, `TagOption`, `LaunchRoleConstraint`, `LaunchNotificationConstraint`, `LaunchTemplateConstraint`, `ResourceUpdateConstraint`, `StackSetConstraint` | ID | `Id` |
+| `AWS::ServiceCatalog::PortfolioShare` | `<PortfolioId>\|<AccountId>` | |
+| `AWS::ServiceCatalog::PortfolioProductAssociation` | `<PortfolioId>\|<ProductId>` | |
+| `AWS::ServiceCatalog::PortfolioPrincipalAssociation` | `<PortfolioId>\|<PrincipalARN>` | |
+| `AWS::ServiceCatalog::ServiceActionAssociation` | `<ProductId>\|<ProvisioningArtifactId>\|<ServiceActionId>` | |
+| `AWS::ServiceCatalog::TagOptionAssociation` | `<TagOptionId>\|<ResourceId>` | |
+
+- An update keeps the versions of a product whose name and template stay as they are in
+  `ProvisioningArtifactParameters`, adds the new ones and then deletes those the template no longer has. With
+  `ReplaceProvisioningArtifacts` on, every version is made anew under another ID, as on
+  [AWS's page of the type](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-servicecatalog-cloudformationproduct.html).
+  A template that drops the whole property leaves the versions as they are.
+- A changed name, description, setting, tag or constraint parameter is an update in place. An association
+  whose sides change is made anew before the old one goes.
+- A setting that the template drops, such as `Description`, stays as it is.
+- With IAM enforcement on, a launch role constraint and the `AssumeRole` of a service action need
+  `iam:PassRole` for the role, and each version of a product after the first needs
+  `servicecatalog:CreateProvisioningArtifact` on that product.
+- `StackInstanceControl` and `SourcePortfolioId` are accepted and ignored.
+- `AWS::ServiceCatalog::AcceptedPortfolioShare` and `CloudFormationProvisionedProduct` are not provisioned: Floci
+  shows no portfolio to another account, and `ProvisionProduct` makes no stack.

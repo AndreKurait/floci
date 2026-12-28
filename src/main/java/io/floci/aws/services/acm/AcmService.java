@@ -2,22 +2,28 @@ package io.floci.aws.services.acm;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.acm.model.AmazonN2;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateOptions;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.CertificateType;
+import io.floci.aws.services.acm.model.CertificateUsage;
 import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.acm.model.HttpRedirect;
 import io.floci.aws.services.acm.model.IdempotencyTokenEntry;
@@ -35,7 +41,9 @@ import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -51,8 +59,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -86,16 +96,34 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     /** Key algorithms real ACM accepts for RequestCertificate; the wider enum stays valid for ImportCertificate. */
     private static final Set<KeyAlgorithm> REQUESTABLE_KEY_ALGORITHMS =
         EnumSet.of(KeyAlgorithm.RSA_2048, KeyAlgorithm.EC_prime256v1, KeyAlgorithm.EC_secp384r1);
+    /** Validity of a PRIVATE certificate ACM issues from a private CA: 13 months, as ACM issues them. */
+    static final long PRIVATE_CERTIFICATE_VALIDITY_DAYS = 395;
+    /** {@code FailureReason} of a PRIVATE certificate whose CA is not ACTIVE. */
+    static final String PCA_INVALID_STATE = "PCA_INVALID_STATE";
     @Inject
     Instance<AcmCertificateReferenceProvider> referenceProviders;
+    @Inject
+    Instance<AcmPrivateCertificateAuthorities> privateAuthorities;
+    /** The EventBridge events ACM sends (Available, Approaching Expiration, Expired); absent in unit tests. */
+    @Inject
+    Instance<AcmEventPublisher> events;
+
+    /** The prefix of the tags that name a user of their certificate; empty without the setting. */
+    Optional<String> inUseByTagPrefix = Optional.empty();
 
     private final StorageBackend<String, Certificate> store;
     private final CertificateGenerator certificateGenerator;
     private final FlociCertificateAuthority certificateAuthority;
     private final RegionResolver regionResolver;
     private final int validationWaitSeconds;
+    private final Clock clock;
     private final AtomicInteger accountDaysBeforeExpiry = new AtomicInteger(45);
+    /** Whether PutAccountConfiguration has set DaysBeforeExpiry; until then public certificates use 30. */
+    private final AtomicBoolean accountExpiryConfigured = new AtomicBoolean(false);
     private final AtomicBoolean securityWarningLogged = new AtomicBoolean(false);
+    /** Issues the pending certificates that a TLS handshake asks for, which must not do it itself; one worker each. */
+    private final Executor settler = ApplicationLoaderThreads.virtual(AcmService.class, "acm-settle");
+    private final Set<String> settling = ConcurrentHashMap.newKeySet();
 
     /**
      * Idempotency token cache using lazy expiration (1-hour TTL).
@@ -119,16 +147,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             certificateAuthority,
             regionResolver,
             config.services().acm().validationWaitSeconds());
+        inUseByTagPrefix = config.services().acm().inUseByTagPrefix();
     }
 
     AcmService(StorageBackend<String, Certificate> store, CertificateGenerator certificateGenerator,
                FlociCertificateAuthority certificateAuthority, RegionResolver regionResolver,
                int validationWaitSeconds) {
+        this(store, certificateGenerator, certificateAuthority, regionResolver, validationWaitSeconds,
+                Clock.systemUTC());
+    }
+
+    AcmService(StorageBackend<String, Certificate> store, CertificateGenerator certificateGenerator,
+               FlociCertificateAuthority certificateAuthority, RegionResolver regionResolver,
+               int validationWaitSeconds, Clock clock) {
         this.store = store;
         this.certificateGenerator = certificateGenerator;
         this.certificateAuthority = certificateAuthority;
         this.regionResolver = regionResolver;
         this.validationWaitSeconds = validationWaitSeconds;
+        this.clock = clock;
     }
 
     /**
@@ -163,7 +200,33 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                                           Map<String, String> tags, Map<String, String> validationDomains,
                                           String region) {
         return requestCertificate(domainName, sans, validationMethod, idempotencyToken, keyAlgorithm,
-            certAuthorityArn, options, tags, validationDomains, region, null);
+            certAuthorityArn, options, tags, validationDomains, null, region);
+    }
+
+    /** As above, for an Amazon N2 certificate when {@code amazonN2} is not null. */
+    public Certificate requestCertificate(String domainName, List<String> sans, ValidationMethod validationMethod,
+                                          String idempotencyToken, KeyAlgorithm keyAlgorithm,
+                                          String certAuthorityArn, CertificateOptions options,
+                                          Map<String, String> tags, Map<String, String> validationDomains,
+                                          AmazonN2 amazonN2, String region) {
+        requireRequestableN2(amazonN2, certAuthorityArn, validationMethod);
+        return requestCertificate(domainName, sans, validationMethod, idempotencyToken, keyAlgorithm,
+            certAuthorityArn, options, tags, validationDomains, amazonN2, region, null);
+    }
+
+    private static void requireRequestableN2(AmazonN2 amazonN2, String certAuthorityArn,
+                                             ValidationMethod validationMethod) {
+        if (amazonN2 == null) {
+            return;
+        }
+        if (certAuthorityArn != null && !certAuthorityArn.isEmpty()) {
+            throw new AwsException("ValidationException",
+                "RootHierarchyType and CertificateAuthorityArn can't be specified together.", 400);
+        }
+        if (validationMethod != ValidationMethod.DNS) {
+            throw new AwsException("ValidationException",
+                "A certificate with a RootHierarchyType must specify the ValidationMethod DNS.", 400);
+        }
     }
 
     /**
@@ -176,14 +239,14 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     public Certificate requestCloudFrontManagedCertificate(String domainName, List<String> sans,
                                                            String transparencyLogging, String region) {
         return requestCertificate(domainName, sans, ValidationMethod.HTTP, null, null, null,
-            new CertificateOptions(transparencyLogging, "DISABLED"), Map.of(), Map.of(), region, "CLOUDFRONT");
+            new CertificateOptions(transparencyLogging, "DISABLED"), Map.of(), Map.of(), null, region, "CLOUDFRONT");
     }
 
     private Certificate requestCertificate(String domainName, List<String> sans, ValidationMethod validationMethod,
                                            String idempotencyToken, KeyAlgorithm keyAlgorithm,
                                            String certAuthorityArn, CertificateOptions options,
                                            Map<String, String> tags, Map<String, String> validationDomains,
-                                           String region, String managedBy) {
+                                           AmazonN2 amazonN2, String region, String managedBy) {
         logSecurityWarningOnce();
         validateDomainName(domainName);
         validateSans(sans);
@@ -197,7 +260,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
         // Check idempotency with parameter validation
         if (idempotencyToken != null && !idempotencyToken.isEmpty()) {
-            int requestHash = computeRequestHash(domainName, sans, alg);
+            int requestHash = computeRequestHash(domainName, sans, alg, amazonN2);
             Optional<Certificate> existing = findByIdempotencyToken(idempotencyToken, region, requestHash);
             if (existing.isPresent()) {
                 return existing.get();
@@ -210,9 +273,13 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         // Determine certificate type and initial status
         CertificateType type;
         CertificateStatus status;
+        Optional<AcmPrivateCertificateAuthorities.PrivateCertificateAuthority> authority = Optional.empty();
         if (certAuthorityArn != null && !certAuthorityArn.isEmpty()) {
             type = CertificateType.PRIVATE;
-            status = CertificateStatus.ISSUED;
+            authority = privateAuthority(certAuthorityArn, region);
+            // A private CA that exists but is not ACTIVE cannot sign: ACM fails the certificate.
+            status = authority.isPresent() && !authority.get().active()
+                ? CertificateStatus.FAILED : CertificateStatus.ISSUED;
         } else {
             type = CertificateType.AMAZON_ISSUED;
             // AWS leaves a public certificate PENDING_VALIDATION until its domains are validated. Only
@@ -222,7 +289,21 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
         ValidationMethod method = validationMethod != null ? validationMethod : ValidationMethod.DNS;
 
-        Instant now = Instant.now();
+        // A server leaf signed by the private CA the request names when AWS Private CA holds it, else by
+        // the local CA, so Certificate plus CertificateChain from GetCertificate validate the way an ACM
+        // certificate and its chain do on AWS. A FAILED certificate has no material, and a pending one has
+        // signed nothing yet: it is issued when it leaves PENDING_VALIDATION.
+        CertificateGenerator.GeneratedCertificate generated = null;
+        String chainPem = certificateAuthority.caPem();
+        if (authority.isPresent() && authority.get().active()) {
+            generated = certificateGenerator.generateIssuedCertificate(domainName, sans, alg, null,
+                authority.get().issuer(), CertificateGenerator.LeafUsage.SERVER, privateNotAfter(authority.get()));
+            chainPem = authority.get().chainPem();
+        } else if (status == CertificateStatus.ISSUED) {
+            generated = issueLocally(domainName, sans, alg, amazonN2);
+        }
+
+        Instant now = clock.instant();
 
         Certificate cert = new Certificate();
         cert.setArn(arn);
@@ -240,18 +321,20 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         cert.setType(type);
         cert.setValidationMethod(method);
         cert.setManagedBy(managedBy);
+        cert.setAmazonN2(amazonN2);
         cert.setCreatedAt(now);
         cert.setIssuedAt(status == CertificateStatus.ISSUED ? now : null);
-        cert.setKeyAlgorithm(alg);
-        if (status == CertificateStatus.ISSUED) {
-            // A server leaf signed by the local CA, so Certificate plus CertificateChain from
-            // GetCertificate validate the way an ACM certificate and its chain do on AWS. A pending
-            // certificate has signed nothing yet: it is issued when it leaves PENDING_VALIDATION.
-            applyIssuedMaterial(cert, alg,
-                certificateAuthority.issueServerCertificate(domainName, sans, alg.toCore(), null));
+        if (generated != null) {
+            applyIssuedMaterial(cert, alg, generated, chainPem);
+        } else {
+            cert.setKeyAlgorithm(alg);
+            if (status == CertificateStatus.FAILED) {
+                cert.setFailureReason(PCA_INVALID_STATE);
+            }
         }
         cert.setCertOptions(options != null ? options : CertificateOptions.defaultOptions());
         cert.setCertAuthorityArn(certAuthorityArn);
+        cert.setManagedPrivateAuthority(authority.isPresent());
         cert.setIdempotencyToken(idempotencyToken);
         cert.setTags(tags != null ? new HashMap<>(tags) : new HashMap<>());
 
@@ -267,12 +350,15 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
         // Index idempotency token for fast lookups with TTL
         if (idempotencyToken != null && !idempotencyToken.isEmpty()) {
-            int requestHash = computeRequestHash(domainName, sans, alg);
+            int requestHash = computeRequestHash(domainName, sans, alg, amazonN2);
             idempotencyTokenIndex.put(region + "::" + idempotencyToken,
-                IdempotencyTokenEntry.create(arn, requestHash));
+                IdempotencyTokenEntry.create(arn, requestHash, now));
         }
 
         LOG.infov("Created certificate: {0} in region {1}", arn, region);
+        if (status == CertificateStatus.ISSUED) {
+            announce(cert, AcmEventPublisher.Action.ISSUANCE);
+        }
         return cert;
     }
 
@@ -286,7 +372,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     private synchronized Certificate expireWhenDue(Certificate cert, String region) {
         String storageKey = regionKey(region, cert.extractCertificateId());
         // A certificate a listing scanned may have been deleted since, and must not be written back.
-        if (cert.isExpired() && cert.getStatus() == CertificateStatus.ISSUED && store.get(storageKey).isPresent()) {
+        if (cert.isExpired(clock.instant()) && cert.getStatus() == CertificateStatus.ISSUED
+                && store.get(storageKey).isPresent()) {
             cert.setStatus(CertificateStatus.EXPIRED);
             store.put(storageKey, cert);
         }
@@ -301,7 +388,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     /** The certificates of {@code region}, each in the status a describe reports. */
     List<Certificate> regionCertificates(String region) {
         return store.scan(k -> true).stream()
-            .filter(c -> region.equals(AwsArnUtils.parse(c.getArn()).region()))
+            .filter(c -> AwsArnUtils.isArnFor(c.getArn(), "acm")
+                && region.equals(AwsArnUtils.parse(c.getArn()).region()))
             .map(c -> described(c, region))
             .toList();
     }
@@ -310,6 +398,30 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     public Certificate getCertificate(String certificateArn, String region) {
         return getCertificateByArn(certificateArn, region);
+    }
+
+    /**
+     * The certificate as it is stored now if it is issued, for a TLS handshake. That runs on an event loop, whose other
+     * connections would stop with it, so this never enters the monitor: a load balancer holds it while its listeners
+     * start ({@link #supplyWithCertificatesHeld}). A pending certificate whose validation wait has passed is issued by
+     * a worker, for the handshakes that follow.
+     */
+    public Optional<Certificate> issuedCertificateWithoutWaiting(String certificateArn, String region) {
+        String storageKey = regionKey(region, Certificate.idFromArn(certificateArn));
+        Optional<Certificate> stored = store.get(storageKey).filter(found -> certificateArn.equals(found.getArn()));
+        if (stored.filter(this::validationWaitHasPassed).isPresent() && settling.add(certificateArn)) {
+            String account = regionResolver.getAccountId();
+            settler.execute(() -> {
+                try {
+                    RequestScopes.runAs(account, region, () -> getCertificateByArn(certificateArn, region));
+                } catch (RuntimeException failure) {
+                    LOG.warnv("Could not issue certificate {0}: {1}", certificateArn, failure.getMessage());
+                } finally {
+                    settling.remove(certificateArn);
+                }
+            });
+        }
+        return stored.filter(found -> found.getStatus() == CertificateStatus.ISSUED);
     }
 
     // ============ ListCertificates ============
@@ -493,9 +605,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 }
             }
         }
+        for (Certificate certificate : certificates) {
+            consumersByArn.get(certificate.getArn()).addAll(new TreeMap<>(tags(certificate, true)).values());
+        }
         Map<String, List<String>> snapshot = new LinkedHashMap<>();
         consumersByArn.forEach((arn, consumers) -> snapshot.put(arn, List.copyOf(consumers)));
         return Map.copyOf(snapshot);
+    }
+
+    /** The certificate's tags that name a user of it ({@code in-use-by-tag-prefix}), or all others, which are its own. */
+    private Map<String, String> tags(Certificate certificate, boolean users) {
+        Map<String, String> found = new HashMap<>();
+        if (certificate.getTags() != null) {
+            certificate.getTags().forEach((key, value) -> {
+                if (inUseByTagPrefix.filter(key::startsWith).isPresent() == users) {
+                    found.put(key, value);
+                }
+            });
+        }
+        return found;
     }
 
     // ============ ImportCertificate ============
@@ -532,7 +660,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             String certId = existing == null ? UUID.randomUUID().toString() : existing.extractCertificateId();
             String arn = existing == null ? buildCertificateArn(region, certId) : existingArn;
 
-            Instant now = Instant.now();
+            Instant now = clock.instant();
             KeyAlgorithm keyAlg = certificateGenerator.detectKeyAlgorithm(x509Cert.getPublicKey());
 
             cert = new Certificate();
@@ -553,7 +681,12 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             cert.setCertificateBody(certificatePem);
             cert.setPrivateKey(privateKeyPem);
             cert.setCertificateChain(chainPem);
-            cert.setTags(existing != null ? existing.getTags() : tags);
+            if (existing != null && existing.getTags() != null) {
+                // A reimport cannot set tags: the certificate keeps the ones it has.
+                cert.setTags(new HashMap<>(existing.getTags()));
+            } else {
+                cert.setTags(tags != null ? new HashMap<>(tags) : new HashMap<>());
+            }
 
             String storageKey = regionKey(region, certId);
             if (existing != null && existing.getInUseBy() != null) {
@@ -564,6 +697,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (existingArn != null && !existingArn.isEmpty()) {
             notifyCertificateReimported(cert.getArn(), region);
         }
+        announce(cert, existingArn != null && !existingArn.isEmpty()
+                ? AcmEventPublisher.Action.REIMPORT : AcmEventPublisher.Action.IMPORT);
         LOG.infov("Imported certificate: {0}", cert.getArn());
         return cert;
     }
@@ -581,6 +716,9 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (!cert.canExport()) {
             throw new AwsException("ValidationException",
                 "Certificate is not PRIVATE type and Export is not ENABLED", 400);
+        }
+        if (cert.getCertificateBody() == null) {
+            throw notIssued(cert);
         }
 
         String passphrase;
@@ -610,7 +748,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     private synchronized void markExported(Certificate exported, String region) {
         String storageKey = regionKey(region, exported.extractCertificateId());
         store.get(storageKey)
-            .filter(current -> exported.getCertificateBody().equals(current.getCertificateBody()))
+            .filter(current -> !current.isExported()
+                && exported.getCertificateBody().equals(current.getCertificateBody()))
             .ifPresent(current -> {
                 current.setExported(true);
                 store.put(storageKey, current);
@@ -626,18 +765,18 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         Map<String, String> currentTags = cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>();
         currentTags.putAll(tags);
 
-        if (currentTags.size() > MAX_TAGS) {
+        if (SystemTags.counted(currentTags) > MAX_TAGS) {
             throw new AwsException("TooManyTagsException",
                 "Certificate cannot have more than " + MAX_TAGS + " tags", 400);
         }
 
+        Map<String, String> previous = cert.getTags();
         cert.setTags(currentTags);
-        store.put(regionKey(region, cert.extractCertificateId()), cert);
+        TagCommits.put(store, regionKey(region, cert.extractCertificateId()), cert, previous, cert::setTags);
     }
 
     public Map<String, String> listTagsForCertificate(String certificateArn, String region) {
-        Certificate cert = getCertificateByArn(certificateArn, region);
-        return cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>();
+        return tags(getCertificateByArn(certificateArn, region), false);
     }
 
     public synchronized void removeTagsFromCertificate(String certificateArn, List<Map<String, String>> tagSpecs, String region) {
@@ -660,8 +799,9 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             }
         }
 
+        Map<String, String> previous = cert.getTags();
         cert.setTags(currentTags);
-        store.put(regionKey(region, cert.extractCertificateId()), cert);
+        TagCommits.put(store, regionKey(region, cert.extractCertificateId()), cert, previous, cert::setTags);
     }
 
     @Override
@@ -687,7 +827,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.resource().startsWith("certificate/")) {
+                || !parsed.resource().startsWith(AcmResourceType.CERTIFICATE.prefix())) {
             return Map.of();
         }
         Map<String, String> tags = AccountAwareStorageBackend.readInAccount(store, parsed.accountId(),
@@ -710,6 +850,50 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 "DaysBeforeExpiry must be between 1 and 90", 400);
         }
         this.accountDaysBeforeExpiry.set(daysBeforeExpiry);
+        this.accountExpiryConfigured.set(true);
+    }
+
+    /**
+     * Days before expiry that ACM starts its daily "Approaching Expiration" events for a certificate of
+     * {@code type}: 45 for private and imported certificates and 30 for public ones, unless
+     * PutAccountConfiguration has set DaysBeforeExpiry.
+     */
+    int expiryNoticeDays(CertificateType type) {
+        if (accountExpiryConfigured.get()) {
+            return accountDaysBeforeExpiry.get();
+        }
+        return type == CertificateType.AMAZON_ISSUED ? 30 : 45;
+    }
+
+    /** One stored certificate with the account and Region that hold it. */
+    public record StoredCertificate(String accountId, String region, Certificate certificate) {}
+
+    /** Every stored certificate of every account, for the expiry sweep (it has no request to scope it). */
+    public List<StoredCertificate> listAllCertificates() {
+        List<StoredCertificate> all = new ArrayList<>();
+        if (store instanceof AccountAwareStorageBackend<Certificate> aware) {
+            for (AccountAwareStorageBackend.AccountEntry<Certificate> entry
+                    : aware.scanAllAccountEntries(k -> k.contains("::"))) {
+                all.add(new StoredCertificate(entry.accountId(),
+                        entry.key().substring(0, entry.key().indexOf("::")), entry.value()));
+            }
+            return all;
+        }
+        for (String key : store.keys()) {
+            int separator = key.indexOf("::");
+            if (separator > 0) {
+                store.get(key).ifPresent(cert -> all.add(new StoredCertificate(
+                        AwsArnUtils.parse(cert.getArn()).accountId(), key.substring(0, separator), cert)));
+            }
+        }
+        return all;
+    }
+
+    private void announce(Certificate cert, AcmEventPublisher.Action action) {
+        if (events != null && events.isResolvable()) {
+            // InUse as DescribeCertificate's InUseBy reports it: recorded consumers and live references.
+            events.get().available(cert, action, clock.instant(), !certificateInUseBy(cert).isEmpty());
+        }
     }
 
     @Override
@@ -724,8 +908,8 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             resources.add(new ExplorerResource(
                     arn, "acm:certificate", "acm",
                     parsed.region(), parsed.accountId(),
-                    cert.getCreatedAt() != null ? cert.getCreatedAt() : Instant.now(),
-                    cert.getTags() != null ? cert.getTags() : Map.of()));
+                    cert.getCreatedAt() != null ? cert.getCreatedAt() : clock.instant(),
+                    tags(cert, false)));
         }
         return resources;
     }
@@ -756,7 +940,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                     "Certificate " + certificateArn + " is in use by another service.", 400);
         }
         cert.setStatus(CertificateStatus.REVOKED);
-        cert.setRevokedAt(Instant.now());
+        cert.setRevokedAt(clock.instant());
         store.put(regionKey(region, cert.extractCertificateId()), cert);
         return cert;
     }
@@ -783,8 +967,27 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                     }
                 }
             }
-            CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                cert.getDomainName(), sans, alg.toCore(), null);
+            Optional<AcmPrivateCertificateAuthorities.PrivateCertificateAuthority> authority =
+                privateAuthority(cert.getCertAuthorityArn(), region);
+            if (authority.isPresent() && !authority.get().active()) {
+                // The CA that issued it can no longer sign: the certificate stays as it is, and no error is returned.
+                LOG.infov("Certificate {0} not renewed: its private CA is not ACTIVE", certificateArn);
+                return cert;
+            }
+            if (authority.isEmpty()
+                    && (cert.isManagedPrivateAuthority()
+                        || !certificateAuthority.isIssuedByUs(Pem.parseCertificate(cert.getCertificateBody())))) {
+                cert.setRenewalStatus("FAILED");
+                cert.setRenewalUpdatedAt(clock.instant());
+                store.put(regionKey(region, cert.extractCertificateId()), cert);
+                LOG.infov("Certificate {0} not renewed: its original private CA is unavailable", certificateArn);
+                return cert;
+            }
+            CertificateGenerator.GeneratedCertificate generated = authority.isPresent()
+                ? certificateGenerator.generateIssuedCertificate(cert.getDomainName(), sans, alg, null,
+                    authority.get().issuer(), CertificateGenerator.LeafUsage.SERVER, privateNotAfter(authority.get()))
+                : certificateAuthority.issueServerCertificate(cert.getDomainName(), sans, alg.toCore(), null);
+            String chainPem = authority.isPresent() ? authority.get().chainPem() : certificateAuthority.caPem();
 
             renewed = new Certificate();
             renewed.setArn(cert.getArn());
@@ -795,25 +998,30 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             renewed.setValidationMethod(cert.getValidationMethod());
             renewed.setCreatedAt(cert.getCreatedAt());
             renewed.setImportedAt(cert.getImportedAt());
-            renewed.setIssuedAt(Instant.now());
-            applyIssuedMaterial(renewed, alg, generated);
+            renewed.setIssuedAt(clock.instant());
+            applyIssuedMaterial(renewed, alg, generated, chainPem);
             renewed.setCertOptions(cert.getCertOptions());
             renewed.setCertAuthorityArn(cert.getCertAuthorityArn());
+            renewed.setManagedPrivateAuthority(cert.isManagedPrivateAuthority() || authority.isPresent());
             renewed.setIdempotencyToken(cert.getIdempotencyToken());
             renewed.setTags(cert.getTags() != null ? new HashMap<>(cert.getTags()) : new HashMap<>());
             renewed.setInUseBy(cert.getInUseBy() != null ? new ArrayList<>(cert.getInUseBy()) : new ArrayList<>());
             renewed.setDomainValidationOptions(cert.getDomainValidationOptions() != null
                 ? new ArrayList<>(cert.getDomainValidationOptions()) : new ArrayList<>());
+            renewed.setExported(cert.isExported());
+            renewed.setRenewalStatus("SUCCESS");
+            renewed.setRenewalUpdatedAt(clock.instant());
             store.put(regionKey(region, cert.extractCertificateId()), renewed);
         }
         notifyCertificateReimported(renewed.getArn(), region);
+        announce(renewed, AcmEventPublisher.Action.RENEWAL);
         LOG.infov("Renewed certificate: {0}", renewed.getArn());
         return renewed;
     }
 
-    /** The validity, identity and key material of a leaf issued by the local CA. */
+    /** The validity, identity and key material of an issued leaf, and the chain of the CA that signed it. */
     private void applyIssuedMaterial(Certificate cert, KeyAlgorithm alg,
-                                     CertificateGenerator.GeneratedCertificate generated) {
+                                     CertificateGenerator.GeneratedCertificate generated, String chainPem) {
         cert.setNotBefore(generated.notBefore());
         cert.setNotAfter(generated.notAfter());
         cert.setSerial(generated.serial());
@@ -823,7 +1031,37 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         cert.setSignatureAlgorithm(generated.signatureAlgorithm());
         cert.setCertificateBody(generated.certificatePem());
         cert.setPrivateKey(generated.privateKeyPem());
-        cert.setCertificateChain(certificateAuthority.caPem());
+        cert.setCertificateChain(chainPem);
+    }
+
+    /**
+     * A certificate with no body to return: one that ACM failed to issue. Floci answers
+     * {@code RequestInProgressException}, the modeled error {@code GetCertificate} and {@code ExportCertificate}
+     * document for a certificate that has no body yet; the public docs do not name the error for a failed one.
+     */
+    static AwsException notIssued(Certificate cert) {
+        return new AwsException("RequestInProgressException",
+            "Certificate " + cert.getArn() + " is " + cert.getStatus().name() + " and has no certificate body.", 400);
+    }
+
+    /** 395 days from now, as ACM issues private certificates, but never past the signing CA's own certificate. */
+    private Instant privateNotAfter(AcmPrivateCertificateAuthorities.PrivateCertificateAuthority authority) {
+        Instant end = clock.instant().plus(PRIVATE_CERTIFICATE_VALIDITY_DAYS, ChronoUnit.DAYS);
+        Instant caEnd = authority.issuer().certificate().getNotAfter().toInstant();
+        return end.isAfter(caEnd) ? caEnd : end;
+    }
+
+    /**
+     * The private CA {@code certificateAuthorityArn} names, when AWS Private CA holds one of that ARN in the
+     * caller's account and the Region. Empty otherwise, which keeps the local CA as the signer.
+     */
+    private Optional<AcmPrivateCertificateAuthorities.PrivateCertificateAuthority> privateAuthority(
+            String certificateAuthorityArn, String region) {
+        if (certificateAuthorityArn == null || certificateAuthorityArn.isEmpty()
+                || privateAuthorities == null || !privateAuthorities.isResolvable()) {
+            return Optional.empty();
+        }
+        return privateAuthorities.get().find(certificateAuthorityArn, region);
     }
 
     /** A consumer may acquire IAM before ACM; never invoke it while holding this guard. */
@@ -907,11 +1145,10 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
         cert = current;
         boolean changed = false;
-        if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && validationWaitSeconds >= 0
-                && cert.getCreatedAt() != null
-                && !Instant.now().isBefore(cert.getCreatedAt().plusSeconds(validationWaitSeconds))) {
+        if (validationWaitHasPassed(cert)) {
             issuePending(cert);
             LOG.debugv("Certificate {0} issued after the validation wait", cert.getArn());
+            announce(cert, AcmEventPublisher.Action.ISSUANCE);
             changed = true;
         } else if (cert.getStatus() == CertificateStatus.PENDING_VALIDATION && cert.getSerial() != null) {
             // Repairs a record an earlier release signed immediately regardless of status.
@@ -936,14 +1173,33 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         return cert;
     }
 
+    private boolean validationWaitHasPassed(Certificate cert) {
+        return cert.getStatus() == CertificateStatus.PENDING_VALIDATION && validationWaitSeconds >= 0
+                && cert.getCreatedAt() != null
+                && !clock.instant().isBefore(cert.getCreatedAt().plusSeconds(validationWaitSeconds));
+    }
+
     /** Signs the leaf a pending certificate has not had yet and marks it ISSUED. */
     private void issuePending(Certificate cert) {
         List<String> sans = new ArrayList<>(cert.getSubjectAlternativeNames());
         sans.remove(cert.getDomainName());
         applyIssuedMaterial(cert, cert.getKeyAlgorithm(),
-            certificateAuthority.issueServerCertificate(cert.getDomainName(), sans, cert.getKeyAlgorithm().toCore(), null));
+            issueLocally(cert.getDomainName(), sans, cert.getKeyAlgorithm(), cert.getAmazonN2()),
+            certificateAuthority.caPem());
         cert.setStatus(CertificateStatus.ISSUED);
-        cert.setIssuedAt(Instant.now());
+        cert.setIssuedAt(clock.instant());
+    }
+
+    /** A leaf the local CA signs: an Amazon N2 one for its usage and as long as its root allows, else a server's. */
+    private CertificateGenerator.GeneratedCertificate issueLocally(String domainName, List<String> sans,
+                                                                   KeyAlgorithm alg, AmazonN2 amazonN2) {
+        if (amazonN2 == null) {
+            return certificateAuthority.issueServerCertificate(domainName, sans, alg.toCore(), null);
+        }
+        return certificateAuthority.issueCertificate(domainName, sans, alg.toCore(),
+            amazonN2.certificateUsage() == CertificateUsage.CLIENT_AUTH_ONLY
+                ? CertificateGenerator.LeafUsage.CLIENT : CertificateGenerator.LeafUsage.SERVER,
+            clock.instant().plus(amazonN2.rootHierarchyType().validityDays(), ChronoUnit.DAYS));
     }
 
     /**
@@ -981,7 +1237,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         }
 
         // Lazy expiration: remove expired entries on lookup
-        if (entry.isExpired()) {
+        if (entry.isExpired(clock.instant())) {
             idempotencyTokenIndex.remove(indexKey);
             return Optional.empty();
         }
@@ -999,13 +1255,15 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Computes a hash of request parameters for idempotency validation.
-     * Parameters include: domainName, SANs (order-independent), keyAlgorithm.
+     * Parameters include: domainName, SANs (order-independent), keyAlgorithm, the N2 root and usage.
      */
-    private int computeRequestHash(String domainName, List<String> sans, KeyAlgorithm keyAlgorithm) {
+    private int computeRequestHash(String domainName, List<String> sans, KeyAlgorithm keyAlgorithm,
+                                   AmazonN2 amazonN2) {
         return Objects.hash(
             domainName,
             sans != null ? new HashSet<>(sans) : null,
-            keyAlgorithm
+            keyAlgorithm,
+            amazonN2
         );
     }
 
@@ -1056,7 +1314,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         if (tags == null) return;
 
         // Check total number of tags
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("ValidationException",
                 "Cannot have more than " + MAX_TAGS + " tags", 400);
         }
@@ -1069,7 +1327,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 throw new AwsException("ValidationException",
                     "Tag key must be 1-" + MAX_TAG_KEY_LENGTH + " characters", 400);
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                     "Tag key cannot start with 'aws:'", 400);
             }
@@ -1134,7 +1392,11 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     private DomainValidation generateDomainValidation(String domain, String requestedValidationDomain,
                                                       ValidationMethod method, CertificateStatus status,
                                                       String region) {
-        String validationStatus = status == CertificateStatus.ISSUED ? "SUCCESS" : "PENDING_VALIDATION";
+        String validationStatus = switch (status) {
+            case ISSUED -> "SUCCESS";
+            case FAILED -> "FAILED";
+            default -> "PENDING_VALIDATION";
+        };
 
         if (method == ValidationMethod.EMAIL) {
             String validationDomain = requestedValidationDomain != null ? requestedValidationDomain : baseDomain(domain);
@@ -1198,7 +1460,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
 
     private String buildCertificateArn(String region, String certId) {
         String accountId = regionResolver.getAccountId();
-        return AwsArnUtils.Arn.of("acm", region, accountId, "certificate/" + certId).toString();
+        return AwsArnUtils.Arn.of("acm", region, accountId, AcmResourceType.CERTIFICATE.prefix() + certId).toString();
     }
 
     private String regionKey(String region, String certId) {

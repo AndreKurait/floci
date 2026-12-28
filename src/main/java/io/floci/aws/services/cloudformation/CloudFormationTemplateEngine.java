@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -14,20 +16,25 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Resolves CloudFormation intrinsic functions and pseudo-parameters in template nodes.
@@ -87,6 +94,10 @@ public class CloudFormationTemplateEngine {
     @FunctionalInterface
     public interface AttributeValueResolver {
         JsonNode resolve(String logicalId, String attributeName, String value);
+
+        default String referenceValue(String logicalId, String physicalId) {
+            return physicalId;
+        }
     }
 
     private final String accountId;
@@ -104,13 +115,27 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
-    private final Function<String, String> resourceTypeResolver;
+    private final boolean retainFailedResources;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
+    private JsonNode templateResources = MissingNode.getInstance();
+    /** The keys of the stack's own tags, or null where nothing gave them. */
+    private Set<String> stackTagKeys;
+    /** What the stack only has to delete it, beside its resources. */
+    private Supplier<List<StackResource>> undeletedResources = List::of;
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
+    private CloudFormationTemplateEngine deployed;
+    /** The engine whose {@link #deployed} this is, which reads the parameters; null for any other. */
+    private CloudFormationTemplateEngine reading;
+    /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
+    private Map<String, String> deployedReferences = Map.of();
+    private Map<String, String> stablePhysicalIds = Map.of();
+    /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
+    private Map<List<String>, String> outsideValues;
 
     /**
      * A minimal engine for a resource provisioned outside any stack (Cloud Control CreateResource).
@@ -123,7 +148,7 @@ public class CloudFormationTemplateEngine {
                                                           UnaryOperator<String> dynamicReferenceResolver) {
         return new CloudFormationTemplateEngine(accountId, region, stackName, stackName,
                 Map.of(), new HashMap<>(), new HashMap<>(), Map.of(), Map.of(), objectMapper,
-                name -> null, dynamicReferenceResolver);
+                name -> null, dynamicReferenceResolver).withStackTagKeys(Set.of());
     }
 
     CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
@@ -213,15 +238,11 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
-        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes,
-                conditions, mappings, objectMapper, importValueResolver, dynamicReferenceResolver,
-                stackOutputResolver, parameterTypes, attributeValueResolver, logicalId -> null);
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes, conditions,
+                mappings, objectMapper, importValueResolver, dynamicReferenceResolver, stackOutputResolver,
+                parameterTypes, attributeValueResolver, false);
     }
 
-    /**
-     * @param resourceTypeResolver a resource's {@code Type} by logical id, {@code null} for one the
-     *                             template does not have (see {@link #attributesOf})
-     */
     CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
                                  Map<String, String> parameters,
                                  Map<String, String> physicalIds,
@@ -233,8 +254,7 @@ public class CloudFormationTemplateEngine {
                                  UnaryOperator<String> dynamicReferenceResolver,
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
-                                 AttributeValueResolver attributeValueResolver,
-                                 Function<String, String> resourceTypeResolver) {
+                                 AttributeValueResolver attributeValueResolver, boolean retainFailedResources) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -250,22 +270,157 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
-        this.resourceTypeResolver = resourceTypeResolver;
+        this.retainFailedResources = retainFailedResources;
+    }
+
+    /**
+     * Runs {@code work} with every dynamic reference, export and stack output keeping the value it was first read with,
+     * so that a property checked and then used is one value, though a parameter or another stack changes in between.
+     */
+    public void readingOnce(Runnable work) {
+        outsideValues = new HashMap<>();
+        try {
+            work.run();
+        } finally {
+            outsideValues = null;
+        }
+    }
+
+    private String read(List<String> name, Supplier<String> value) {
+        if (outsideValues == null) {
+            return value.get();
+        }
+        String known = outsideValues.get(name);
+        if (known == null) {
+            known = value.get();
+            outsideValues.put(name, known);
+        }
+        return known;
+    }
+
+    /** Gives the engine the template's {@code Resources}, which {@link #declared} reads. */
+    public CloudFormationTemplateEngine withTemplateResources(JsonNode resources) {
+        templateResources = resources;
+        return this;
+    }
+
+    /** Gives the engine what a rollback could not delete, which counts among the other resources of the stack. */
+    CloudFormationTemplateEngine withUndeletedResources(Supplier<List<StackResource>> undeleted) {
+        undeletedResources = undeleted;
+        return this;
+    }
+
+    /**
+     * A copy of this engine whose dynamic references {@code resolver} resolves, to {@code references} for those of
+     * Parameter Store that are there.
+     */
+    CloudFormationTemplateEngine resolving(Map<String, String> references, UnaryOperator<String> resolver) {
+        CloudFormationTemplateEngine copy = new CloudFormationTemplateEngine(accountId, region, stackName, stackId,
+                parameters, physicalIds, resourceAttributes, conditions, mappings, objectMapper, importValueResolver,
+                resolver, stackOutputResolver, parameterTypes, attributeValueResolver, retainFailedResources);
+        copy.templateResources = templateResources;
+        copy.stackTagKeys = stackTagKeys;
+        copy.undeletedResources = undeletedResources;
+        return copy.withDeployedReferences(references);
+    }
+
+    /** Gives the engine the values its resolver has for references to Parameter Store: {@link #deployedReferences}. */
+    CloudFormationTemplateEngine withDeployedReferences(Map<String, String> references) {
+        deployedReferences = Map.copyOf(references);
+        return this;
+    }
+
+    /**
+     * The engine of the {@code previous} deployment for a property that {@code current} cannot change on the resource
+     * that is there: it makes another one, or fails. The same reference to Parameter Store has the same value on both
+     * sides, so that a parameter that moved is no reason for either: what the parameter has now, or where
+     * {@code current} goes back to an earlier deployment ({@link #deployedReferences}), what it had then.
+     */
+    public static CloudFormationTemplateEngine forReplacement(CloudFormationTemplateEngine previous,
+                                                              CloudFormationTemplateEngine current) {
+        if (previous == null || current == null) {
+            return previous;
+        }
+        if (!current.deployedReferences().isEmpty()) {
+            return previous.resolving(current.deployedReferences(), current.dynamicReferenceResolver);
+        }
+        return previous.reading == null ? previous : previous.reading;
+    }
+
+    /** Gives the engine of a previous deployment the one that {@link #deployed} returns. */
+    CloudFormationTemplateEngine withDeployed(CloudFormationTemplateEngine asDeployed) {
+        deployed = asDeployed;
+        asDeployed.reading = this;
+        return this;
+    }
+
+    /**
+     * For the engine of a previous deployment, the one that resolves what its {@code {{resolve:ssm:...}}} references
+     * had in that deployment, also where the parameter holds another value by now: what an update changes from, and
+     * what a rollback puts back. This engine reads the parameter. Null where nothing was kept of them.
+     */
+    public CloudFormationTemplateEngine deployed() {
+        return deployed;
+    }
+
+    /**
+     * The values {@link #deployed} has for these references, by the reference, for a provisioner that resolves one
+     * itself. Empty for an engine that reads the parameters.
+     */
+    public Map<String, String> deployedReferences() {
+        return deployedReferences;
+    }
+
+    /** Gives the engine the physical IDs of the last stable state, where the operation goes back to it. */
+    CloudFormationTemplateEngine withStablePhysicalIds(Map<String, String> ids) {
+        stablePhysicalIds = Map.copyOf(ids);
+        return this;
+    }
+
+    /**
+     * Whether the operation goes back to a state that {@code resource} is from. The updates since then changed it in
+     * place, whatever they changed, so it does not take another one to go back.
+     */
+    public boolean goesBackWith(StackResource resource) {
+        return resource.getPhysicalId() != null
+                && resource.getPhysicalId().equals(stablePhysicalIds.get(resource.getLogicalId()));
+    }
+
+    /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */
+    CloudFormationTemplateEngine withStackTagKeys(Set<String> keys) {
+        stackTagKeys = Set.copyOf(keys);
+        return this;
+    }
+
+    /** The keys of the stack's own tags, none outside a stack, or null where they are not known. */
+    public Set<String> stackTagKeys() {
+        return stackTagKeys;
+    }
+
+    /**
+     * The unresolved properties of the resources of {@code type} that the template declares, by logical id, without
+     * those a condition leaves out. Empty when the engine serves no stack's template.
+     */
+    public Map<String, JsonNode> declared(String type) {
+        Map<String, JsonNode> declared = new LinkedHashMap<>();
+        templateResources.properties().forEach(entry -> {
+            JsonNode definition = entry.getValue();
+            String condition = JsonNodes.asText(definition.path("Condition"), null);
+            if (type.equals(JsonNodes.asText(definition.path("Type")))
+                    && (condition == null || conditions.getOrDefault(condition, false))) {
+                declared.put(entry.getKey(), definition.path("Properties"));
+            }
+        });
+        return declared;
+    }
+
+    public boolean retainFailedResources() {
+        return retainFailedResources;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
     public String stackId() {
         return stackId;
-    }
-
-    /** Whether any resource of the stack has this physical id. */
-    public boolean hasPhysicalId(String physicalId) {
-        return physicalIds.containsValue(physicalId);
-    }
-
-    /** The attributes of each of the stack's resources, with the records the stack keeps on them. */
-    public Collection<Map<String, String>> resourceAttributes() {
-        return Collections.unmodifiableCollection(resourceAttributes.values());
     }
 
     /**
@@ -275,7 +430,7 @@ public class CloudFormationTemplateEngine {
     public Optional<Map<String, String>> attributesOf(String resourceType, String physicalId) {
         return physicalIds.entrySet().stream()
                 .filter(resource -> physicalId.equals(resource.getValue())
-                        && resourceType.equals(resourceTypeResolver.apply(resource.getKey())))
+                        && resourceType.equals(JsonNodes.asText(templateResources.path(resource.getKey()).path("Type"))))
                 .findFirst()
                 .map(resource -> resourceAttributes.getOrDefault(resource.getKey(), Map.of()));
     }
@@ -555,7 +710,7 @@ public class CloudFormationTemplateEngine {
                 || !CfnDynamicReferences.holdsDynamicReference(value)) {
             return StringNode.valueOf(value);
         }
-        return StringNode.valueOf(dynamicReferenceResolver.apply(value));
+        return StringNode.valueOf(read(List.of("Reference", value), () -> dynamicReferenceResolver.apply(value)));
     }
 
     /**
@@ -576,6 +731,17 @@ public class CloudFormationTemplateEngine {
             return null;
         }
         return resolved.isString() ? JsonNodes.asText(resolved) : resolved.toString();
+    }
+
+    /** Resolves stored lifecycle metadata without accepting unresolved intrinsic placeholders. */
+    public JsonNode resolveNodeStrict(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        JsonNode resolved = resolveNode(node);
+        if (unresolvedIntrinsics.size() > before) {
+            throw new AwsException("ValidationError", "Unresolved CloudFormation intrinsics: "
+                    + String.join(", ", unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size())), 400);
+        }
+        return resolved;
     }
 
     public String resolveJsonAttributeStrict(JsonNode node) {
@@ -601,7 +767,9 @@ public class CloudFormationTemplateEngine {
             return pseudoParameter.apply(this);
         }
         if (physicalIds.containsKey(name)) {
-            return physicalIds.get(name);
+            String physicalId = physicalIds.get(name);
+            return attributeValueResolver == null ? physicalId
+                    : attributeValueResolver.referenceValue(name, physicalId);
         }
         if (parameters.containsKey(name)) {
             return parameters.get(name);
@@ -611,12 +779,21 @@ public class CloudFormationTemplateEngine {
         return name;
     }
 
+    /**
+     * The name of a variable of {@code Fn::Sub} from what stands between its braces. CloudFormation lets spaces stand
+     * around it, as in {@code ${ Name }}. A literal, {@code ${!Name}}, stays as it is.
+     */
+    static String subVariable(String text) {
+        String name = text.strip();
+        return name.startsWith("!") ? text.stripLeading() : name;
+    }
+
     private String resolveSub(JsonNode sub) {
         String template;
         Map<String, String> vars = new HashMap<>();
         if (sub.isString()) {
             template = sub.stringValue(null);
-        } else if (sub.isArray() && sub.size() == 2) {
+        } else if (sub.isArray() && sub.size() == 2 && sub.get(0).isString()) {
             template = sub.get(0).stringValue(null);
             JsonNode varMap = sub.get(1);
             if (varMap.isObject()) {
@@ -640,7 +817,7 @@ public class CloudFormationTemplateEngine {
                     result.append(template.substring(i));
                     break;
                 }
-                String varName = template.substring(i + 2, end);
+                String varName = subVariable(template.substring(i + 2, end));
                 if (vars.containsKey(varName)) {
                     result.append(vars.get(varName));
                 } else if (varName.startsWith("!")) {
@@ -782,7 +959,7 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::GetAtt")) {
                 JsonNode attribute = resolveGetAttNode(node.get("Fn::GetAtt"));
                 if (attribute.isArray()) {
-                    attribute.forEach(member -> out.add(JsonNodes.asText(member)));
+                    attribute.forEach(member -> out.add(JsonNodes.documentText(member)));
                     return out;
                 }
             }
@@ -983,7 +1160,13 @@ public class CloudFormationTemplateEngine {
         int count = parseInt(resolve(args.get(1)), 0);
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
-        if (slash < 0 || count <= 0 || cidrBits <= 0 || cidrBits > 32) {
+        if (slash < 0 || count <= 0 || cidrBits <= 0) {
+            return List.of();
+        }
+        if (ipBlock.indexOf(':') >= 0) {
+            return resolveIpv6Cidr(ipBlock, slash, count, cidrBits);
+        }
+        if (cidrBits > 32) {
             return List.of();
         }
         long base = ipv4ToLong(ipBlock.substring(0, slash));
@@ -995,6 +1178,48 @@ public class CloudFormationTemplateEngine {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
+        }
+        return out;
+    }
+
+    /**
+     * {@code Fn::Cidr} of an IPv6 block: {@code count} consecutive blocks whose host part is {@code cidrBits}
+     * bits wide (a value of 64 gives /64 blocks), in canonical text. Empty when the block is malformed, the
+     * width is out of range, or the blocks would not fit the source block.
+     */
+    private static List<String> resolveIpv6Cidr(String ipBlock, int slash, int count, int cidrBits) {
+        int sourcePrefix = parseInt(ipBlock.substring(slash + 1), -1);
+        int newPrefix = 128 - cidrBits;
+        if (cidrBits > 128 || sourcePrefix < 0 || sourcePrefix > newPrefix) {
+            return List.of();
+        }
+        BigInteger available = BigInteger.ONE.shiftLeft(newPrefix - sourcePrefix);
+        if (BigInteger.valueOf(count).compareTo(available) > 0) {
+            return List.of();
+        }
+        byte[] raw;
+        try {
+            raw = InetAddress.getByName(ipBlock.substring(0, slash)).getAddress();
+        } catch (UnknownHostException | RuntimeException e) {
+            return List.of();
+        }
+        if (raw.length != 16) {
+            return List.of();
+        }
+        BigInteger base = new BigInteger(1, raw);
+        BigInteger step = BigInteger.ONE.shiftLeft(cidrBits);
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            byte[] bytes = new byte[16];
+            byte[] value = base.add(step.multiply(BigInteger.valueOf(i))).toByteArray();
+            System.arraycopy(value, Math.max(0, value.length - 16), bytes, 16 - Math.min(16, value.length),
+                    Math.min(16, value.length));
+            try {
+                String text = InetAddress.getByAddress(bytes).getHostAddress() + "/" + newPrefix;
+                out.add(CidrCanonicalizer.canonicalize(text).orElse(text));
+            } catch (UnknownHostException e) {
+                return List.of();
+            }
         }
         return out;
     }
@@ -1045,7 +1270,7 @@ public class CloudFormationTemplateEngine {
     }
 
     private String resolveGetAtt(JsonNode getAtt) {
-        return JsonNodes.asText(resolveGetAttNode(getAtt));
+        return JsonNodes.documentText(resolveGetAttNode(getAtt));
     }
 
     private JsonNode resolveGetAttNode(JsonNode getAtt) {
@@ -1091,10 +1316,44 @@ public class CloudFormationTemplateEngine {
         return getAtt.isString() ? getAtt.stringValue(null).split("\\.", 2) : null;
     }
 
+    /** The Region of the stack. */
+    public String region() {
+        return region;
+    }
+
+    /** The account of the stack. */
+    public String accountId() {
+        return accountId;
+    }
+
     /** The attribute a GetAtt reads by the rule of {@link #getAttParts}, empty when the node names none. */
     public String getAttAttributeName(JsonNode getAtt) {
         String[] parts = getAttOperands(getAtt);
         return parts != null && parts.length == 2 ? parts[1] : "";
+    }
+
+    /**
+     * The attributes the resource {@code logicalId} publishes to {@code Fn::GetAtt}, or null when it has none yet.
+     * A resource that changes another's published state after that one was provisioned (a VPC CIDR association
+     * adding an IPv6 block to its VPC) refreshes them here, as CloudFormation reads them when referenced.
+     */
+    public Map<String, String> attributesOf(String logicalId) {
+        return resourceAttributes.get(logicalId);
+    }
+
+    /**
+     * The attributes of every resource of the stack but {@code logicalId}, as this deployment has them: what an
+     * update already provisioned is as it now stands, the rest as the update started. A policy resource reads the
+     * claims its peers kept there before it takes a policy off a target. What the stack only has to delete it is
+     * among them, also where {@code logicalId} is made anew.
+     */
+    public List<Map<String, String>> attributesOfOtherResources(String logicalId) {
+        return Stream.concat(
+                resourceAttributes.entrySet().stream()
+                        .filter(entry -> !entry.getKey().equals(logicalId) && entry.getValue() != null)
+                        .map(Map.Entry::getValue),
+                undeletedResources.get().stream().map(StackResource::getAttributes).filter(Objects::nonNull))
+                .toList();
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {
@@ -1159,7 +1418,7 @@ public class CloudFormationTemplateEngine {
     private String resolveImportValue(JsonNode node) {
         String exportName = resolve(node);
         if (importValueResolver != null) {
-            String value = importValueResolver.apply(exportName);
+            String value = read(List.of("Export", exportName), () -> importValueResolver.apply(exportName));
             if (value != null) {
                 return value;
             }
@@ -1225,7 +1484,12 @@ public class CloudFormationTemplateEngine {
             throw new AwsException("ValidationError",
                     "Template error: Fn::GetStackOutput cannot be resolved outside a stack", 400);
         }
-        return stackOutputResolver.resolve(referencedStack, outputName, referencedRegion, roleArn);
+        return stackOutput(referencedStack, outputName, referencedRegion, roleArn);
+    }
+
+    private String stackOutput(String stack, String output, String outputRegion, String roleArn) {
+        return read(Arrays.asList("Output", stack, output, outputRegion, roleArn),
+                () -> stackOutputResolver.resolve(stack, output, outputRegion, roleArn));
     }
 
     /**
