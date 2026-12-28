@@ -67,6 +67,8 @@ AWS::SNS::TopicPolicy	sns-topics.Attributes.Policy	the topic's default policy, w
 AWS::SSM::Document	ssm-documents.Content	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
 AWS::SSM::Document	ssm-documents.DocumentVersion	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
 AWS::SSM::Document	ssm-documents.Versions	the version of the update stays, the default is the previous one, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_UpdateDocument.html
+AWS::SSM::Parameter	ssm-parameters.Policies	CloudFormation puts the previous properties, and policies stay until others or empty ones are put, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
+AWS::SSM::Parameter	ssm-parameters.Tier	an advanced parameter cannot become a standard one again, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
 AWS::SSO::Application	ssoadmin-application-update-overrides >>	the same settings, kept apart from those of the create
 AWS::SSO::Application	ssoadmin-resource-tag-overrides >>	the same tags, kept apart from those of the create
 AWS::SSO::Instance	ssoadmin-instance-update-states >>	what an update changed is kept apart from what the instance was created with
