@@ -817,6 +817,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         Map<String, Object> loggingConfig = structureMember(request, "LoggingConfig");
         Map<String, Object> imageConfig = structureMember(request, "ImageConfig");
         Map<String, Object> durableConfig = structureMember(request, "DurableConfig");
+        Map<String, Object> tenancyConfig = structureMember(request, "TenancyConfig");
         Map<String, Object> code = structureMember(request, "Code");
 
         String functionName = (String) request.get("FunctionName");
@@ -943,6 +944,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             fn.setVpcId(resolveVpcId(region, vpcConfig));
         }
 
+        fn.setTenantIsolationMode(tenantIsolationMode(tenancyConfig));
         applySnapStart(fn, snapStart);
         applyDurableConfig(fn, durable);
         applyLoggingConfig(fn, loggingConfig);
@@ -950,7 +952,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<LambdaFileSystemConfig> fileSystemConfigs =
                 parseFileSystemConfigs(request.get("FileSystemConfigs"));
         validateFileSystemVpcConfig(fileSystemConfigs, fn.getVpcConfig());
-        requireSnapStartCompatible(fn.getSnapStartApplyOn(), runtime, fn.getEphemeralStorageSize(),
+        requireSnapStartCompatible(fn, fn.getSnapStartApplyOn(), runtime, fn.getEphemeralStorageSize(),
                 fileSystemConfigs);
         fn.setFileSystemConfigs(fileSystemConfigs);
 
@@ -1717,7 +1719,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     ? (String) request.get("Runtime") : fn.getRuntime();
             int requestedEphemeralStorage = request.containsKey("EphemeralStorage") && ephemeralStorage != null
                     ? toInt(ephemeralStorage.get("Size"), 512) : fn.getEphemeralStorageSize();
-            requireSnapStartCompatible(requestedApplyOn, requestedRuntime, requestedEphemeralStorage,
+            requireSnapStartCompatible(fn, requestedApplyOn, requestedRuntime, requestedEphemeralStorage,
                     requestedFileSystemConfigs);
         }
 
@@ -2170,17 +2172,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public InvokeResult invoke(String region, String functionName, String queryQualifier, byte[] payload,
                                InvocationType type, String clientContext, String durableExecutionName,
                                String traceHeader, boolean logTail) {
+        return invoke(region, functionName, queryQualifier, payload, type, clientContext, durableExecutionName,
+                traceHeader, logTail, null);
+    }
+
+    /** As above, for the tenant {@code tenantId}: a function with tenant isolation needs one, any other refuses it. */
+    public InvokeResult invoke(String region, String functionName, String queryQualifier, byte[] payload,
+                               InvocationType type, String clientContext, String durableExecutionName,
+                               String traceHeader, boolean logTail, String tenantId) {
         InvokeTarget target = resolveInvokeTarget(region, functionName, queryQualifier);
         LambdaFunction fn = target.function();
         String qualifier = target.qualifier();
+        LambdaTenancy.requireTenant(fn, tenantId);
         requireDecryptableEnvironment(fn, type);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, qualifier, durableExecutionName, payload, type,
-                traceHeader, logTail);
+                traceHeader, logTail, tenantId);
         if (durable != null) {
             return durable;
         }
-        InvokeResult result = logTail
+        InvokeResult result = tenantId != null
+                ? executorService.invoke(fn, payload, type,
+                        LambdaInvocationChain.currentDepth(), qualifier, clientContext, logTail, tenantId)
+                : logTail
                 ? executorService.invoke(fn, payload, type,
                         LambdaInvocationChain.currentDepth(), qualifier, clientContext, true)
                 : executorService.invoke(fn, payload, type,
@@ -2251,17 +2265,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * as it arrives. Every invocation type runs, as on {@code InvokeWithResponseStream}.
      */
     InvokeResult invokeStreaming(InvokeTarget target, String region, byte[] payload, String clientContext,
-                                 String traceHeader, boolean logTail, ResponseStreamListener listener) {
+                                 String traceHeader, boolean logTail, ResponseStreamListener listener,
+                                 String tenantId) {
         LambdaFunction fn = target.function();
+        LambdaTenancy.requireTenant(fn, tenantId);
         requireDecryptableEnvironment(fn, InvocationType.RequestResponse);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, target.qualifier(), null, payload,
-                InvocationType.RequestResponse, traceHeader, logTail);
+                InvocationType.RequestResponse, traceHeader, logTail, tenantId);
         if (durable != null) {
             return durable;
         }
-        InvokeResult result = executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
-                target.qualifier(), clientContext, logTail, listener);
+        InvokeResult result = tenantId == null
+                ? executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
+                        target.qualifier(), clientContext, logTail, listener)
+                : executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
+                        target.qualifier(), clientContext, logTail, listener, tenantId);
         result.setExecutedVersion(fn.getVersion());
         return result;
     }
@@ -2269,7 +2288,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /** Null for a plain function, and for a DryRun, which only checks the qualifier. */
     private InvokeResult invokeIfDurable(LambdaFunction fn, String region, String qualifier,
                                          String durableExecutionName, byte[] payload, InvocationType type,
-                                         String traceHeader, boolean logTail) {
+                                         String traceHeader, boolean logTail, String tenantId) {
         if (!fn.isDurable()) {
             return null;
         }
@@ -2280,7 +2299,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (type == InvocationType.DryRun) {
             return null;
         }
-        InvokeResult result = invokeDurable(fn, region, durableExecutionName, payload, type, traceHeader, logTail);
+        InvokeResult result = invokeDurable(fn, region, durableExecutionName, payload, type, traceHeader, logTail,
+                tenantId);
         result.setExecutedVersion(fn.getVersion());
         return result;
     }
@@ -2290,7 +2310,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * limit. Event answers 202 as soon as the execution exists.
      */
     private InvokeResult invokeDurable(LambdaFunction fn, String region, String executionName, byte[] payload,
-                                       InvocationType type, String traceHeader, boolean logTail) {
+                                       InvocationType type, String traceHeader, boolean logTail, String tenantId) {
         boolean synchronous = type == InvocationType.RequestResponse;
         if (synchronous && fn.getDurableExecutionTimeout() > MAX_FUNCTION_TIMEOUT_SECONDS) {
             throw new AwsException("InvalidParameterValueException",
@@ -2305,7 +2325,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String input = payload == null || payload.length == 0 ? "{}" : new String(payload, StandardCharsets.UTF_8);
         DurableExecution execution = durableExecutionService.start(new DurableExecutionService.StartRequest(
                 fn.getAccountId(), region, fn.getFunctionName(), fn.getVersion(), executionName, input, synchronous,
-                traceHeader, logTail));
+                traceHeader, logTail, tenantId));
         String requestId = UUID.randomUUID().toString();
         InvokeResult result;
         if (!synchronous) {
@@ -2367,6 +2387,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, payload, type);
     }
 
+    /** As above, for the tenant {@code tenantId} that the integration names. */
+    public InvokeResult invokeTarget(String defaultRegion, String functionReference, byte[] payload,
+                                     InvocationType type, String tenantId) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionReference);
+        return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, null, payload, type, null,
+                null, null, false, tenantId);
+    }
+
     /**
      * Invokes a Lambda target ARN using the account encoded in that ARN.
      *
@@ -2406,7 +2434,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = targetResolver.resolveInvokeTargetForAccount(
                 arn.accountId(), arn.region(), ref.name(), ref.qualifier());
         requireDecryptableEnvironment(fn, type);
-        InvokeResult durable = invokeIfDurable(fn, arn.region(), ref.qualifier(), null, payload, type, null, false);
+        LambdaTenancy.requireTenant(fn, null);
+        InvokeResult durable = invokeIfDurable(fn, arn.region(), ref.qualifier(), null, payload, type, null, false,
+                null);
         if (durable != null) {
             return durable;
         }
@@ -3775,6 +3805,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     : new HashMap<>(fn.getVpcConfig()));
             snapshot.setVpcId(fn.getVpcId());
             snapshot.setSnapStartApplyOn(fn.getSnapStartApplyOn());
+            snapshot.setTenantIsolationMode(fn.getTenantIsolationMode());
             snapshot.setLogFormat(fn.getLogFormat());
             snapshot.setApplicationLogLevel(fn.getApplicationLogLevel());
             snapshot.setSystemLogLevel(fn.getSystemLogLevel());
@@ -4315,6 +4346,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 member + " must be a JSON object or null", 400);
     }
 
+    /** The isolation mode of a TenancyConfig, null without one. It is set when the function is created, and stays. */
+    private static String tenantIsolationMode(Map<String, Object> tenancyConfig) {
+        if (tenancyConfig == null) {
+            return null;
+        }
+        Object mode = tenancyConfig.get("TenantIsolationMode");
+        if (mode == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("tenancyConfig.tenantIsolationMode"));
+        }
+        validateEnum(mode, "tenancyConfig.tenantIsolationMode", List.of(LambdaTenancy.PER_TENANT));
+        return mode.toString();
+    }
+
     private static void validateSnapStart(Object value) {
         if (!(value instanceof Map<?, ?> snapStart)) {
             return;
@@ -4348,11 +4393,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * 512 MB. Provisioned concurrency is refused where it is configured, on the version or alias.
      * A container image function has no runtime to check, so only the other two limits apply to it.
      */
-    private static void requireSnapStartCompatible(String applyOn, String runtime, int ephemeralStorageMb,
+    private static void requireSnapStartCompatible(LambdaFunction fn, String applyOn, String runtime,
+                                                   int ephemeralStorageMb,
                                                    List<LambdaFileSystemConfig> fileSystemConfigs) {
         if (!"PublishedVersions".equals(applyOn)) {
             return;
         }
+        LambdaTenancy.requireNoTenants(fn, "SnapStart");
         if (runtime != null && !snapStartRuntime(runtime)) {
             throw new AwsException("InvalidParameterValueException",
                     "SnapStart is not supported for runtime " + runtime, 400);
@@ -5056,6 +5103,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         Object invokeMode = request.get("InvokeMode");
         validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
+        LambdaTenancy.requireNoTenants(getFunction(region, functionName), "A function URL");
         LambdaUrlConfig urlConfig = new LambdaUrlConfig();
         urlConfig.setAuthType((String) authType);
         if (invokeMode != null) {

@@ -160,6 +160,41 @@ class CloudFormationHandlerAccessIntegrationTest {
         assertTrue(failed.getFirst().resourceStatusReason().contains("wafv2:DeleteIPSet"), failed::toString);
     }
 
+    /** An update deregisters the revision before it, with the right to that. */
+    @Test
+    void aJobDefinitionsRevisionItsCallerMayNotDeregisterStaysActiveAndTheUpdateIsComplete() {
+        grant("batch:RegisterJobDefinition");
+        CfnStackWaits.createStack(deployer, stack, jobDefinition("one"), "CREATE_COMPLETE");
+        String before = physicalId("Job");
+
+        CfnStackWaits.updateStack(deployer, stack, jobDefinition("two"), "UPDATE_COMPLETE");
+
+        List<StackEvent> failed = events("DELETE_FAILED").toList();
+        assertEquals(List.of(before), failed.stream().map(StackEvent::physicalResourceId).toList());
+        assertReason("DELETE_FAILED", "batch:DeregisterJobDefinition");
+        assertRevision(before, "ACTIVE");
+
+        String second = physicalId("Job");
+        grant("batch:RegisterJobDefinition", "batch:DeregisterJobDefinition");
+        CfnStackWaits.updateStack(deployer, stack, jobDefinition("three"), "UPDATE_COMPLETE");
+
+        assertRevision(second, "INACTIVE");
+        assertRevision(physicalId("Job"), "ACTIVE");
+    }
+
+    private static String jobDefinition(String command) {
+        return """
+                {"Resources": {"Job": {"Type": "AWS::Batch::JobDefinition", "Properties": {"Type": "container",
+                  "ContainerProperties": {"Image": "busybox", "Command": ["%s"], "ResourceRequirements": [
+                    {"Type": "VCPU", "Value": "1"}, {"Type": "MEMORY", "Value": "128"}]}}}}}""".formatted(command);
+    }
+
+    private static void assertRevision(String arn, String status) {
+        given().header("Authorization", auth(ACCOUNT, "batch")).contentType("application/json")
+                .body("{\"jobDefinitions\": [\"" + arn + "\"]}").post("/v1/describejobdefinitions")
+                .then().statusCode(200).body("jobDefinitions[0].status", equalTo(status));
+    }
+
     /** CloudFormation makes no call for what an update leaves as it was, also not to undo it. */
     @Test
     void aSetDeletedOutsideTheStackIsMadeAgainOnlyByWhoMayCreateIt() {

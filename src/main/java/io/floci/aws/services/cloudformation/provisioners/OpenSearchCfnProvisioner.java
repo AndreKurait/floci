@@ -45,6 +45,7 @@ import java.util.function.UnaryOperator;
 public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
 
     static final String TYPE = "AWS::OpenSearchService::Domain";
+    private static final String UPDATE_CONFIG = "es:UpdateDomainConfig";
     /** What an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
     static final String SNAPSHOT_ATTR = "__FlociOpenSearchDomainUpdateSnapshot";
     /** The keys of the tags the template gave the domain: an update removes no other. */
@@ -194,6 +195,11 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
                 .forEach(changed::remove);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
+                    // UpgradeDomain gives options with another engine version alone.
+                    if (upgrade == null && !ctx.leaves(TYPE, props, "AdvancedOptions", "DeploymentStrategyOptions")) {
+                        ctx.requireMove(r, UPDATE_CONFIG, UPDATE_CONFIG,
+                                MAPPER.createObjectNode().put("DomainName", name));
+                    }
                     if (upgrade != null) {
                         openSearchService.upgradeDomain(name, upgrade, ctx.region());
                     }

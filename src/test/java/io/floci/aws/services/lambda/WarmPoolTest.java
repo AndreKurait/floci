@@ -1169,6 +1169,68 @@ class WarmPoolTest {
         pool.shutdown();
     }
 
+    private static LambdaFunction tenantFunction(String name) {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName(name);
+        fn.setFunctionArn("arn:aws:lambda:us-east-1:000000000000:function:" + name);
+        fn.setTenantIsolationMode(LambdaTenancy.PER_TENANT);
+        return fn;
+    }
+
+    private static ContainerHandle warm(String containerId, String functionName) {
+        return new ContainerHandle(containerId, functionName, null, ContainerState.WARM);
+    }
+
+    @Test
+    void tenantsOfAFunctionNeverShareAnEnvironment() {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = tenantFunction("tenants");
+        ContainerHandle acme = warm("cid-acme", "tenants");
+        ContainerHandle globex = warm("cid-globex", "tenants");
+        when(containerLauncher.launch(fn)).thenReturn(acme, globex);
+        when(containerLauncher.isAlive(any())).thenReturn(true);
+
+        pool.release(pool.acquire(fn, null, "acme"));
+        assertSame(globex, pool.acquire(fn, null, "globex"), "the idle environment is another tenant's");
+        pool.release(globex);
+
+        assertSame(acme, pool.acquire(fn, null, "acme"));
+        assertSame(globex, pool.acquire(fn, null, "globex"));
+        verify(containerLauncher, times(2)).launch(fn);
+
+        pool.release(acme);
+        pool.release(globex);
+        pool.shutdown();
+    }
+
+    @Test
+    void drainingAFunctionStopsTheEnvironmentsOfItsTenantsIdleOrBusy() {
+        WarmPool pool = buildPool();
+        pool.init();
+        LambdaFunction fn = tenantFunction("tenants-drained");
+        LambdaFunction version = tenantFunction("tenants-drained");
+        version.setFunctionArn(fn.getFunctionArn() + ":1");
+        ContainerHandle idle = warm("cid-idle", "tenants-drained");
+        ContainerHandle busy = warm("cid-busy", "tenants-drained");
+        ContainerHandle ofTheVersion = warm("cid-version", "tenants-drained");
+        when(containerLauncher.launch(fn)).thenReturn(idle, busy);
+        when(containerLauncher.launch(version)).thenReturn(ofTheVersion);
+        pool.release(pool.acquire(version, null, "acme"));
+        pool.release(pool.acquire(fn, null, "acme"));
+        assertSame(busy, pool.acquire(fn, null, "globex"));
+
+        pool.drainEnvironment(fn);
+
+        verify(containerLauncher).stop(idle);
+        verify(containerLauncher, never()).stop(busy);
+        pool.release(busy);
+        verify(containerLauncher).stop(busy);
+        verify(containerLauncher, never()).stop(ofTheVersion);
+
+        pool.shutdown();
+    }
+
     @Test
     void acquire_discardsDeadPooledHandleAndColdStarts() {
         WarmPool pool = buildPool();

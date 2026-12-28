@@ -149,6 +149,22 @@ class ElbV2AuthenticateCognitoIntegrationTest {
         assertNotEquals(before, accessToken(renewed));
     }
 
+    @Test
+    void aClientWhoseFirstSecretWasDeletedStillSignsUsersInAndRenewsTheirSessions() throws Exception {
+        Gateway gateway = newGateway("cognito-rotated");
+        Pool pool = pool(OWNER, "cognito-rotated", gateway.dns());
+        String client = "\"UserPoolId\":\"%s\",\"ClientId\":\"%s\"".formatted(pool.id(), pool.clientId());
+        String first = cognito(OWNER, "ListUserPoolClientSecrets", "{" + client + "}")
+                .path("ClientSecrets").path(0).path("ClientSecretId").asString();
+        cognito(OWNER, "AddUserPoolClientSecret", "{" + client + "}");
+        cognito(OWNER, "DeleteUserPoolClientSecret", "{" + client + ",\"ClientSecretId\":\"" + first + "\"}");
+
+        String session = signedIn(gateway, pool);
+        ElbV2AuthenticateTestSupport.endAccessToken(authentication, session);
+
+        assertEquals(200, send(gateway, "/app", "Cookie: " + SESSION_COOKIE + "=" + session).status());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"AdminDisableUser", "AdminUserGlobalSignOut", "AdminDeleteUser"})
     void aUserWhoMayNoLongerSignInIsSentToSignInOnceTheAccessTokenEnds(String action) throws Exception {

@@ -23,8 +23,8 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it, and who
- * may give an environment an operations role.
+ * With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it, who may
+ * delete a version's source, and who may give an environment an operations role.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -120,6 +120,61 @@ class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
     void aRoleThatMayNotDeleteTheSourceKeepsIt() {
         assertDeletes(serviceTrust(BEANSTALK), ANYTHING + "," + statement("Deny", "s3:DeleteObject", "*"),
                 List.of("v2", "v3"), 200);
+    }
+
+    @Test
+    void aCallerWhoDeletesAVersionWithItsSourceNeedsTheRightToTheSource() {
+        String user = uniqueName("eb-");
+        String caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
+                .accessKeyId();
+        String bucket = uniqueName("sources-");
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, auth(account, "s3"), bucket);
+        create(account, "shop").statusCode(200);
+        String versions = statement("Allow", "elasticbeanstalk:*", "*");
+        String read = statement("Allow", "s3:GetObject", "arn:aws:s3:::" + bucket + "/v1.zip");
+        String delete = statement("Allow", "s3:DeleteObject", "arn:aws:s3:::" + bucket + "/v1.zip");
+
+        allow(user, versions);
+        assertSourceStays(caller, bucket, "s3:GetObject");
+        allow(user, versions + "," + delete);
+        assertSourceStays(caller, bucket, "s3:GetObject");
+        allow(user, versions + "," + read);
+        assertSourceStays(caller, bucket, "s3:DeleteObject");
+        allow(user, versions + "," + read + "," + when(delete, "Bool", "aws:ViaAWSService", "false"));
+        assertSourceStays(caller, bucket, "s3:DeleteObject");
+
+        allow(user, versions + "," + read + "," + when(delete, "ForAnyValue:StringEquals", "aws:CalledVia", BEANSTALK));
+        deleteWithSource(caller, bucket).statusCode(200);
+        source("HEAD", bucket).statusCode(404);
+    }
+
+    /** The version is deleted, and its source is not: what {@code action} is needed for is refused. */
+    private void assertSourceStays(String caller, String bucket, String action) {
+        deleteWithSource(caller, bucket).statusCode(400)
+                .body(containsString("SourceBundleDeletionFailure"))
+                .body(containsString("Application version deleted but unable to delete S3 source bundle: "))
+                .body(containsString("not authorized to perform: " + action + " on resource: "));
+        assertEquals(List.of(), beanstalk(account, "DescribeApplicationVersions", "ApplicationName", "shop")
+                .statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'VersionLabel' }", String.class));
+        source("HEAD", bucket).statusCode(200);
+    }
+
+    private ValidatableResponse deleteWithSource(String caller, String bucket) {
+        source("PUT", bucket).statusCode(200);
+        beanstalk(account, "CreateApplicationVersion", "ApplicationName", "shop", "VersionLabel", "v1",
+                "SourceBundle.S3Bucket", bucket, "SourceBundle.S3Key", "v1.zip").statusCode(200);
+        return beanstalk(caller, "DeleteApplicationVersion", "ApplicationName", "shop", "VersionLabel", "v1",
+                "DeleteSourceBundle", "true");
+    }
+
+    private ValidatableResponse source(String method, String bucket) {
+        return given().header("Authorization", auth(account, "s3")).request(method, "/" + bucket + "/v1.zip").then();
+    }
+
+    private static String when(String statement, String operator, String key, String value) {
+        return statement.substring(0, statement.lastIndexOf('}')) + ", \"Condition\": {\"" + operator + "\": {\""
+                + key + "\": \"" + value + "\"}}}";
     }
 
     /** Which versions are left, and how the first one's source answers, when a role keeps one old version of three. */

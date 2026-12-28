@@ -15,6 +15,7 @@ public class PendingInvocation {
     private final InvocationTimer timer;
     private volatile String clientContext;
     private volatile String traceId;
+    private volatile String tenantId;
     private volatile ResponseStreamListener responseStreamListener;
 
     public PendingInvocation(String requestId, byte[] payload, long deadlineMs,
@@ -55,6 +56,9 @@ public class PendingInvocation {
     public void setClientContext(String clientContext) { this.clientContext = clientContext; }
     public String getTraceId() { return traceId; }
     public void setTraceId(String traceId) { this.traceId = traceId; }
+    /** The tenant a function with tenant isolation is invoked for; null for any other function. */
+    public String getTenantId() { return tenantId; }
+    public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public ResponseStreamListener getResponseStreamListener() { return responseStreamListener; }
     public void setResponseStreamListener(ResponseStreamListener listener) { this.responseStreamListener = listener; }
     public CompletableFuture<InvokeResult> getResultFuture() { return resultFuture; }

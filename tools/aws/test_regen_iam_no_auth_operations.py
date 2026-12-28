@@ -110,6 +110,14 @@ def test_an_operation_taking_a_bearer_token_is_kept_by_its_client():
                                                           "studio": ["GetSpace"]}
 
 
+def test_the_operations_of_an_endpoint_whose_page_says_it_takes_a_bearer_token_are_kept_by_its_name():
+    routes = {"authorized": {"apis": [{"action": "logs:PutLogEvents", "routes": [
+        {"method": "POST", "path": "/ingest/bulk"}, {"method": "POST", "path": "/ingest/json"}]}]}}
+    routed = {"logs-http": {**routes, "bearerToken": {"action": "logs:CallWithBearerToken"}}, "other-http": routes}
+    models = {"runtime": model(["rest-json"], {"Converse": BEARER})}
+    assert r.build(models, "botocore test", routed)["bearer"] == {"logs-http": ["PutLogEvents"], "runtime": ["Converse"]}
+
+
 @pytest.mark.parametrize("protocols", [["json"], ["query"], ["smithy-rpc-v2-cbor"]])
 def test_a_bearer_token_over_a_protocol_other_than_rest_fails(protocols):
     with pytest.raises(ValueError, match="runtime takes a bearer token for Converse over"):

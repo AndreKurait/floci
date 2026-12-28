@@ -111,6 +111,20 @@ def bearer(namespace: str) -> dict:
 # Amazon Bedrock's and Bedrock Mantle's CallWithBearerToken, which a call made with an API key is checked for.
 BEDROCK_BEARER = bearer("bedrock")
 MANTLE_BEARER = bearer("bedrock-mantle")
+# CloudWatch Logs' CallWithBearerToken, which the reference lists no condition key for, the operation the vended log
+# guides name, and what the EventBridge guide's resource policy for a log group and the DynamoDB guide's import grant.
+LOGS_BEARER = {"Name": "logs", "Operations": [
+    {"Name": "PutDeliverySource", "AuthorizedActions": [{"Service": "logs", "Name": "PutDeliverySource"}],
+     "SDK": [{"Name": "logs"}]}], "Actions": [
+    {"Name": "CallWithBearerToken"}, {"Name": "PutDeliverySource", "Resources": [{"Name": "delivery-source"}]},
+    *({"Name": name, "Resources": [{"Name": "log-group"}]}
+      for name in ("CreateLogGroup", "CreateLogStream", "DescribeLogGroups", "DescribeLogStreams",
+                   "PutRetentionPolicy")),
+    {"Name": "PutLogEvents", "Resources": [{"Name": "log-stream"}]}],
+               "Resources": [
+    {"Name": "log-group", "ARNFormats": ["arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"]},
+    {"Name": "log-stream", "ARNFormats": [
+        "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"]}]}
 
 
 def own_operation(name: str, action: str, client: str | None = None) -> dict:
@@ -222,6 +236,7 @@ ANCHOR_SERVICES = [
     DSQL_CONNECT,
     BEDROCK_ANCHOR,
     MANTLE_BEARER,
+    LOGS_BEARER,
     CODEARTIFACT_READ,
     STS_BEARER,
     ORGANIZATIONS_ANCHOR,
@@ -3425,6 +3440,22 @@ def test_a_bearer_token_call_needs_the_action_the_guide_pairs_with_its_key_as_th
     assert r.bearer_tokens([BEDROCK_BEARER], None) == {}
 
 
+# The CloudWatch Logs guide's page, whose keys are of one kind.
+LOGS_BEARER_PAGE = {"page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/"
+                            "CWL_HTTP_Endpoints_BearerTokenAuth.html",
+                    "sentence": "The logs:CallWithBearerToken action controls the use of a CloudWatch Logs API key.",
+                    "pairs": [{"action": "logs:CallWithBearerToken"}], "values": []}
+
+
+def test_a_bearer_token_of_one_kind_needs_its_action_alone():
+    assert r.bearer_tokens([LOGS_BEARER], {"bearerTokens": [LOGS_BEARER_PAGE]}) == {
+        "logs": {"action": "logs:CallWithBearerToken"}}
+    # The reference gives the action a condition key of its namespace, which nothing would value.
+    with pytest.raises(ValueError, match=r"names logs:CallWithBearerToken without a condition key, and the reference "
+                                         r"lists \['logs:BearerTokenType'\]"):
+        r.bearer_tokens([bearer("logs")], {"bearerTokens": [LOGS_BEARER_PAGE]})
+
+
 @pytest.mark.parametrize(("pages", "documents", "message"), [
     ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")])], [MANTLE_BEARER],
      "gives no document for bedrock"),
@@ -3462,6 +3493,8 @@ def test_bearer_token_permissions_that_no_longer_say_one_thing_fail_the_generati
     {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
                  "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM", "values": []}},
     {"bedrock": "bedrock:CallWithBearerToken"},
+    {"logs": {"action": "bedrock:CallWithBearerToken"}},
+    {"logs": {"action": "logs:CallWithBearerToken", "conditionKey": "logs:BearerTokenType"}},
 ])
 def test_a_malformed_bearer_token_section_is_rejected(tokens):
     document = anchored()

@@ -99,6 +99,62 @@ class DurableExecutionServiceTest {
     }
 
     @Test
+    void everyInvocationOfAnExecutionIsForTheTenantThatStartedIt() {
+        invoker.script(event -> {
+            checkpoint(event, token(event), List.of(waitStart("w1", 5)));
+            return pending();
+        });
+        invoker.script(event -> succeeded("\"done\""));
+
+        String arn = service.start(ofTenant("acme")).getExecutionArn();
+        clock.advance(Duration.ofSeconds(5));
+        service.sweep();
+
+        assertEquals(DurableExecutionStatus.SUCCEEDED, service.get(arn).getStatus());
+        assertEquals(List.of("acme", "acme"), invoker.tenantIds);
+    }
+
+    @Test
+    void anotherTenantDoesNotAttachToARunningExecution() {
+        invoker.script(event -> {
+            checkpoint(event, token(event), List.of(waitStart("w1", 5)));
+            return pending();
+        });
+        String arn = service.start(ofTenant("acme")).getExecutionArn();
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.start(ofTenant("globex")));
+
+        assertEquals("DurableExecutionAlreadyStartedException", refused.getErrorCode());
+        assertEquals(arn, service.start(ofTenant("acme")).getExecutionArn());
+        assertEquals(1, invoker.events.size());
+    }
+
+    @Test
+    void aChainedInvokeRunsForTheTenantItNames() {
+        invoker.plainFunctions.put("plain-fn", event -> new DurableFunctionInvoker.DurableInvocationResult("req",
+                "1".getBytes(StandardCharsets.UTF_8), null));
+        invoker.childScript("child-fn", event -> succeeded("2"));
+        invoker.script(event -> {
+            checkpoint(event, token(event), List.of(chainedForTenant("p", "plain-fn", "acme"),
+                    chainedForTenant("c", "child-fn:1", "globex")));
+            return pending();
+        });
+
+        start("exec-1", "{}", false);
+
+        assertEquals(Map.of("plain-fn", "acme", "child-fn", "globex"), invoker.otherTenantIds);
+    }
+
+    private static DurableOperationUpdate chainedForTenant(String id, String functionName, String tenantId) {
+        return new DurableOperationUpdate(id, null, null, DurableOperationType.CHAINED_INVOKE, "ChainedInvoke",
+                DurableOperationAction.START, "{}", null, null, null, null, null, null, functionName, tenantId, null);
+    }
+
+    private static StartRequest ofTenant(String tenantId) {
+        return new StartRequest(ACCOUNT, REGION, FUNCTION, "1", "exec-tenant", "{}", false, null, false, tenantId);
+    }
+
+    @Test
     void getStateCarriesAMarkerOnlyWhenOperationsRemain() {
         invoker.script(event -> {
             String arn = event.get("DurableExecutionArn").asString();
@@ -1363,6 +1419,10 @@ class DurableExecutionServiceTest {
         /** Functions that trace Active, plain or durable, whatever activeTracing says. */
         final Set<String> activeFunctions = new HashSet<>();
         final List<String> traceIds = new ArrayList<>();
+        /** The tenant of each invocation of the function under test. */
+        final List<String> tenantIds = new ArrayList<>();
+        /** The tenant of the last invocation of each other function. */
+        final Map<String, String> otherTenantIds = new HashMap<>();
         /** The trace id each invocation of a function other than the one under test received. */
         final Map<String, List<String>> otherTraceIds = new HashMap<>();
 
@@ -1391,6 +1451,17 @@ class DurableExecutionServiceTest {
                     "arn:aws:lambda:us-east-1:000000000000:function:" + name + ":" + durableVersion, durableVersion,
                     true, name.equals(this.functionName) ? executionTimeoutSeconds : childExecutionTimeoutSeconds,
                     retentionPeriodInDays, activeTracing || activeFunctions.contains(name));
+        }
+
+        @Override
+        public DurableInvocationResult invoke(ResolvedDurableTarget target, byte[] payload, String requestId,
+                                              String traceId, boolean logTail, String tenantId) {
+            if (FUNCTION.equals(target.functionName())) {
+                tenantIds.add(tenantId);
+            } else {
+                otherTenantIds.put(target.functionName(), tenantId);
+            }
+            return DurableFunctionInvoker.super.invoke(target, payload, requestId, traceId, logTail, tenantId);
         }
 
         @Override

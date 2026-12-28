@@ -1603,18 +1603,19 @@ Prepper's `rds` source, Athena, Glue) reads Floci's. `ExportTaskIdentifier`, `So
 With [IAM enforcement](iam.md) on, the export is written as the task's `IamRoleArn`, as on RDS: the role must trust
 `export.rds.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against the snapshot exported and
 `aws:SourceAccount` against its account, and its policies, the account's SCPs and the bucket's policy must allow
-`s3:PutObject` on each object of the export, and `kms:GenerateDataKey` on the export's key. A refused write fails the
-task with a `FailureCause` naming the role, the action and the object or key. `floci-duck` converts each table with a
-short-lived session that reaches only that table's objects in the staging bucket. With enforcement off, no role is
-checked.
+`s3:PutObject` on each object of the export, and `kms:GenerateDataKey` and `kms:Decrypt` on the export's key, as the
+role "must have
+[encryption and decryption permissions](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ExportTask.html)"
+on it. A refused write fails the task with a `FailureCause` naming the role, the action and the object or key.
+`floci-duck` converts each table with a short-lived session that reaches only that table's objects in the staging
+bucket. With enforcement off, no role is checked.
 
 The export is encrypted with its `KmsKeyId`, so a reader needs `kms:Decrypt` on that key. The key may be named by its
 ARN, ID, alias ARN or alias name and is reported back as given; an ARN may name
 [another account's key](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ExportSnapshot.html#USER_ExportSnapshot.CMK).
 One that doesn't exist or isn't enabled is refused with `KMSKeyNotAccessibleFault`. Under IAM enforcement so is one the
 caller may not use for `kms:DescribeKey` and `kms:CreateGrant`, the permissions the
-[API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_StartExportTask.html) names. AWS also
-wants the role to have decryption permissions on the key; Floci doesn't check for them.
+[API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_StartExportTask.html) names.
 
 A task reports `STARTING` while the snapshot is restored, `IN_PROGRESS` with a `PercentProgress`
 while its tables are written, then `COMPLETE` or `FAILED` with a `FailureCause`. `CancelExportTask`

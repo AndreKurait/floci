@@ -100,7 +100,7 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         }
 
         if (inPlace) {
-            snapshotBeforeUpdate(r, name, ctx.region());
+            snapshotBeforeUpdate(r, props, name, ctx);
         }
         try {
             // PutDashboard creates or replaces the body in full, and applies the tags on create only.
@@ -155,9 +155,11 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
     /**
      * Keeps the body and tags the dashboard has before an in-place update changes them, so
      * {@link #rollbackUpdate} can put them back. A dashboard that is already gone is recorded as
-     * absent, so a rollback removes the one the update created in its place.
+     * absent, so a rollback removes the one the update created in its place. Creating it gives it the
+     * template's tags, which takes the right to create a dashboard with them.
      */
-    private void snapshotBeforeUpdate(StackResource r, String name, String region) {
+    private void snapshotBeforeUpdate(StackResource r, JsonNode props, String name, ProvisionContext ctx) {
+        String region = ctx.region();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("name", name);
@@ -170,6 +172,7 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
             if (!"ResourceNotFound".equals(e.getErrorCode())) {
                 throw e;
             }
+            ctx.requireCreate(r, props);
             snapshot.put("absent", true);
         }
         r.getAttributes().put(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR, snapshot.toString());

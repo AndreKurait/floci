@@ -28,6 +28,7 @@ retain their separate authorization path.
 | `CreateLogGroup` | Create a log group |
 | `DeleteLogGroup` | Delete a log group |
 | `PutLogGroupDeletionProtection` | Enable or disable deletion protection for a log group by name or ARN |
+| `PutBearerTokenAuthentication` | Have the [HTTP ingestion endpoints](#http-ingestion) take an API key for a log group, by name or ARN, or no longer |
 | `DescribeLogGroups` | List log groups |
 | `CreateLogStream` | Create a log stream inside a log group |
 | `DeleteLogStream` | Delete a log stream |
@@ -183,6 +184,48 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
 A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
 configured event cap per query.
+
+### HTTP ingestion endpoints {#http-ingestion}
+
+Four endpoints store the log events of a plain HTTP `POST` in an existing log stream:
+
+| Path | Format | `Content-Type` | An event's time |
+|---|---|---|---|
+| `/services/collector/event` | HLC: an object with an `event`, an array of them, or several one after the other | `application/json` | `time`, in seconds |
+| `/ingest/bulk` | NDJSON: a JSON value on each line, an array for each of its elements | `application/json`, `application/x-ndjson` | `timestamp`, in milliseconds |
+| `/ingest/json` | An object, or an array of objects | `application/json` | `timestamp`, in milliseconds |
+| `/v1/logs` | An OpenTelemetry logs request (OTLP) | `application/json`, `application/x-protobuf` | `timeUnixNano`, else `observedTimeUnixNano` |
+
+The log group and log stream are named by the headers `x-aws-log-group` and `x-aws-log-stream` or, on all but
+`/v1/logs`, by the query parameters `logGroup` and `logStream`, and not by both. An event without a time that can be
+read is of the time of the request. Bodies may be gzip-compressed. A request holds at most 10,000 events and 1 MB, with
+26 bytes counted for each event, and an event 256 KB. An OTLP request may be 20 MB in the nine Regions the user guide
+lists and an event of it 1 MB; a resource and its scope are held to 16 KB. A request over a limit stores nothing.
+
+```bash
+curl -X POST "http://localhost:4566/ingest/json?logGroup=my-group&logStream=my-stream" \
+  -H "Content-Type: application/json" \
+  -d '{"timestamp": 1771007942000, "message": "order placed"}'
+```
+
+`PutBearerTokenAuthentication`, or `BearerTokenAuthenticationEnabled` in a stack, has the endpoints take a
+[CloudWatch Logs API key](iam.md#cloudwatch-logs-api-keys) for a log group. A request with a bearer token for any other
+log group is refused with 403. With IAM enforcement on, a request needs `logs:PutLogEvents` on the log stream it names,
+and on a log group encrypted with a KMS key the key's permissions, as `PutLogEvents` does. With it off, a bearer token
+is not checked further.
+
+A missing or unusable credential answers 401, a missing permission 403, a log group or stream there is none of 404, and
+an unreadable body, another `Content-Type` or a request over a limit 400. `/v1/logs` answers with a `google.rpc.Status`
+in the encoding of the request.
+
+The user guide leaves the following open, and Floci reads it so:
+
+- An HLC, NDJSON or structured JSON object is stored whole, as compact JSON; an NDJSON string is stored without its
+  quotes. An HLC object whose `event` is an array of objects that have an `event` themselves gives each of these.
+- An OTLP record is stored as a JSON object of the fields it sets, with the `resource` and `scope` it came under,
+  attributes as an object, and trace and span IDs in hexadecimal.
+- Large log objects are not kept, so an OTLP event over 1 MB is refused.
+- `entityName` and `entityEnvironment` are accepted and create no entity.
 
 ### Log groups encrypted with a KMS key {#kms-keys}
 

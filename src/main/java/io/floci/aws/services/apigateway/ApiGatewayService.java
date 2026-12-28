@@ -1417,6 +1417,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return existing;
     }
 
+    /**
+     * Gives a deployment {@code description}, or none when it is null, which a patch cannot express: its replace takes
+     * a value. For a CloudFormation update and its rollback.
+     */
+    public void updateDeploymentDescription(String region, String apiId, String deploymentId, String description) {
+        Deployment existing = getDeployment(region, apiId, deploymentId);
+        deploymentStore.put(deploymentKey(region, apiId, deploymentId),
+                new Deployment(existing.id(), description, existing.createdDate(), existing.exportSnapshot()));
+    }
+
     public synchronized ObjectNode exportRestApi(String region, String apiId, String stageName, String exportType,
                                     String extensions) {
         Stage stage = getStage(region, apiId, stageName);

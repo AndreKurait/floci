@@ -1064,6 +1064,43 @@ def test_a_routed_endpoint_no_one_model_signs_for_or_whose_apis_are_not_its_own_
         r.build_routed(source, models, Path("/elsewhere/routes.json"))
 
 
+LOGS_HTTP = {"_source": {"page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints.html"},
+             "endpoint": {"endpointPrefix": "logs", "path": ""},
+             "members": [{"names": "log group", "header": "x-aws-log-group", "query": "logGroup"},
+                         {"names": "log stream", "header": "x-aws-log-stream", "query": "logStream"}],
+             "authorized": {"apis": [{"action": "logs:PutLogEvents", "routes": [
+                 {"method": "POST", "path": "/v1/logs", "query": False},
+                 {"method": "POST", "path": "/ingest/bulk", "query": True}]}]}}
+
+
+def test_a_route_naming_its_resource_in_headers_or_query_parameters_locates_each_it_takes():
+    models = {"logs": signed(model("json", "2014-03-28"), "logs")}
+    headers = {"x_aws_log_group": "^x-aws-log-group", "x_aws_log_stream": "^x-aws-log-stream"}
+    assert r.build_routed(LOGS_HTTP, models, Path("/elsewhere/logs-http-endpoints.json")) == {
+        "credentialScope": "logs",
+        "documented": {"page": LOGS_HTTP["_source"]["page"], "routes": "/elsewhere/logs-http-endpoints.json"},
+        "operations": {"PutLogEvents": {
+            "method": "POST", "requestUri": "/v1/logs", "located": headers,
+            "alternatives": [{"requestUri": "/ingest/bulk", "located": {
+                "logGroup": "?logGroup", "logStream": "?logStream", **headers}}]}}}
+
+
+def test_the_client_named_after_a_prefix_no_rest_model_serves_signs_for_its_routed_endpoint(tmp_path):
+    for name, prefix in (("logs", "logs"), ("aps-workspaces", "aps-workspaces"), ("ingest", "elsewhere")):
+        directory = tmp_path / name / "2014-03-28"
+        directory.mkdir(parents=True)
+        (directory / "service-2.json").write_text(json.dumps(signed(model("json", "2014-03-28"), prefix)))
+    rest = bedrock_models()
+    sources = {"logs-http": LOGS_HTTP, "aps-prometheus": prometheus_source(), "bedrock-runtime-openai": responses_source(),
+               "ingest-http": {"endpoint": {"endpointPrefix": "ingest", "path": ""}},
+               "gone-http": {"endpoint": {"endpointPrefix": "gone", "path": ""}}}
+    found = r.signing_models(tmp_path, rest, sources)
+    # The AMP endpoint's page gives the name it is signed with, a REST model serves the Bedrock one, and the client named
+    # `ingest` serves another prefix.
+    assert sorted(set(found) - set(rest)) == ["logs"]
+    assert {name: found[name] for name in rest} == rest
+
+
 MEASURED_SILENCE = ("aps:DeleteAlertManagerSilence",
                     f"the guide documents DeleteAlertManagerSilence on {SILENCE_PAGE}, and the reference's link for it "
                     f"lands on no page ({AMP_ACTIONS_TABLE})")

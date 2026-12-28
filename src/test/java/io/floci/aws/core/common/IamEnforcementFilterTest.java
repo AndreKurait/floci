@@ -2089,7 +2089,8 @@ class IamEnforcementFilterTest {
     void aBearerTokenOnAnOperationThatTakesOneIsLeftAlone() {
         ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-c2lnbmVk");
         when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
-                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true));
+                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true,
+                BedrockApiKeys.SIGNING_NAME));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
 
@@ -2125,7 +2126,8 @@ class IamEnforcementFilterTest {
     void anApiKeyIsCheckedForTheActionControllingItsUseWithItsKind() {
         ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-c2lnbmVk");
         when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
-                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true));
+                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true,
+                BedrockApiKeys.SIGNING_NAME));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"), any(),
@@ -2148,7 +2150,7 @@ class IamEnforcementFilterTest {
     void aLongTermApiKeyIsServedAsItsUserWhenAllowedBothActions() {
         ContainerRequestContext containerRequest = apiKeyRequest("Bearer long-term-secret");
         when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
-                "ACCAKEYCREDENTIAL", null, null, "000000000000", false));
+                "ACCAKEYCREDENTIAL", null, null, "000000000000", false, BedrockApiKeys.SIGNING_NAME));
         when(iamService.resolveCallerContext(eq("ACCAKEYCREDENTIAL"), any())).thenReturn(CallerContext.of(List.of()));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);

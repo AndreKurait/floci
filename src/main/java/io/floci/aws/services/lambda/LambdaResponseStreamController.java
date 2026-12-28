@@ -59,9 +59,10 @@ public class LambdaResponseStreamController {
         String region = regionResolver.resolveRegion(headers);
         byte[] body = payload != null ? payload : new byte[0];
 
+        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
         requireWithinLimit(body);
         validate(headers.getHeaderString("X-Amz-Log-Type"), headers.getHeaderString("X-Amz-Invocation-Type"),
-                qualifier);
+                qualifier, tenantId);
         LambdaPayloads.requireJson(body);
         LambdaService.InvokeTarget target = lambdaService.resolveInvokeTarget(region, functionName, qualifier);
         String clientContext = LambdaController.decodeClientContext(objectMapper,
@@ -74,7 +75,7 @@ public class LambdaResponseStreamController {
         Thread.ofVirtual().name("lambda-invoke-stream").start(() -> {
             try {
                 invocation.complete(lambdaService.invokeStreaming(target, region, body, clientContext, traceHeader,
-                        logTail, stream));
+                        logTail, stream, tenantId));
             } catch (RuntimeException e) {
                 invocation.completeExceptionally(e);
             } finally {
@@ -107,11 +108,12 @@ public class LambdaResponseStreamController {
         }
     }
 
-    private static void validate(String logType, String invocationType, String qualifier) {
+    private static void validate(String logType, String invocationType, String qualifier, String tenantId) {
         List<String> violations = new ArrayList<>();
         addEnumViolation(violations, logType, "logType", LOG_TYPES);
         addEnumViolation(violations, invocationType, "invocationType", INVOCATION_TYPES);
         violations.addAll(LambdaService.invokeQualifierViolations(qualifier));
+        violations.addAll(LambdaTenancy.violations(tenantId));
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

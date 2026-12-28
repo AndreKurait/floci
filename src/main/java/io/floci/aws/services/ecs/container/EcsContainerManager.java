@@ -85,9 +85,7 @@ import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
-import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
-import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.LabelAliases;
@@ -3706,52 +3704,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private String resolveSecretValue(EcsTask task, TaskDefinition taskDef, String valueFrom, String region) {
-        // A full ARN carries its own region; use it so cross-region references resolve
-        // against the right store instead of the task's region. Bare SSM names fall back
-        // to the task region.
-        String secretRegion = arnRegion(valueFrom, region);
-        String value;
-        String jsonKey = null;
-        try {
-            if (AwsArnUtils.isArnFor(valueFrom, "secretsmanager")) {
-                // The valueFrom may carry the ECS selector suffix
-                // (:json-key:version-stage:version-id); the parser strips it so the base ARN
-                // reaches SecretsManagerService intact, keeping its partial-ARN fallback working.
-                SecretsManagerSelector selector = SecretsManagerSelector.parse(valueFrom);
-                jsonKey = selector.jsonKey();
-                SecretVersion secret = readsAsExecutionRole()
-                        ? taskSecrets.secret(task, taskDef, selector, secretRegion)
-                        : secretsManagerService.getSecretValue(selector.secretId(),
-                                selector.versionId(), selector.versionStage(), secretRegion);
-                value = secret == null ? null : secret.getSecretString();
-            } else if (readsAsExecutionRole()) {
-                value = taskSecrets.parameter(task, taskDef, valueFrom, secretRegion);
-            } else {
-                Parameter parameter = ssmService.getParameter(valueFrom, secretRegion);
-                value = parameter == null ? null : parameter.getValue();
-            }
-        } catch (AwsException e) {
-            // The agent's reason names the error a refused read is answered with, before its message.
-            String detail = readsAsExecutionRole() && "AccessDeniedException".equals(e.getErrorCode())
-                    ? e.getErrorCode() + ": " + e.getMessage() : e.getMessage();
-            throw resourceInitializationError(valueFrom, detail, e.getHttpStatus());
-        }
-        if (value == null) {
-            // A Secrets Manager secret stored as SecretBinary (no SecretString) has no string
-            // value to inject as an env var. Real AWS fails the task launch rather than starting
-            // the container with a missing value, so surface the same ResourceInitializationError
-            // instead of emitting a literal "NAME=null". Checked before JSON extraction: the real
-            // agent nil-derefs on this input, so failing cleanly is a deliberate improvement.
-            throw resourceInitializationError(valueFrom, "secret value is not a string", 400);
-        }
-        if (jsonKey != null) {
-            try {
-                value = SecretsManagerSelector.extractJsonKey(value, jsonKey);
-            } catch (AwsException e) {
-                throw resourceInitializationError(valueFrom, e.getMessage(), e.getHttpStatus());
-            }
-        }
-        return value;
+        return ContainerSecretValues.read(valueFrom, region, readsAsExecutionRole() ? taskSecrets.of(task, taskDef)
+                : ContainerSecretValues.unchecked(secretsManagerService, ssmService));
     }
 
     /** Whether a task's secrets and log router config are read as its execution role, which has to be allowed to. */
@@ -3763,28 +3717,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new AwsException("AccessDeniedException", "The task execution role authorizer is unavailable.", 400);
         }
         return true;
-    }
-
-    // The error code is ResourceInitializationError, not the underlying store's code: this
-    // exception never reaches a client (it is caught in EcsService and rendered as the task's
-    // stoppedReason), and EcsService keys off this code to pass the reason through as AWS's
-    // exact wording rather than wrapping it in the generic "Failed to start:" prefix.
-    private AwsException resourceInitializationError(String valueFrom, String detail, int httpStatus) {
-        return new AwsException("ResourceInitializationError",
-                "ResourceInitializationError: unable to pull secrets or registry auth: "
-                        + valueFrom + ": " + detail,
-                httpStatus);
-    }
-
-    /** The region embedded in an ARN {@code valueFrom} (4th segment), or {@code taskRegion} for a bare name. */
-    private String arnRegion(String valueFrom, String taskRegion) {
-        if (AwsArnUtils.looksLikeArn(valueFrom)) {
-            String[] parts = valueFrom.split(":", 5);
-            if (parts.length >= 4 && !parts[3].isBlank()) {
-                return parts[3];
-            }
-        }
-        return taskRegion;
     }
 
     /**

@@ -173,7 +173,8 @@ request of a create for a property that the one making the resource does not tak
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
-restore), each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
+restore), and the one whose presence is a key's value (`kubeApiServerConfig`, by `eks:kubeApiServerConfig`), each a
+member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
@@ -776,13 +777,12 @@ REMOVED = {
     "AWS::Logs::LogGroup": published(
         "logs", "5cc1716174e6080698648523b8c5754175592b47", "aws-logs-loggroup/src/main/java/software/amazon/logs/"
         "loggroup/UpdateHandler.java#L49-L62", "KmsKeyId", "RetentionInDays"),
-    # Those the template no longer has are reset, and then those it has are modified.
+    # Those the template no longer has are reset, and then those it has are modified. A DB parameter group is not here: a
+    # template without Parameters leaves it as it is, "paramsToModify != null && ..." in getParametersToReset of
+    # aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/BaseHandlerStd.java#L393-L410.
     "AWS::RDS::DBClusterParameterGroup": published(
         "rds", RDS_HANDLERS, "aws-rds-dbclusterparametergroup/src/main/java/software/amazon/rds/"
         "dbclusterparametergroup/UpdateHandler.java#L83-L92", "Parameters"),
-    "AWS::RDS::DBParameterGroup": published(
-        "rds", RDS_HANDLERS, "aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/"
-        "BaseHandlerStd.java#L215-L220", "Parameters"),
     # "if (ResourceModelHelper.shouldStopAutomaticBackupReplication(...)) { ... stopAutomaticBackupReplicationInRegion"
     "AWS::RDS::DBInstance": published(
         "rds", RDS_HANDLERS, "aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/"
@@ -1142,9 +1142,12 @@ PAGES = {
     ("AWS::DSQL::Cluster", CREATE): {"page": TEMPLATE.format("dsql-cluster"), "needs": "dsql:CreateCluster", "own": {
         "PolicyDocument": ("dsql:PutClusterPolicy",), "Source": ("dsql:CreateClusterFromSource",),
         "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}, "elsewhere": {"Source": {}}},
+    # UpdateCluster's "Required permissions" are its own and dsql:PutMultiRegionProperties, "Permission to configure
+    # multi-Region properties for a cluster".
     ("AWS::DSQL::Cluster", UPDATE): {
-        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
-        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
+        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_UpdateCluster.html",
+        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy"),
+                "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}},
     # "To update a policy, create a new policy version."
     # "associate SBOM files to a package version", "update a domain configuration": a new one is enabled.
     ("AWS::IoT::SoftwarePackageVersion", CREATE): reference("iot", Sbom=("iot:AssociateSbomWithPackageVersion",)),
@@ -1301,9 +1304,10 @@ PAGES = {
     # CreateDBClusterEndpoint takes in its EndpointType.
     ("AWS::RDS::DBClusterEndpoint", CREATE): {
         "page": TEMPLATE.format("rds-dbclusterendpoint"), "reads": {"EndpointType": "CustomEndpointType"}},
+    # AWS's handler makes a ModifyDBInstance in every update, after the PromoteReadReplica of a replica it promotes.
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
-        "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
-        **INSTANCE_ROLES),
+        "rds:ModifyDBInstance", "BackupRetentionPeriod", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port",
+        "PreferredBackupWindow") | BACKUP_COPIES, **INSTANCE_ROLES),
     ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
         | GLOBAL_CLUSTER, **CLUSTER_ROLES),
@@ -1467,11 +1471,20 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
     return found if len(found) == len(members) else None
 
 
+# The path of a key read from the names of the request's own members.
+OWN_NAMES = "*()"
+
+
 def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
     """The members each call's request gives each condition key: those read for it, and those naming the source whose
-    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore."""
+    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore. A
+    key read from the names the request itself has (`*()`) is given by the one that is its value (`memberValues`):
+    `eks:kubeApiServerConfig`, by `kubeApiServerConfig`."""
     sources = condition_keys.get("sourceMembers", {})
-    return {call: {key: [*paths, *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
+    values = condition_keys.get("memberValues", {})
+    return {call: {key: [*(name for path in paths
+                           for name in (values.get(call, {}).get(key, ()) if path == OWN_NAMES else (path,))),
+                         *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
             for call, keys in condition_keys["members"].items()}
 
 

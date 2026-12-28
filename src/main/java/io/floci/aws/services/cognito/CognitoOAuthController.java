@@ -800,7 +800,7 @@ public class CognitoOAuthController {
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         form.putSingle("code", code);
         form.putSingle("redirect_uri", redirectUri);
-        return redeemAuthorizationCode(clientId, client.getClientSecret(), form, poolId);
+        return redeemAuthorizationCode(clientId, ClientSecrets.current(client), form, poolId);
     }
 
     /** New tokens for a user {@link #redeemForLoadBalancer} signed in: the token endpoint's answer, or its error. */
@@ -811,7 +811,7 @@ public class CognitoOAuthController {
         }
         MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
         form.putSingle("client_id", clientId);
-        form.putSingle("client_secret", client.getClientSecret());
+        form.putSingle("client_secret", ClientSecrets.current(client));
         form.putSingle("refresh_token", refreshToken);
         return refreshTokens(null, form, poolId);
     }
@@ -894,10 +894,10 @@ public class CognitoOAuthController {
         String clientId = basic != null ? basic.clientId() : trimToNull(formParams.getFirst("client_id"));
         String clientSecret = basic != null ? basic.clientSecret() : trimToNull(formParams.getFirst("client_secret"));
         UserPoolClient client = clientId == null ? null : clientOfDomain(clientId, domainPoolId);
-        if (client == null || (basic != null && !hasSecret(client) && clientSecret == null)) {
+        if (client == null || (basic != null && !ClientSecrets.has(client) && clientSecret == null)) {
             return oauthError("invalid_client");
         }
-        if (!clientSecretMatches(client, clientSecret) || (basic != null && !hasSecret(client))) {
+        if (!clientSecretMatches(client, clientSecret) || (basic != null && !ClientSecrets.has(client))) {
             return oauthError("invalid_client", "invalid_client_secret");
         }
         String refreshToken = trimToNull(formParams.getFirst("refresh_token"));
@@ -925,13 +925,9 @@ public class CognitoOAuthController {
         return domainPoolId == null || domainPoolId.equals(client.getUserPoolId()) ? client : null;
     }
 
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null && !client.getClientSecret().isBlank();
-    }
-
     /** A client with a secret must present it; a public client needs none. */
-    private boolean clientSecretMatches(UserPoolClient client, String clientSecret) {
-        return !hasSecret(client) || secretsEqual(client.getClientSecret(), clientSecret);
+    private static boolean clientSecretMatches(UserPoolClient client, String clientSecret) {
+        return !ClientSecrets.has(client) || ClientSecrets.matches(client, clientSecret);
     }
 
     /** The token endpoint's answer for minted tokens, with an ID or refresh token only when one was minted. */

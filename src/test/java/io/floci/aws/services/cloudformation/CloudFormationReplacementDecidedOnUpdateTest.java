@@ -69,6 +69,7 @@ class CloudFormationReplacementDecidedOnUpdateTest {
             "ctx\\.(requireCreate\\(\\w+, \\w+,|requireReplacement\\()");
     private static final String REFUSED = "Replacement type updates not supported on stack with disable-rollback.";
     private static final String WEB_CODE = "own-replacements-web-code";
+    private static final Pattern LAST_FIRED = Pattern.compile(",\"lastFiredAt\":(null|\"[^\"]*\")");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The place of the changes among the arguments of {@link CfnResourceDispatcher}'s longest {@code provision}. */
     private static final int CHANGES = 11;
@@ -179,12 +180,17 @@ class CloudFormationReplacementDecidedOnUpdateTest {
                 .map(StackEvent::resourceStatusReason).findFirst().orElse(null);
     }
 
+    /** A record without the time its schedule last ran, which the scheduler writes on its own while a case runs. */
+    private static String ofTheRequest(String record) {
+        return record == null ? null : LAST_FIRED.matcher(record).replaceAll("");
+    }
+
     private static List<String> differences(Map<String, String> before, Map<String, String> after) {
         List<String> differences = new ArrayList<>();
         Set<String> keys = new TreeSet<>(before.keySet());
         keys.addAll(after.keySet());
         for (String key : keys) {
-            if (!Objects.equals(before.get(key), after.get(key))) {
+            if (!Objects.equals(ofTheRequest(before.get(key)), ofTheRequest(after.get(key)))) {
                 differences.add(key + "\n    < " + before.get(key) + "\n    > " + after.get(key));
             }
         }

@@ -1945,6 +1945,28 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api, never()).createDeployment(any(), any(), anyMap());
     }
 
+    // Catches: a rolled-back update that gives a deployment its first description leaving that description.
+    @Test
+    void anUpdateDescribesTheDeploymentInPlaceAndItsRollbackPutsNoDescriptionBack() throws Exception {
+        when(api.getDeployment("us-east-1", "api-1", "dep-1")).thenReturn(new Deployment("dep-1", null, 0L));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "Description": "new"}
+                """), ctx("dep-1", props("""
+                {"RestApiId": "api-1"}
+                """)));
+
+        assertEquals("dep-1", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(api).updateDeploymentDescription("us-east-1", "api-1", "dep-1", "new");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(api).updateDeploymentDescription("us-east-1", "api-1", "dep-1", null);
+        verify(api, never()).createDeployment(any(), any(), anyMap());
+        verify(api, never()).deleteDeployment(any(), any(), any());
+    }
+
     // Catches: a deployment replaced by an update staying on its API, which no resource of the stack names.
     @Test
     void aReplacedDeploymentIsDeletedAtItsOwnApiOnceTheUpdateCommits() throws Exception {

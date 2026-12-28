@@ -39,6 +39,10 @@ class FirehoseRedshiftRoleAccessTest {
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
             "Condition":{"StringEquals":{"aws:SourceArn":"arn:aws:firehose:us-east-1:000000000000:deliverystream/other"}}}]}""";
+    private static final String TRUST_EXTERNAL_ID = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+            "Principal":{"Service":"firehose.amazonaws.com"},"Action":"sts:AssumeRole",
+            "Condition":{"StringEquals":{"sts:ExternalId":"%s"}}}]}""";
     private static final String TRUST_LAMBDA = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
@@ -83,6 +87,16 @@ class FirehoseRedshiftRoleAccessTest {
         role("firehose-load", LOAD_ROLE, TRUST, ALLOW_GET);
 
         assertDoesNotThrow(() -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+    }
+
+    @Test
+    void theStreamsAccountIsTheExternalIdTheRolesTrustMayAskFor() {
+        role("firehose-load", LOAD_ROLE, TRUST_EXTERNAL_ID.formatted(ACCOUNT_ID), ALLOW_GET);
+        assertDoesNotThrow(() -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
+
+        role("firehose-load", LOAD_ROLE, TRUST_EXTERNAL_ID.formatted("999999999999"), ALLOW_GET);
+        assertThrows(IllegalStateException.class,
+                () -> delivery.requireLoadAccess(ACCOUNT_ID, STREAM_ARN, destination(), "stage", "k"));
     }
 
     @Test

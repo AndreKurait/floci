@@ -74,12 +74,14 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         Map<String, String> priorAttributes = new HashMap<>(resource.getAttributes());
         String earlier = priorAttributes.remove(SNAPSHOT);
         boolean inPlace = ctx.isUpdate() && !change.replaces();
-        CompositeAlarm held = null;
+        CompositeAlarm held = !inPlace ? null : service.describeCompositeAlarms(List.of(name), null, ctx.region())
+                .stream().findFirst().orElse(null);
+        if (held == null) {
+            ctx.requireCreate(resource, props);
+        }
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
-            List<CompositeAlarm> previous = service.describeCompositeAlarms(List.of(name), null, ctx.region());
-            if (!previous.isEmpty()) {
-                held = previous.getFirst();
+            if (held != null) {
                 snapshot.set("alarm", MAPPER.valueToTree(held));
             }
             snapshot.set("attributes", MAPPER.valueToTree(priorAttributes));

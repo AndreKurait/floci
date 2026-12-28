@@ -650,13 +650,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        try {
-            return restoreUpdate(resource);
-        } catch (RuntimeException failure) {
-            // It may have put part of it back, so the next update does all of it.
-            CfnHandlerWork.oweUndo(resource);
-            throw failure;
-        }
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }
 
     private boolean restoreUpdate(StackResource resource) {

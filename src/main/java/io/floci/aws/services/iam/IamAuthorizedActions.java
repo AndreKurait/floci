@@ -1044,11 +1044,12 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * What a call made with a bearer token of a namespace, an Amazon Bedrock API key, is checked for, as the Bedrock
-     * guide says: the action controlling the use of a key and its condition key ("Use bedrock:bearerTokenType with
+     * What a call made with a bearer token of a namespace, an API key, is checked for, as the Amazon Bedrock guide
+     * says: the action controlling the use of a key and its condition key ("Use bedrock:bearerTokenType with
      * bedrock:CallWithBearerToken"), both as the Service Reference spells them, and the value that key takes for a
      * short-term key and for a long-term one ("SHORT_TERM - Specifies short-term Amazon Bedrock API keys in the
-     * condition").
+     * condition"). For a service whose keys are of one kind, as the CloudWatch Logs guide says, the action alone, with
+     * null for the others.
      */
     public record BearerToken(String action, String conditionKey, String shortTerm, String longTerm) {
     }
@@ -2887,7 +2888,7 @@ public final class IamAuthorizedActions {
 
     /**
      * What a call made with a bearer token of {@code namespace} is checked for, the action controlling the use of an
-     * Amazon Bedrock API key with its condition key and that key's values; empty where the file gives none, as for a
+     * API key with its condition key and that key's values, if it has one; empty where the file gives none, as for a
      * namespace whose bearer tokens are no API keys.
      */
     public static Optional<BearerToken> bearerToken(String namespace) {
@@ -4473,16 +4474,19 @@ public final class IamAuthorizedActions {
         tokens.properties().forEach(token -> {
             String prefix = token.getKey() + ":";
             JsonNode entry = token.getValue();
+            boolean actionAlone = entry.isObject() && entry.size() == 1;
             BearerToken bearer = new BearerToken(JsonNodes.asText(entry.path("action"), ""),
-                    JsonNodes.asText(entry.path("conditionKey"), ""), JsonNodes.asText(entry.path("shortTerm"), ""),
-                    JsonNodes.asText(entry.path("longTerm"), ""));
+                    actionAlone ? null : JsonNodes.asText(entry.path("conditionKey"), ""),
+                    actionAlone ? null : JsonNodes.asText(entry.path("shortTerm"), ""),
+                    actionAlone ? null : JsonNodes.asText(entry.path("longTerm"), ""));
             if (!bearer.action().startsWith(prefix) || bearer.action().length() == prefix.length()
-                    || !bearer.conditionKey().startsWith(prefix) || bearer.conditionKey().length() == prefix.length()
+                    || !actionAlone && (!bearer.conditionKey().startsWith(prefix)
+                    || bearer.conditionKey().length() == prefix.length()
                     || bearer.shortTerm().isEmpty() || bearer.longTerm().isEmpty()
-                    || bearer.shortTerm().equals(bearer.longTerm())) {
+                    || bearer.shortTerm().equals(bearer.longTerm()))) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives bearerTokens." + token.getKey() + " " + entry
-                        + ", which names no action and condition key of " + token.getKey()
-                        + " with a value for each kind of key");
+                        + ", which names no action of " + token.getKey() + ", alone or with a condition key of it and"
+                        + " a value for each kind of key");
             }
             found.put(token.getKey(), bearer);
         });

@@ -16,6 +16,7 @@ public class LogGroup {
     private long createdTime;
     private Integer retentionInDays;
     private boolean deletionProtectionEnabled;
+    private boolean bearerTokenAuthenticationEnabled;
     private String kmsKeyId;
     private String fieldIndexPolicy;
     private long fieldIndexPolicyUpdated;
@@ -42,6 +43,12 @@ public class LogGroup {
     public boolean isDeletionProtectionEnabled() { return deletionProtectionEnabled; }
     public void setDeletionProtectionEnabled(boolean deletionProtectionEnabled) {
         this.deletionProtectionEnabled = deletionProtectionEnabled;
+    }
+
+    /** Whether the HTTP ingestion endpoints take a bearer token, a CloudWatch Logs API key, for the group. */
+    public boolean isBearerTokenAuthenticationEnabled() { return bearerTokenAuthenticationEnabled; }
+    public void setBearerTokenAuthenticationEnabled(boolean bearerTokenAuthenticationEnabled) {
+        this.bearerTokenAuthenticationEnabled = bearerTokenAuthenticationEnabled;
     }
 
     public String getKmsKeyId() { return kmsKeyId; }

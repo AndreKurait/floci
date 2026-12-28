@@ -1837,6 +1837,25 @@ public interface EmulatorConfig extends FlociCoreConfig {
         String runnerMode();
 
         Optional<String> dockerNetwork();
+
+        /**
+         * Allowlist of parent directories of the Docker host for the host volumes
+         * (volumes[].host.sourcePath) and devices (linuxParameters.devices[].hostPath) of jobs in docker
+         * mode. A host path must resolve under one of these roots. Empty (the default) fails every job
+         * that names a host path unless {@link #allowUnsafeHostVolumes()} is set.
+         */
+        Optional<List<String>> hostVolumeRoots();
+
+        /**
+         * When true, jobs may name any absolute host path. Traversal segments, the bare root "/", and the
+         * Docker socket (or any ancestor directory that contains it) are still always rejected.
+         */
+        @WithDefault("false")
+        boolean allowUnsafeHostVolumes();
+
+        /** Allow the containers of jobs whose definition says privileged to run with Docker privilege on the host. */
+        @WithDefault("false")
+        boolean allowPrivilegedContainers();
     }
 
     interface SageMakerServiceConfig {

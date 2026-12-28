@@ -54,6 +54,17 @@ final class CognitoErrors {
         return new AwsException("UserNotFoundException", "Username/client id combination not found.", 400);
     }
 
+    /** An unknown user whom the UserMigration function refused, with the message it raised. */
+    static AwsException userMigrationFailed(String errorMessage) {
+        return new AwsException("UserNotFoundException",
+                "UserMigration failed with error " + errorMessage + ".", 400);
+    }
+
+    /** An unknown user whom the UserMigration trigger could not migrate, other than by its function's refusal. */
+    static AwsException userNotMigrated(String clientId) {
+        return new AwsException("UserNotFoundException", "Exception migrating user in app client " + clientId, 400);
+    }
+
     /** An unknown group: the same sentence whichever name was asked for. */
     static AwsException groupNotFound() {
         return new AwsException("ResourceNotFoundException", "Group not found.", 400);

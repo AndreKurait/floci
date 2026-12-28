@@ -290,7 +290,8 @@ is disabled (`WorkGroup <name> is disabled.`), as AWS does. The result is writte
 to the query's `OutputLocation`, else to the workgroup's; a workgroup with
 `EnforceWorkGroupConfiguration` uses its own location even when the query names
 one. A query with a location in neither place, which AWS refuses, is written to
-Floci's own bucket (above). `GetQueryExecution` reports the object for every
+Floci's own bucket (above). With IAM enforcement off, a bucket that is not there is
+created in the Region of the query. `GetQueryExecution` reports the object for every
 statement: `<id>.csv` for one that returns rows, `<id>.txt` for DDL, an empty file,
 and `<id>` for one that only writes a table, such as `INSERT INTO`, which leaves no
 object there.

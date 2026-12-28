@@ -161,6 +161,28 @@ A document grant alone cannot authorize an instance, and an explicit deny on
 either resource prevents submission.
 An ID that is neither an instance's (`i-`) nor a managed node's (`mi-`) names no node to check, so `SendCommand`
 refuses it with `ValidationException`, as AWS does. Without enforcement such an ID is taken.
+A policy can name an instance by its ARN or by a tag, as in the
+[Run Command guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command-setting-up.html):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:*:*:document/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {"StringLike": {"ssm:resourceTag/Finance": ["WebServers"]}}
+    }
+  ]
+}
+```
+
 The same node checks apply to the node IDs `CreateAssociation` and `UpdateAssociation` name:
 an `InstanceId`, and each value of a `Targets` entry keyed `InstanceIds`, as for
 `SendCommand`'s `Targets` too. A `Targets` entry keyed by a tag (`tag:<key>`, `tag-key`) or a

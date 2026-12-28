@@ -31,6 +31,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -2113,6 +2114,94 @@ class CognitoLambdaTriggersTest {
 
         service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!"));
+
+        verify(lambdaService, never())
+                .invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"ENABLED", "LEGACY"})
+    void forgotPasswordMigratesAMissingUser(String prevention) {
+        SesService ses = mock(SesService.class);
+        service = customMessageService(ses, VerificationCode.Purpose.PASSWORD_RESET, "333444");
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        client.setPreventUserExistenceErrors(prevention);
+        ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), payload.capture(), any()))
+                .thenReturn(ok(Map.of("messageAction", "SUPPRESS", "userAttributes",
+                        Map.of("email", "moved@legacy.example", "email_verified", "true"))));
+
+        Map<String, Object> delivery = service.forgotPassword(client.getClientId(), "newcomer",
+                Map.of("source", "forgot"));
+
+        assertEquals(Map.of("AttributeName", "email", "DeliveryMedium", "EMAIL", "Destination", "m***@l***"),
+                delivery);
+        CognitoUser user = service.adminGetUser(pool.getId(), "newcomer");
+        assertEquals("moved@legacy.example", user.getAttributes().get("email"));
+        assertEquals("CONFIRMED", user.getUserStatus());
+        assertNull(user.getPasswordHash());
+        JsonNode event = MAPPER.readTree(payload.getValue());
+        assertEquals("UserMigration_ForgotPassword", event.path("triggerSource").asString());
+        assertEquals("newcomer", event.path("userName").asString());
+        assertEquals("forgot", event.path("request").path("clientMetadata").path("source").asString());
+        assertFalse(event.path("request").has("password"));
+        ArgumentCaptor<SendEmailRequest> sent = ArgumentCaptor.forClass(SendEmailRequest.class);
+        verify(ses).sendServiceEmail(sent.capture());
+        assertEquals(List.of("moved@legacy.example"), sent.getValue().toAddresses());
+        assertTrue(sent.getValue().toString().contains("333444"), sent.getValue().toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", textBlock = """
+            none,    raises,        UserMigration failed with error No such user.
+            LEGACY,  raises,        UserMigration failed with error No such user.
+            ENABLED, raises,        none
+            LEGACY,  no-attributes, Username/client id combination not found.
+            ENABLED, no-attributes, none
+            LEGACY,  no-json,       Exception migrating user in app client
+            ENABLED, no-json,       none
+            LEGACY,  other-name,    Exception migrating user in app client
+            ENABLED, other-name,    none
+            """)
+    void forgotPasswordOfAUserWhoIsNotMigratedHonorsUserExistenceErrorSetting(String prevention, String answer,
+                                                                            String message) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        client.setPreventUserExistenceErrors(prevention);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(switch (answer) {
+                    case "raises" -> lambdaError("Unhandled", "No such user");
+                    case "no-attributes" -> ok(Map.of());
+                    case "no-json" ->
+                            new InvokeResult(200, null, "{".getBytes(StandardCharsets.UTF_8), null, "request");
+                    default -> ok(Map.of("userAttributes", Map.of("username", "somebody", "email", "a@example.com")));
+                });
+
+        if (message == null) {
+            assertEquals("EMAIL", service.forgotPassword(client.getClientId(), "ghost").get("DeliveryMedium"));
+        } else {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.forgotPassword(client.getClientId(), "ghost"));
+            assertEquals("UserNotFoundException", refused.getErrorCode());
+            assertEquals(message.startsWith("Exception") ? message + " " + client.getClientId() : message,
+                    refused.getMessage());
+        }
+        verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any());
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "ghost"));
+    }
+
+    @Test
+    void forgotPasswordOfAUserInThePoolMigratesNobody() {
+        service = customMessageService(mock(SesService.class), VerificationCode.Purpose.PASSWORD_RESET, "333444");
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), null);
+        service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+
+        assertEquals("a***@e***", service.forgotPassword(client.getClientId(), "alice").get("Destination"));
 
         verify(lambdaService, never())
                 .invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any());

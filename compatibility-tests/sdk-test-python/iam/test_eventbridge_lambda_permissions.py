@@ -172,7 +172,7 @@ def test_qualified_lambda_permission_controls_delivery_and_dead_letters(
                 assert attributes["ERROR_CODE"] == "NO_PERMISSIONS"
                 assert attributes["RULE_ARN"] == rule
                 assert attributes["TARGET_ARN"] == endpoint
-                assert attributes["RETRY_ATTEMPTS"] == "0"
+                assert "RETRY_ATTEMPTS" not in attributes
                 assert "EXHAUSTED_RETRY_CONDITION" not in attributes
         assert {event["detail"]["message"] for event in _received(logs_client, group)} == {
             "allowed", "recovered",
