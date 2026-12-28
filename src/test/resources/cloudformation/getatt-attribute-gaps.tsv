@@ -1,4 +1,3 @@
-AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps the KmsKeyIdentifier a profile is given as written and does not resolve it to a key ARN
 AWS::Bedrock::Guardrail	FailureRecommendations	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
 AWS::Bedrock::Guardrail	StatusReasons	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
 AWS::BedrockAgentCore::ApiKeyCredentialProvider	ApiKeySecretArn	the dotted ApiKeySecretArn.SecretArn is set instead, the form AWS's GetAtt exposes for the nested object
