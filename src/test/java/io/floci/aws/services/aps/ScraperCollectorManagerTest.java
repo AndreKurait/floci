@@ -20,6 +20,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
@@ -1724,7 +1725,7 @@ class ScraperCollectorManagerTest {
                         session(call.<Instant>getArgument(1).isBefore(rotated) ? "ASIAFIRST" : "ASIANEXT")));
             }
             ApsService aps = Mockito.mock(ApsService.class);
-            when(aps.workspaceExists(WORKSPACE)).thenReturn(true);
+            when(aps.workspaceAt(WORKSPACE)).thenReturn(Optional.of(new PrometheusWorkspace()));
 
             when(config.docker().network()).thenReturn(Optional.of("floci-shared"));
             when(config.services().aps().cloudwatchCollectorImage()).thenReturn("adot:test");
