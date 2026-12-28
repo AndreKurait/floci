@@ -52,6 +52,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -68,6 +69,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BatchDockerRunnerTest {
@@ -626,6 +628,52 @@ class BatchDockerRunnerTest {
                 "us-east-1", "batch:my-job:job-1");
     }
 
+    /** The log group is not AWS Batch's own, so the job's role has to be allowed to create it where it is missing. */
+    @Test
+    void aJobsLogGoesToTheGroupAndRegionItsOptionsNameAsItsRole() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+        BatchJob job = jobLoggingWith(Map.of("logDriver", "awslogs", "options", Map.of("awslogs-group", "own-group",
+                "awslogs-region", "eu-west-1", "awslogs-stream-prefix", "own-prefix")));
+
+        BatchRunResult result = enforcedRun(job, lifecycleManager, logStreamer, jobLogs);
+
+        assertEquals(0, result.exitCode());
+        assertEquals("own-prefix/default/job-1", result.logStreamName());
+        InOrder order = inOrder(jobLogs, lifecycleManager);
+        order.verify(jobLogs).openLogStreamForAccount("000000000000", "own-group", "own-prefix/default/job-1",
+                "eu-west-1");
+        order.verify(lifecycleManager).startCreated(eq("container-id"), any());
+        order.verify(jobLogs).attachForAccount("000000000000", "container-id", "own-group",
+                "own-prefix/default/job-1", "eu-west-1", "batch:my-job:job-1");
+        verify(logStreamer, never()).ensureLogGroupForAccount(any(), any(), any());
+    }
+
+    @Test
+    void aJobWithAnotherLogDriverWritesNothingToCloudWatchLogsAndNeedsNoRole() {
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+
+        BatchRunResult result = enforcedRun(jobLoggingWith(Map.of("logDriver", "json-file")),
+                pullingLifecycleManager(), logStreamer, jobLogs);
+
+        assertEquals(0, result.exitCode());
+        assertNull(result.logStreamName());
+        verify(logStreamer).attachConsoleOnly("container-id", "batch:my-job:job-1");
+        verify(logStreamer, never()).writingAs(any());
+        verify(logStreamer, never()).attachForAccount(any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(jobLogs);
+    }
+
+    private BatchJob jobLoggingWith(Map<String, Object> logConfiguration) {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setLogConfiguration(logConfiguration);
+        BatchJob job = job();
+        job.setContainerProperties(container);
+        return job;
+    }
+
     @Test
     void aJobWhoseRoleMayNotOpenTheStreamFailsBeforeItsContainerStarts() {
         ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
@@ -643,12 +691,16 @@ class BatchDockerRunnerTest {
 
     private BatchRunResult enforcedRun(ContainerLifecycleManager lifecycleManager, ContainerLogStreamer logStreamer,
                                        ContainerLogStreamer jobLogs) {
+        return enforcedRun(job(), lifecycleManager, logStreamer, jobLogs);
+    }
+
+    private BatchRunResult enforcedRun(BatchJob job, ContainerLifecycleManager lifecycleManager,
+                                       ContainerLogStreamer logStreamer, ContainerLogStreamer jobLogs) {
         EmulatorConfig config = batchConfig();
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         BatchImagePullService roles = mock(BatchImagePullService.class);
         ContainerLogSink.Writer writer = new ContainerLogSink.Writer("000000000000",
                 "arn:aws:iam::000000000000:role/execution", "ecs-tasks.amazonaws.com", null);
-        BatchJob job = job();
         when(roles.logWriter(job, null)).thenReturn(writer);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("stream");
         when(logStreamer.writingAs(writer)).thenReturn(jobLogs);

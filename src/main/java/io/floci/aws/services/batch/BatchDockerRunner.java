@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -48,7 +49,6 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     static final String RUN_LABEL = "io.floci.batch.run";
 
     private static final Logger LOG = Logger.getLogger(BatchDockerRunner.class);
-    private static final String LOG_GROUP = "/aws/batch/job";
     private static final String SERVICE = "batch";
     /** Why the ECS task of an attempt stops whose container ran, and of one whose container did not start. */
     private static final String CONTAINER_EXITED = "Essential container in task exited";
@@ -173,10 +173,9 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
      * the container joins that subnet's VPC network first.
      */
     public BatchRunResult run(BatchJob job, int attemptNumber, JobSubnet subnet) {
-        String logStreamName = logStreamer.generateLogStreamName(
-                job.getJobDefinitionName() + "/default/" + job.getJobId());
+        Optional<BatchLogDestination> logs = logsOf(job, job.getContainerProperties(), job.getJobId());
         String containerName = ContainerStorageHelper.dockerName(config, "batch-" + job.getJobId() + "-" + attemptNumber);
-        return runContainer(job, job.getJobId(), containerName, logStreamName,
+        return runContainer(job, job.getJobId(), containerName, logs,
                 "batch:" + job.getJobName() + ":" + job.getJobId(),
                 job.getContainerImage(), "Job definition container image is missing",
                 job.getResolvedCommand(), baseEnvironment(job, attemptNumber), job.getResolvedEnvironment(),
@@ -185,25 +184,32 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
 
     // A distinct inFlightContainers key per node, since nodes of one job run concurrently.
     public BatchRunResult run(BatchJob job, int attemptNumber, BatchNodeExecution node, JobSubnet subnet) {
-        String logStreamName = logStreamer.generateLogStreamName(
-                job.getJobDefinitionName() + "/default/" + job.getJobId() + "/" + node.getNodeIndex());
+        Optional<BatchLogDestination> logs = logsOf(job, node.getContainerProperties(),
+                job.getJobId() + "/" + node.getNodeIndex());
         String containerName = ContainerStorageHelper.dockerName(config,
                 "batch-" + job.getJobId() + "-" + attemptNumber + "-node" + node.getNodeIndex());
         String inFlightKey = job.getJobId() + "#node" + node.getNodeIndex();
-        return runContainer(job, inFlightKey, containerName, logStreamName,
+        return runContainer(job, inFlightKey, containerName, logs,
                 "batch:" + job.getJobName() + ":" + job.getJobId() + ":node" + node.getNodeIndex(),
                 node.getContainerImage(), "Node " + node.getNodeIndex() + " container image is missing",
                 node.getResolvedCommand(), nodeEnvironment(job, attemptNumber, node), node.getResolvedEnvironment(),
                 node.getContainerProperties(), node.getResourceRequirements(), subnet, node.getExecutionRoleArn());
     }
 
-    private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName, String logStreamName,
+    private Optional<BatchLogDestination> logsOf(BatchJob job, BatchContainerProperties container, String task) {
+        return BatchLogDestination.of(job, container,
+                logStreamer.generateLogStreamName(job.getJobDefinitionName() + "/default/" + task), task);
+    }
+
+    private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName,
+                                        Optional<BatchLogDestination> logs,
                                         String logSourceLabel, String image, String missingImageMessage,
                                         List<String> command, List<String> flociEnvironment,
                                         List<BatchKeyValue> ownEnvironment, BatchContainerProperties container,
                                         List<BatchResourceRequirement> resourceRequirements, JobSubnet subnet,
                                         String executionRoleArn) {
         long startedAt = timer.currentTimeMillis();
+        String logStreamName = logs.map(BatchLogDestination::stream).orElse(null);
         Closeable logHandle = null;
         String containerId = null;
         boolean started = false;
@@ -254,15 +260,17 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             // AWS Batch runs the job on an instance or Fargate task in its compute environment's subnets; the
             // command is the entrypoint, so the container joins that network before it starts.
             vpcLeases.join(job.getAccountId(), job.getRegion(), null, subnet.id(), containerId, job.getJobId());
-            ContainerLogStreamer jobLogs = openLogStream(job, executionRoleArn, logStreamName);
+            ContainerLogStreamer jobLogs = logs.isEmpty() ? logStreamer
+                    : openLogStream(job, executionRoleArn, logs.get());
             lifecycleManager.startCreated(containerId, spec);
             started = true;
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, null);
                 return stopped(startedAt, logStreamName);
             }
-            logHandle = jobLogs.attachForAccount(job.getAccountId(), containerId, LOG_GROUP, logStreamName,
-                    job.getRegion(), logSourceLabel);
+            logHandle = logs.isEmpty() ? jobLogs.attachConsoleOnly(containerId, logSourceLabel)
+                    : jobLogs.attachForAccount(job.getAccountId(), containerId, logs.get().group(),
+                            logs.get().stream(), logs.get().region(), logSourceLabel);
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, logHandle);
                 return stopped(startedAt, logStreamName);
@@ -324,10 +332,10 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
 
     /**
      * The streamer of the job's output. With IAM enforcement on it writes as the role AWS Batch writes a job's logs
-     * with, which creates the job's stream before its container starts: a job whose role may not does not run. The
-     * group is AWS Batch's own, which its service role creates.
+     * with, which creates the job's stream before its container starts: a job whose role may not does not run. AWS
+     * Batch's own group is created by its service role, and another that does not exist by the role that writes.
      */
-    private ContainerLogStreamer openLogStream(BatchJob job, String executionRoleArn, String logStreamName) {
+    private ContainerLogStreamer openLogStream(BatchJob job, String executionRoleArn, BatchLogDestination logs) {
         if (!config.services().iam().enforcementEnabled()) {
             return logStreamer;
         }
@@ -335,9 +343,11 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             throw BatchImagePullService.logsDenied("The log-writing authorizer is unavailable.");
         }
         ContainerLogStreamer jobLogs = logStreamer.writingAs(imagePulls.logWriter(job, executionRoleArn));
-        logStreamer.ensureLogGroupForAccount(job.getAccountId(), LOG_GROUP, job.getRegion());
+        if (BatchLogDestination.BATCH_GROUP.equals(logs.group())) {
+            logStreamer.ensureLogGroupForAccount(job.getAccountId(), logs.group(), logs.region());
+        }
         try {
-            jobLogs.openLogStreamForAccount(job.getAccountId(), LOG_GROUP, logStreamName, job.getRegion());
+            jobLogs.openLogStreamForAccount(job.getAccountId(), logs.group(), logs.stream(), logs.region());
         } catch (AwsException e) {
             throw BatchImagePullService.logsDenied(e.getErrorCode() + ": " + e.getMessage());
         }

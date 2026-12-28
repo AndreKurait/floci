@@ -106,13 +106,14 @@ taken from the local image cache. Images outside ECR are unaffected.
 
 ## Job logs under IAM enforcement
 
-With IAM enforcement on, a job's log stream in `/aws/batch/job` is created and written with the role that does it on
-AWS, where ECS runs the job: its `executionRoleArn` when it has one (each node range's own for a multi-node job), and
+With IAM enforcement on, a job's [log stream](#job-logs) is created and written with the role that does it on AWS,
+where ECS runs the job: its `executionRoleArn` when it has one (each node range's own for a multi-node job), and
 otherwise, for an EC2 job, the `instanceRole` of its compute environment. The role needs `logs:CreateLogStream` and
 `logs:PutLogEvents`, as
-[the execution role's policy](https://docs.aws.amazon.com/batch/latest/userguide/execution-IAM-role.html) has them;
-the log group is AWS Batch's own and needs no permission of the role. A job whose role may not create the stream fails
-before its container starts, with the refusal as its `statusReason`, and a line the role may not write is left out of
+[the execution role's policy](https://docs.aws.amazon.com/batch/latest/userguide/execution-IAM-role.html) has them.
+The log group `/aws/batch/job` is AWS Batch's own and needs no permission of the role. Another `awslogs-group` that
+does not exist needs `logs:CreateLogGroup`. A job whose role may not create the group or the stream fails before its
+container starts, with the refusal as its `statusReason`, and a line the role may not write is left out of
 CloudWatch Logs. An `UNMANAGED` compute environment names no `instanceRole`, so an EC2 job there needs an
 `executionRoleArn`: without one it fails, as Floci knows no role that could write its logs.
 
@@ -141,8 +142,9 @@ as ECS gives them to a task's container:
   attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
 - `privileged`.
 - [`secrets`](#job-secrets), as environment variables.
+- [`logConfiguration`](#job-logs) of the `awslogs` driver.
 
-`repositoryCredentials` and `logConfiguration`, with its `secretOptions`, are returned but not applied.
+`repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
 
 What reaches the Docker host fails the job, with the reason in its container's `reason`, unless you allow it:
 
@@ -172,6 +174,21 @@ With IAM enforcement on, the values are read as the `executionRoleArn` of the jo
 multi-node job), on EC2 too. The role needs the permissions that [ECS container secrets](ecs.md#container-secrets) need.
 A job without an execution role, whose role may not read a value, or whose secret or parameter does not exist fails
 before its container is created, with a `ResourceInitializationError` in its `statusReason`.
+
+### Job logs
+
+In `docker` mode a job's output goes to the CloudWatch Logs group `/aws/batch/job`. The options of a container's
+`awslogs` driver change that,
+[as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/using_awslogs.html):
+
+- `awslogs-group` names another log group. Floci creates it when it does not exist, even without
+  `awslogs-create-group`.
+- `awslogs-region` names another Region than the job's.
+- `awslogs-stream-prefix` makes the log stream `<prefix>/default/<job-id>`, with `/<node-index>` for a node of a
+  multi-node job.
+
+`awslogs-datetime-format` and `awslogs-multiline-pattern` are not applied: each line is an event of its own. A job with
+another log driver has no log stream; its output is in Floci's own log.
 
 ### VPC (`computeResources.subnets`)
 
