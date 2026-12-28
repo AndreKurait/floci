@@ -544,6 +544,16 @@ public final class CfnHandlerAccess {
         }
     }
 
+    /** Has {@code resource} named as {@code previous} was, what it is again after a rollback. */
+    public static void keepAs(StackResource resource, StackResource previous) {
+        String kept = previous.getAttributes().get(IDENTIFIER_ATTR);
+        if (kept == null) {
+            resource.getAttributes().remove(IDENTIFIER_ATTR);
+        } else {
+            resource.getAttributes().put(IDENTIFIER_ATTR, kept);
+        }
+    }
+
     /**
      * Whether what {@link #keep} kept leaves open that two resources of a type and physical ID are one entity. An ARN
      * can name what a name does, so one beside a name tells nothing.

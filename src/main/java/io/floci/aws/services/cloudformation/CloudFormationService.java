@@ -7103,6 +7103,9 @@ public class CloudFormationService implements ResourceProvider {
                 return false;
             }
         }
+        if (!restoredByPreviousProperties) {
+            CfnHandlerAccess.keepAs(resource, previous);
+        }
         boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
         resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE"
                 : previous.getStatus());
