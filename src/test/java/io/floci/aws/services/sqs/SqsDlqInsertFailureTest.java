@@ -179,10 +179,12 @@ class SqsDlqInsertFailureTest {
 
         Fixture(boolean fifo) {
             String suffix = fifo ? ".fifo" : "";
-            destination = service.createQueue("destination" + suffix, null, REGION);
-            source = service.createQueue("source" + suffix, Map.of("RedrivePolicy",
-                    "{\"deadLetterTargetArn\":\"" + service.getQueueAttributes(destination.getQueueUrl(), List.of("QueueArn"), REGION).get("QueueArn")
-                            + "\",\"maxReceiveCount\":1}"), REGION);
+            destination = service.createQueue("destination" + suffix,
+                    fifo ? Map.of("FifoQueue", "true") : null, REGION);
+            String redrive = "{\"deadLetterTargetArn\":\"" + service.getQueueAttributes(destination.getQueueUrl(),
+                    List.of("QueueArn"), REGION).get("QueueArn") + "\",\"maxReceiveCount\":1}";
+            source = service.createQueue("source" + suffix, fifo ? Map.of("RedrivePolicy", redrive, "FifoQueue", "true")
+                    : Map.of("RedrivePolicy", redrive), REGION);
             sourceKey = REGION + "::" + URI.create(source.getQueueUrl()).getPath();
             destinationKey = REGION + "::" + URI.create(destination.getQueueUrl()).getPath();
             first = service.sendMessage(source.getQueueUrl(), "first", null, "group", "first", REGION);

@@ -77,7 +77,7 @@ class SesTagCommitTest {
 
         identities.verifyEmailIdentity(IDENTITY, REGION);
         identities.tag(IDENTITY, REGION, SEED);
-        contacts.createContactList(NAME, null, List.of(), SEED, REGION);
+        contacts.createContactList(NAME, null, List.of(), SEED, null, REGION);
         CustomVerificationEmailTemplate template = new CustomVerificationEmailTemplate();
         template.setTemplateName(NAME);
         template.setTags(SEED);

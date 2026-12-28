@@ -71,7 +71,8 @@ class SqsClosedSendTest {
         ParkingStore<Message> gate = new ParkingStore<>();
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            Queue queue = service.createQueue(fifo ? "closed.fifo" : "closed", null, REGION);
+            Queue queue = service.createQueue(fifo ? "closed.fifo" : "closed",
+                    fifo ? Map.of("FifoQueue", "true") : null, REGION);
             ConcurrentHashMap<String, GuardedMessageQueue> registry = queues(service);
             Map.Entry<String, GuardedMessageQueue> entry = registry.entrySet().iterator().next();
             GuardedMessageQueue captured = spy(entry.getValue());
@@ -93,7 +94,7 @@ class SqsClosedSendTest {
             assertTrue(captured.peekAll().isEmpty());
             assertTrue(messages.scan(k -> true).stream().allMatch(List::isEmpty));
             assertTrue(dedup.scan(k -> true).stream().allMatch(Map::isEmpty));
-            service.createQueue(fifo ? "closed.fifo" : "closed", null, REGION);
+            service.createQueue(fifo ? "closed.fifo" : "closed", fifo ? Map.of("FifoQueue", "true") : null, REGION);
             Message accepted = service.sendMessage(queue.getQueueUrl(), "retry", null,
                     fifo ? "group" : null, fifo ? "id" : null, REGION);
             Message received = service.receiveMessage(queue.getQueueUrl(), 1, 30, 0, REGION).getFirst();

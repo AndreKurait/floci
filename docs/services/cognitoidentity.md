@@ -4,8 +4,9 @@
 **Endpoint:** `http://localhost:4566/` (SigV4 service `cognito-identity`)
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
-API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci supports identity pool management, guest identities, developer identity links,
-and enhanced or classic credential flows backed by real IAM role sessions.
+API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool management plane, its
+identities (`GetId`, `ListIdentities`), developer identity links, and the enhanced and classic credential flows
+backed by real IAM role sessions.
 
 ## Supported Actions
 
@@ -25,9 +26,9 @@ and enhanced or classic credential flows backed by real IAM role sessions.
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
 | `GetId` | Resolve and link configured provider logins, or create a new guest identity in an enabled pool |
-| `DescribeIdentity` | Read identity dates and provider names |
-| `ListIdentities` | Page through identities, optionally hiding disabled identities |
-| `DeleteIdentities` | Delete owned identities |
+| `DescribeIdentity` | Read an identity: its dates and the providers it has a login of |
+| `ListIdentities` | Page through the identities of a pool, newest first, optionally without the disabled ones |
+| `DeleteIdentities` | Delete up to 60 identities and their logins |
 | `GetOpenIdToken` | Issue a signed guest token for an enabled classic flow |
 | `GetOpenIdTokenForDeveloperIdentity` | Link developer users and issue a signed identity token |
 | `GetCredentialsForIdentity` | Exchange a guest identity or signed developer token for a scoped role session |
@@ -94,9 +95,7 @@ parties can fetch the AWS-shaped OIDC discovery document and public signing keys
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
 login it mints a new unauthenticated identity on every call, and only in a pool with
-`AllowUnauthenticatedIdentities`. Both guest and authenticated identities enter the shared
-identity store and are visible through identity management operations. It refuses, with AWS's
-codes and messages, and before linking anything:
+`AllowUnauthenticatedIdentities`. It refuses, with AWS's codes and messages, and before linking anything:
 
 - an empty or oversized provider name or login token (`ValidationException`);
 - a login of the pool's developer provider (`InvalidParameterException`): its users sign in
@@ -135,6 +134,18 @@ choose the IDs of its user pools and app clients (`floci:override-id`, `floci:ov
 so a user pool of another account counts only when a provider entry names one of its app clients
 (`ClientId`) and Floci generated that client's ID. Tokens of any other user pool of another account are
 refused as not verified.
+
+## Identities
+
+`ListIdentities` returns the pool's identities, guests included, newest first. `Logins` names
+the providers an identity has a login of and is left out for a guest. Reading an identity
+changes nothing, and linking a login to it moves `LastModifiedDate`. `HideDisabled` leaves out
+the identities `UnlinkDeveloperIdentity` disabled. An identity an earlier Floci linked to a login
+without storing it is listed with its pool's creation date, because its own was not kept.
+
+`DeleteIdentities` also forgets the identities' logins, so the next `GetId` with one of them
+mints a new identity. Ids no identity has are passed over and `UnprocessedIdentityIds` is
+empty, as on AWS. An id given twice fails with `InvalidParameterException`.
 
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login

@@ -118,6 +118,12 @@ class StepFunctionsControlTaskIamIntegrationTest {
         HTTP_CALLS.set(0);
     }
 
+    @BeforeEach
+    void createTheRoleSchedulesName() {
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "scheduler",
+                EnforcementFixtures.serviceTrust("scheduler.amazonaws.com"), READ_ONLY);
+    }
+
     static Stream<String> everyApi() {
         return Stream.of("aws-sdk:scheduler:createSchedule", "aws-sdk:scheduler:updateSchedule",
                 "aws-sdk:scheduler:deleteSchedule", "aws-sdk:cloudformation:createStack",

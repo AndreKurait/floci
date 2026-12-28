@@ -520,8 +520,8 @@ class SsmServiceTest {
         assertThrows(AwsException.class,
                 () -> ssmService.putParameter(legacy, "v", "String", null, true, "us-east-1"));
 
-        ssmService.restoreParameter(legacy, "v1", "String", null, null, null, null, null, null, "us-east-1");
-        long version = ssmService.restoreParameter(legacy, "v2", "String", "restored", null, null, null, null, null,
+        ssmService.restoreParameter(legacy, "v1", "String", null, null, null, null, null, "us-east-1");
+        long version = ssmService.restoreParameter(legacy, "v2", "String", "restored", null, null, null, null,
                 "us-east-1");
 
         assertEquals(2L, version);
@@ -535,8 +535,8 @@ class SsmServiceTest {
     @Test
     void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
         String oversized = "a".repeat(4097);
-        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, null, "us-east-1");
-        long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null, null,
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, "us-east-1");
+        long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
                 "us-east-1");
 
         assertEquals(2L, version);

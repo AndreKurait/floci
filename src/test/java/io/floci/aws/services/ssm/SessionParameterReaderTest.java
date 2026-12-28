@@ -70,7 +70,7 @@ class SessionParameterReaderTest {
         when(regions.partitionForRegion(REGION)).thenReturn("aws");
         when(regions.getAccountId()).thenReturn(ACCOUNT);
         when(roleAccess.requestRefusalAs(eq("ssm:GetParameters"), any(SentRequest.class), eq("aws"), eq(REGION),
-                eq(ACCOUNT), any(CheckDecision.class))).thenAnswer(invocation -> invocation
+                eq(ACCOUNT), any(CheckDecision.class), any())).thenAnswer(invocation -> invocation
                         .<CheckDecision>getArgument(5)
                         .refusal(new RequestChecks.Check("ssm:GetParameters", PARAMETER_ARN, Map.of()), Map.of()));
         when(roleAccess.sessionRefusal(any(), any(), eq("ssm:GetParameters"), eq(PARAMETER_ARN), eq(REGION), any(),
@@ -149,7 +149,7 @@ class SessionParameterReaderTest {
 
         ArgumentCaptor<SentRequest> sent = ArgumentCaptor.forClass(SentRequest.class);
         verify(roleAccess).requestRefusalAs(eq("ssm:GetParameters"), sent.capture(), eq("aws"), eq(REGION),
-                eq(ACCOUNT), any(CheckDecision.class));
+                eq(ACCOUNT), any(CheckDecision.class), any());
         JsonNode body = sent.getValue().body();
         assertEquals(NAME, body.path("Names").path(0).asString());
         assertEquals(true, body.path("WithDecryption").asBoolean());
@@ -214,7 +214,7 @@ class SessionParameterReaderTest {
         version.setSecretString("hunter2");
         when(secretKeys.getSecretValue(session, "db", "v1", "AWSCURRENT", REGION)).thenReturn(version);
         when(roleAccess.requestRefusalAs(eq("ssm:GetParameters"), any(SentRequest.class), eq("aws"), eq(REGION),
-                eq(ACCOUNT), any(CheckDecision.class))).thenReturn(Optional.empty());
+                eq(ACCOUNT), any(CheckDecision.class), any())).thenReturn(Optional.empty());
 
         assertEquals(new ParameterValue("SecureString", "hunter2"), reader.read(session, reference, true, REGION));
 
@@ -229,7 +229,7 @@ class SessionParameterReaderTest {
         when(secretKeys.getSecretValue(session, "db", null, null, REGION))
                 .thenThrow(new AwsException("AccessDeniedException", "secretsmanager:GetSecretValue refused", 400));
         when(roleAccess.requestRefusalAs(eq("ssm:GetParameters"), any(SentRequest.class), eq("aws"), eq(REGION),
-                eq(ACCOUNT), any(CheckDecision.class))).thenReturn(Optional.empty());
+                eq(ACCOUNT), any(CheckDecision.class), any())).thenReturn(Optional.empty());
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> reader.read(session, reference, true, REGION));

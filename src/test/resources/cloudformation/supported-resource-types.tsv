@@ -10,6 +10,13 @@ AWS::APS::Workspace	PrometheusCfnProvisioner
 AWS::AccessAnalyzer::Analyzer	AccessAnalyzerCfnProvisioner
 AWS::AmazonMQ::Broker	AmazonMqCfnProvisioner
 AWS::AmazonMQ::Configuration	AmazonMqCfnProvisioner
+AWS::Amplify::App	AmplifyCfnProvisioner
+AWS::Amplify::Branch	AmplifyCfnProvisioner
+AWS::Amplify::Domain	AmplifyCfnProvisioner
+AWS::Amplify::Webhook	AmplifyCfnProvisioner
+AWS::AmplifyUIBuilder::Component	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Form	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Theme	AmplifyUiBuilderCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
 AWS::ApiGateway::ApiKey	ApiGatewayApiKeyCfnProvisioner
 AWS::ApiGateway::Authorizer	ApiGatewayRestApiCfnProvisioner
@@ -496,7 +503,7 @@ AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
-AWS::Redshift::ScheduledAction	RedshiftSnapshotCfnProvisioner
+AWS::Redshift::ScheduledAction	RedshiftScheduledActionCfnProvisioner
 AWS::Redshift::Snapshot	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotCopyGrant	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotSchedule	RedshiftSnapshotCfnProvisioner

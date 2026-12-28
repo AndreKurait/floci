@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -53,6 +54,8 @@ class S3DefaultEncryptionServiceTest {
 
     private static final String BUCKET = "default-encryption-bucket";
     private static final String SOURCE = "copy-source-bucket";
+    /** The operation that creates an upload, whose headers the table reads what the upload recorded from. */
+    private static final String CREATION = IamConditionContextResolver.uploadEntry("s3:UploadPart");
     private String kmsKeyArn;
     private String otherKmsKeyArn;
     private String defaultKmsKeyArn;
@@ -370,7 +373,7 @@ class S3DefaultEncryptionServiceTest {
 
         assertEquals(Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(regionalKeyArn),
                         "000000000000", List.of("eu-west-1")),
-                s3Service.multipartEncryptionConditions("regional", "placed.bin", upload.getUploadId(),
+                s3Service.multipartEncryptionConditions(CREATION, "regional", "placed.bin", upload.getUploadId(),
                         (conditions, account, region) -> Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id",
                                 conditions.get("s3:x-amz-server-side-encryption-aws-kms-key-id"), account,
                                 List.of(region))));
@@ -387,7 +390,7 @@ class S3DefaultEncryptionServiceTest {
         assertNull(upload.getServerSideEncryption());
         assertEquals(Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms"),
                 "s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(kmsKeyArn)),
-                s3Service.multipartEncryptionConditions(BUCKET, "created.bin", upload.getUploadId()));
+                s3Service.multipartEncryptionConditions(CREATION, BUCKET, "created.bin", upload.getUploadId()));
 
         s3Service.putBucketEncryption(BUCKET, configuration("AES256", null));
         s3Service.uploadPart(BUCKET, "created.bin", upload.getUploadId(), 1, DATA);

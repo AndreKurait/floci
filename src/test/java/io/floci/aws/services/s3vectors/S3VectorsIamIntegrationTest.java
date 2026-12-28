@@ -245,6 +245,42 @@ class S3VectorsIamIntegrationTest {
         }
     }
 
+    @Test
+    void aQueryByTextFilterOrMetadataAlsoNeedsGetVectors() throws Exception {
+        String name = bucketName();
+        createBucket(name);
+        try {
+            String arn = createIndex(name, "events");
+            try {
+                String vector = "\"queryVector\":{\"float32\":[1,0]}";
+                String text = "\"queryTexts\":[{\"metadataKey\":\"body\",\"text\":\"fox\"}]";
+                try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3v-iam-", "access",
+                        allow("[\"s3vectors:QueryVectors\",\"s3vectors:ListVectors\"]", arn))) {
+                    AwsRequestSigner signer = user.signer("s3vectors");
+                    send(signer, "/QueryVectors", query(name, vector)).then().statusCode(200);
+                    send(signer, "/ListVectors", index(name, "events")).then().statusCode(200);
+                    for (String member : List.of(text, vector + ",\"filter\":{\"a\":1}",
+                            vector + ",\"returnMetadata\":true")) {
+                        denied(send(signer, "/QueryVectors", query(name, member)), "s3vectors:GetVectors");
+                    }
+                    denied(send(signer, "/ListVectors", "{\"indexArn\":\"" + arn + "\",\"returnData\":true}"),
+                            "s3vectors:GetVectors");
+                    denied(send(signer, "/UpdateMetadataConfiguration", "{\"indexArn\":\"" + arn
+                            + "\",\"delete\":{\"textSearchConfigurations\":[{\"metadataKey\":\"body\"}]}}"),
+                            "s3vectors:UpdateMetadataConfiguration");
+                }
+            } finally {
+                send(admin, "/DeleteIndex", index(name, "events")).then().statusCode(200);
+            }
+        } finally {
+            deleteBucket(name);
+        }
+    }
+
+    private static String query(String bucket, String members) {
+        return "{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"events\",\"topK\":1," + members + "}";
+    }
+
     private static String bucketName() {
         return "iam-" + UUID.randomUUID().toString().substring(0, 8);
     }
