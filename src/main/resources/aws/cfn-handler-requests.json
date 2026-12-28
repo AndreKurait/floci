@@ -9537,6 +9537,7 @@
             "members": {
               "applicationName": "ApplicationName",
               "currentDeploymentGroupName": "DeploymentGroupName",
+              "newDeploymentGroupName": "DeploymentGroupName",
               "triggerConfigurations[].triggerTargetArn": "TriggerConfigurations[]/TriggerTargetArn"
             }
           },

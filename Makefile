@@ -1943,6 +1943,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/secretsmanager-cross-account-replication.json \
 	tools/aws/fetch_secretsmanager_cross_account_replication.py \
 	tools/aws/test_fetch_secretsmanager_cross_account_replication.py \
+	tools/aws/sources/codedeploy-deployment-permissions.json tools/aws/fetch_codedeploy_deployment_permissions.py \
+	tools/aws/test_fetch_codedeploy_deployment_permissions.py \
 	tools/aws/sources/ses-sending-conditions.json tools/aws/fetch_ses_sending_conditions.py \
 	tools/aws/test_fetch_ses_sending_conditions.py tools/aws/request_shapes.py \
 	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \

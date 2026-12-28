@@ -3690,7 +3690,10 @@ says what a `CreateDeployment` needs beside its own action: `codedeploy:GetDeplo
 configuration", the one the request names or else the one its deployment group has, and
 "`GetApplicationRevision` or `RegisterApplicationRevision` permissions for the application revision", checked on the
 application. A caller allowed neither of the two is refused for the first, which is Floci's choice, as the page names
-no refusal. Its own script vendors the sentence (`tools/aws/fetch_codedeploy_deployment_permissions.py`).
+no refusal. The same page asks for the permission "for both the old and new" names of an application or a deployment
+group that `UpdateApplication` or `UpdateDeploymentGroup` gives another name, so each is checked under the name it has
+and, where the request gives a new one, under that name too. Its own script vendors the sentences
+(`tools/aws/fetch_codedeploy_deployment_permissions.py`).
 An action the Service Reference lists for an operation that no
 source says when to check is not checked: the request-resource table lists each such action of the operation's
 namespace under `unreadActions`, marked `required` where AWS's Smithy model of the operation requires it

@@ -432,7 +432,9 @@ the member that would name another (`with_signing_user`, `signer`: GetUser with 
 which the reader asks the service that holds the signing key for; a member whose API reference says its value is the
 resource's ARN names the resource by it (`with_same_as_arn`: TagMFADevice's `SerialNumber`); and a type the format of a
 member's identifier names is named through that member (`with_formats`: GetServiceLinkedRoleDeletionStatus's
-`DeletionTaskId`, the role the task deleted).
+`DeletionTaskId`, the role the task deleted). CodeDeploy's user guide says the same of the old and the new name of an
+application or a deployment group, each under the name its request gives (`with_new_names`: UpdateApplication's
+`newApplicationName`, where the request gives one).
 Which types an action always acts on, which neither botocore nor the Service Reference says, comes from one more
 source, granted for the services of its script's `PAGES`: their pages of the Service Authorization Reference, whose
 actions table marks each required type with an asterisk, which that script vendors as it stands
@@ -570,6 +572,7 @@ import fetch_backup_arn_formats
 import fetch_bedrock_runtime_required_actions
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
+import fetch_codedeploy_deployment_permissions
 import fetch_dms_arn_formats
 import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
@@ -1024,6 +1027,20 @@ STEP_SOURCES: dict[str, Path] = {
 STEP_FETCHERS = {
     "secretsmanager": fetch_secretsmanager_cross_account_replication,
 }
+# NEW_NAME_SOURCES: the namespaces whose vendored guide names the operations that need their permission on the old and
+# the new name of what they give another name ("you must have UpdateApplication permissions for both the old and new
+# application names"). `with_new_names` checks the operation on the resource of the new name too, where the request
+# gives one. Granted for CodeDeploy (tools/aws/fetch_codedeploy_deployment_permissions.py). IAM's guide says it of a
+# name with a path, which `with_renames` reads.
+NEW_NAME_SOURCES: dict[str, Path] = {
+    "codedeploy": fetch_codedeploy_deployment_permissions.OUTPUT,
+}
+NEW_NAME_FETCHERS = {
+    "codedeploy": fetch_codedeploy_deployment_permissions,
+}
+# botocore's words on the member giving a resource another name ("The new name to give the application"; "The new name
+# of the deployment group, if you want to change it"), in `_lead_text`'s small letters.
+NEW_NAME_RE = re.compile(r"^the new name (?:of|to give) the (?P<of>[a-z]+(?: [a-z]+)*)")
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
     "codeartifact": fetch_codeartifact_permissions,
@@ -7747,6 +7764,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     # Last, so a type the create makes, or a scenario uses, keeps that row: CreateImage makes the snapshots of its
     # instance's volumes whatever snapshot a mapping names.
     resources = with_map_fields(resources, types, formats, held_fields(models, operation.split(":", 1)[1]))
+    resources = with_new_names(resources, operation, models)
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources, **({"recorded": True} if recorded else {})}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -11597,6 +11615,33 @@ def with_renames(resources: list[dict], operation: str, sentences: list[dict], a
         raise ValueError(f"{operation}: its vendored API reference says it renames a resource its request names no "
                          f"type of the identifiers' with a path of")
     return found
+
+
+def with_new_names(resources: list[dict], operation: str, models: dict[str, dict]) -> list[dict]:
+    """The resources, and the one an operation gives another name under that name, where the namespace's vendored guide
+    says the caller needs the permission on both (`NEW_NAME_SOURCES`): the row whose type is what the guide names, with
+    the member botocore documents as its new name in place of the one of the same shape, checked where the request
+    gives it."""
+    namespace, name = operation.split(":", 1)
+    path = NEW_NAME_SOURCES.get(namespace)
+    named = [each["of"] for each in _step_source(path)["bothNames"] if each["operation"] == name] if path else []
+    if not named:
+        return resources
+    shapes = _request_shapes(models, name)
+    new = {member for model in models.values() if name in model["operations"]
+           for member, spec in model["shapes"][model["operations"][name]["input"]["shape"]]["members"].items()
+           if (says := NEW_NAME_RE.match(_lead_text(spec.get("documentation"))))
+           and says.group("of") == named[0]}
+    rows = [row for row in resources if set(row) == {"type", "fill"} and row["type"] == named[0].replace(" ", "")]
+    old = {member for row in rows for member in row["fill"].values() if new and shapes[member] == shapes[min(new)]}
+    if len(named) != 1 or len(new) != 1 or len(rows) != 1 or len(old) != 1:
+        raise ValueError(f"{operation}: its vendored guide says it needs its permission on the old and the new name of "
+                         f"the {' and the '.join(named)}, of which its request names {sorted(old) or 'no old'} and "
+                         f"{sorted(new) or 'no new'} one")
+    given, renamed = new.pop(), old.pop()
+    return [*resources, {"type": rows[0]["type"], "fill": {variable: given if member == renamed else member
+                                                          for variable, member in rows[0]["fill"].items()},
+                         "unless": {given: [None]}}]
 
 
 def with_signing_user(resources: list[dict], operation: str, types: list[str], sentences: list[dict],
@@ -16217,6 +16262,7 @@ def main(argv: list[str] | None = None) -> int:
                                       **TAG_INHERITANCE_FETCHERS, **CATALOG_FETCHERS})
             # A call of its own: Secrets Manager has a permission source too.
             untrue += verify_sources(STEP_SOURCES, STEP_FETCHERS)
+            untrue += verify_sources(NEW_NAME_SOURCES, NEW_NAME_FETCHERS)
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.

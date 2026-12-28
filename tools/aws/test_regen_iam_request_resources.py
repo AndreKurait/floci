@@ -8601,6 +8601,54 @@ def test_a_rename_also_names_the_resource_under_its_new_name_and_path():
                        USERS_ARNS, USERS_FORMATS, models)
 
 
+def new_name_model(**documentation: str) -> dict:
+    codedeploy = model({"UpdateApplication": {"applicationName": "AppName", "newApplicationName": "AppName"},
+                        "UpdateDeploymentGroup": {"applicationName": "AppName",
+                                                  "currentDeploymentGroupName": "GroupName",
+                                                  "newDeploymentGroupName": "GroupName"},
+                        "GetApplication": {"applicationName": "AppName"}}, "codedeploy")
+    says = {"newApplicationName": "<p>The new name to give the application.</p>",
+            "newDeploymentGroupName": "<p>The new name of the deployment group, if you want to change it.</p>",
+            **documentation}
+    for operation in codedeploy["operations"].values():
+        for member, spec in codedeploy["shapes"][operation["input"]["shape"]]["members"].items():
+            spec["documentation"] = says.get(member, "<p>The current name.</p>")
+    return codedeploy
+
+
+APPLICATION_ROW = {"type": "application", "fill": {"ApplicationName": "applicationName"}}
+GROUP_ROW = {"type": "deploymentgroup", "fill": {"ApplicationName": "applicationName",
+                                                 "DeploymentGroupName": "currentDeploymentGroupName"}}
+
+
+def test_what_a_guide_says_needs_the_permission_on_both_names_is_checked_under_its_new_name_too():
+    models = {"codedeploy": new_name_model()}
+    assert r.with_new_names([APPLICATION_ROW], "codedeploy:UpdateApplication", models) == [
+        APPLICATION_ROW, {"type": "application", "fill": {"ApplicationName": "newApplicationName"},
+                          "unless": {"newApplicationName": [None]}}]
+    # A group keeps its application, and a row naming another resource by its ARN stays as it is.
+    trigger = {"types": ["deploymentgroup"], "arn": "triggerConfigurations[].triggerTargetArn"}
+    assert r.with_new_names([trigger, GROUP_ROW], "codedeploy:UpdateDeploymentGroup", models) == [
+        trigger, GROUP_ROW, {"type": "deploymentgroup",
+                             "fill": {"ApplicationName": "applicationName",
+                                      "DeploymentGroupName": "newDeploymentGroupName"},
+                             "unless": {"newDeploymentGroupName": [None]}}]
+    # Only what the guide says it of.
+    assert r.with_new_names([APPLICATION_ROW], "codedeploy:GetApplication", models) == [APPLICATION_ROW]
+    assert r.with_new_names([APPLICATION_ROW], "svc:UpdateApplication", models) == [APPLICATION_ROW]
+
+
+@pytest.mark.parametrize("rows, documentation", [
+    ([], {}),
+    ([APPLICATION_ROW, dict(APPLICATION_ROW, fill={"ApplicationName": "newApplicationName"})], {}),
+    ([APPLICATION_ROW], {"newApplicationName": "The name to give the application."}),
+    ([APPLICATION_ROW], {"newApplicationName": "The new name to give the deployment group."}),
+])
+def test_a_rename_whose_request_names_no_one_old_and_new_name_is_refused(rows, documentation):
+    with pytest.raises(ValueError, match="needs its permission on the old and the new name of the application"):
+        r.with_new_names(rows, "codedeploy:UpdateApplication", {"codedeploy": new_name_model(**documentation)})
+
+
 def test_an_operation_acting_on_its_signer_names_that_user_when_its_request_names_none():
     models = {"iam": iam_model()}
     get_user = [{"operation": "GetUser", "parameter": None,
