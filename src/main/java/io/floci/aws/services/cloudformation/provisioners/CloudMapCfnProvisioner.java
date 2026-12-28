@@ -49,6 +49,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
     private static final String SERVICE = "AWS::ServiceDiscovery::Service";
     private static final String CREATE_ONLY_ATTR = "__FlociCreateOnly";
     private static final String CREATE_ONLY_PRIOR_ATTR = "__FlociCreateOnlyPrior";
+    private static final String DELETE_ATTRIBUTES = "servicediscovery:DeleteServiceAttributes";
     private static final String SNAPSHOT_ATTR = "__FlociCloudMapUpdateSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -141,6 +142,10 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Service current = cloudMapService.getService(ctx.priorPhysicalId(), ctx.region());
+            boolean writesAttributes = attributes != null && !ctx.leaves(SERVICE, props, "ServiceAttributes");
+            if (writesAttributes) {
+                requireDeletes(r, current, attributes, ctx);
+            }
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(), null, null,
                     attributes == null ? null : current.getAttributes(), ctx.region());
             // The attributes and the tags have actions of their own, so each is written only where it changes.
@@ -148,7 +153,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
                 cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
                         json(healthCheckConfig), ctx.region());
             }
-            if (attributes != null && !ctx.leaves(SERVICE, props, "ServiceAttributes")) {
+            if (writesAttributes) {
                 replaceAttributes(current, attributes);
             }
             MovedTags.move(r, props, ctx, r.getAttributes().get("Arn"), this::tagCalls);
@@ -219,10 +224,31 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         return attributes;
     }
 
+    /** Requires what deleting an attribute needs, for the update and for the rollback that takes back a new one. */
+    private static void requireDeletes(StackResource r, Service service, Map<String, String> desired,
+                                       ProvisionContext ctx) {
+        List<String> stale = missing(service.getAttributes(), desired);
+        if (!stale.isEmpty()) {
+            ctx.requireUpdateCall(r, DELETE_ATTRIBUTES, deleting(service.getId(), stale));
+        }
+        List<String> added = missing(desired, service.getAttributes());
+        if (!added.isEmpty()) {
+            ctx.undoneBy(r, DELETE_ATTRIBUTES, deleting(service.getId(), added));
+        }
+    }
+
+    private static ObjectNode deleting(String serviceId, List<String> keys) {
+        return MAPPER.createObjectNode().put("ServiceId", serviceId).set("Attributes", MAPPER.valueToTree(keys));
+    }
+
+    /** The keys of {@code attributes} that {@code others} has not. */
+    private static List<String> missing(Map<String, String> attributes, Map<String, String> others) {
+        return attributes.keySet().stream().filter(key -> !others.containsKey(key)).toList();
+    }
+
     /** Leaves the service holding exactly {@code desired}: deletes the keys it lists no more, then writes the rest. */
     private void replaceAttributes(Service service, Map<String, String> desired) {
-        List<String> stale = service.getAttributes().keySet().stream()
-                .filter(key -> !desired.containsKey(key)).toList();
+        List<String> stale = missing(service.getAttributes(), desired);
         if (!stale.isEmpty()) {
             cloudMapService.deleteServiceAttributes(service.getId(), stale, service.getRegion());
         }

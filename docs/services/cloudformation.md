@@ -910,7 +910,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   refuses such a one.
 - A hosted zone has one query logging configuration, so an update that names another log group in its
   `QueryLoggingConfig` needs `route53:DeleteQueryLoggingConfig` beside `route53:CreateQueryLoggingConfig`, and the
-  rollback of one that gave the zone its first needs the former.
+  rollback of one that gave the zone its first needs the former. An update that drops an entry of the
+  `ServiceAttributes` of a Cloud Map service needs `servicediscovery:DeleteServiceAttributes`, as does the rollback of
+  one that added an entry.
 - A setting of the template that the service's create request has no member for needs the action that sets it, unless it
   is the default: the attributes, the capacity and the PrivateLink rule of a load balancer, the retention of a log
   group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, the
