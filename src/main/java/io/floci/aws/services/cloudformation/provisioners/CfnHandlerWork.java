@@ -69,6 +69,8 @@ public final class CfnHandlerWork {
     private static final String MADE_AGAIN = "create";
     /** Of one of them, an action that is no request of its own ({@link #requireAllowedMove}). */
     private static final String ALLOWED = "allowed";
+    /** Has the one action a request is asked for as, where the rest of what it needs is not. */
+    private static final String ONLY = "only";
     /** The attributes that the update added, comma separated, among them those it is undone from, until it is done. */
     static final String RECORDS_ATTR = "__FlociHandlerRecords";
     /** The resource as the update found it, a JSON object, where that left what undoes an earlier one. */
@@ -480,6 +482,22 @@ public final class CfnHandlerWork {
         }
     }
 
+    /** Requires {@code action} for the request {@code operation}, and nothing else the request needs. */
+    void requireAction(String action, String operation, JsonNode body, ProvisionContext ctx) {
+        if (!restores && access.enforces()) {
+            access.requireAction(action, operation, body, ctx.region());
+        }
+    }
+
+    /** Has the rollback of the update ask for {@code action} for the request {@code operation}, and nothing else. */
+    void undoneByAction(StackResource resource, String action, String operation, JsonNode body, ProvisionContext ctx) {
+        if (!restores && access.enforces() && ctx.isUpdate()) {
+            ArrayNode calls = calls(resource);
+            calls.addObject().put(ONLY, action).put("operation", operation).set("body", body);
+            resource.getAttributes().put(CALLS_ATTR, calls.toString());
+        }
+    }
+
     /** As {@link #requireCall}, for a request made in {@code region} that the rollback does not make again. */
     void requireCallIn(String region, String operation, JsonNode body) {
         if (!restores && access.enforces()) {
@@ -804,6 +822,8 @@ public final class CfnHandlerWork {
                 Needed request = CfnHandlerAccess.request(JsonNodes.asText(call.path("action")), operation,
                         JacksonConfig.jsonMapper().convertValue(call.path("known"), new TypeReference<>() { }));
                 handlers.requireOneOf(List.of(request), call.path("body"), region);
+            } else if (call.has(ONLY)) {
+                access.requireAction(JsonNodes.asText(call.path(ONLY)), operation, call.path("body"), region);
             } else {
                 access.require(operation, call.path("body"), JsonNodes.asText(call.path("region"), region));
             }

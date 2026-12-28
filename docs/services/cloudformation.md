@@ -2346,10 +2346,16 @@ CodeDeploy deployment when its version changes. CloudFormation waits for that
 deployment, including configured traffic intervals and lifecycle callbacks,
 before completing the alias update. Initial alias creation and updates that keep
 the version do not start a deployment. References in the policy establish resource
-dependencies.
+dependencies. With [IAM enforcement](iam.md) on, the stack's role, or else the caller of
+the operation, needs `codedeploy:CreateDeployment` on the policy's deployment group and
+`codedeploy:GetDeploymentConfig` on that group's deployment configuration, which AWS lists
+for the type's update handler. It lists neither action on application revisions that a
+[`CreateDeployment` made directly](codedeploy.md#deployment-execution) needs, so an update
+needs neither. An alias refused one of them stays as it is.
 
 A failed update stops any active deployment before restoring the prior alias.
-Rollback uses the previous template's resolved deployment policy and restores the
+Rollback uses the previous template's resolved deployment policy, whose deployment needs
+the same permissions on its group, and restores the
 alias description, routing weights and provisioned concurrency. Failed restoration
 remains retryable through `ContinueUpdateRollback`. Deployment stabilization has a
 24-hour emulator limit; configured traffic intervals are not shortened.
