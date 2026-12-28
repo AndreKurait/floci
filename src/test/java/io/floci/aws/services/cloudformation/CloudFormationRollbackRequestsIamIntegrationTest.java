@@ -520,6 +520,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | ec2:DeleteTags | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
             AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
             AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            AWS::SSM::PatchBaseline | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ssm:RemoveTagsFromResource | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | ssm:RemoveTagsFromResource | red | ssm AmazonSSM.ListTagsForResource {"ResourceType": "PatchBaseline", "ResourceId": "PHYSICAL"}
+            AWS::SSM::PatchBaseline | "Name": "NAME" | "PatchGroups": ["red"] | ssm:DeregisterPatchBaselineForPatchGroup | "Description": "b" | "PatchGroups": ["blue"] | ssm:DeregisterPatchBaselineForPatchGroup | red | ssm AmazonSSM.GetPatchBaseline {"BaselineId": "PHYSICAL"}
             AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
             AWS::SES::ConfigurationSet | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "SendingOptions": {"SendingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/configuration-sets/PHYSICAL
             AWS::RDS::DBParameterGroup | "DBParameterGroupName": "NAME", "Family": "postgres16", "Description": "a" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "Parameters": {"log_statement": "all"} | "Tags": [{"Key": "cost", "Value": "blue"}] | rds:RemoveTagsFromResource | red | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:pg:NAME&Version=2014-10-31
@@ -651,6 +653,34 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 "UPDATE_COMPLETE");
 
         assertThat(read(set), not(containsString("red")));
+        deleteStack(root);
+    }
+
+    /** The first group was registered before the second was refused, and the next update takes back what that one gave. */
+    @Test
+    void whatAFailedUpdateGaveAPatchBaselineIsTakenBackByTheNext() {
+        String type = "AWS::SSM::PatchBaseline";
+        String before = "\"Name\": \"" + stack + "\"";
+        String other = JsonPath.from(answer("ssm", "AmazonSSM.CreatePatchBaseline", "{\"Name\": \"" + stack + "\"}"))
+                .getString("BaselineId");
+        String ofOther = "{\"BaselineId\": \"" + other + "\"";
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeletePatchBaseline", ofOther + "}"));
+        String taken = ofOther + ", \"PatchGroup\": \"" + stack + "-taken\"}";
+        answer("ssm", "AmazonSSM.RegisterPatchBaselineForPatchGroup", taken);
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup", taken));
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "ssm:DeregisterPatchBaselineForPatchGroup", "*")),
+                resource(type, before + ", \"PatchGroups\": [\"red\", \"" + stack + "-taken\"]"),
+                "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
+        assertThat(read(baseline), containsString("red"));
+
+        deploy("UpdateStack", root, resource(type, before + ", \"Description\": \"b\""), "UPDATE_COMPLETE");
+
+        assertThat(read(baseline), not(containsString("red")));
         deleteStack(root);
     }
 

@@ -45,7 +45,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT) && ctx.owesUndo()) {
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         if (ctx.isUpdate()) {
@@ -229,13 +229,29 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         return resource.getAttributes().containsKey(UPDATE_SNAPSHOT);
     }
 
+    /** Not where the snapshot is that of an update that succeeded and whose rollback was skipped. */
     @Override
     public boolean requiresUpdateRecovery(StackResource resource) {
+        return "UPDATE_FAILED".equals(resource.getStatus()) && retainsFailedUpdateState(resource);
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
         return resource.getAttributes().containsKey(UPDATE_SNAPSHOT);
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        try {
+            return restoreUpdate(resource);
+        } catch (RuntimeException failure) {
+            // It may have put part of it back, so the next update does all of it.
+            CfnHandlerWork.oweUndo(resource);
+            throw failure;
+        }
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }

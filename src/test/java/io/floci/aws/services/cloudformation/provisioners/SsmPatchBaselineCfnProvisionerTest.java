@@ -198,6 +198,7 @@ class SsmPatchBaselineCfnProvisionerTest {
 
         assertTrue(provisioner.retainsFailedUpdateState(resource));
         assertSame(failure, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)));
+        resource.setStatus("UPDATE_FAILED"); // as the stack has it after a rollback that failed
         assertTrue(provisioner.retainsFailedUpdateState(resource));
         assertTrue(provisioner.requiresUpdateRecovery(resource));
         assertTrue(provisioner.rollbackUpdate(resource));
