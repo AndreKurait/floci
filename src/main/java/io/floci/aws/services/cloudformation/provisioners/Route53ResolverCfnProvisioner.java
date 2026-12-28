@@ -68,6 +68,13 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
             r.setPhysicalId(text(resolver.createResolverEndpoint(request, region, account()), "Id"));
         } else {
             String id = r.getPhysicalId();
+            if (!ctx.leaves(ENDPOINT, props, "IpAddresses")) {
+                ctx.requireMoves(r, resolver.requestedIpAddresses(id, region).valueStream().toList(),
+                        values.path("IpAddresses").valueStream().toList(),
+                        "route53resolver:AssociateResolverEndpointIpAddress",
+                        "route53resolver:DisassociateResolverEndpointIpAddress",
+                        MAPPER.createObjectNode().put("ResolverEndpointId", id));
+            }
             change(r, arnOf(ENDPOINT, id, region), tags, ctx, () -> {
                 if (!ctx.leaves(ENDPOINT, props, "IpAddresses")) {
                     resolver.setResolverEndpointIpAddresses(id, values.path("IpAddresses"), region);
