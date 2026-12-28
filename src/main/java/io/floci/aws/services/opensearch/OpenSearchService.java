@@ -2,6 +2,7 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.OpenSearchServiceConfig.EndpointStrategy;
+import io.floci.aws.config.KeyedSetting;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -82,6 +83,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final OpenSearchDomainManager domainManager;
     private final OpenSearchSettingAccess settingAccess;
     private final EndpointStrategy endpointStrategy;
+    private static final String DOMAIN_IDS = "floci.services.opensearch.domain-ids";
+    /** The ids that the configuration chose for domains' hosts, by account, Region and name. */
+    private final Map<String, String> hostIds;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -128,6 +132,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         this.domainManager = domainManager;
         this.settingAccess = settingAccess;
         this.endpointStrategy = config.services().opensearch().endpointStrategy();
+        this.hostIds = KeyedSetting.parse(DOMAIN_IDS, "ACCOUNT/REGION/DOMAIN_NAME",
+                config.services().opensearch().domainIds().orElse(List.of()));
+        hostIds.values().stream().filter(id -> !OpenSearchDomainHost.isAwsId(id)).findFirst().ifPresent(id -> {
+            throw new IllegalArgumentException(DOMAIN_IDS + " takes ids of 26 characters, a to z and 2 to 7, not '" + id + "'");
+        });
     }
 
     @PostConstruct
@@ -603,6 +612,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         domain.setAccountId(accountId);
         domain.setRegion(region);
         domain.setArn(AwsArnUtils.Arn.of("es", region, accountId, OpenSearchResourceType.DOMAIN.prefix() + domainName).toString());
+        domain.setHostId(hostIds.get(String.join("/", accountId, region, domainName)));
         domain.setEngineVersion(engineVersion != null ? engineVersion : DEFAULT_ENGINE_VERSION);
         domain.setAccessPolicies(accessPolicies);
         domain.setProcessing(false);
@@ -711,15 +721,16 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     }
 
     /**
-     * The domain a request's host names, in any account. An id Floci gave leads to its own domain only. An address
-     * copied from AWS, whose id no one can know beforehand, leads to the domain Floci serves in its place: the only
-     * one of that name in the Region.
+     * The domain a request's host names, in any account. An id that a domain has leads to it, and one that Floci gave
+     * to nothing else. Another address copied from AWS leads to the domain Floci serves in its place: the only one of
+     * that name in the Region, unless the configuration chose the id of that one.
      */
     Optional<Domain> findDomainByHost(OpenSearchDomainHost host) {
         List<Domain> named = allDomains().stream()
                 .filter(domain -> !domain.isDeleted() && host.namesOneLike(domain)).toList();
-        return host.hasOwnId() ? named.stream().filter(host::hasIdOf).findFirst()
-                : named.size() == 1 ? Optional.of(named.getFirst()) : Optional.empty();
+        Optional<Domain> known = named.stream().filter(host::hasIdOf).findFirst();
+        return known.isPresent() || host.hasOwnId() || named.size() != 1 ? known
+                : named.stream().filter(domain -> domain.getHostId() == null).findFirst();
     }
 
     /** The domain an ARN names in the caller's account, empty when there is none. */

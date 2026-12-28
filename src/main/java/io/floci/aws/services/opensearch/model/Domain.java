@@ -32,6 +32,10 @@ public class Domain {
     @JsonProperty("Region")
     private String region;
 
+    /** The id in the domain's host that the configuration chose, or null for one that Floci takes from the ARN. */
+    @JsonProperty("HostId")
+    private String hostId;
+
     @JsonProperty("EngineVersion")
     private String engineVersion;
 
@@ -234,6 +238,14 @@ public class Domain {
 
     public void setRegion(String region) {
         this.region = region;
+    }
+
+    public String getHostId() {
+        return hostId;
+    }
+
+    public void setHostId(String hostId) {
+        this.hostId = hostId;
     }
 
     public String getEngineVersion() {
