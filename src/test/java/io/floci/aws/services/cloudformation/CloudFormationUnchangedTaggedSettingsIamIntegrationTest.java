@@ -134,9 +134,9 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     }
 
     /**
-     * AWS's page of {@code AWS::ApiGateway::Deployment} has "Update requires: No interruption" for its description, and
-     * the update handler of its public schema no {@code apigateway:POST}. For another stage, Floci makes another
-     * deployment and deletes the one before.
+     * AWS's page of {@code AWS::ApiGateway::Deployment} has "Update requires: No interruption" for its description and
+     * its stage's, and the update handler of its public schema {@code apigateway:PATCH} and no {@code apigateway:POST}.
+     * For another stage, Floci makes another deployment and deletes the one before.
      */
     @Test
     void anUpdateMakesAnotherDeploymentOnlyWithTheRightTo() {
@@ -150,11 +150,31 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                 "StageDescription":{"Description":"before"}}}},
                 "Outputs":{"Id":{"Value":{"Ref":"Resource"}}}}""";
         String described = template.replace("first", "second");
-        String changed = described.replace("before", "after");
+        String stageDescribed = described.replace("before", "after");
+        String changed = stageDescribed.replace("live", "later");
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         String first = physicalId();
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH")), described, "UPDATE_COMPLETE");
+        assertEquals(first, physicalId());
+
+        String stages = "arn:aws:apigateway:us-east-1::/restapis/*/stages/live";
+        Map<String, String> besideStages = caller(STACKS_ONLY, allow("apigateway:PATCH"),
+                statement("Deny", "apigateway:PATCH", stages));
+        deploy("UpdateStack", besideStages, stageDescribed, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: apigateway:PATCH"));
+        cfn("UpdateStack", caller(STACKS_ONLY, statement("Allow", "apigateway:PATCH", stages)))
+                .formParam("DisableRollback", "true")
+                .formParam("TemplateBody", failingAfter("Resource", stageDescribed))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_FAILED", root.get("Authorization"));
+        cfn("RollbackStack", besideStages).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        continueRollback(caller(STACKS_ONLY, statement("Allow", "apigateway:PATCH", stages)),
+                "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "apigateway:PATCH", stages)), stageDescribed,
+                "UPDATE_COMPLETE");
         assertEquals(first, physicalId());
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE")), changed,

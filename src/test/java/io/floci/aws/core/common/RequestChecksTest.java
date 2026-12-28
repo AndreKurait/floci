@@ -180,6 +180,24 @@ class RequestChecksTest {
                 checks("emr-serverless:CreateApplication", "{}"));
     }
 
+    /** Two APIs have an operation of the name: it is checked as the action of the one its namespace is named for. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "apigateway:UpdateStage | {\"restApiId\":\"a1\",\"stageName\":\"live\"} | apigateway:PATCH"
+                    + " | arn:aws:apigateway:us-east-1::/restapis/a1/stages/live",
+            "apigateway:DeleteStage | {\"restApiId\":\"a1\",\"stageName\":\"live\"} | apigateway:DELETE"
+                    + " | arn:aws:apigateway:us-east-1::/restapis/a1/stages/live",
+            "s3:PutBucketReplication | {\"Bucket\":\"b\"} | s3:PutReplicationConfiguration | arn:aws:s3:::b",
+            "s3:GetPublicAccessBlock | {\"Bucket\":\"b\"} | s3:GetBucketPublicAccessBlock | arn:aws:s3:::b"})
+    void anOperationOfANameTwoApisHaveIsCheckedAsTheActionOfItsOwn(String operation, String body, String action,
+                                                                   String resource) throws Exception {
+        List<RequestChecks.Check> found = checks(operation, body);
+
+        assertEquals(List.of(action), found.stream().map(RequestChecks.Check::action).toList());
+        assertEquals(List.of(resource), found.stream().map(RequestChecks.Check::resource).toList());
+        assertEquals(Optional.of(action), RequestChecks.requestKeysOf(operation, found.getFirst()));
+    }
+
     /**
      * A Data API request also needs reading the secret it names, as the Aurora user guide says the Data API reads it as
      * its caller ("Data API transparently calls Secrets Manager, which allows (or denies) the user's request for the
