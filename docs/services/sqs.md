@@ -33,8 +33,7 @@
 | `RemovePermission` | - |
 <!-- floci:actions:end -->
 
-`CreateQueue` without a `QueueName` is refused with `MissingParameter`, and with an empty one with
-`InvalidParameterValue`.
+`CreateQueue` without a `QueueName`, or with an empty one, is refused with `InvalidParameterValue`.
 
 ## Local Inspection Endpoint
 
