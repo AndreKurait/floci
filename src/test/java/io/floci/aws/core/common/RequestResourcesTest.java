@@ -1186,14 +1186,13 @@ class RequestResourcesTest {
     }
 
     /**
-     * A publish to another account's topic is checked on that topic, which its own policy decides beside the caller's,
-     * and also as the caller's topic of that name, a TopicArn as a TargetArn is: no vendored page says which member
-     * names the topic, so it is not yet read in that account alone.
+     * A publish to another account's topic is checked on that topic alone where its TopicArn names it, which the
+     * topic's own policy decides beside the caller's, and also as the caller's of that name where its TargetArn does.
      */
     @Test
-    void aPublishToAnotherAccountsTopicIsCheckedOnThatTopicAndTheCallersOfItsName() {
+    void aPublishToAnotherAccountsTopicIsCheckedOnThatTopicAndByTargetArnTheCallersToo() {
         String foreign = "arn:aws:sns:us-east-1:111122223333:alerts";
-        assertEquals(List.of(foreign, "arn:aws:sns:us-east-1:000000000000:alerts"),
+        assertEquals(List.of(foreign),
                 of("sns:Publish", form("Action=Publish&TopicArn=" + foreign + "&Message=hi")));
         // A TargetArn may name a platform endpoint, which SNS reads in the caller's account: both are checked.
         assertEquals(List.of(foreign, "arn:aws:sns:us-east-1:000000000000:alerts"),
@@ -1828,17 +1827,16 @@ class RequestResourcesTest {
 
     /**
      * A resource the table reads in the account its ARN names ({@code inItsAccount}: an action a resource policy grants
-     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is that account's alone, in each
-     * Region, never also the caller's of that name; one of its own account is as it was, and an action no resource
-     * policy grants is still checked as the caller's too.
+     * another account, as SNS's topic policy grants {@code sns:GetTopicAttributes}) is the one its ARN names alone,
+     * never also the caller's of that name nor one of the request's Region, which its service does not act on; one of
+     * its own account is as it was, and an action no resource policy grants is still checked as the caller's too.
      */
     @Test
     void anArnOfAnotherAccountReadInItsAccountIsThatAccountsAlone() {
         String other = "arn:aws:sns:eu-west-1:111122223333:orders";
-        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:GetTopicAttributes",
+        assertEquals(List.of(other), of("sns:GetTopicAttributes",
                 form("Action=GetTopicAttributes&TopicArn=" + other)));
-        assertEquals(List.of(other, "arn:aws:sns:us-east-1:111122223333:orders"), of("sns:Publish",
-                form("Action=Publish&Message=x&TopicArn=" + other)));
+        assertEquals(List.of(other), of("sns:Publish", form("Action=Publish&Message=x&TopicArn=" + other)));
         String own = "arn:aws:sns:us-east-1:000000000000:orders";
         assertEquals(List.of(own), of("sns:DeleteTopic", form("Action=DeleteTopic&TopicArn=" + own)));
         // An action no resource policy source grants is still checked as the caller's own too.
