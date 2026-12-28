@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -150,7 +151,7 @@ class AppConfigCfnProvisionerTest {
         StackResource app = create(APPLICATION, props("Name", "orders", "Tags", List.of(tag("team", "payments"))));
         // Only the update's own tag call fails; the undo's succeeds.
         doThrow(new AwsException("InternalServerException", "tagging failed", 500)).doCallRealMethod()
-                .when(service).setApplicationTags(anyString(), any());
+                .when(service).tagResource(anyString(), any(), anyString(), any());
 
         assertThrows(AwsException.class, () -> update(app, props("Name", "orders-v2",
                 "Tags", List.of(tag("team", "billing")))));
@@ -166,8 +167,10 @@ class AppConfigCfnProvisionerTest {
     void anUndoThatFailsTooIsRecordedForTheRollback() {
         StackResource app = create(APPLICATION, props("Name", "orders", "Tags", List.of(tag("team", "payments"))));
         doThrow(new AwsException("InternalServerException", "tagging failed", 500))
-                .when(service).setApplicationTags(anyString(), any());
+                .when(service).tagResource(anyString(), any(), anyString(), any());
 
+        doThrow(new AwsException("InternalServerException", "renaming failed", 500))
+                .when(service).updateApplication(anyString(), eq("orders"), any());
         AwsException failure = assertThrows(AwsException.class, () -> update(app, props("Name", "orders-v2",
                 "Tags", List.of(tag("team", "billing")))));
 
@@ -186,14 +189,18 @@ class AppConfigCfnProvisionerTest {
         StackResource app = create(APPLICATION, props("Name", "first", "Tags", List.of(tag("stage", "1"))));
         update(app, props("Name", "second", "Tags", List.of(tag("stage", "2"))));
         StackResource committed = copy(app);
+        committed.getAttributes().remove(MovedTags.SNAPSHOT_ATTR);
         StackResource attempt = copy(committed);
         doThrow(new AwsException("InternalServerException", "tagging failed", 500))
-                .when(service).setApplicationTags(anyString(), any());
+                .when(service).tagResource(anyString(), any(), anyString(), any());
+        doThrow(new AwsException("InternalServerException", "renaming failed", 500))
+                .when(service).updateApplication(anyString(), eq("second"), any());
         assertThrows(AwsException.class, () -> update(attempt, props("Name", "third",
                 "Tags", List.of(tag("stage", "3")))));
 
         provisioner.mergeFailedUpdateResourceTracking(committed, attempt);
-        doCallRealMethod().when(service).setApplicationTags(anyString(), any());
+        doCallRealMethod().when(service).updateApplication(anyString(), eq("second"), any());
+        doCallRealMethod().when(service).tagResource(anyString(), any(), anyString(), any());
         assertTrue(provisioner.rollbackUpdate(committed));
 
         Application restored = service.getApplication(app.getPhysicalId());
@@ -876,6 +883,7 @@ class AppConfigCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(target));
         assertEquals(Map.of("team", "first", "remove", "yes"), resourceTags(target));
 
+        TagFixtures.gave(target, "team", "remove");
         properties.remove("Tags");
         update(target, properties);
         assertEquals(id, target.getPhysicalId());
@@ -893,7 +901,7 @@ class AppConfigCfnProvisionerTest {
         properties.put("Tags", List.of(tag("team", "first")));
         StackResource target = create(type, properties);
         doThrow(new AwsException("InternalServerException", "tagging failed", 500)).doCallRealMethod()
-                .when(service).setResourceTags(anyString(), any(), anyString(), any());
+                .when(service).tagResource(anyString(), any(), anyString(), any());
         properties.put("Description", "changed");
         properties.put("Tags", List.of(tag("team", "second")));
         assertThrows(AwsException.class, () -> update(target, properties));
