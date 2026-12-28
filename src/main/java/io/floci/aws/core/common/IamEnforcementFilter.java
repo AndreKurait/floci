@@ -4158,12 +4158,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * the IAM user or role that requested access to the resource", S3 User Guide, "Troubleshoot access denied (403
      * Forbidden) errors"). Across organizations S3 answers {@code Access Denied} alone: "Cross-account requests
      * outside of the same organization return a generic Access Denied message". {@code reason} names the policy type
-     * that refused it, as the decision record gives it ({@link DecisionRecord#refusal}).
+     * that refused it, as the decision record gives it ({@link DecisionRecord#refusal}). A key S3 asks AWS KMS for as
+     * the caller is refused in AWS KMS's words, which put no quotation marks round it.
      */
     private String refusalMessage(String callerArn, String accountId, String resourceOwnerAccountId, String action,
                                   String resource, String reason) {
         return toldAccessDeniedAlone(accountId, resourceOwnerAccountId, action) ? "Access Denied"
-                : AccessDeniedMessages.notAuthorized(callerArn, action, "\"" + resource + "\"", reason);
+                : AccessDeniedMessages.notAuthorized(callerArn, action,
+                        action.startsWith("kms:") ? resource : "\"" + resource + "\"", reason);
     }
 
     /**
