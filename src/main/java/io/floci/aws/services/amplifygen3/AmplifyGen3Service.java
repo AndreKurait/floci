@@ -176,18 +176,20 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     /**
-     * Puts an app back as {@code before} has it. Its custom environments stay as they are, but for the backend settings
-     * they lost with the app's backend.
+     * Puts an app back as {@code before} has it, unless another was made under its name since. Its custom environments
+     * stay as they are, but for the backend settings they lost with the app's backend.
      */
     public void restore(Gen3App before, String region) {
         synchronized (lock) {
+            Gen3App now = requireApp(before.name(), region);
+            requireSame(before.arn(), before.createdAt(), now.createdAt());
             Gen3App restored = before;
             for (Gen3Environment environment : before.environments().values()) {
                 if (Gen3Settings.CUSTOM.equals(environment.type())) {
                     restored = restored.withoutEnvironment(environment.name());
                 }
             }
-            for (Gen3Environment environment : requireApp(before.name(), region).environments().values()) {
+            for (Gen3Environment environment : now.environments().values()) {
                 if (Gen3Settings.CUSTOM.equals(environment.type())) {
                     restored = restored.withEnvironment(withBackendOf(before, environment));
                 }
@@ -206,10 +208,19 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return environment.withSettings(settings, prior.updatedAt());
     }
 
-    /** Puts an environment of an app back as {@code before} has it. */
+    /** Puts an environment of an app back as {@code before} has it, unless another was made under its name since. */
     public void restore(String appName, Gen3Environment before, String region) {
         synchronized (lock) {
-            apps.put(key(region, appName), requireApp(appName, region).withEnvironment(before));
+            Gen3App app = requireApp(appName, region);
+            requireSame(before.arn(), before.createdAt(), requireEnvironment(app, before.name()).createdAt());
+            apps.put(key(region, appName), app.withEnvironment(before));
+        }
+    }
+
+    private static void requireSame(String arn, double createdBefore, double created) {
+        if (created != createdBefore) {
+            throw new AwsException("ConflictException",
+                    arn + " was deleted and made again since, so it is left as it is", 409);
         }
     }
 
