@@ -175,6 +175,8 @@ class CfnSchemaCoverageTest {
                     "NatGatewayExclusionInput", "VirtualPrivateGatewayExclusionInput", "VpcLatticeExclusionInput",
                     "VpcPeeringExclusionInput")),
             Map.entry("ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes")),
+            Map.entry("loadBalancerSettings.apply(", Set.of("EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic",
+                    "Ipv4IpamPoolId", "MinimumLoadBalancerCapacity")),
             Map.entry("ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes")),
             Map.entry("ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes")),
             Map.entry("ElbV2CfnHealthCheck.declared(", Set.of("HealthCheckEnabled", "HealthCheckIntervalSeconds",

@@ -93,12 +93,9 @@ AWS::ElastiCache::Snapshot	KmsKeyId	not read: Floci does not encrypt snapshots
 AWS::ElasticBeanstalk::ApplicationVersion	BuildConfiguration	ignored: Floci builds no version with CodeBuild
 AWS::ElasticBeanstalk::ApplicationVersion	ImageConfiguration	ignored: Floci builds no container image of a version
 AWS::ElasticBeanstalk::ApplicationVersion	Process	ignored: Floci validates no version
-AWS::ElasticLoadBalancingV2::LoadBalancer	EnableCapacityReservationProvisionStabilize	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
-AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
-AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
+AWS::ElasticLoadBalancingV2::LoadBalancer	EnableCapacityReservationProvisionStabilize	accepted and ignored: Floci provisions a capacity reservation at once, so a stack has nothing to wait for
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored: Floci serves no QUIC listeners
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored: Floci serves no QUIC listeners
 AWS::Glue::UserDefinedFunction	ArtifactLocation	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::GuardDuty::Member	DisableEmailNotification	accepted and ignored: Floci sends no invitation

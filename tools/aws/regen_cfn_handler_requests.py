@@ -1182,6 +1182,10 @@ PAGES = {
     ("AWS::ElasticLoadBalancingV2::LoadBalancer", CREATE): BALANCER | {
         # "The default is on."
         "unless": {"EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "on"}, "covers": ("SecurityGroups",)},
+    # "Modify the IP pool associated to a load balancer."
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer", UPDATE): {
+        "page": "https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ModifyIpPools.html",
+        "writes": by("elasticloadbalancing:ModifyIpPools", "Ipv4IpamPoolId")},
     ("AWS::ElasticLoadBalancingV2::TargetGroup", CREATE): TARGETS,
     ("AWS::ElasticLoadBalancingV2::TargetGroup", UPDATE): TARGETS,
     ("AWS::ElasticLoadBalancingV2::Listener", CREATE): LISTENER,

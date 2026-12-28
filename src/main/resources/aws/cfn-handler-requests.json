@@ -19781,6 +19781,9 @@
         "elasticloadbalancing:SetIpAddressType": [
           "IpAddressType"
         ],
+        "elasticloadbalancing:ModifyIpPools": [
+          "Ipv4IpamPoolId"
+        ],
         "elasticloadbalancing:SetSecurityGroups": [
           "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic",
           "SecurityGroups"

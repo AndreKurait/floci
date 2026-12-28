@@ -405,7 +405,7 @@ class ElbV2VpcLifecycleTest {
         when(ec2.describeSubnetsForNewResources(eq(REGION), any())).thenAnswer(call -> call.<List<String>>getArgument(1)
                 .stream().map(id -> ec2.requireSubnet(REGION, id)).toList());
         return service.createLoadBalancerRequest(REGION, "static", scheme, "network", ipAddressType,
-                List.of("subnet-a", "subnet-b", "subnet-c"), List.of(), Map.of(), null, addresses);
+                List.of("subnet-a", "subnet-b", "subnet-c"), List.of(), Map.of(), null, addresses, null);
     }
 
     private void failsOn(String subnet, Runnable meanwhile) {

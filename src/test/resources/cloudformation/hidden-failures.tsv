@@ -7,7 +7,6 @@ Ec2InstanceCfnProvisioner.rollbackUpdate	told: the failure it is attached to is 
 EcsCfnProvisioner.deleteService	no undo: a service named without its ARN is deleted by its name
 ElbV2CfnLoadBalancerAttributes.apply	told: the first failure is thrown once every attribute was tried
 ElbV2CfnProvisioner.restoreEach	told: the first failure is thrown once every step was tried
-ElbV2CfnProvisioner.restorePriorLoadBalancer	told: the first failure is thrown once every step was tried
 EventsV2CfnProvisioner.provisionSubscriber	told: retainsFailedUpdateState leaves the resource to the rollback, which tries again
 IamUserCfnProvisioner.settle	no undo: reads the ARN again, after the undo that is reported
 LambdaVersionAliasCfnProvisioner.giveSettingsBack	left on purpose: the version is not the stack's, and a failed rollback would have the stack's delete take it

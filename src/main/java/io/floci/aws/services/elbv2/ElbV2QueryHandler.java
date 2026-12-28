@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsQueryLists.IndexedMember;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
@@ -41,6 +42,7 @@ import java.util.function.Function;
 public class ElbV2QueryHandler {
 
     private static final int MAX_PAGE_SIZE = 400;
+    private static final String PRIVATE_LINK_RULES = "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic";
     private static final Logger LOG = Logger.getLogger(ElbV2QueryHandler.class);
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
@@ -98,7 +100,9 @@ public class ElbV2QueryHandler {
                 case "ModifyLoadBalancerAttributes"  -> handleModifyLoadBalancerAttributes(params, region);
                 case "DescribeLoadBalancerAttributes"-> handleDescribeLoadBalancerAttributes(params, region);
                 case "DescribeCapacityReservation"   -> handleDescribeCapacityReservation(params, region);
+                case "ModifyCapacityReservation"     -> handleModifyCapacityReservation(params, region);
                 case "DescribeProvisionedCapacity"   -> handleDescribeProvisionedCapacity(params, region);
+                case "ModifyIpPools"                 -> handleModifyIpPools(params, region);
                 case "SetSecurityGroups"             -> handleSetSecurityGroups(params, region);
                 case "SetSubnets"                    -> handleSetSubnets(params, region);
                 case "SetIpAddressType"              -> handleSetIpAddressType(params, region);
@@ -170,7 +174,8 @@ public class ElbV2QueryHandler {
         String enablePrefix = p.getFirst("EnablePrefixForIpv6SourceNat");
 
         LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
-                subnets, securityGroups, tags, enablePrefix, subnetMappingAddresses(p));
+                subnets, securityGroups, tags, enablePrefix, subnetMappingAddresses(p),
+                p.getFirst("IpamPools.Ipv4IpamPoolId"));
 
         // return provisioning state in create response only
         LoadBalancer provisioning = shallowCopy(lb);
@@ -255,12 +260,21 @@ public class ElbV2QueryHandler {
     }
 
     private Response handleDescribeCapacityReservation(MultivaluedMap<String, String> p, String region) {
-        String arn = p.getFirst("LoadBalancerArn");
-        ElbV2Service.CapacityReservation cr = service.describeCapacityReservation(region, arn);
+        return capacityReservation("DescribeCapacityReservation",
+                service.describeCapacityReservation(region, p.getFirst("LoadBalancerArn")));
+    }
 
+    private Response handleModifyCapacityReservation(MultivaluedMap<String, String> p, String region) {
+        return capacityReservation("ModifyCapacityReservation", service.modifyCapacityReservation(region,
+                p.getFirst("LoadBalancerArn"), parseIntOrNull(p.getFirst("MinimumLoadBalancerCapacity.CapacityUnits")),
+                Boolean.parseBoolean(p.getFirst("ResetCapacityReservation"))));
+    }
+
+    /** Both actions answer the reservation, whose units each zone has provisioned at once. */
+    private static Response capacityReservation(String action, ElbV2Service.CapacityReservation cr) {
         XmlBuilder xml = new XmlBuilder()
-                .start("DescribeCapacityReservationResponse", AwsNamespaces.ELB_V2)
-                .start("DescribeCapacityReservationResult");
+                .start(action + "Response", AwsNamespaces.ELB_V2)
+                .start(action + "Result");
         if (cr.lastModifiedTime() != null) {
             xml.elem("LastModifiedTime", ISO_FMT.format(cr.lastModifiedTime()));
         }
@@ -272,10 +286,18 @@ public class ElbV2QueryHandler {
                  .elem("CapacityUnits", cr.minimumCapacityUnits())
                .end("MinimumLoadBalancerCapacity");
         }
-        xml.start("CapacityReservationState").end("CapacityReservationState")
-           .end("DescribeCapacityReservationResult")
+        xml.start("CapacityReservationState");
+        for (String zone : cr.zones()) {
+            xml.start("member")
+                 .start("State").elem("Code", "provisioned").end("State")
+                 .elem("AvailabilityZone", zone)
+                 .elem("EffectiveCapacityUnits", String.valueOf(cr.unitsPerZone()))
+               .end("member");
+        }
+        xml.end("CapacityReservationState")
+           .end(action + "Result")
            .raw(AwsQueryResponse.responseMetadata())
-           .end("DescribeCapacityReservationResponse");
+           .end(action + "Response");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
     }
 
@@ -304,10 +326,39 @@ public class ElbV2QueryHandler {
         return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
     }
 
+    private Response handleModifyIpPools(MultivaluedMap<String, String> p, String region) {
+        String arn = p.getFirst("LoadBalancerArn");
+        String pool = p.getFirst("IpamPools.Ipv4IpamPoolId");
+        List<String> removed = memberList(p, "RemoveIpamPools");
+        for (String family : removed) {
+            if (!"ipv4".equals(family)) {
+                throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(family,
+                        "removeIpamPools", List.of("ipv4")));
+            }
+        }
+        if (pool != null || !removed.isEmpty()) {
+            service.setIpv4IpamPool(region, arn, pool);
+        }
+        String xml = new XmlBuilder()
+                .start("ModifyIpPoolsResponse", AwsNamespaces.ELB_V2)
+                .start("ModifyIpPoolsResult")
+                  .raw(ipamPoolsXml(service.ipv4IpamPool(region, arn)))
+                .end("ModifyIpPoolsResult")
+                .raw(AwsQueryResponse.responseMetadata())
+                .end("ModifyIpPoolsResponse")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private static String ipamPoolsXml(String ipv4IpamPoolId) {
+        return ipv4IpamPoolId == null ? "" : new XmlBuilder()
+                .start("IpamPools").elem("Ipv4IpamPoolId", ipv4IpamPoolId).end("IpamPools").build();
+    }
+
     private Response handleSetSecurityGroups(MultivaluedMap<String, String> p, String region) {
         String arn = p.getFirst("LoadBalancerArn");
         List<String> sgs = memberList(p, "SecurityGroups");
-        service.setSecurityGroups(region, arn, sgs);
+        service.setSecurityGroups(region, arn, sgs, p.getFirst(PRIVATE_LINK_RULES));
 
         XmlBuilder xml = new XmlBuilder()
                 .start("SetSecurityGroupsResponse", AwsNamespaces.ELB_V2)
@@ -316,8 +367,12 @@ public class ElbV2QueryHandler {
         for (String sg : sgs) {
             xml.elem("member", sg);
         }
-        xml.end("SecurityGroupIds")
-           .end("SetSecurityGroupsResult")
+        xml.end("SecurityGroupIds");
+        String onPrivateLink = service.inboundRulesOnPrivateLink(region, arn);
+        if (onPrivateLink != null) {
+            xml.elem(PRIVATE_LINK_RULES, onPrivateLink);
+        }
+        xml.end("SetSecurityGroupsResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("SetSecurityGroupsResponse");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
@@ -950,10 +1005,14 @@ public class ElbV2QueryHandler {
         }
         xml.end("SecurityGroups");
         xml.elem("IpAddressType", safe(lb.getIpAddressType()));
+        String onPrivateLink = ElbV2Service.inboundRulesOnPrivateLink(lb);
+        if (onPrivateLink != null) {
+            xml.elem(PRIVATE_LINK_RULES, onPrivateLink);
+        }
         if (lb.getEnablePrefixForIpv6SourceNat() != null) {
             xml.elem("EnablePrefixForIpv6SourceNat", lb.getEnablePrefixForIpv6SourceNat());
         }
-        return xml.build();
+        return xml.raw(ipamPoolsXml(lb.getIpv4IpamPoolId())).build();
     }
 
     private String targetGroupXml(TargetGroup tg) {
@@ -1617,6 +1676,10 @@ public class ElbV2QueryHandler {
         copy.setSecurityGroups(new ArrayList<>(lb.getSecurityGroups()));
         copy.setIpAddressType(lb.getIpAddressType());
         copy.setEnablePrefixForIpv6SourceNat(lb.getEnablePrefixForIpv6SourceNat());
+        copy.setEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic(
+                lb.getEnforceSecurityGroupInboundRulesOnPrivateLinkTraffic());
+        copy.setIpv4IpamPoolId(lb.getIpv4IpamPoolId());
+        copy.setReservedCapacity(lb.getReservedCapacity());
         copy.setRegion(lb.getRegion());
         return copy;
     }
