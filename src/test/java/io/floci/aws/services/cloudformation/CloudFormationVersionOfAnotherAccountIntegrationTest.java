@@ -69,7 +69,7 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
 
     /** Which versions there are is asked before another one is published in the place of the stack's. */
     @Test
-    void anUpdateKeepsTheVersionAndPublishesNoneWhenItMayNotLook() {
+    void anUpdatePublishesAnotherVersionOnceItMayLook() {
         Map<String, String> caller = caller(EVERYTHING);
         grant(null, PUBLISH);
         deploy("CreateStack", caller, template(function, "first", ""), "CREATE_COMPLETE");
@@ -81,7 +81,9 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
 
         grant(null, LIST);
         deploy("UpdateStack", caller, template(function, "third", ""), "UPDATE_COMPLETE");
-        assertVersions(theirs, "1", "2");
+        cfn("DescribeStackEvents", caller).when().post("/").then().statusCode(200)
+                .body(containsString("is not authorized to perform: " + DELETE + " on resource: " + function + ":2"));
+        assertVersions(theirs, "1", "2", "3");
         assertVersions(own, "1");
     }
 
@@ -134,9 +136,10 @@ class CloudFormationVersionOfAnotherAccountIntegrationTest extends AnotherAccoun
         assertVersions(own, "1", "2");
 
         grant("2", DELETE);
+        own.updateFunctionConfiguration(request -> request.functionName(name).timeout(8));
         deploy("UpdateStack", caller, template(name, "third", ""), "UPDATE_COMPLETE");
         assertVersions(theirs, "1");
-        assertVersions(own, "1", "2");
+        assertVersions(own, "1", "3");
 
         deleteStack(caller);
         assertVersions(own, "1");

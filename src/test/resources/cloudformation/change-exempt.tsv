@@ -106,7 +106,6 @@ AWS::Lambda::NetworkConnector	update not yet on the engine's changes (#6606)
 AWS::Lambda::Permission	update not yet on the engine's changes (#6606)
 AWS::Lambda::ResourcePolicy	wholesale request builder: the whole document goes to PutResourcePolicy
 AWS::Lambda::Url	update not yet on the engine's changes (#6606)
-AWS::Lambda::Version	update not yet on the engine's changes (#6606)
 AWS::Lambda::WebFunction	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Lambda::WebFunctionEndpoint	wholesale request builder: the whole property node goes to the service
 AWS::Lambda::WebFunctionRevision	wholesale request builder: the whole property node goes to the service

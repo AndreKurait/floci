@@ -3639,7 +3639,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * so existing state keeps its previous behaviour rather than deduplicating against a revision
      * nobody wrote down.
      */
-    private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description) {
+    private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description,
+                                               boolean anyDescription) {
         String current = fn.getRevisionId();
         if (current == null) {
             return null;
@@ -3660,7 +3661,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // place in the history is wrong.
         return newestVersion(region, fn.getFunctionName())
                 .filter(v -> current.equals(v.getSourceRevisionId()))
-                .filter(v -> description == null || description.equals(v.getDescription()))
+                .filter(v -> anyDescription || description == null || description.equals(v.getDescription()))
                 .orElse(null);
     }
 
@@ -3752,6 +3753,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /** As {@link #publishVersion(String, String, String, String)}, for a caller that has to know which one it got. */
     public PublishedVersion publishVersionOrLast(String region, String functionName, String description,
                                                  String expectedCodeSha256) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, false);
+    }
+
+    /** As {@link #publishVersionOrLast}, where another description alone gives the last version too. */
+    public PublishedVersion publishChangedVersionOrLast(String region, String functionName, String description,
+                                                        String expectedCodeSha256) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, true);
+    }
+
+    private PublishedVersion publishVersionOrLast(String region, String functionName, String description,
+                                                  String expectedCodeSha256, boolean anyDescription) {
         LambdaFunction fn = getFunction(region, functionName);
         functionName = fn.getFunctionName();
         // Shares the per-function lock deleteFunction and extractZipCodeBytes take around their
@@ -3775,7 +3787,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         400);
             }
 
-            LambdaFunction unchanged = latestPublishedFrom(region, fn, description);
+            LambdaFunction unchanged = latestPublishedFrom(region, fn, description, anyDescription);
             if (unchanged != null) {
                 LOG.debugv("PublishVersion for {0} found nothing changed since version {1}; "
                         + "returning it rather than creating a duplicate", functionName, unchanged.getVersion());

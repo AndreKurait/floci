@@ -2311,10 +2311,13 @@ The same deletion applies to a raw `AWS::Lambda::Version`, template removal and 
 including `RetainExceptOnCreate`. A version whose parent is already absent can be deleted again.
 An update that moves its [`FunctionName`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-version.html)
 to another function replaces the version: one of that function is published, and the former one is
-deleted when the update commits, unless `UpdateReplacePolicy` is `Retain`. A change to
-any other property keeps the version as it was published. When the function has not changed since its
-last version, the stack takes that one. A rollback, of a create too, then leaves it in place, with the
-`RuntimePolicy` and the provisioned concurrency it had before, and so does an update that takes it from
+deleted when the update commits, unless `UpdateReplacePolicy` is `Retain`. So does an update that adds,
+changes or removes `Description`, `CodeSha256`, `ProvisionedConcurrencyConfig` or `RuntimePolicy`, which are
+create-only too: the function is published again. When it has not changed since its last version, that update fails
+as on AWS, with `A version for this Lambda function exists ( N ). Modify the function to create a new version.`, and
+the version stays as it is. A change to the function alone publishes nothing. A create, or a move to another function,
+whose function has not changed since its last version takes that one. A rollback, of a create too, then leaves it in
+place, with the `RuntimePolicy` and the provisioned concurrency it had before, and so does an update that takes it from
 one resource while another one of the stack still has it.
 A `VersionDeletionPolicy` written as an intrinsic function, such as a `Ref` to
 a parameter, is copied onto the version unresolved, as SAM copies it. CloudFormation takes
@@ -2326,12 +2329,9 @@ implements no such transform: it reads any `DeletionPolicy` that is not a plain 
 As in SAM, a function's `VersionDescription` becomes its version's `Description`, copied as
 written, so an intrinsic function in it is resolved when the version is published. It is not part
 of the hash, so a new `VersionDescription` alone keeps the version's id, and CloudFormation can
-change a version's `Description` only by replacing the version. AWS fails that update: in 2021,
-[SAM issue #2786](https://github.com/aws/serverless-application-model/issues/2786) showed a change
-set that modified the version in place, then `Internal Failure` and a rollback. floci completes it
-and keeps the version, with the description it was published with, although its change set
-reports the version replaced when the description is changed or removed. The next new id then
-publishes, with the new description, even if the function has not changed since. On AWS that
+change a version's `Description` only by replacing the version. As the function has no other version to
+publish, that update fails, on AWS too, and the version keeps the description it was published with. The next
+new id then publishes, with the new description, even if the function has not changed since. On AWS that
 update is expected to fail like the `Tags` change above, since
 [PublishVersion](https://docs.aws.amazon.com/lambda/latest/api/API_PublishVersion.html) publishes
 nothing for a function whose code and configuration have not changed; this is not measured.
@@ -2370,13 +2370,13 @@ functions of its own account.
 The same holds for the `FunctionName` of an `AWS::Lambda::Version` and an `AWS::Lambda::EventInvokeConfig`: the stack
 acts on the function the ARN names, and that function's policy has to allow each request too.
 
-- A version needs `lambda:PublishVersion` for a create, `lambda:ListVersionsByFunction` for an update that keeps it and
-  for a create with a `ProvisionedConcurrencyConfig`, and `lambda:DeleteFunction` for a delete, the rollback of a
-  create and the replacement of the version by one of another function. Its deletion and its provisioned concurrency
-  are checked on the version, so the function's owner adds those grants with the version as `Qualifier`, once it is
-  published; until then a delete ends in `DELETE_FAILED`, and a rollback in `ROLLBACK_FAILED`, with the version kept.
-  One that a failed update published is deleted at once, or, where that is refused, by the next update that succeeds or
-  with the stack. A `RuntimePolicy` fails before anything is published, for the missing
+- A version needs `lambda:PublishVersion` for a create and for an update that replaces it,
+  `lambda:ListVersionsByFunction` for every update and for a create with a `ProvisionedConcurrencyConfig`, and
+  `lambda:DeleteFunction` for a delete, the rollback of a create and the replacement of the version. Its deletion and
+  its provisioned concurrency are checked on the version, so the function's owner adds those grants with the version as
+  `Qualifier`, once it is published; until then a delete ends in `DELETE_FAILED`, and a rollback in `ROLLBACK_FAILED`,
+  with the version kept. One that a failed update published is deleted at once, or, where that is refused, by the next
+  update that succeeds or with the stack. A `RuntimePolicy` fails before anything is published, for the missing
   `lambda:PutRuntimeManagementConfig` or, without IAM enforcement, with `ValidationError`, as that is none of the
   operations such a policy can grant.
 - An event invoke configuration needs `lambda:PutFunctionEventInvokeConfig` for a create,
