@@ -606,7 +606,6 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(read(named(read).replace("PHYSICAL", physicalId)), containsString("outside"));
-        deleteStack(root);
     }
 
     /** What was changed outside the stack since the skipped undo is left, as in any other update. */

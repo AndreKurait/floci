@@ -529,7 +529,7 @@ class AutoScalingGroupCfnProvisionerTest {
                 {"AutoScalingGroupName": "my-asg"}
                 """;
 
-        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"),
+        provisioner.provision(r, mapper.createObjectNode().put("AutoScalingGroupName", "my-asg").put("MinSize", 1),
                 ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before));
 
         verify(autoScaling).updateAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
