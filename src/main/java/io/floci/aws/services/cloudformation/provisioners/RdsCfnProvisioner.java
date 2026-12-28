@@ -2288,11 +2288,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String wantedGroup = blankToNull(resolveOptional(props, "DBClusterParameterGroupName", engine));
         String changedGroup = modifies && !Objects.equals(wantedGroup, cluster.getParameterGroupName())
                 ? wantedGroup : null;
-        // As AWS's handler, which sends the version that the template changes and allows a major version upgrade.
-        DbClusterUpgrade upgrade = modifies ? new DbClusterUpgrade(
-                ctx.leaves(r.getResourceType(), props, "EngineVersion") ? null
-                        : resolveOptional(props, "EngineVersion", engine), true, changedGroup,
-                changedValue(props, "DBInstanceParameterGroupName", ctx)) : null;
+        // As AWS's handler, which sends the version that the template changes and allows a major version upgrade. One
+        // that the template keeps isn't sent after a skipped rollback either, as the cluster may have a later one.
+        DbClusterUpgrade upgrade = modifies ? new DbClusterUpgrade(changedValue(props, "EngineVersion", ctx), true,
+                changedGroup, changedValue(props, "DBInstanceParameterGroupName", ctx)) : null;
         boolean upgrades = modifies && rdsService.requireClusterUpgrade(region, id, upgrade);
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");

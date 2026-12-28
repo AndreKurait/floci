@@ -174,6 +174,20 @@ class CloudFormationRdsClusterEngineSettingsIntegrationTest {
         assertGroup("Other", describe(clusterId));
     }
 
+    /** The group of the version before is refused by the rollback, as the cluster has the new version. */
+    @Test
+    void anUpdateAfterASkippedRollbackLeavesTheVersionThatItsTemplateKeeps() {
+        String clusterId = output(stack.create(versioned("16.3", "Sixteen", "", false)), "ClusterId");
+        stack.update(versioned("17.4", "Seventeen", "", true), "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack.name(), null, "Cluster");
+        CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+        stack.update(versioned("16.3", "Seventeen", "", false), "UPDATE_COMPLETE");
+
+        assertEquals("17.4", describe(clusterId).engineVersion());
+        assertGroup("Seventeen", describe(clusterId));
+    }
+
     private String physicalId(String logicalId) {
         return stack.resources(stack.name()).get(logicalId);
     }
