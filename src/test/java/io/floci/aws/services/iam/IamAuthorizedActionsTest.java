@@ -758,6 +758,27 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void whatAnOperationMakesIsMadeFromWhatItsRequestNamesAndOfOneType() {
+        assertEquals(List.of("rds:AddTagsToResource true", "rds:CreateDBInstanceReadReplica false",
+                        "rds:CreateDBInstanceReadReplica true"),
+                IamAuthorizedActions.companions("rds:CreateBlueGreenDeployment").stream()
+                        .map(companion -> companion.action() + " " + companion.makes()).toList());
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"rds\": {\"CreateBlueGreenDeployment\": [";
+        String replica = "{\"action\": \"rds:CreateDBInstanceReadReplica\", \"member\": \"Source\"";
+        for (String companion : List.of(
+                replica + ", \"on\": [\"Source\"], \"types\": [\"db\"], \"makes\": false}",
+                replica + ", \"types\": [\"db\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"cluster\", \"db\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"table\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"db\"], \"named\": true, \"makes\": true}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    @Test
     void aValueThatIsNoFlagIsReadAsItStands() {
         IamAuthorizedActions.Companion expedited = IamAuthorizedActions.companions("codedeploy:CreateDeployment")
                 .stream().filter(companion -> "priority".equals(companion.member())).findFirst().orElseThrow();

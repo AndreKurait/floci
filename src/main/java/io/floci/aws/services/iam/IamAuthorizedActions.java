@@ -1424,6 +1424,10 @@ public final class IamAuthorizedActions {
      * {@code codedeploy:RegisterApplicationRevision} on its application. With {@code without}, what a record holds
      * calls for the action only for a request that leaves that member out ({@link #leftOut}): one naming no
      * {@code deploymentConfigName} needs {@code codedeploy:GetDeploymentConfig} on its deployment group's.
+     *
+     * <p>With {@code makes}, the operation makes a resource of the type from the one the request names ({@code on}),
+     * under a name the service gives it, so the action is checked on each one there may be: an RDS
+     * CreateBlueGreenDeployment needs {@code rds:CreateDBInstanceReadReplica} on {@code db:*}.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
@@ -1431,7 +1435,20 @@ public final class IamAuthorizedActions {
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
                             HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
-                            Boolean emptied, List<String> or, String without) {
+                            Boolean emptied, List<String> or, String without, boolean makes) {
+
+        /** A companion checked on what the request or a record names, not on what the operation makes, as most are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
+                         Boolean emptied, List<String> or, String without) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, named, emptied, or, without, false);
+        }
 
         /** A companion no other action does for, needed whatever else the request gives, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -5184,13 +5201,21 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a companion another action will do for that names none or no "
                             + "resource, or one no record calls for that a member stands in for");
                 }
+                boolean makes = JsonNodes.asBoolean(companion.path("makes"), false);
+                if (companion.has("makes") && (!makes || on.isEmpty() || named || companion.has("forwarded")
+                        || texts(companion.path("types")).size() != 1
+                        || !RequestResources.hasTypes(namespace.getKey(), texts(companion.path("types"))))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion checked on what it makes that names nothing it makes "
+                            + "that from, or not of one type");
+                }
                 needed.add(new Companion(action, member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, keys, on,
                         null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
-                        List.of(), null, named, emptied, List.copyOf(or), null));
+                        List.of(), null, named, emptied, List.copyOf(or), null, makes));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

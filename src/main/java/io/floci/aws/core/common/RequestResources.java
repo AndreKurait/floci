@@ -2014,7 +2014,9 @@ public final class RequestResources {
      * no ARN of those types names none of them: the members say they hold an ARN, and no source says what another
      * value names. Where the companion says the members hold a name ({@code Companion#named}), each value is the name
      * of a resource of its one type in the request's partition, Region and account: a CreateTableOptimizer needs
-     * {@code glue:PassConnection} on the connection it names.
+     * {@code glue:PassConnection} on the connection it names. Where the operation makes another of the type from it
+     * ({@code Companion#makes}), it is every one there may be: a CreateBlueGreenDeployment needs
+     * {@code rds:CreateDBInstanceReadReplica} on {@code db:*}.
      */
     public static List<String> namedIn(String operation, IamAuthorizedActions.Companion companion,
                                        String credentialScope, ContainerRequestContext ctx, String partition,
@@ -2183,7 +2185,8 @@ public final class RequestResources {
                     found.add(idArn(action.substring(0, action.indexOf(':')), companion.types().getFirst(), value,
                             partition, region, accountId));
                 } else if (ofType.test(value)) {
-                    found.add(value);
+                    found.add(!companion.makes() ? value : openArn(formats(RequestResourceMembers.table(), action)
+                            .get(companion.types().getFirst()).format(), partition, region, accountId));
                 }
             }
         }

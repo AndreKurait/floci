@@ -297,6 +297,16 @@ one of those joined by "or" (`or`), and the deployment configuration also on the
 (`held`) where the request gives none (`without`), as botocore says of the member: "If not specified, the value
 configured in the deployment group is used as the default".
 
+The RDS user guide's page on authorizing access to blue/green deployment operations lists what the user of each needs
+beside its own permission ("The user who switches over a blue/green deployment must have permissions to perform the
+following RDS operations: rds:SwitchoverBlueGreenDeployment, rds:ModifyDBInstance, rds:PromoteReadReplica"), copied into
+tools/aws/sources/rds-blue-green-permissions.json by tools/aws/fetch_rds_blue_green_permissions.py. The resources are the
+DB instances "in the staging environment", which "use an internally defined naming convention": one a create is still to
+make has no name to check, so its actions are needed on every one ("Only wildcards (*) are supported"), `db:*` in the
+request's Region and account (`makes`), and CreateDBInstanceReadReplica on the instance it copies as well (`on`); those of
+a deployment already made are the one its record names (`held`), with the production one where a switchover "Renames the
+DB instances in the both environments". A DB cluster's deployment needs others, which Floci makes none of.
+
 A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
 GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
 which action those reads need: "codeartifact:ReadFromRepository  Required to read from a repository using a package
@@ -589,6 +599,9 @@ ELBV2_COGNITO_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elbv2-cognito-permiss
 # The CodeDeploy user guide's sentence on what creating a deployment needs beside its own permission:
 # tools/aws/fetch_codedeploy_deployment_permissions.py copies it.
 CODEDEPLOY_DEPLOYMENT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codedeploy-deployment-permissions.json"
+# The RDS user guide's lists of what the user of each blue/green deployment operation needs beside its own permission:
+# tools/aws/fetch_rds_blue_green_permissions.py copies them.
+RDS_BLUE_GREEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-blue-green-permissions.json"
 # The S3 User Guide's sentences on what server access logging of a vector bucket needs, and the policy of the bucket the
 # logs go to: tools/aws/fetch_s3vectors_server_logs.py copies them.
 S3VECTORS_SERVER_LOGS = REPO_ROOT / "tools/aws/sources/s3vectors-server-logs.json"
@@ -2412,6 +2425,13 @@ def load_elbv2_cognito_permissions(source: Path = ELBV2_COGNITO_PERMISSIONS) -> 
 def load_codedeploy_deployment_permissions(source: Path = CODEDEPLOY_DEPLOYMENT_PERMISSIONS) -> dict:
     """The vendored CodeDeploy user guide's sentence on what creating a deployment needs beside its own permission. The
     file is required: without it a caller would deploy with a configuration, or a revision, it may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_rds_blue_green_permissions(source: Path = RDS_BLUE_GREEN_PERMISSIONS) -> dict:
+    """The vendored RDS user guide's lists of what the user of each blue/green deployment operation needs beside its own
+    permission. The file is required: without it a caller would make, rename and delete DB instances through a deployment
+    that it may not make, rename or delete itself."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4430,6 +4450,75 @@ def load_balancer_cognito_companions(documents: list[dict], source: dict | None,
         if not found:
             raise ValueError(f"{page} says a user needs {action}, which the reference gives {types or 'no type'}, but "
                              f"no request of {namespace} names a resource of it")
+    return found
+
+
+# The words botocore describes the two databases of a blue/green deployment with ("Before switchover, the source
+# database is the production database in the blue environment.").
+ENVIRONMENT_RE = re.compile(r"\bBefore switchover, the [a-z]+ database is the [a-z]+ database in the "
+                            r"(?P<environment>blue|green) environment\.")
+
+
+def blue_green_companions(documents: list[dict], source: dict | None,
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions the user of a blue/green deployment's operations needs beside their own, from the RDS user guide
+    (`source`, `RDS_BLUE_GREEN_PERMISSIONS`): "The user who creates a blue/green deployment must have permissions to
+    perform the following RDS operations". Each is checked on resources of the one type the Service Reference gives all
+    of them, a DB instance.
+
+    Botocore's description of a deployment (`models` by client, botocore's own unless given) says which of its members
+    names the database of which environment (`ENVIRONMENT_RE`). An operation whose request requires the one of the blue
+    environment makes the green one, under a name of the service's own, so each action is checked on every instance the
+    account may have in the Region (`makes`), and one whose own operation takes such a source on the instance the request
+    names as well (`on`). Any other operation acts on a deployment there is, and each action is checked on the green
+    instance its record holds (`held`), and one whose own operation gives an instance a new identifier on the blue one
+    too, as a switchover "Renames the DB instances in the both environments" (`renames`).
+
+    An action the reference does not list for the operation, or a type or an environment found nowhere or twice, fails
+    the generation. A reference giving no document of the guide's service gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][0]
+    namespace = source["permissions"][0]["operation"].split(":", 1)[0]
+    if namespace not in by_name:
+        return {}
+    model = _client_model(namespace, models)
+    shapes = model["shapes"]
+    listed = {operation["Name"]: {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+              for operation in by_name[namespace].get("Operations") or []}
+    kinds = set.intersection(*(set(_action_and_types(by_name, action)[1])
+                               for permission in source["permissions"] for action in permission["needs"]))
+
+    def shape(operation: str, side: str) -> dict:
+        return shapes.get((model["operations"].get(operation) or {}).get(side, {}).get("shape"), {})
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    for permission in source["permissions"]:
+        operation = permission["operation"].split(":", 1)[1]
+        described = [shapes[member["shape"]] for member in (shape(operation, "output").get("members") or {}).values()]
+        named = [(said.group("environment"), member) for each in described
+                 for member, held in (each.get("members") or {}).items()
+                 if (said := ENVIRONMENT_RE.search(re.sub(r"<[^>]+>", "", held.get("documentation", ""))))]
+        environments = dict(named)
+        if len(kinds) != 1 or sorted(environments) != ["blue", "green"] or len(named) != 2 \
+                or not set(permission["needs"]) <= listed.get(operation, set()):
+            raise ValueError(f"{page} says {operation} needs {', '.join(permission['needs'])}, which the reference does "
+                             f"not list for it on one type, or botocore does not say where a deployment names both "
+                             f"databases")
+        blue, green = environments["blue"], environments["green"]
+        for action in permission["needs"]:
+            own = shape(action.split(":", 1)[1], "input").get("members") or {}
+            if blue in (shape(operation, "input").get("required") or []):
+                on = {"action": action, "member": blue, "on": [blue], "types": sorted(kinds)}
+                if any(member.startswith(blue) for member in own):
+                    _companion_entry(found, namespace, operation, {**on, "callerPolicyWhenChained": False})
+                _companion_entry(found, namespace, operation, {**on, "makes": True, "callerPolicyWhenChained": False})
+                continue
+            renames = source["renames"] and any(re.fullmatch(r"New[A-Za-z]+Identifier", member) for member in own)
+            for member in (green, blue) if renames else (green,):
+                _companion_entry(found, namespace, operation, {"action": action, "held": member, "types": sorted(kinds),
+                                                               "callerPolicyWhenChained": False})
     return found
 
 
@@ -9274,7 +9363,8 @@ def companions(documents: list[dict], page: dict | None,
                sign_in: dict | None = None,
                exports: dict | None = None,
                global_tables: dict | None = None, broker: dict | None = None,
-               cross_account: dict | None = None, deployments: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               cross_account: dict | None = None, deployments: dict | None = None,
+               blue_green: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -9310,7 +9400,8 @@ def companions(documents: list[dict], page: dict | None,
     `secret_and_key_companions`). And what configuring a load balancer to use Amazon Cognito needs (`sign_in`,
     `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`). And what making an export of some of Data
     Exports' tables needs (`exports`, `DATA_EXPORTS_PERMISSIONS`, `data_exports_companions`), and creating a deployment
-    of CodeDeploy (`deployments`, `CODEDEPLOY_DEPLOYMENT_PERMISSIONS`, `deployment_companions`).
+    of CodeDeploy (`deployments`, `CODEDEPLOY_DEPLOYMENT_PERMISSIONS`, `deployment_companions`), and each operation of
+    RDS's blue/green deployments (`blue_green`, `RDS_BLUE_GREEN_PERMISSIONS`, `blue_green_companions`).
     And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
     `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
@@ -9349,6 +9440,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
                                   *load_balancer_cognito_companions(documents, sign_in, models).items(),
                                   *deployment_companions(documents, deployments, models).items(),
+                                  *blue_green_companions(documents, blue_green, models).items(),
                                   *cross_account_replication(documents, cross_account,
                                                              (models or {}).get("secretsmanager"),
                                                              (models or {}).get("kms"))[0].items(),
@@ -10431,7 +10523,8 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions(),
         sign_in=load_elbv2_cognito_permissions(), exports=load_data_exports_permissions(),
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
-        cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions())
+        cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions(),
+        blue_green=load_rds_blue_green_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -12291,10 +12384,13 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and _companion_keys_hold(companion["keys"])
     # And the action may have its own service make a request of another as the caller (`forwarded`), on what the record
     # of the resource holds: reading the secret of a subscription filter's OTLP endpoint needs kms:Decrypt on its key.
-    if fields - {"forwarded"} == {"member", "on", "types"}:
+    # Or one of its type that the operation makes from what the request names there, under a name no request gives, so on
+    # each one there may be (`makes`): an RDS CreateBlueGreenDeployment needs rds:CreateDBInstanceReadReplica on `db:*`.
+    if fields - {"forwarded"} == {"member", "on", "types"} or fields == {"member", "on", "types", "makes"}:
         on, types = companion["on"], companion["types"]
         return ("forwarded" not in fields
                 or _companion_forwarded_holds(str(companion.get("action")), companion["forwarded"])) \
+            and ("makes" not in fields or companion["makes"] is True and isinstance(types, list) and len(types) == 1) \
             and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and isinstance(on, list) and bool(on) and on == sorted(set(on)) \
             and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
@@ -12678,6 +12774,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_elbv2_cognito_permissions
                 import fetch_emr_serverless_kms_permissions
                 import fetch_mwaa_kms_permissions
+                import fetch_rds_blue_green_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_secretsmanager_cross_account_replication
                 import fetch_stepfunctions_task_permissions
@@ -12695,6 +12792,8 @@ def main(argv: list[str] | None = None) -> int:
                          ELBV2_COGNITO_PERMISSIONS, "Application Load Balancers guide"),
                         (load_codedeploy_deployment_permissions(), fetch_codedeploy_deployment_permissions,
                          CODEDEPLOY_DEPLOYMENT_PERMISSIONS, "CodeDeploy user guide"),
+                        (load_rds_blue_green_permissions(), fetch_rds_blue_green_permissions,
+                         RDS_BLUE_GREEN_PERMISSIONS, "RDS user guide"),
                         (load_secretsmanager_cross_account(), fetch_secretsmanager_cross_account_replication,
                          SECRETSMANAGER_CROSS_ACCOUNT, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,

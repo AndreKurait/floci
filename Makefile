@@ -1563,6 +1563,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_elbv2_cognito_permissions.py \
 	tools/aws/sources/codedeploy-deployment-permissions.json tools/aws/fetch_codedeploy_deployment_permissions.py \
 	tools/aws/test_fetch_codedeploy_deployment_permissions.py \
+	tools/aws/sources/rds-blue-green-permissions.json tools/aws/fetch_rds_blue_green_permissions.py \
+	tools/aws/test_fetch_rds_blue_green_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
 	tools/aws/test_fetch_ssm_kms_permissions.py \
 	tools/aws/sources/aps-kms-permissions.json tools/aws/fetch_aps_kms_permissions.py \

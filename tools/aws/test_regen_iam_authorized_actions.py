@@ -8827,6 +8827,92 @@ def test_what_a_deployment_needs_that_nothing_places_fails_the_generation(source
         r.deployment_companions([CODE_DEPLOY], source, models)
 
 
+BLUE_GREEN_OPERATIONS = {"CreateBlueGreenDeployment": ["AddTagsToResource", "CreateDBInstanceReadReplica"],
+                         "SwitchoverBlueGreenDeployment": ["ModifyDBInstance", "PromoteReadReplica"],
+                         "DeleteBlueGreenDeployment": ["DeleteDBInstance"]}
+RELATIONAL = {"Name": "rds", "Actions": [
+    *({"Name": name, "Resources": [{"Name": "deployment"}]} for name in BLUE_GREEN_OPERATIONS),
+    {"Name": "AddTagsToResource", "Resources": [{"Name": "cluster"}, {"Name": "db"}]},
+    {"Name": "CreateDBInstanceReadReplica", "Resources": [{"Name": "cluster"}, {"Name": "db"}, {"Name": "pg"}]},
+    {"Name": "ModifyDBInstance", "Resources": [{"Name": "db"}, {"Name": "pg"}]},
+    {"Name": "PromoteReadReplica", "Resources": [{"Name": "db"}]},
+    {"Name": "DeleteDBInstance", "Resources": [{"Name": "db"}]}], "Operations": [
+    {"Name": name, "SDK": [{"Name": "rds"}], "AuthorizedActions": [
+        {"Service": "rds", "Name": action} for action in (name, *needs)]}
+    for name, needs in BLUE_GREEN_OPERATIONS.items()]}
+
+
+def blue_green_models(blue: str = "source database is the production database in the blue",
+                      green: str = "target database is the clone database in the green") -> dict:
+    """botocore's requests of a deployment's operations, each answered with the deployment, and those of the actions."""
+    identifier = {"required": ["Identifier"], "members": {"Identifier": {"shape": "Text"}}}
+    requests = {"CreateBlueGreenDeployment": {"required": ["Name", "Source"], "members": {
+                    "Name": {"shape": "Text"}, "Source": {"shape": "Text"}}},
+                "SwitchoverBlueGreenDeployment": identifier, "DeleteBlueGreenDeployment": identifier,
+                "AddTagsToResource": {"members": {"ResourceName": {"shape": "Text"}}},
+                "CreateDBInstanceReadReplica": {"members": {
+                    "DBInstanceIdentifier": {"shape": "Text"}, "SourceDBInstanceIdentifier": {"shape": "Text"}}},
+                "ModifyDBInstance": {"members": {
+                    "DBInstanceIdentifier": {"shape": "Text"}, "NewDBInstanceIdentifier": {"shape": "Text"}}},
+                "PromoteReadReplica": {"members": {"DBInstanceIdentifier": {"shape": "Text"}}},
+                "DeleteDBInstance": {"members": {"DBInstanceIdentifier": {"shape": "Text"}}}}
+    return {"rds": {
+        "operations": {name: {"input": {"shape": f"{name}Input"}, **(
+            {"output": {"shape": "Answer"}} if name in BLUE_GREEN_OPERATIONS else {})} for name in requests},
+        "shapes": {"Text": {"type": "string"},
+                   "Answer": {"type": "structure", "members": {"BlueGreenDeployment": {"shape": "Deployment"}}},
+                   "Deployment": {"type": "structure", "members": {
+                       "Identifier": {"shape": "Text", "documentation": "<p>The identifier.</p>"},
+                       "Source": {"shape": "Text", "documentation":
+                                  f"<p>The source database.</p> <p>Before switchover, the {blue} environment.</p>"},
+                       "Target": {"shape": "Text", "documentation":
+                                  f"<p>The target database.</p> <p>Before switchover, the {green} environment.</p>"}}},
+                   **{f"{name}Input": {"type": "structure", **request} for name, request in requests.items()}}}}
+
+
+def blue_green_source(needs: dict[str, list[str]] = BLUE_GREEN_OPERATIONS) -> dict:
+    return {"_source": {"pages": ["https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/page.html"]},
+            "permissions": [{"operation": f"rds:{name}", "needs": [f"rds:{action}" for action in actions]}
+                            for name, actions in needs.items()],
+            "renames": "Renames the DB instances in the both environments."}
+
+
+def test_a_blue_green_deployment_needs_what_it_does_to_its_instances():
+    on = {"member": "Source", "on": ["Source"], "types": ["db"], "callerPolicyWhenChained": False}
+    held = {"types": ["db"], "callerPolicyWhenChained": False}
+    found = r.blue_green_companions([RELATIONAL], blue_green_source(), blue_green_models())
+    assert found == {"rds": {
+        # What the create makes has a name of the service's own; only the replica is made from the instance it names.
+        "CreateBlueGreenDeployment": [{"action": "rds:AddTagsToResource", **on, "makes": True},
+                                      {"action": "rds:CreateDBInstanceReadReplica", **on},
+                                      {"action": "rds:CreateDBInstanceReadReplica", **on, "makes": True}],
+        # Only the action that can give an instance another identifier is needed in both environments.
+        "SwitchoverBlueGreenDeployment": [{"action": "rds:ModifyDBInstance", "held": "Target", **held},
+                                          {"action": "rds:ModifyDBInstance", "held": "Source", **held},
+                                          {"action": "rds:PromoteReadReplica", "held": "Target", **held}],
+        "DeleteBlueGreenDeployment": [{"action": "rds:DeleteDBInstance", "held": "Target", **held}]}}
+    assert all(r._companion_source_holds("rds", companion) for needed in found["rds"].values() for companion in needed)
+    assert r.blue_green_companions([RELATIONAL], None, blue_green_models()) == {}
+    assert r.blue_green_companions([USER_POOLS], blue_green_source(), blue_green_models()) == {}
+    makes = found["rds"]["CreateBlueGreenDeployment"][0]
+    for broken in ({"makes": False}, {"types": ["cluster", "db"]}, {"named": True}, {"or": ["rds:CreateDBInstance"]}):
+        assert not r._companion_source_holds("rds", {**makes, **broken}), broken
+
+
+@pytest.mark.parametrize("source, models", [
+    # An action the reference does not list for the operation, one that acts on no DB instance, and a deployment
+    # botocore describes with no green environment, or with two.
+    (blue_green_source({"DeleteBlueGreenDeployment": ["PromoteReadReplica"]}), blue_green_models()),
+    (blue_green_source({"DeleteBlueGreenDeployment": ["DeleteBlueGreenDeployment", "DeleteDBInstance"]}),
+     blue_green_models()),
+    (blue_green_source(), blue_green_models(green="target database is a database in the other")),
+    (blue_green_source(), blue_green_models(blue="source database is the clone database in the green")),
+])
+def test_what_a_blue_green_deployment_needs_that_nothing_places_fails_the_generation(source, models):
+    with pytest.raises(ValueError, match="does not list for it on one type, or botocore does not say"):
+        r.blue_green_companions([RELATIONAL], source, models)
+
+
 @pytest.mark.parametrize("source, models", [
     # An action the reference does not list, one it gives no type, or one no request names a resource of.
     (sign_in_source("cognito-idp:DescribeUserPool"), sign_in_models()),

@@ -1305,6 +1305,28 @@ after switchover; without it the green instance is kept as a standalone instance
 instance is never touched. A deployment is tagged through its
 `arn:aws:rds:<region>:<account>:deployment:<identifier>` ARN.
 
+### Permissions for a Blue/Green deployment
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, each operation needs what the user guide
+[lists for it](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html)
+beside its own action:
+
+| Operation | Needs | On |
+|---|---|---|
+| `CreateBlueGreenDeployment` | `rds:CreateDBInstanceReadReplica` | The instance `Source` names, and `db:*` |
+| `CreateBlueGreenDeployment` | `rds:AddTagsToResource` | `db:*` |
+| `SwitchoverBlueGreenDeployment` | `rds:ModifyDBInstance` | The green and the blue instance, as both are renamed |
+| `SwitchoverBlueGreenDeployment` | `rds:PromoteReadReplica` | The green instance |
+| `DeleteBlueGreenDeployment` | `rds:DeleteDBInstance` | The instance the deployment has as its `Target` |
+
+`db:*` stands for the green instance before it has its name. As the guide says, "policies can't contain partial resource
+name patterns such as my-db-prefix-*. Only wildcards (*) are supported", so a policy that names `db:orders-*` allows no
+create, and neither does one that asks for a tag of the resource (`aws:ResourceTag`), as there is no instance yet that
+has one. The instances of a deployment that exists are checked by their ARNs and with their tags. A delete needs its
+action with and without `DeleteTarget`, and after a switchover too, when `Target` is the production instance: the guide
+makes no exception. The guide names the actions; on which of the instances each is checked is Floci's reading of what
+the operation does to them. What it lists for DB clusters is not checked, as Floci refuses a cluster as `Source`.
+
 ## Engine catalogue
 
 `DescribeDBEngineVersions` and `DescribeOrderableDBInstanceOptions` read one curated catalogue: a

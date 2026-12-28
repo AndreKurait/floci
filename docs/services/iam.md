@@ -3693,7 +3693,12 @@ application. A caller allowed neither of the two is refused for the first, which
 no refusal. The same page asks for the permission "for both the old and new" names of an application or a deployment
 group that `UpdateApplication` or `UpdateDeploymentGroup` gives another name, so each is checked under the name it has
 and, where the request gives a new one, under that name too. Its own script vendors the sentences
-(`tools/aws/fetch_codedeploy_deployment_permissions.py`).
+(`tools/aws/fetch_codedeploy_deployment_permissions.py`). The Amazon RDS user guide
+[lists what the user](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html)
+of each operation of a blue/green deployment needs beside that operation's own action, which another script vendors
+(`tools/aws/fetch_rds_blue_green_permissions.py`): the actions are checked on
+[the DB instances of the deployment](rds.md#permissions-for-a-bluegreen-deployment). The one a create still has to make
+gets a name of the service's own, so its actions are checked on `db:*`.
 An action the Service Reference lists for an operation that no
 source says when to check is not checked: the request-resource table lists each such action of the operation's
 namespace under `unreadActions`, marked `required` where AWS's Smithy model of the operation requires it
