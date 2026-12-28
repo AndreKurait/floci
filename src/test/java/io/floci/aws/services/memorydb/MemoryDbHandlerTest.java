@@ -71,6 +71,7 @@ class MemoryDbHandlerTest {
     void aDeleteThatAsksForAFinalSnapshotIsRefused() throws Exception {
         Cluster cluster = new Cluster();
         cluster.setName("carts");
+        cluster.setStatus(ClusterStatus.DELETING);
         when(service.getCluster("carts", "us-east-1")).thenReturn(cluster);
         when(service.deleteCluster("carts", "us-east-1")).thenReturn(cluster);
 

@@ -3250,6 +3250,7 @@ class RdsServiceTest {
         verify(proxyManager).stopProxy("rds-resource:" + writer.getDbInstanceArn());
         assertEquals(DbInstanceStatus.DELETING, service.getDbCluster("ending").getStatus());
         assertEquals(DbInstanceStatus.DELETING, service.getDbInstance("writer").getStatus());
+        assertEquals(List.of("writer", "reader"), service.getDbCluster("ending").getDbClusterMembers());
 
         assertDoesNotThrow(delete);
 

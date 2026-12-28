@@ -2161,15 +2161,19 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 }, instance::setTags);
             }
             case CLUSTER_SNAPSHOT -> {
-                if (!storedOnly) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + resourceName, 400);
+                DocDbClusterSnapshot snapshot = readTagResource(snapshots, resourceName, id,
+                        DocDbClusterSnapshot::getDbClusterSnapshotArn).orElse(null);
+                if (snapshot == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw new AwsException("DBClusterSnapshotNotFoundFault",
+                            "DBClusterSnapshot " + id + " not found.", 404);
                 }
-                yield readTagResource(snapshots, resourceName, id, DocDbClusterSnapshot::getDbClusterSnapshotArn)
-                        .map(snapshot -> new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
-                            snapshot.setTags(updated);
-                            snapshots.put(key(arn.region(), id), snapshot);
-                        }, snapshot::setTags)).orElse(null);
+                yield new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
+                    snapshot.setTags(updated);
+                    snapshots.put(key(arn.region(), id), snapshot);
+                }, snapshot::setTags);
             }
             case null, default -> {
                 if (storedOnly) {

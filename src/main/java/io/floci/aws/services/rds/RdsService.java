@@ -8440,6 +8440,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // relay's address until a retry removes it.
         forgetInVpc(instance);
 
+        DbCluster cluster = isBlank(clusterId) ? null
+                : findClusterForScope(currentAccountId(), effectiveRegion, clusterId);
+        List<String> membersBefore = cluster == null ? List.of() : List.copyOf(cluster.getDbClusterMembers());
+        String writerBefore = cluster == null ? null : cluster.getClusterWriterIdentifier();
         if (clusterId == null || clusterId.isBlank()) {
             // Standalone, so stop its container and clean up its Docker volume. Current mock mode
             // skips an ordinary backend, but a persisted cleanup flag still owns a prior backend.
@@ -8455,8 +8459,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         } else {
             // Cluster member — remove from cluster's member list
-            DbCluster cluster = findClusterForScope(
-                    currentAccountId(), effectiveRegion, clusterId);
             if (cluster != null) {
                 cluster.getDbClusterMembers().remove(id);
                 // Losing the writer promotes a remaining member, as Aurora fails over on its own.
@@ -8472,6 +8474,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } catch (RuntimeException | Error failure) {
             try {
                 putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+                if (cluster != null) {
+                    // Still a member, or the next delete of the cluster would leave it behind.
+                    cluster.setDbClusterMembers(new ArrayList<>(membersBefore));
+                    cluster.setClusterWriterIdentifier(writerBefore);
+                    putClusterForScope(currentAccountId(), effectiveRegion, clusterId, cluster);
+                }
             } catch (RuntimeException | Error restoreFailure) {
                 addSuppressedUnlessSelf(failure, restoreFailure);
             }

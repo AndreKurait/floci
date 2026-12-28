@@ -135,11 +135,10 @@ class NeptuneClusterSnapshotServiceTest {
         service.createDbCluster("source", null, false);
         service.createDbClusterSnapshot("older", "source", Map.of());
         doThrow(new IllegalStateException("the container cannot be stopped")).when(containers).stop(any());
-        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source"));
+        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source", "last"));
 
         assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
                 () -> service.deleteDbCluster("source", "older")).getErrorCode());
-        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source", "last"));
         doNothing().when(containers).stop(any());
         service.deleteDbCluster("source", "last");
 
