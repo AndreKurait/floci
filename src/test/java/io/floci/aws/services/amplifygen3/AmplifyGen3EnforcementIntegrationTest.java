@@ -6,12 +6,18 @@ import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.createUser;
@@ -20,6 +26,8 @@ import static io.floci.aws.testing.EnforcementFixtures.putUserPolicy;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
 
 /** A policy that names an app or environment by its ARN or its tags decides the requests that name it by its name. */
@@ -86,6 +94,51 @@ class AmplifyGen3EnforcementIntegrationTest {
         gen3(key).when().get(deployments + "/" + owned).then().statusCode(200);
         refused(gen3(key).when().get(deployments + "/" + locked).then());
         refused(gen3(key).when().delete(deployments + "/" + locked).then());
+    }
+
+    /** A visitor has no AWS credentials, and IAM decides alone who may route the site. */
+    @Test
+    void aSiteIsServedToAnyoneAndRoutedByWhoMay() throws Exception {
+        String app = app("dev");
+        String environment = "/apps/" + app + "/environments/preview";
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("index.html"));
+            zip.write("<h1>hi</h1>".getBytes(StandardCharsets.UTF_8));
+        }
+        String digest = PresignedUploads.sha256(bytes.toByteArray());
+        JsonPath upload = gen3(ACCOUNT).body("{\"ZipUpload\":{\"Digest\":\"" + digest + "\"}}").when()
+                .post("/source-uploads").then().statusCode(200).extract().jsonPath();
+        String uploadId = upload.getString("SourceUploadId");
+        cleanup.register(() -> gen3(ACCOUNT).when().delete("/source-uploads/" + uploadId));
+        PresignedUploads.put(URI.create(upload.getString("ZipUpload.UploadUrl")), digest, bytes.toByteArray())
+                .statusCode(200);
+        String deployment = deployment(environment + "/deployments", uploadId, "dev");
+        await().atMost(Duration.ofSeconds(30)).until(() -> gen3(ACCOUNT).when()
+                .get(environment + "/deployments/" + deployment).then().statusCode(200).extract().path("Status"),
+                equalTo("SUCCEEDED"));
+
+        given().port(endpoint.getPort()).header("Host", deployment + "--" + app + ".amplify.app").when().get("/")
+                .then().statusCode(200).body(equalTo("<h1>hi</h1>"));
+
+        String key = user();
+        String alias = environment + "/aliases/preview";
+        String cache = "{\"AppName\":\"" + app + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + deployment
+                + "\",\"CacheTags\":[\"a\"]}";
+        policy(statement("Allow", "amplifygen3:*", ARNS + app + "/environment/preview/alias/preview"));
+        gen3(key).when().get(alias).then().statusCode(200)
+                .body("AliasArn", equalTo(ARNS + app + "/environment/preview/alias/preview"));
+        refused(gen3(key).when().get(environment + "/aliases").then());
+        refused(gen3(key).body(cache).when().post("/runtime/reset-cache").then());
+
+        policy(statement("Allow", "amplifygen3:*", ARNS + app + "/environment/preview/deployment/" + deployment));
+        gen3(key).body(cache).when().post("/runtime/reset-cache").then().statusCode(202);
+        refused(gen3(key).when().get(alias).then());
+        refused(gen3(key).body("{\"RoutingConfig\":[{\"DeploymentId\":\"" + deployment + "\",\"Weight\":100}]}")
+                .when().patch(alias).then());
+        refused(gen3(key).when().post(alias + "/rollout/cancel").then());
+        refused(gen3(key).when().delete(alias).then());
+        gen3(ACCOUNT).when().get(alias).then().statusCode(200);
     }
 
     private String deployment(String deployments, String upload, String stage) {
