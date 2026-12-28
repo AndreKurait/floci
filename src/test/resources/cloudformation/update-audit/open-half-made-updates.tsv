@@ -1,4 +1,3 @@
-AWS::AppSync::GraphQLApi	appsync-apis >>	rollback, continued rollback, next operation	the undo writes an empty list of additional authentication providers where there was none
 AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.capacityRebalance	rollback, continued rollback, next operation	the undo writes the default where the template had no value
 AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.desiredCapacityType	rollback, continued rollback, next operation	the undo writes the default where the template had no value
 AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.maxInstanceLifetime	rollback, continued rollback, next operation	the undo writes 0 where the template had no value

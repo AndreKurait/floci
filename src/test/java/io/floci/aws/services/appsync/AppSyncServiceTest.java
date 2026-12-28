@@ -375,6 +375,16 @@ class AppSyncServiceTest {
     }
 
     @Test
+    void anEmptyListLeavesNoAdditionalProviders() {
+        GraphqlApi api = service.createGraphqlApi(Map.of("name", "providers", "authenticationType", "API_KEY",
+                "additionalAuthenticationProviders", List.of(Map.of("authenticationType", "AWS_IAM"))), "us-east-1");
+
+        service.updateGraphqlApi(api.getApiId(), Map.of("additionalAuthenticationProviders", List.of()), "us-east-1");
+
+        assertNull(service.getGraphqlApi(api.getApiId()).getAdditionalAuthenticationProviders());
+    }
+
+    @Test
     void distinctCognitoPoolsAllowed() {
         GraphqlApi api = service.createGraphqlApi(Map.of(
                 "name", "multi-cog",
