@@ -159,9 +159,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.leaves(POLICY, props, "PolicyDocument") && !document.equals(policy.getPolicyDocument())) {
                 createDefaultVersion(name, document, region);
             }
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(policy.getPolicyArn(), tags);
-            }
+            MovedTags.move(r, props, ctx, policy.getPolicyArn(), this::tagCalls);
             recordPolicy(r, name, policy.getPolicyArn());
             return new ProvisionResult(false, false);
         }
@@ -219,9 +217,7 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !change.replaces()) {
             IotTopicRule rule = ctx.changesTagsAlone(r) ? iotService.getTopicRule(name, region)
                     : iotService.replaceTopicRule(name, payload, region);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(rule.getRuleArn(), tags);
-            }
+            MovedTags.move(r, props, ctx, rule.getRuleArn(), this::tagCalls);
             recordTopicRule(r, name, rule.getRuleArn());
             return new ProvisionResult(false, false);
         }
@@ -296,11 +292,8 @@ public class IotCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(iotService.listTagsForResource(arn), desired);
-        if (!stale.isEmpty()) {
-            iotService.untagResource(arn, stale);
-        }
-        applyTags(arn, desired);
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> iotService.listTagsForResource(arn),
+                keys -> iotService.untagResource(arn, keys), tags -> iotService.tagResource(arn, tags));
     }
 }

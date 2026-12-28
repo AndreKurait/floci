@@ -237,6 +237,7 @@ class IotDomainConfigurationCfnProvisionerTest {
         props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
         StackResource r = resource();
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props, ctx(NAME));
 
         verify(service, never()).createDomainConfiguration(any(), any(), any());

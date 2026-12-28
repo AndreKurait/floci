@@ -207,8 +207,9 @@ class IotTopicRuleCfnProvisionerTest {
     @Test
     void topicRuleUpdateDrivesTheTagsToTheTemplate() {
         when(iot.replaceTopicRule(eq("telemetryRule"), any(), eq(REGION))).thenReturn(rule("telemetryRule"));
-        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1"));
+        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1", "outside", "2"));
         StackResource r = resource(TYPE, "Rule");
+        TagFixtures.gave(r, "stale");
 
         provisioner.provision(r, props("telemetryRule", templatePayload(), Map.of("env", "test")), ctx("telemetryRule"));
 

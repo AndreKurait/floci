@@ -119,9 +119,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
             authorizer = ctx.changesTagsAlone(r) ? prior
                     : authorizerService.updateAuthorizer(name, declared, ctx.region());
             try {
-                if (!ctx.leavesTags(r)) {
-                    reconcileTags(prior, tags);
-                }
+                MovedTags.move(r, tags, ctx, prior.getAuthorizerName(), this::tagCalls);
             } catch (RuntimeException failure) {
                 if (ctx.mayUndo(r)) {
                     unwind(r, name, failure);
@@ -193,19 +191,16 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         return prefix + "_" + suffix;
     }
 
-    private void reconcileTags(IotAuthorizer authorizer, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(authorizer.getTags(), desired);
-        if (!stale.isEmpty()) {
-            authorizerService.untagResource(authorizer.getAuthorizerArn(), stale);
-        }
-        if (!desired.isEmpty()) {
-            authorizerService.tagResource(authorizer.getAuthorizerArn(), desired);
-        }
+    private MovedTags.Calls tagCalls(String name, String region) {
+        IotAuthorizer authorizer = authorizerService.describeAuthorizer(name, region);
+        return new MovedTags.Calls(authorizer::getTags,
+                keys -> authorizerService.untagResource(authorizer.getAuthorizerArn(), keys),
+                tags -> authorizerService.tagResource(authorizer.getAuthorizerArn(), tags));
     }
 
     /**
-     * Keeps what an in-place update can change, as the UpdateAuthorizer body that puts it back,
-     * with the tags beside it, so {@link #rollbackUpdate} can restore them.
+     * Keeps what an in-place update can change beside the tags, as the UpdateAuthorizer body that puts it back,
+     * for {@link #rollbackUpdate}.
      */
     private static void snapshotBeforeUpdate(StackResource r, IotAuthorizer current, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -220,7 +215,6 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         if (current.getTokenSigningPublicKeys() != null) {
             restore.set("tokenSigningPublicKeys", MAPPER.valueToTree(current.getTokenSigningPublicKeys()));
         }
-        snapshot.set("tags", MAPPER.valueToTree(current.getTags()));
         r.getAttributes().put(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -279,11 +273,9 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
                     + resource.getLogicalId(), e);
         }
         String region = JsonNodes.asText(snapshot.path("region"));
-        IotAuthorizer restored = authorizerService.updateAuthorizer(JsonNodes.asText(snapshot.path("name")),
+        authorizerService.updateAuthorizer(JsonNodes.asText(snapshot.path("name")),
                 snapshot.path("body"), region);
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(restored, tags);
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
