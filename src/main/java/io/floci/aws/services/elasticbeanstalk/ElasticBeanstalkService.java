@@ -350,19 +350,31 @@ public class ElasticBeanstalkService implements Resettable {
         return version;
     }
 
-    public synchronized void deleteApplicationVersion(String region, String applicationName, String versionLabel) {
+    public void deleteApplicationVersion(String region, String applicationName, String versionLabel) {
+        deleteApplicationVersion(region, applicationName, versionLabel, false);
+    }
+
+    /**
+     * Deletes the version, if there is one of the label. With {@code withSource} its source bundle goes too, for the
+     * signer of the request, and the version is deleted also when the bundle cannot be.
+     */
+    public synchronized void deleteApplicationVersion(String region, String applicationName, String versionLabel,
+                                                      boolean withSource) {
         requireName(applicationName, "ApplicationName");
         requireName(versionLabel, "VersionLabel");
         BeanstalkApplicationVersion removed = versions.remove(versionKey(region, applicationName, versionLabel));
         if (removed == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "No Application Version named " + versionLabel + " found.", 400);
+            requireApplication(region, applicationName);
+            return;
         }
         BeanstalkApplication app = applications.get(appKey(region, applicationName));
         if (app != null) {
             app.getVersions().remove(versionLabel);
             app.setDateUpdated(Instant.now());
             applications.put(appKey(region, applicationName), app);
+        }
+        if (withSource && removed.getSourceBundleBucket() != null && removed.getSourceBundleKey() != null) {
+            storage.deleteSourceBundle(removed.getSourceBundleBucket(), removed.getSourceBundleKey());
         }
     }
 

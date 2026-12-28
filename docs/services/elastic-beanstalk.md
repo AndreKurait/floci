@@ -18,7 +18,7 @@ The handler also accepts Elastic Beanstalk's documented `Operation=` parameter a
 | `CreateApplicationVersion` | Stores version metadata and optional `SourceBundle.S3Bucket` / `SourceBundle.S3Key` |
 | `DescribeApplicationVersions` | Lists versions, optionally filtered by application and version labels |
 | `UpdateApplicationVersion` | Updates the description |
-| `DeleteApplicationVersion` | Removes a stored application version |
+| `DeleteApplicationVersion` | Removes a stored application version, and with `DeleteSourceBundle=true` its source bundle in S3; a label that names no version is no error |
 | `CreateConfigurationTemplate` | Takes the settings of a platform, of another template (`SourceConfiguration`) or of an environment (`EnvironmentId`), with `OptionSettings` over them |
 | `UpdateConfigurationTemplate` | Updates the description and the options in `OptionSettings`, and removes those in `OptionsToRemove` |
 | `DeleteConfigurationTemplate` | Removes a configuration template; environments made from it keep their settings |
@@ -67,6 +67,13 @@ With IAM enforcement on:
   Beanstalk is accepted.
 
 Settings that an earlier version of Floci stored without a valid `ServiceRole`, or with a limit below 1, delete nothing.
+
+### Deleting a source bundle
+
+`DeleteApplicationVersion` with `DeleteSourceBundle=true` deletes the version first and then its source bundle, also one
+that another version was created from. A bundle that is not there, or that the caller may not delete, ends in
+`SourceBundleDeletionFailure`, and the version is deleted all the same. With IAM enforcement on, the caller needs
+`s3:GetObject` and `s3:DeleteObject` on the object: Elastic Beanstalk asks S3 for the object before it deletes it.
 
 ### Storage bucket
 
