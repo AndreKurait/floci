@@ -503,6 +503,26 @@ class ElbClassicServiceTest {
         assertEquals("ValidationError", e.getErrorCode());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void describeAllFinishesWithTheMembershipItStartedWith(boolean restored) {
+        ClassicLoadBalancer lb = create("my-elb");
+        List<String> initial = List.of("i-1", "i-2");
+        if (restored) {
+            lb.setInstanceIds(new ArrayList<>(initial));
+        } else {
+            service.registerInstances(REGION, "my-elb", initial);
+        }
+        when(healthChecker.getHealth(service.requireLoadBalancer(REGION, "my-elb"), "i-1")).thenAnswer(invocation -> {
+            service.deregisterInstances(REGION, "my-elb", List.of("i-2"));
+            service.registerInstances(REGION, "my-elb", List.of("i-3"));
+            return ElbClassicHealthChecker.InstanceHealth.inService();
+        });
+
+        assertEquals(initial, List.copyOf(service.describeInstanceHealth(REGION, "my-elb", List.of()).keySet()));
+        assertEquals(List.of("i-1", "i-3"), service.requireLoadBalancer(REGION, "my-elb").getInstanceIds());
+    }
+
     @Test
     void registerAndDeregisterInstancesAreIdempotent() {
         ClassicLoadBalancer lb = create("my-elb");
