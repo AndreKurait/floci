@@ -518,6 +518,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
             AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
             AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
+            AWS::SES::ConfigurationSet | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "SendingOptions": {"SendingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/configuration-sets/PHYSICAL
             AWS::RDS::DBParameterGroup | "DBParameterGroupName": "NAME", "Family": "postgres16", "Description": "a" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "Parameters": {"log_statement": "all"} | "Tags": [{"Key": "cost", "Value": "blue"}] | rds:RemoveTagsFromResource | red | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:pg:NAME&Version=2014-10-31
             AWS::DynamoDB::GlobalTable | "TableName": "NAME", "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "Replicas": [{"Region": "us-east-1"}] | "Replicas": [{"Region": "us-east-1", "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "dynamodb:GetItem", "Resource": "*"}]}}}] | dynamodb:DeleteResourcePolicy | "TimeToLiveSpecification": {"Enabled": true, "AttributeName": "end"} | "Replicas": [{"Region": "us-east-1", "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}}] | dynamodb:DeleteResourcePolicy | red | dynamodb DynamoDB_20120810.GetResourcePolicy {"ResourceArn": "arn:aws:dynamodb:us-east-1:ACCOUNT:table/NAME"}
             """)
@@ -592,6 +593,27 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", root, resource(type, before + ", " + more + ", " + named(then)), "UPDATE_COMPLETE");
 
         assertThat(read(request), not(containsString(named(mark))));
+        deleteStack(root);
+    }
+
+    /** The set got its tag before the domain was refused, and the next update takes back what that one gave. */
+    @Test
+    void whatAFailedUpdateGaveAConfigurationSetIsTakenBackByTheNext() {
+        String type = "AWS::SES::ConfigurationSet";
+        String before = "\"Name\": \"" + stack + "\"";
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "ses:UntagResource", "*")), resource(type, before
+                + tags("red") + ", \"TrackingOptions\": {\"CustomRedirectDomain\": \"unverified.example.com\"}"),
+                "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String set = "ses /v2/email/configuration-sets/" + stack;
+        assertThat(read(set), containsString("red"));
+
+        deploy("UpdateStack", root, resource(type, before + ", \"SendingOptions\": {\"SendingEnabled\": false}"),
+                "UPDATE_COMPLETE");
+
+        assertThat(read(set), not(containsString("red")));
         deleteStack(root);
     }
 

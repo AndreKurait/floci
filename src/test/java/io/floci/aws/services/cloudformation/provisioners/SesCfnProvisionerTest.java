@@ -456,6 +456,39 @@ class SesCfnProvisionerTest {
         verifyNoInteractions(ses);
     }
 
+    /** Its own update succeeded and the rollback of that was skipped, so nothing is still to be undone. */
+    @Test
+    void theUpdateAfterASkippedRollbackLeavesWhatThatLeft() throws Exception {
+        Identity identity = domain("example.com");
+        when(identities.getIdentityVerificationAttributes("example.com", "us-east-1")).thenReturn(identity);
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        provisioner.provision(resource, props("""
+                {"EmailIdentity": "example.com", "FeedbackAttributes": {"EmailForwardingEnabled": false}}
+                """), context("example.com"));
+        ProvisionContext next = ProvisionContexts.afterASkippedRollback(context("example.com"));
+
+        provisioner.provision(resource, props("{\"EmailIdentity\": \"example.com\"}"), next);
+
+        verify(identities, never()).save(any(), anyString());
+    }
+
+    @Test
+    void anUndoThatFailedIsStillOwed() throws Exception {
+        Identity identity = domain("example.com");
+        when(identities.getIdentityVerificationAttributes("example.com", "us-east-1")).thenReturn(identity);
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        provisioner.provision(resource, props("{\"EmailIdentity\": \"example.com\"}"), context("example.com"));
+        assertFalse(CfnHandlerWork.owesUndo(resource));
+        doThrow(new AwsException("ServiceUnavailableException", "temporary restore failure", 503))
+                .when(identities).save(any(), anyString());
+
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertTrue(CfnHandlerWork.owesUndo(resource));
+    }
+
     @Test
     void onlyFailedUpdatesWithPendingSnapshotsRequireRecovery() {
         StackResource resource = resource();

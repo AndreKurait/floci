@@ -242,6 +242,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     }
 
     /**
+     * Whether what an earlier update recorded to be undone from is still to be used ({@link #finishUndo}). It is not
+     * where that update succeeded and its rollback was skipped: what it gave stays until an update changes it.
+     */
+    boolean owesUndo() {
+        return handlerWork == null || handlerWork.writesAll();
+    }
+
+    /**
      * The names of what the update adds, changes or drops. Where it {@link #writesAll writes every property}, a change
      * is only one that gives the property another value than the previous template did, as {@link #replacementEngine}
      * has it.

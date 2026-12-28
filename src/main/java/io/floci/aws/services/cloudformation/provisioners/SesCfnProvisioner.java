@@ -87,7 +87,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private void provisionIdentity(StackResource resource, JsonNode props, ProvisionContext ctx) {
         Properties desired = readProperties(props, ctx);
         boolean recoveredSnapshot = false;
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR) && ctx.owesUndo()) {
             // A previous rollback may have failed to persist the last successful identity. Restore
             // it before either an in-place update or replacement can overwrite its snapshot.
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
@@ -177,7 +177,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (replacing && name.equals(ctx.priorPhysicalId())) {
             throw CfnExceptions.customNamedReplacement(name);
         }
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR) && ctx.owesUndo()) {
             // A previous rollback did not finish: put the last committed options back before
             // this update snapshots them again.
             ctx.finishUndo(resource, () -> restoreConfigurationSet(resource));
@@ -644,7 +644,22 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
+        try {
+            return restoreUpdate(resource);
+        } catch (RuntimeException failure) {
+            // It may have put part of it back, so the next update does all of it.
+            CfnHandlerWork.oweUndo(resource);
+            throw failure;
+        }
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         if (CONFIGURATION_SET_TYPE.equals(resource.getResourceType())) {
             if (!ReplacementCleanup.rollback(resource, this::delete)) {
                 restoreConfigurationSet(resource);
