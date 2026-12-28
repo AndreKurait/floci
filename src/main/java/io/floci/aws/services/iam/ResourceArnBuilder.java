@@ -723,16 +723,8 @@ public class ResourceArnBuilder {
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, RequestChecks.ContextReader conditions,
                                                    RequestConditionSpelling spelling, PassedRoleLookups roles) {
-        JsonNode effectiveRequest = resolvedInvocationRequest(operation, request, partition, region, accountId);
-        if (effectiveRequest != request) {
-            AwsArnUtils.Arn target = AwsArnUtils.parse(JsonNodes.asText(effectiveRequest.path("FunctionName")));
-            return RequestChecks.of(operation, effectiveRequest, target.partition(), target.region(),
-                    target.accountId(), storedResourceArns("lambda"), roles, conditions, spelling);
-        }
-        return onDerivedIamResource(operation, SentRequest.json(effectiveRequest), partition, accountId,
-                RequestChecks.of(operation, effectiveRequest, partition, region, accountId,
-                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions,
-                        spelling));
+        return requestChecks(operation, SentRequest.json(request), partition, region, accountId, conditions, spelling,
+                roles);
     }
 
     /**
@@ -820,7 +812,12 @@ public class ResourceArnBuilder {
                                                    RequestChecks.ContextReader conditions,
                                                    RequestConditionSpelling spelling, PassedRoleLookups roles) {
         if (request.form().isEmpty()) {
-            return requestChecks(operation, request.body(), partition, region, accountId, conditions, spelling, roles);
+            JsonNode invocation = resolvedInvocationRequest(operation, request.body(), partition, region, accountId);
+            if (invocation != request.body()) {
+                AwsArnUtils.Arn target = AwsArnUtils.parse(JsonNodes.asText(invocation.path("FunctionName")));
+                return RequestChecks.of(operation, invocation, target.partition(), target.region(),
+                        target.accountId(), storedResourceArns("lambda"), roles, conditions, spelling);
+            }
         }
         return onDerivedIamResource(operation, request, partition, accountId,
                 RequestChecks.of(operation, request, partition, region, accountId,
