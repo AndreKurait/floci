@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -163,7 +164,7 @@ class MemoryDbParameterGroupResetServiceTest {
         doThrow(new IllegalStateException("hook failed")).when(broken).beforeReset();
         StorageFactory storage = mock(StorageFactory.class);
         if (failure.equals("storage")) {
-            doThrow(new IllegalStateException("storage failed")).when(storage).clearAll();
+            doThrow(new IllegalStateException("storage failed")).when(storage).clearAll(anySet());
         }
         List<Resettable> services = switch (failure) {
             case "earlier-hook" -> List.of(broken, fixture.service);
@@ -174,7 +175,7 @@ class MemoryDbParameterGroupResetServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock(Instance.class);
         when(teardowns.iterator()).thenAnswer(call -> List.<ContainerTeardown>of().iterator());
-        EmulatorInfoController controller = new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null);
+        EmulatorInfoController controller = new EmulatorInfoController(null, null, storage, resettables, teardowns, null, null, null, Set::of);
         assertThrows(IllegalStateException.class, controller::reset);
         assertEquals(original, fixture.current("retained"));
         assertEquals("20", fixture.service.update("retained", update("timeout", "20"), REGION).overrides().get("timeout"));

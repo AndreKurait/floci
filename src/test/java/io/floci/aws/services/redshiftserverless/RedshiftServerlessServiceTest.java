@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
@@ -108,7 +109,7 @@ class RedshiftServerlessServiceTest {
             workgroupStore.clear();
             snapshotStore.clear();
             return null;
-        }).when(storageFactory).clearAll();
+        }).when(storageFactory).clearAll(anySet());
 
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
@@ -1325,11 +1326,11 @@ class RedshiftServerlessServiceTest {
             service.copySnapshots(Instant.now(), List.of(copyRule(namespaceId, "us-west-2")));
             assertFalse(Files.exists(dumps.resolve("us-west-2")));
             return null;
-        }).when(storageFactory).clearAll();
+        }).when(storageFactory).clearAll(anySet());
 
         reset();
 
-        verify(storageFactory).clearAll();
+        verify(storageFactory).clearAll(anySet());
         verify(runtime, never()).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
         assertFalse(Files.exists(dumps));
         create("free-ns");

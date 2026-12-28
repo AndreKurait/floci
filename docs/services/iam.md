@@ -3684,7 +3684,22 @@ Amazon SQS developer guide's actions on the dead-letter queue are each checked o
 `ListMessageMoveTasks` describes it. An API reference's minimum permissions give an action on each resource a request
 names: AWS Resource Explorer's `BatchGetView` needs `resource-explorer-2:GetView` on each view its `ViewArns` gives
 ("Resource: the ARN of each view you want to retrieve"), which its own script vendors
-(`tools/aws/fetch_resource_explorer_permissions.py`). An action the Service Reference lists for an operation that no
+(`tools/aws/fetch_resource_explorer_permissions.py`). The CodeDeploy user guide's
+[permissions reference](https://docs.aws.amazon.com/codedeploy/latest/userguide/auth-and-access-control-permissions-reference.html)
+says what a `CreateDeployment` needs beside its own action: `codedeploy:GetDeploymentConfig` "for the deployment
+configuration", the one the request names or else the one its deployment group has, and
+"`GetApplicationRevision` or `RegisterApplicationRevision` permissions for the application revision", checked on the
+application. A caller allowed neither of the two is refused for the first, which is Floci's choice, as the page names
+no refusal. The same page asks for the permission "for both the old and new" names of an application or a deployment
+group that `UpdateApplication` or `UpdateDeploymentGroup` gives another name, so each is checked under the name it has
+and, where the request gives a new one, under that name too. Its own script vendors the sentences
+(`tools/aws/fetch_codedeploy_deployment_permissions.py`). The Amazon RDS user guide
+[lists what the user](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html)
+of each operation of a blue/green deployment needs beside that operation's own action, which another script vendors
+(`tools/aws/fetch_rds_blue_green_permissions.py`): the actions are checked on
+[the DB instances of the deployment](rds.md#permissions-for-a-bluegreen-deployment). The one a create still has to make
+gets a name of the service's own, so its actions are checked on `db:*`.
+An action the Service Reference lists for an operation that no
 source says when to check is not checked: the request-resource table lists each such action of the operation's
 namespace under `unreadActions`, marked `required` where AWS's Smithy model of the operation requires it
 (`tools/aws/fetch_smithy_required_actions.py`) and `listed` otherwise, and the generators read it as soon as a source
@@ -4827,7 +4842,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - A Deny statement's `NotPrincipal` spares an IAM caller only when it names the caller's account as well as the caller itself, the user, role or role session (the account alone for the account root), and never spares a caller that has a permissions boundary attached, as the IAM User Guide's "AWS JSON policy elements: NotPrincipal" describes: without the account, AWS "might deny access to the entire account", and with a boundary it "will always deny". An Allow with `NotPrincipal`, which Access Analyzer warns can grant to anonymous callers, grants everyone it does not name, and one that names nobody spares nobody and so covers nobody, rather than covering every caller there is; a Deny written that way denies nobody for the same reason.
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
 - A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". That holds for an account's root as well, which only its own account allows everything a policy doesn't explicitly deny. A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, an EC2 resource another account shares through AWS RAM, a Redshift snapshot another account authorizes, an organization member's account as the management account or a delegated administrator names it for its Region settings, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. What the caller's own account owns under another account's ARN is judged within the caller's account too: its subscription to another account's SNS topic, the topic's owner reading it as well, and a delegation request it creates for the account `OwnerAccountId` names, which starts out "not yet associated with a customer account" ([Building your integration](https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html)). Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for Amazon EC2, for AWS RAM and for AWS Account Management), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
-- Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, CodeBuild project and report group policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, MSK cluster policies (for the cluster and its topics, consumer groups and transactional IDs), OAM sink policies, OpenSearch Service domain access policies (for the domain's subresources, never its configuration API; see [OpenSearch](opensearch.md#access-policies-under-iam-enforcement)), the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: an EFS file system policy, which governs NFS client access; the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
+- Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, CodeBuild project and report group policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, EFS file system policies (for API calls and for [mounts](ecs.md#efs-mounts-under-iam-enforcement)), the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, MSK cluster policies (for the cluster and its topics, consumer groups and transactional IDs), OAM sink policies, OpenSearch Service domain access policies (for the domain's subresources, never its configuration API; see [OpenSearch](opensearch.md#access-policies-under-iam-enforcement)), the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).
 - Lambda function policies, the statements `AddPermission` adds, take part the same way. An invoke of another account's function by ARN runs it in that account, so its function policy has to allow the caller as well; see [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
@@ -5671,23 +5686,27 @@ floci populates:
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
-  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. EC2
-  answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no record
-  of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
-  field of a structure it holds, by the field's name, or
-  after the structure's or the type's: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
-  `Placement.AvailabilityZone` and `Placement.Tenancy`, and its `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A
-  key one of the shape's own members ends as, or one two structures hold, names none. Floci's instances hold no CPU,
-  maintenance or network performance options yet, so their `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
-  `ec2:InstanceBandwidthWeighting` stay absent, and Floci makes no interruptible Capacity Reservation allocation, so a
-  reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation
-  with none. A batch is evaluated once per resource, each with its own keys. An EC2 request a service makes as a role
-  has these keys of the resource it names as well. An image's `ec2:Owner`, which the Service
-  Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
-  `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
-  which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the
-  EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
-  and refuses one of an image the account registers.
+  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. A key
+  the Service Reference types as an ARN that no member is named as, naming a type of EC2, is the one member botocore
+  documents as the ID of that type, from which the type's ARN is made: a network interface's `ec2:Vpc` and `ec2:Subnet`
+  its `VpcId` ("The ID of the VPC") and `SubnetId`, a subnet's `ec2:Vpc` its `VpcId` ("The ID of the VPC the subnet is
+  in"). EC2 answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no
+  record of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
+  field of a structure it holds, by the field's name, or after the structure's or the type's: an instance's
+  `ec2:AvailabilityZone` and `ec2:Tenancy` are its `Placement.AvailabilityZone` and `Placement.Tenancy`, and its
+  `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A key one of the shape's own members ends as, or one two
+  structures hold, names none. Floci's instances hold no CPU, maintenance or network performance options yet, so their
+  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` stay absent, and Floci
+  makes no interruptible Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId`
+  and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A batch is evaluated once per resource, each
+  with its own keys. An EC2 request a service makes as a role has these keys of the resource it names as well. An
+  image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the
+  resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one and its `OwnerId`
+  where it has none (the key's `alias`, generated from that row, which `tools/aws/fetch_ec2_conditions.py` vendors, and
+  the member botocore documents as holding those aliases; the `OwnerId` the one member documented as an account's ID,
+  "The ID of the Amazon Web Services account that owns the image", as the row gives the key as the owner of the
+  resource), so the EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's
+  Amazon images through and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
@@ -6764,6 +6783,28 @@ floci populates:
   [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
   example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
   the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- The ElastiCache keys, each read from the parameters its row in the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
+  names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others
+  that are one member as it is given. `elasticache:NumNodeGroups` is also how many node groups
+  `NodeGroupConfiguration` lists, and `elasticache:ReplicasPerNodeGroup` the count each of them is given.
+  `elasticache:AtRestEncryptionEnabled`, `elasticache:AuthTokenEnabled`, `elasticache:ClusterModeEnabled`,
+  `elasticache:MultiAZEnabled` and `elasticache:TransitEncryptionEnabled` are `false`, and `elasticache:EngineType` is
+  `redis`, for a replication group whose request does not say. Four of these are what several members say together
+  (`memberCases`), as the rows, the
+  [guide's example policies](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) and the
+  API's documentation put it: `elasticache:TransitEncryptionEnabled` is `true` on a `CreateReplicationGroup` with
+  `TransitEncryptionEnabled` and a `TransitEncryptionMode` of `required` or none, and on a `ModifyReplicationGroup`
+  with that mode. A request that leaves such a key open, such as one with the mode `preferred` on a create or the
+  `ClusterMode` `compatible`, is checked as `true` and as `false`: an Allow has to hold for both, and a Deny for one.
+  `tools/aws/fetch_elasticache_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/elasticache-condition-keys.json`. Two readings are left out, as no AWS page gives them: the
+  `NumCacheClusters` of a `CreateReplicationGroup` gives no `elasticache:ReplicasPerNodeGroup`, and the
+  `NoPasswordRequired` and `Passwords` of a user no `elasticache:UserAuthenticationMode`, which is the `Type` of its
+  `AuthenticationMode`. An Allow with a condition on such a key refuses the request, and a Deny with one does not apply
+  to it, unless its operator is a negated one or ends in `IfExists`, or it is a `Null` condition.
+- A boolean that a Query request leaves blank, or writes neither as `true` nor as `false` in any letter case, is
+  checked as both, since the service may read it as either.
 - `ecs:capacity-provider`: the ARN of each capacity provider a request's strategy names, `capacityProviderStrategy` of
   `RunTask`, `CreateService`, `UpdateService` and `CreateTaskSet` or `defaultCapacityProviderStrategy` of
   `CreateCluster` and `PutClusterCapacityProviders`. A strategy gives "the [short

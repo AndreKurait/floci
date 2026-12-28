@@ -223,6 +223,12 @@ public class CallerCallAuthorizer {
      */
     public Decision authorizeAnonymousResource(String action, String resourceArn, String sourceIp,
                                                boolean secureTransport) {
+        return authorizeAnonymousResource(action, resourceArn, transportContext(sourceIp, secureTransport));
+    }
+
+    /** As above, with the keys of the request itself, those of its transport among them. */
+    public Decision authorizeAnonymousResource(String action, String resourceArn,
+                                               Map<String, List<String>> requestContext) {
         if (!config.services().iam().enforcementEnabled()) {
             return Decision.ALLOW;
         }
@@ -236,17 +242,12 @@ public class CallerCallAuthorizer {
         if (documents.isEmpty()) {
             return Decision.ALLOW;
         }
-        Map<String, List<String>> context = new HashMap<>();
-        if (sourceIp != null && !sourceIp.isBlank()) {
-            context.put("aws:SourceIp", List.of(sourceIp));
-        }
-        context.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
-        Map<String, List<String>> keyed = withResourceKeys(context, action, resourceArn);
+        Map<String, List<String>> keyed = withResourceKeys(requestContext, action, resourceArn);
         if (keyed == null) {
             return Decision.DENY;
         }
-        context = IamConditionContextResolver.withGlobalContext(keyed, resourceArn, resource.region(),
-                "anonymous", resource.accountId());
+        Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(keyed, resourceArn,
+                resource.region(), "anonymous", resource.accountId());
         putRequestTime(context, clock.instant());
         ResourcePolicyDecision grant = evaluator.evaluateResourcePolicyFor(documents, RequestPrincipal.anonymous(),
                 action, resourceArn, context);

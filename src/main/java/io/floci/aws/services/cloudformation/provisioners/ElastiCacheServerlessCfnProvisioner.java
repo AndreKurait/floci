@@ -108,6 +108,11 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         if (createOnlyPropertiesChanged(r, props, ctx)) {
             throw CfnExceptions.customNamedReplacement(name);
         }
+        r.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
+        if (ctx.changesTagsAlone(r)) {
+            MovedTags.move(r, props, ctx, name, this::tagCalls);
+            return serverlessService.getServerlessCache(name);
+        }
         snapshotBeforeUpdate(r, existing);
         List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         boolean hadSecurityGroups = existing.getSecurityGroupIds() != null && !existing.getSecurityGroupIds().isEmpty();

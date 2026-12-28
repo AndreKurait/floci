@@ -196,8 +196,7 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             return;
         }
         if (target.update()) {
-            ctx.requireCreate(r, props);
-            ctx.requireDelete(r);
+            ctx.requireRemake(r, props, true);
         }
         ObjectNode encryption = structure(values, "EncryptionConfiguration");
         rename(encryption, "S3Encryptions", "S3Encryption");
@@ -330,6 +329,10 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             delete(resourceType, name, region);
             call("CreateCustomEntityType", held, region);
             return;
+        }
+        if (!SECURITY_CONFIGURATION.equals(resourceType)) {
+            // Glue has no update call for that one, so an update that failed may have deleted it.
+            requireHeld(resourceType, name, region);
         }
         if (CONNECTION.equals(resourceType)) {
             ObjectNode definition = MAPPER.convertValue(held, ObjectNode.class);

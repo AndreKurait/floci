@@ -4554,6 +4554,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 DbInstance::getDbInstanceArn);
     }
 
+    /** The blue/green deployment {@code arn} names, read as {@link #storedInstance} reads an instance. */
+    Optional<BlueGreenDeployment> storedBlueGreenDeployment(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "rds", RdsResourceType.BLUE_GREEN_DEPLOYMENT.stem())) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return readTagResource(blueGreenDeployments, arn, parsed.resourceId(),
+                BlueGreenDeployment::getBlueGreenDeploymentArn,
+                blueGreenDeploymentKey(parsed.region(), parsed.resourceId()));
+    }
+
     /** Finds generated identities by the names supplied in the generated request-resource table. */
     public Optional<String> findStoredArn(String type, List<String> names, String region) {
         if (names.isEmpty() || names.stream().anyMatch(name -> name == null || name.isBlank())) {

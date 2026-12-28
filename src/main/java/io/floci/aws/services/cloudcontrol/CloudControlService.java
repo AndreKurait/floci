@@ -861,6 +861,7 @@ public class CloudControlService {
             case "AWS::CodeBuild::ReportGroup", "AWS::CodeBuild::SourceCredential" -> "Arn";
             case "AWS::SES::ContactList" -> "ContactListName";
             case "AWS::ApiGateway::VpcLink" -> "VpcLinkId";
+            case "AWS::ApiGateway::ClientCertificate" -> "ClientCertificateId";
             case "AWS::SecurityHub::Hub" -> "ARN";
             case "AWS::SecurityHub::ConfigurationPolicy" -> "Arn";
             case "AWS::SecurityHub::PolicyAssociation" -> "AssociationIdentifier";

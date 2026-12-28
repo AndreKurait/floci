@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * What a policy resource wrote to its targets, so that taking the policy off again leaves what another resource of
@@ -37,6 +38,12 @@ final class CfnWrittenPolicy {
 
     /** The attribute holding a resource's claims, one line for each target: the digest, a tab, the key. */
     static final String CLAIMS_ATTR = "__FlociPolicyClaims";
+
+    /**
+     * The claims a resource had before an update moved it to another target, until that update is over: the policy it
+     * wrote is still on the target it leaves, and another resource of the stack may write over it.
+     */
+    static final String LEFT_CLAIMS_ATTR = "__FlociPolicyClaimsLeft";
 
     /**
      * The prefix of the mark a topic keeps for a subscription its own list made, followed by the subscription's ARN.
@@ -114,11 +121,8 @@ final class CfnWrittenPolicy {
         Set<String> digests = new HashSet<>();
         String suffix = "\t" + key;
         for (Map<String, String> peer : peers) {
-            String claims = peer.get(CLAIMS_ATTR);
-            if (claims == null) {
-                continue;
-            }
-            claims.lines().filter(line -> line.endsWith(suffix))
+            Stream.of(CLAIMS_ATTR, LEFT_CLAIMS_ATTR).map(peer::get).filter(Objects::nonNull).flatMap(String::lines)
+                    .filter(line -> line.endsWith(suffix))
                     .forEach(line -> digests.add(line.substring(0, line.length() - suffix.length())));
         }
         return digests;
@@ -159,6 +163,29 @@ final class CfnWrittenPolicy {
             } else {
                 clear.run();
             }
+        }, goneCodes);
+    }
+
+    /**
+     * Runs {@code clear} unless a peer claims {@code key}, whatever the target holds: for a type of which a stack can
+     * have several for one target, which must not lose its policy while one of them is left. A policy that the resource
+     * with the attributes {@code own} wrote, and no peer, is the one applied last, which CloudFormation does not
+     * delete then: {@link CfnExceptions#lastAppliedPolicy} is thrown.
+     */
+    static void clearUnlessShared(String what, String target, String key, Map<String, String> own,
+                                  Collection<Map<String, String>> peers, Supplier<String> current, Runnable clear,
+                                  String... goneCodes) {
+        Set<String> claimed = claimed(peers, key);
+        CfnDeletes.safeDelete(what, target, () -> {
+            if (claimed.isEmpty()) {
+                clear.run();
+                return;
+            }
+            String held = current.get();
+            if (holdsClaimed(claimed(List.of(own), key), held) && !holdsClaimed(claimed, held)) {
+                throw CfnExceptions.lastAppliedPolicy();
+            }
+            LOG.debugv("{0} {1} is that of another policy of the stack, too, left as it is", what, target);
         }, goneCodes);
     }
 }

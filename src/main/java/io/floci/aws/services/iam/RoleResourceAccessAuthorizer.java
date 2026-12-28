@@ -1100,16 +1100,58 @@ public class RoleResourceAccessAuthorizer {
         // The role is evaluated as itself, under the ARN IAM holds for it, whichever form names it.
         String invokingRoleArn = invokingRole.get().getArn();
         String sessionArn = sessionArn(invokingRoleArn);
-        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
-        String principalTagPrefix = "aws:PrincipalTag/";
-        serviceContext.keySet().removeIf(key ->
-                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
-        serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
-        IamConditionContextResolver.putServiceCallTransport(serviceContext);
+        Map<String, List<String>> serviceContext = serviceCallContext(invokingRole.get(), conditionKeys);
         RequestPrincipal session = RequestPrincipal.roleSession(sessionArn, invokingRoleArn);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn, session,
                 deniedByName ? session : accountOf(invokingRoleArn), sessionArn, action, resourceArn,
                 requestedRegion, serviceContext, request);
+    }
+
+    /** {@code conditionKeys} with those of the principal and the transport of a service's call as {@code role}. */
+    private Map<String, List<String>> serviceCallContext(IamRole role, Map<String, List<String>> conditionKeys) {
+        Map<String, List<String>> context = new LinkedHashMap<>(conditionKeys);
+        String principalTagPrefix = "aws:PrincipalTag/";
+        context.keySet().removeIf(key ->
+                key.regionMatches(true, 0, principalTagPrefix, 0, principalTagPrefix.length()));
+        serviceSession(role).putPrincipalKeys(context);
+        IamConditionContextResolver.putServiceCallTransport(context);
+        return context;
+    }
+
+    /**
+     * Returns why {@code roleArn} is denied {@code action} on {@code resourceArn} by its own side, a Deny of its
+     * policies or what its account's service control policies withhold, or nothing when it is not. It is for a
+     * resource open to clients that do not authorize with IAM at all, an EFS file system that has no policy: there a
+     * role of any account needs no Allow. A role that does not exist and a resource whose keys cannot be read are
+     * refused.
+     */
+    public Optional<String> serviceCallDenial(String roleArn, String action, String resourceArn, String region,
+                                              Map<String, List<String>> requestKeys) {
+        Optional<IamRole> role = role(roleArn);
+        if (role.isEmpty()) {
+            LOG.infov("Role {0} names no existing role, so it may not {1} {2}", roleArn, action, resourceArn);
+            return Optional.of(denied(roleArn, action, resourceArn, PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        Map<String, List<String>> withResource;
+        try {
+            withResource = conditionContext.withResourceContext(requestKeys, action, resourceArn);
+        } catch (RuntimeException unreadable) {
+            LOG.warnv(unreadable, "The condition keys of {0} could not be read, so {1} may not {2} it", resourceArn,
+                    roleArn, action);
+            return Optional.of(denied(roleArn, action, resourceArn, PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        String held = role.get().getArn();
+        String account = AwsArnUtils.parse(held).accountId();
+        List<List<String>> scpLevels = scpLevels(account);
+        CallerContext principal = iamService.resolvePrincipalContext(held);
+        Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
+                serviceCallContext(role.get(), withResource), resourceArn, region, account,
+                ResourcePolicyProviders.ownerAccount(List.of(), resourceArn), action);
+        return evaluator.deniesExplicitly(principal.withScpLevels(scpLevels), action, resourceArn, context)
+                ? Optional.of(denied(held, action, resourceArn, reason(principal, scpLevels, action, resourceArn,
+                        context, ResourceAccountRelationship.SAME_ACCOUNT,
+                        ResourceGrant.of(ResourcePolicyDecision.ALLOW))))
+                : Optional.empty();
     }
 
     /**

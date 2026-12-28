@@ -22,6 +22,9 @@ public class StackResource {
     private String status = "CREATE_IN_PROGRESS";
     private String statusReason;
     private String updateReplacePolicy;
+    /** The template's {@code Metadata} of the resource with its functions resolved, as JSON; null when it has none. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String metadata;
     private Instant timestamp = Instant.now();
     private Map<String, String> attributes = new HashMap<>();
     /** The error code behind a failed status, for the caller that provisioned the resource. Not stored. */
@@ -50,6 +53,8 @@ public class StackResource {
     public void setUpdateReplacePolicy(String updateReplacePolicy) {
         this.updateReplacePolicy = updateReplacePolicy;
     }
+    public String getMetadata() { return metadata; }
+    public void setMetadata(String metadata) { this.metadata = metadata; }
     public Instant getTimestamp() { return timestamp; }
     public void setTimestamp(Instant timestamp) { this.timestamp = timestamp; }
     public Map<String, String> getAttributes() { return attributes; }

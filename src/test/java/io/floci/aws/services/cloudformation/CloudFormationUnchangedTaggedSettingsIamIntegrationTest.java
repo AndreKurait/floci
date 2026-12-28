@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -51,16 +52,17 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     private static final Map<String, String> GONE = Map.of("AWS::CloudWatch::Alarm", "MetricAlarm",
             "AWS::CloudWatch::CompositeAlarm", "CompositeAlarm", "AWS::CloudWatch::InsightRule", "InsightRule");
 
+    /** The types of {@link #gone} that a rollback deletes again, and the action that does. */
+    private static final Map<String, String> TAKES = Map.of(
+            "AWS::ApplicationAutoScaling::ScalableTarget", "application-autoscaling:DeregisterScalableTarget",
+            "AWS::CloudWatch::CompositeAlarm", "cloudwatch:DeleteAlarms",
+            "AWS::CloudWatch::InsightRule", "cloudwatch:DeleteInsightRules",
+            "AWS::ServiceCatalog::PortfolioShare", "servicecatalog:DeletePortfolioShare");
+
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
-        String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
-                  "bedrock-agentcore.amazonaws.com","codedeploy.amazonaws.com","firehose.amazonaws.com",
-                  "lambda.amazonaws.com","logs.amazonaws.com","malware-protection-plan.guardduty.amazonaws.com",
-                  "pipes.amazonaws.com",
-                  "states.amazonaws.com","streams.metrics.cloudwatch.amazonaws.com","transfer.amazonaws.com"]},
-                  "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
+        String role = role();
         Names names = new Names("kept-" + suffix.toLowerCase(), account, role, "");
         kept.before.forEach(call -> send(call, names));
         String template = names.template(kept);
@@ -106,6 +108,29 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), changed, "UPDATE_COMPLETE");
         assertThat(send(gone.read, made), containsString(made.fill(gone.outside)));
+    }
+
+    /** The rollback of such an update deletes the resource again, which takes more than what the update did. */
+    @ParameterizedTest
+    @MethodSource("madeAgain")
+    void aResourceThatIsMadeAgainIsRolledBackOnlyByWhoMayDeleteIt(Kept gone) {
+        String role = role();
+        Names names = new Names("again-" + suffix.toLowerCase(), account, role, "");
+        String template = names.template(gone);
+        String changed = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, role, physicalId());
+        send(gone.change, made);
+        String there = made.fill(gone.outside);
+        assertThat(send(gone.read, made), not(containsString(there)));
+
+        assertUndoRefused(caller(allow("*"), statement("Deny", "sns:CreateTopic", "*"),
+                statement("Deny", gone.takes, "*")), changed, gone.takes);
+        assertThat(send(gone.read, made), containsString(there));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(send(gone.read, made), not(containsString(there)));
     }
 
     /**
@@ -230,6 +255,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
                         .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
                         .then("certificate/test", "certificate/other", "apigateway:POST"),
+                kept("AWS::ApplicationAutoScaling::ScalableTarget", """
+                        'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                        'ScalableDimension':'ecs:service:DesiredCount','MinCapacity':1,'MaxCapacity':9""" + MAP)
+                        .tags("application-autoscaling:TagResource")
+                        .change(json("application-autoscaling", "AnyScaleFrontendService.DeregisterScalableTarget", """
+                                {'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                                'ScalableDimension':'ecs:service:DesiredCount'}"""))
+                        .read(json("application-autoscaling", "AnyScaleFrontendService.DescribeScalableTargets",
+                                "{'ServiceNamespace':'ecs'}"), "service/{name}/{name}")
+                        .then("'red'", "'blue'", "application-autoscaling:RegisterScalableTarget"),
                 kept("AWS::ServiceCatalog::PortfolioShare", """
                         'PortfolioId':{'Ref':'Shelf'},'AccountId':'222222222222','ShareTagOptions':true""")
                         .with("""
@@ -242,6 +277,71 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                                 "222222222222")
                         .then("'ShareTagOptions':true", "'ShareTagOptions':false",
                                 "servicecatalog:CreatePortfolioShare")));
+    }
+
+    /** Those of {@link #gone} whose rollback does not put the settings before the update, and two an update puts. */
+    static Stream<Kept> madeAgain() {
+        String watch = "GraniteServiceVersion20100801.";
+        return Stream.concat(gone().filter(kept -> TAKES.containsKey(kept.type))
+                .map(kept -> kept.takes(TAKES.get(kept.type))), Stream.of(
+                kept("AWS::CloudWatch::Dashboard", "'DashboardName':'{name}','DashboardBody':'{}'")
+                        .change(json("monitoring", watch + "DeleteDashboards", "{'DashboardNames':['{name}']}"))
+                        .read(json("monitoring", watch + "ListDashboards", "{}"), "{name}")
+                        .then("'{}'", "'{\\\"widgets\\\":[]}'", "cloudwatch:PutDashboard")
+                        .takes("cloudwatch:DeleteDashboards"),
+                kept("AWS::AutoScaling::LifecycleHook", """
+                        'AutoScalingGroupName':{'Ref':'Group'},'LifecycleHookName':'{name}',
+                        'LifecycleTransition':'autoscaling:EC2_INSTANCE_LAUNCHING','HeartbeatTimeout':60""")
+                        .with("""
+                                'Launch':{'Type':'AWS::AutoScaling::LaunchConfiguration','Properties':{
+                                'ImageId':'ami-12345678','InstanceType':'t3.micro'}},
+                                'Group':{'Type':'AWS::AutoScaling::AutoScalingGroup','Properties':{
+                                'MinSize':'0','MaxSize':'0','AvailabilityZones':['us-east-1a'],
+                                'LaunchConfigurationName':{'Ref':'Launch'}}}""", "${Group}")
+                        .change(query("autoscaling", "DeleteLifecycleHook", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}", "LifecycleHookName", "{name}"))
+                        .read(query("autoscaling", "DescribeLifecycleHooks", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}"), "{name}")
+                        .then("'HeartbeatTimeout':60", "'HeartbeatTimeout':90", "autoscaling:PutLifecycleHook")
+                        .takes("autoscaling:DeleteLifecycleHook"),
+                kept("AWS::Logs::MetricFilter", """
+                        'LogGroupName':{'Ref':'Group'},'FilterName':'{name}','FilterPattern':'first',
+                        'MetricTransformations':[{'MetricName':'lines','MetricNamespace':'app','MetricValue':'1'}]""")
+                        .with("'Group':{'Type':'AWS::Logs::LogGroup'}", "${Group}")
+                        .change(json("logs", "Logs_20140328.DeleteMetricFilter",
+                                "{'logGroupName':'{ref}','filterName':'{name}'}"))
+                        .read(json("logs", "Logs_20140328.DescribeMetricFilters", "{'logGroupName':'{ref}'}"),
+                                "{name}")
+                        .then("'first'", "'second'", "logs:PutMetricFilter")
+                        .takes("logs:DeleteMetricFilter"),
+                kept("AWS::Logs::SubscriptionFilter", """
+                        'LogGroupName':{'Ref':'Group'},'FilterName':'{name}','FilterPattern':'first',
+                        'DestinationArn':{'Fn::GetAtt':['Reader','Arn']}""")
+                        .with("""
+                                'Group':{'Type':'AWS::Logs::LogGroup','DependsOn':'Invoke'},
+                                'Reader':{'Type':'AWS::Lambda::Function','Properties':{'Role':'{role}',
+                                'Runtime':'python3.13','Handler':'index.handler',
+                                'Code':{'ZipFile':'def handler(event, context): pass'}}},
+                                'Invoke':{'Type':'AWS::Lambda::Permission','Properties':{
+                                'Action':'lambda:InvokeFunction','FunctionName':{'Ref':'Reader'},
+                                'Principal':'logs.amazonaws.com'}}""", "${Group}")
+                        .change(json("logs", "Logs_20140328.DeleteSubscriptionFilter",
+                                "{'logGroupName':'{ref}','filterName':'{name}'}"))
+                        .read(json("logs", "Logs_20140328.DescribeSubscriptionFilters", "{'logGroupName':'{ref}'}"),
+                                "{name}")
+                        .then("'first'", "'second'", "logs:PutSubscriptionFilter")
+                        .takes("logs:DeleteSubscriptionFilter")));
+    }
+
+    /** A role that the services of the cases may assume. */
+    private String role() {
+        return EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
+                  "bedrock-agentcore.amazonaws.com","codedeploy.amazonaws.com","firehose.amazonaws.com",
+                  "lambda.amazonaws.com","logs.amazonaws.com","malware-protection-plan.guardduty.amazonaws.com",
+                  "pipes.amazonaws.com",
+                  "states.amazonaws.com","streams.metrics.cloudwatch.amazonaws.com","transfer.amazonaws.com"]},
+                  "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
     }
 
     private String physicalId() {
@@ -995,6 +1095,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         private String id = "{\"Ref\":\"Resource\"}";
         private List<Call> before = List.of();
         private String tagAction;
+        private String takes;
         private Call change;
         private Call read;
         private String outside;
@@ -1042,6 +1143,12 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
             given = before;
             changed = after;
             action = asked;
+            return this;
+        }
+
+        /** The action that deletes one that an update made again. */
+        private Kept takes(String deletes) {
+            takes = deletes;
             return this;
         }
 

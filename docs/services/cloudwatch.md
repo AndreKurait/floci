@@ -172,7 +172,8 @@ delivery behavior, or the features available on a group.
 
 Log group deletion protection defaults to disabled and is persisted with the log group. When it is
 enabled, `DeleteLogGroup` returns `ValidationException` until protection is explicitly disabled
-with `PutLogGroupDeletionProtection`.
+with `PutLogGroupDeletionProtection`. In a stack, `AWS::Logs::LogGroup` sets it through
+`DeletionProtectionEnabled`.
 
 `FilterLogEvents` reads `filterPattern` with the filter pattern syntax described below, the one
 metric filters and subscription filters use: terms, quoted phrases, `?` alternatives, `-`

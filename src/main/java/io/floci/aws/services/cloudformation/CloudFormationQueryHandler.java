@@ -777,6 +777,7 @@ public class CloudFormationQueryHandler {
                     .elem("ResourceStatus", res.getStatus())
                     .elem("ResourceStatusReason", res.getStatusReason())
                     .elem("LastUpdatedTimestamp", ISO.format(res.getTimestamp()))
+                    .elem("Metadata", res.getMetadata())
                     .end("StackResourceDetail")
                     .end("DescribeStackResourceResult")
                     .raw(AwsQueryResponse.responseMetadata())

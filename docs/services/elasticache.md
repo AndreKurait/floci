@@ -421,6 +421,14 @@ a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `Us
 calls are checked on the resource whose ARN their `ResourceName` gives, and find it by that whole ARN
 alone. A Describe action naming no resource is checked on `*`.
 
+A policy can limit what a caller creates and changes by ElastiCache's own condition keys, such as
+`elasticache:CacheNodeType`, `elasticache:NumNodeGroups`, `elasticache:EngineVersion` or
+`elasticache:TransitEncryptionEnabled`, as the
+[guide's example policies](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) do. AWS
+gives them on the cluster, the replication group, the serverless cache and the user, so a statement with such a
+condition does not cover the parameter group and the subnet group of the request, which need a statement of their own.
+The caches and users of a CloudFormation stack are checked the same way. [IAM](iam.md) lists what each key is read from.
+
 Names are stored in lower case, as AWS stores them
 ["as a lowercase string"](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateReplicationGroup.html),
 and a request finds the resource whatever letters it gives. One saved by an older build under a name with

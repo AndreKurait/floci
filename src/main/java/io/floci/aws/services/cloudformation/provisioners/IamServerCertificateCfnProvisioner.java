@@ -108,6 +108,7 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
         ObjectNode snapshot = MAPPER.createObjectNode().put("path", held.getPath());
         CfnRollback.putTagSnapshot(snapshot, managed, held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
                 () -> settle(ctx.priorPhysicalId(), path, MovedTags.dropped(managed, tags),
@@ -115,8 +116,8 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
-        settle(r.getPhysicalId(), JsonNodes.asText(snapshot.path("path")), CfnRollback.snapshotTagKeys(snapshot),
-                CfnRollback.snapshotTags(snapshot));
+        String path = CfnRollback.takeTagsAlone(snapshot) ? null : JsonNodes.asText(snapshot.path("path"));
+        settle(r.getPhysicalId(), path, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
         publish(r);
     }

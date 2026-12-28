@@ -174,6 +174,23 @@ public class IamConditionContextResolver {
     /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
     static final String FILLING_STEP = "*(";
 
+    /**
+     * The last step of a member path of the request condition key table that holds how many structures a list has
+     * ({@code NodeGroupConfiguration.NodeGroupConfiguration.count()}, the node groups a CreateReplicationGroup
+     * configures).
+     */
+    private static final String COUNT_STEP = "count()";
+
+    /**
+     * The last step of a path that holds how many different values a list has
+     * ({@code PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()}, the zones a CreateCacheCluster spreads
+     * its nodes over).
+     */
+    private static final String DISTINCT_STEP = "distinct()";
+
+    /** What a boolean key holds where the request leaves open which of the two it is: IAM reads it as each. */
+    private static final List<String> EITHER = List.of("true", "false");
+
     /** The keys of a KMS request's encryption context: each pair's value under its key, and the keys. */
     private static final String ENCRYPTION_CONTEXT_PREFIX = "kms:EncryptionContext:";
     private static final String ENCRYPTION_CONTEXT_KEYS = "kms:EncryptionContextKeys";
@@ -2187,7 +2204,7 @@ public class IamConditionContextResolver {
         Function<String, List<String>> values = member -> {
             String name = member.startsWith("?") ? member.substring(1) : member;
             return member.startsWith("/") || member.startsWith("^") || unselected.contains(name) ? List.of()
-                    : formValues(form, name);
+                    : typedFormValues(entry, form, name);
         };
         Map<String, List<String>> conditions = requestConditions(entry,
                 member -> formattedValues(entry, member, values), NOTHING_FILLED, member -> false, NAMING_NOTHING,
@@ -2517,7 +2534,7 @@ public class IamConditionContextResolver {
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
-            body = member -> separated(entry, member, formValues(form, member), true);
+            body = member -> separated(entry, member, typedFormValues(entry, form, member), true);
             raw = member -> formValues(form, member);
         } else if ("rest-xml".equals(protocol)) {
             // A request sending no body sets none of its body's members and still sets its headers and query
@@ -2902,23 +2919,28 @@ public class IamConditionContextResolver {
      * {@code *} for the number of each of its values ({@code TransitiveTagKeys.member.*}), the value of each of its
      * members as a Query handler reads the list ({@link AwsQueryLists}), in order: under the generic
      * {@code member}, the name the table gives, or a bare number. A path through a list of structures
-     * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order.
+     * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order. A path
+     * ending in {@link #COUNT_STEP} gives how many entries the list has, each a structure to its Query handler, and one
+     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none.
      */
     static List<String> formValues(Map<String, String> form, String member) {
         int nested = member.indexOf(".*.");
         if (nested >= 0) {
             // A list of structures: each of its members in order, read for the rest of the path under the prefix its
             // fields arrive under (Destinations.member.1.Destination.ToAddresses.member.*).
-            String numbered = member.substring(0, nested);
-            int dot = numbered.lastIndexOf('.');
-            String list = dot < 0 ? numbered : numbered.substring(0, dot);
-            String name = dot < 0 || "member".equals(numbered.substring(dot + 1)) ? null : numbered.substring(dot + 1);
             String rest = member.substring(nested + ".*.".length());
             List<String> values = new ArrayList<>();
-            for (AwsQueryLists.IndexedMember each : AwsQueryLists.members(form.keySet(), list, name)) {
+            for (AwsQueryLists.IndexedMember each : formStructures(form, member.substring(0, nested))) {
                 values.addAll(formValues(form, each.prefix() + "." + rest));
             }
             return values;
+        }
+        if (member.endsWith("." + COUNT_STEP)) {
+            return counted(formStructures(form, member.substring(0, member.length() - COUNT_STEP.length() - 1)).size());
+        }
+        if (member.endsWith("." + DISTINCT_STEP)) {
+            return counted(distinct(formValues(form, member.substring(0, member.length() - DISTINCT_STEP.length())
+                    + "*")));
         }
         if (!member.endsWith(".*")) {
             String value = form.get(member);
@@ -2934,6 +2956,34 @@ public class IamConditionContextResolver {
                 .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
                 .map(form::get)
                 .toList();
+    }
+
+    /** The structures of a form's list, which the table spells {@code numbered} up to the number of each. */
+    private static List<AwsQueryLists.IndexedMember> formStructures(Map<String, String> form, String numbered) {
+        int dot = numbered.lastIndexOf('.');
+        String list = dot < 0 ? numbered : numbered.substring(0, dot);
+        String name = dot < 0 || "member".equals(numbered.substring(dot + 1)) ? null : numbered.substring(dot + 1);
+        return AwsQueryLists.members(form.keySet(), list, name);
+    }
+
+    private static long distinct(List<String> values) {
+        return values.stream().filter(value -> value != null && !value.isBlank()).map(String::trim).distinct().count();
+    }
+
+    private static List<String> counted(long number) {
+        return number == 0 ? List.of() : List.of(Long.toString(number));
+    }
+
+    /**
+     * As {@link #formValues}, for a member of the table's {@code entry}. The text of a boolean that is neither
+     * {@code true} nor {@code false}, a blank one included, is read as either: a form carries it as it was sent, and a
+     * service may take {@code " true"}, or nothing at all, for true where IAM's {@code Bool} takes it for false.
+     */
+    private static List<String> typedFormValues(String entry, Map<String, String> form, String member) {
+        List<String> values = formValues(form, member);
+        return !"boolean".equals(RequestConditionKeys.type(entry, member)) || values.stream()
+                .allMatch(value -> EITHER.contains(value.toLowerCase(Locale.ROOT)))
+                ? values : EITHER;
     }
 
     /**
@@ -3041,7 +3091,8 @@ public class IamConditionContextResolver {
      * will be /name/child~1name"): {@code patchOperations[path=/policy].op}. The {@code value} after such a step is
      * the one the operations leave there ({@link #patched}), and the {@code op} of one that leaves its path empty is
      * {@code remove}, as the API Gateway developer guide turns mutual TLS off by replacing its truststore's URI with
-     * an empty value.
+     * an empty value. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
+     * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
@@ -3078,6 +3129,15 @@ public class IamConditionContextResolver {
         }
         if ("*".equals(path[step])) {
             node.forEach(element -> jsonValues(element, path, step + 1, found, bool));
+            return found;
+        }
+        if (COUNT_STEP.equals(path[step])) {
+            found.addAll(counted(node.isArray() ? node.size() : 0));
+            return found;
+        }
+        if (DISTINCT_STEP.equals(path[step])) {
+            found.addAll(counted(node.isArray()
+                    ? distinct(jsonValues(node, new String[] {"*"}, 0, new ArrayList<>(), false)) : 0));
             return found;
         }
         return jsonValues(node.get(path[step]), path, step + 1, found, bool);
@@ -3130,7 +3190,10 @@ public class IamConditionContextResolver {
      * ({@code states:StateMachineQualifier}, a state machine's version number or alias name). A key the table gives a
      * value for each of some values of its member
      * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
-     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key holding whether
+     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A boolean key the
+     * table gives by what several members hold together ({@link RequestConditionKeys#memberCases}) takes the value of
+     * the first case that holds, and is read as either value where the request has one of them and no case does. A key
+     * holding whether
      * the request has a member ({@link RequestConditionKeys#presentMembers}) takes what {@code has} says of it, a JSON
      * null being none ({@code secretsmanager:ModifyRotationRules}). A key the request
      * carries none of the members of holds the value the table gives it there ({@link RequestConditionKeys#defaults}),
@@ -3175,6 +3238,15 @@ public class IamConditionContextResolver {
         for (String key : RequestConditionKeys.requestKeys(action)) {
             // A key holding an ARN takes no name a member also accepts (ECS's cluster) as it is: AWS gives it the ARN.
             boolean arns = RequestConditionKeys.takesArns(key);
+            List<RequestConditionKeys.MemberCase> cases = RequestConditionKeys.memberCases(action, key);
+            if (!cases.isEmpty()) {
+                if (RequestConditionKeys.members(action, key).stream()
+                        .anyMatch(member -> carried.test(member) || holdsValue(values.apply(member)))) {
+                    conditions.put(key, cases.stream().filter(each -> each.holds(values)).findFirst()
+                            .map(each -> List.of(each.value())).orElse(EITHER));
+                }
+                continue;
+            }
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
@@ -3493,7 +3565,7 @@ public class IamConditionContextResolver {
         String namespace = action.substring(0, action.indexOf(':'));
         JsonNode body = request.body();
         boolean form = !request.form().isEmpty();
-        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
+        Function<String, List<String>> values = form ? named -> typedFormValues(action, request.form(), named)
                 : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
                         JSON_DOCUMENTS);
         AwsArnUtils.Arn owner = keyOwner(action, values, accountId, region);
@@ -3626,7 +3698,7 @@ public class IamConditionContextResolver {
         JsonNode body = request.body();
         boolean form = !request.form().isEmpty();
         BiFunction<String, String, JsonNode> documents = documents(action, spelling);
-        Function<String, List<String>> values = form ? named -> formValues(request.form(), named)
+        Function<String, List<String>> values = form ? named -> typedFormValues(action, request.form(), named)
                 : named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)),
                         documents);
         // A member the table reads for some APIs alone is read in a request of their protocols alone, a form for

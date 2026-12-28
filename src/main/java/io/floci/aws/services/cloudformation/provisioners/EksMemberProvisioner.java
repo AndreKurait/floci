@@ -197,6 +197,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
         Set<String> touched = Ec2Tags.touched(owned, tags);
         Map<String, String> current = new HashMap<>(eks().listTagsForResource(arn));
         snapshot.put("arn", arn).put("region", ctx.region());
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, NOTHING, () -> undo(snapshot), () -> {
@@ -210,7 +211,9 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
     }
 
     private void undo(JsonNode snapshot) {
-        restore(snapshot);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restore(snapshot);
+        }
         String arn = JsonNodes.asText(snapshot.path("arn"));
         List<String> touched = snapshot.path("touched").valueStream().map(JsonNodes::asText).toList();
         retag(arn, touched, CfnRollback.snapshotTags(snapshot), eks().listTagsForResource(arn),

@@ -84,6 +84,9 @@ io.floci.aws.services.apigateway.ApiGatewayResourceType	ROUTE	segment	routes
 io.floci.aws.services.apigateway.ApiGatewayResourceType	API_KEY	prefix	/apikeys/
 io.floci.aws.services.apigateway.ApiGatewayResourceType	API_KEY	stem	/apikeys
 io.floci.aws.services.apigateway.ApiGatewayResourceType	API_KEY	segment	apikeys
+io.floci.aws.services.apigateway.ApiGatewayResourceType	CLIENT_CERTIFICATE	prefix	/clientcertificates/
+io.floci.aws.services.apigateway.ApiGatewayResourceType	CLIENT_CERTIFICATE	stem	/clientcertificates
+io.floci.aws.services.apigateway.ApiGatewayResourceType	CLIENT_CERTIFICATE	segment	clientcertificates
 io.floci.aws.services.apigateway.ApiGatewayResourceType	USAGE_PLAN	prefix	/usageplans/
 io.floci.aws.services.apigateway.ApiGatewayResourceType	USAGE_PLAN	stem	/usageplans
 io.floci.aws.services.apigateway.ApiGatewayResourceType	USAGE_PLAN	segment	usageplans

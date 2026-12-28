@@ -134,6 +134,7 @@ public class CloudFormationTemplateEngine {
     /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
     private Map<String, String> deployedReferences = Map.of();
     private Map<String, String> stablePhysicalIds = Map.of();
+    private boolean goesBack;
     /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
     private Map<List<String>, String> outsideValues;
 
@@ -384,6 +385,17 @@ public class CloudFormationTemplateEngine {
     public boolean goesBackWith(StackResource resource) {
         return resource.getPhysicalId() != null
                 && resource.getPhysicalId().equals(stablePhysicalIds.get(resource.getLogicalId()));
+    }
+
+    /** Tells the engine whether the operation goes back to the last stable state, which {@link #goesBack} returns. */
+    CloudFormationTemplateEngine withGoesBack(boolean goesBack) {
+        this.goesBack = goesBack;
+        return this;
+    }
+
+    /** Whether the stack, or the one it is nested in, goes back to its last stable state. */
+    public boolean goesBack() {
+        return goesBack;
     }
 
     /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */
@@ -1354,6 +1366,15 @@ public class CloudFormationTemplateEngine {
                         .map(Map.Entry::getValue),
                 undeletedResources.get().stream().map(StackResource::getAttributes).filter(Objects::nonNull))
                 .toList();
+    }
+
+    /**
+     * As {@link #attributesOfOtherResources}, of those of {@code type} that the template declares: without the ones
+     * that the operation deletes at its end.
+     */
+    public List<Map<String, String>> attributesOfOthersDeclared(String type, String logicalId) {
+        return declared(type).keySet().stream().filter(id -> !id.equals(logicalId))
+                .map(resourceAttributes::get).filter(Objects::nonNull).toList();
     }
 
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {

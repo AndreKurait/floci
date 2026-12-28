@@ -161,8 +161,9 @@ public class ResourceExplorer2CfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
+            // An index that is already in the DELETED state is refused with ValidationException.
             case INDEX -> CfnDeletes.safeDelete(resourceType, physicalId, () -> explorer.deleteIndex(physicalId),
-                    "ResourceNotFoundException");
+                    "ResourceNotFoundException", "ValidationException");
             case VIEW -> CfnDeletes.safeDelete(resourceType, physicalId, () -> explorer.deleteView(physicalId),
                     "ResourceNotFoundException");
             default -> explorer.disassociateDefaultView(region);

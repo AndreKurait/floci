@@ -116,6 +116,21 @@ class RequestChecksTest {
                 clusterDelete("other", "true", clusters));
     }
 
+    @Test
+    void aBlueGreenDeploymentIsCheckedOnTheInstanceItCopiesAndOnEveryOneItMayMake() throws Exception {
+        String source = "arn:aws:rds:us-east-1:000000000000:db:orders";
+        assertEquals(List.of("rds:AddTagsToResource arn:aws:rds:us-east-1:000000000000:db:*",
+                        "rds:CreateDBInstanceReadReplica " + source,
+                        "rds:CreateDBInstanceReadReplica arn:aws:rds:us-east-1:000000000000:db:*"),
+                checks("rds:CreateBlueGreenDeployment", "{\"Source\":\"" + source + "\"}").stream()
+                        .filter(check -> !"rds:CreateBlueGreenDeployment".equals(check.action()))
+                        .map(check -> check.action() + " " + check.resource()).toList());
+        // The deployment of a DB cluster needs other actions, and Floci makes none.
+        assertEquals(List.of("rds:CreateBlueGreenDeployment"), checks("rds:CreateBlueGreenDeployment",
+                "{\"Source\":\"" + source.replace(":db:", ":cluster:") + "\"}").stream()
+                .map(RequestChecks.Check::action).distinct().toList());
+    }
+
     private static List<String> clusterDelete(String cluster, String instances, StoredResourceArns stored)
             throws Exception {
         return RequestChecks.of("rds:DeleteDBCluster", MAPPER.readTree("""

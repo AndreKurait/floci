@@ -1625,25 +1625,230 @@
       "eks:kubeSchedulerConfig",
       "eks:supportType"
     ],
+    "elasticache:AddTagsToResource": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:BatchApplyUpdateAction": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:BatchStopUpdateAction": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:CompleteMigration": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:Connect": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:CopyServerlessCacheSnapshot": [
+      "elasticache:KmsKeyId"
+    ],
     "elasticache:CopySnapshot": [
       "elasticache:KmsKeyId"
+    ],
+    "elasticache:CreateCacheCluster": [
+      "elasticache:AuthTokenEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:CacheParameterGroupName",
+      "elasticache:EngineType",
+      "elasticache:EngineVersion",
+      "elasticache:MultiAZEnabled",
+      "elasticache:SnapshotRetentionLimit"
     ],
     "elasticache:CreateCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
     ],
+    "elasticache:CreateGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:CreateReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:AutomaticFailoverEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:CacheParameterGroupName",
+      "elasticache:ClusterModeEnabled",
+      "elasticache:Durability",
+      "elasticache:EngineType",
+      "elasticache:EngineVersion",
+      "elasticache:KmsKeyId",
+      "elasticache:MultiAZEnabled",
+      "elasticache:NumNodeGroups",
+      "elasticache:ReplicasPerNodeGroup",
+      "elasticache:SnapshotRetentionLimit",
+      "elasticache:TransitEncryptionEnabled"
+    ],
+    "elasticache:CreateServerlessCache": [
+      "elasticache:ConnectionType",
+      "elasticache:DataStorageUnit",
+      "elasticache:EngineType",
+      "elasticache:EngineVersion",
+      "elasticache:IntegrationType",
+      "elasticache:KmsKeyId",
+      "elasticache:MaximumDataStorage",
+      "elasticache:MaximumECPUPerSecond",
+      "elasticache:MinimumDataStorage",
+      "elasticache:MinimumECPUPerSecond",
+      "elasticache:SnapshotRetentionLimit"
+    ],
+    "elasticache:CreateServerlessCacheSnapshot": [
+      "elasticache:KmsKeyId"
+    ],
+    "elasticache:CreateSnapshot": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:KmsKeyId"
+    ],
+    "elasticache:CreateUser": [
+      "elasticache:UserAuthenticationMode"
+    ],
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:NumNodeGroups"
+    ],
+    "elasticache:DecreaseReplicaCount": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:ReplicasPerNodeGroup"
+    ],
     "elasticache:DeleteCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:DeleteGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:DescribeCacheClusters": [
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:DescribeCacheParameterGroups": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:DescribeCacheParameters": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:DescribeGlobalReplicationGroups": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:DescribeReplicationGroups": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:DescribeUpdateActions": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:DisassociateGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:FailoverGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:NumNodeGroups"
+    ],
+    "elasticache:IncreaseReplicaCount": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:ReplicasPerNodeGroup"
+    ],
+    "elasticache:InterruptClusterAzPower": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:ListAllowedNodeTypeModifications": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:ListTagsForResource": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:ModifyCacheCluster": [
+      "elasticache:AuthTokenEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:CacheParameterGroupName",
+      "elasticache:EngineVersion",
+      "elasticache:MultiAZEnabled",
+      "elasticache:SnapshotRetentionLimit"
     ],
     "elasticache:ModifyCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
     ],
     "elasticache:ModifyGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
       "elasticache:AutomaticFailoverEnabled",
       "elasticache:CacheNodeType",
+      "elasticache:CacheParameterGroupName",
       "elasticache:EngineVersion"
+    ],
+    "elasticache:ModifyReplicationGroup": [
+      "elasticache:AuthTokenEnabled",
+      "elasticache:AutomaticFailoverEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:CacheParameterGroupName",
+      "elasticache:ClusterModeEnabled",
+      "elasticache:Durability",
+      "elasticache:EngineVersion",
+      "elasticache:MultiAZEnabled",
+      "elasticache:SnapshotRetentionLimit",
+      "elasticache:TransitEncryptionEnabled"
+    ],
+    "elasticache:ModifyReplicationGroupShardConfiguration": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled",
+      "elasticache:NumNodeGroups"
+    ],
+    "elasticache:ModifyServerlessCache": [
+      "elasticache:DataStorageUnit",
+      "elasticache:EngineVersion",
+      "elasticache:MaximumDataStorage",
+      "elasticache:MaximumECPUPerSecond",
+      "elasticache:MinimumDataStorage",
+      "elasticache:MinimumECPUPerSecond",
+      "elasticache:SnapshotRetentionLimit"
+    ],
+    "elasticache:ModifyUser": [
+      "elasticache:UserAuthenticationMode"
+    ],
+    "elasticache:RebalanceSlotsInGlobalReplicationGroup": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:RebootCacheCluster": [
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:RemoveTagsFromResource": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
     ],
     "elasticache:ResetCacheParameterGroup": [
       "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:StartMigration": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:TestFailover": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
+    ],
+    "elasticache:TestMigration": [
+      "elasticache:AtRestEncryptionEnabled",
+      "elasticache:AuthTokenEnabled"
     ],
     "elasticbeanstalk:CreateConfigurationTemplate": [
       "elasticbeanstalk:FromApplicationVersion",
@@ -6457,6 +6662,12 @@
     "eks:username": [
       "String"
     ],
+    "elasticache:AtRestEncryptionEnabled": [
+      "Bool"
+    ],
+    "elasticache:AuthTokenEnabled": [
+      "Bool"
+    ],
     "elasticache:AutomaticFailoverEnabled": [
       "Bool"
     ],
@@ -6466,10 +6677,58 @@
     "elasticache:CacheParameterGroupName": [
       "String"
     ],
+    "elasticache:ClusterModeEnabled": [
+      "Bool"
+    ],
+    "elasticache:ConnectionType": [
+      "String"
+    ],
+    "elasticache:DataStorageUnit": [
+      "String"
+    ],
+    "elasticache:Durability": [
+      "String"
+    ],
+    "elasticache:EngineType": [
+      "String"
+    ],
     "elasticache:EngineVersion": [
       "String"
     ],
+    "elasticache:IntegrationType": [
+      "String"
+    ],
     "elasticache:KmsKeyId": [
+      "String"
+    ],
+    "elasticache:MaximumDataStorage": [
+      "Numeric"
+    ],
+    "elasticache:MaximumECPUPerSecond": [
+      "Numeric"
+    ],
+    "elasticache:MinimumDataStorage": [
+      "Numeric"
+    ],
+    "elasticache:MinimumECPUPerSecond": [
+      "Numeric"
+    ],
+    "elasticache:MultiAZEnabled": [
+      "Bool"
+    ],
+    "elasticache:NumNodeGroups": [
+      "Numeric"
+    ],
+    "elasticache:ReplicasPerNodeGroup": [
+      "Numeric"
+    ],
+    "elasticache:SnapshotRetentionLimit": [
+      "Numeric"
+    ],
+    "elasticache:TransitEncryptionEnabled": [
+      "Bool"
+    ],
+    "elasticache:UserAuthenticationMode": [
       "String"
     ],
     "elasticbeanstalk:FromApplicationVersion": [
@@ -7932,6 +8191,309 @@
         "vpc-endpoint"
       ]
     },
+    "elasticache:AddTagsToResource": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ]
+    },
+    "elasticache:BatchApplyUpdateAction": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:BatchStopUpdateAction": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:CompleteMigration": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:Connect": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:CreateCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:CacheNodeType": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "cluster",
+        "parametergroup",
+        "replicationgroup"
+      ],
+      "elasticache:EngineType": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:EngineVersion": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "cluster",
+        "replicationgroup"
+      ]
+    },
+    "elasticache:CreateGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:CreateReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:AutomaticFailoverEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:CacheNodeType": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "cluster",
+        "globalreplicationgroup",
+        "parametergroup",
+        "replicationgroup"
+      ],
+      "elasticache:ClusterModeEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:Durability": [
+        "replicationgroup"
+      ],
+      "elasticache:EngineType": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:EngineVersion": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:KmsKeyId": [
+        "globalreplicationgroup",
+        "replicationgroup",
+        "snapshot"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:NumNodeGroups": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:ReplicasPerNodeGroup": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ]
+    },
+    "elasticache:CreateServerlessCache": {
+      "elasticache:ConnectionType": [
+        "serverlesscache"
+      ],
+      "elasticache:DataStorageUnit": [
+        "serverlesscache"
+      ],
+      "elasticache:EngineType": [
+        "serverlesscache"
+      ],
+      "elasticache:EngineVersion": [
+        "serverlesscache"
+      ],
+      "elasticache:IntegrationType": [
+        "serverlesscache"
+      ],
+      "elasticache:KmsKeyId": [
+        "serverlesscache"
+      ],
+      "elasticache:MaximumDataStorage": [
+        "serverlesscache"
+      ],
+      "elasticache:MaximumECPUPerSecond": [
+        "serverlesscache"
+      ],
+      "elasticache:MinimumDataStorage": [
+        "serverlesscache"
+      ],
+      "elasticache:MinimumECPUPerSecond": [
+        "serverlesscache"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "serverlesscache"
+      ]
+    },
+    "elasticache:CreateServerlessCacheSnapshot": {
+      "elasticache:KmsKeyId": [
+        "serverlesscachesnapshot"
+      ]
+    },
+    "elasticache:CreateSnapshot": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "replicationgroup"
+      ],
+      "elasticache:KmsKeyId": [
+        "replicationgroup",
+        "snapshot"
+      ]
+    },
+    "elasticache:DescribeUpdateActions": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:ListAllowedNodeTypeModifications": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:ListTagsForResource": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "replicationgroup"
+      ]
+    },
+    "elasticache:ModifyCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        "cluster"
+      ],
+      "elasticache:CacheNodeType": [
+        "cluster"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "cluster",
+        "parametergroup"
+      ],
+      "elasticache:EngineVersion": [
+        "cluster"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "cluster"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "cluster"
+      ]
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "elasticache:AuthTokenEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:AutomaticFailoverEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:CacheNodeType": [
+        "replicationgroup"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "parametergroup",
+        "replicationgroup"
+      ],
+      "elasticache:ClusterModeEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:Durability": [
+        "replicationgroup"
+      ],
+      "elasticache:EngineVersion": [
+        "replicationgroup"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "replicationgroup"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "replicationgroup"
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        "replicationgroup"
+      ]
+    },
+    "elasticache:ModifyServerlessCache": {
+      "elasticache:DataStorageUnit": [
+        "serverlesscache"
+      ],
+      "elasticache:EngineVersion": [
+        "serverlesscache"
+      ],
+      "elasticache:MaximumDataStorage": [
+        "serverlesscache"
+      ],
+      "elasticache:MaximumECPUPerSecond": [
+        "serverlesscache"
+      ],
+      "elasticache:MinimumDataStorage": [
+        "serverlesscache"
+      ],
+      "elasticache:MinimumECPUPerSecond": [
+        "serverlesscache"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "serverlesscache"
+      ]
+    },
+    "elasticache:RemoveTagsFromResource": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "globalreplicationgroup",
+        "replicationgroup"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "cluster",
+        "globalreplicationgroup",
+        "replicationgroup"
+      ]
+    },
     "memorydb:DeleteCluster": {
       "memorydb:TLSEnabled": [
         "multiregioncluster"
@@ -8371,6 +8933,124 @@
       "security-group",
       "subnet",
       "vpc-endpoint"
+    ],
+    "elasticache:AddTagsToResource": [
+      "cluster",
+      "globalreplicationgroup",
+      "parametergroup",
+      "replicationgroup",
+      "reserved-instance",
+      "securitygroup",
+      "serverlesscache",
+      "serverlesscachesnapshot",
+      "snapshot",
+      "subnetgroup",
+      "user",
+      "usergroup"
+    ],
+    "elasticache:BatchApplyUpdateAction": [
+      "cluster",
+      "replicationgroup"
+    ],
+    "elasticache:BatchStopUpdateAction": [
+      "cluster",
+      "replicationgroup"
+    ],
+    "elasticache:CompleteMigration": [
+      "cluster",
+      "replicationgroup"
+    ],
+    "elasticache:Connect": [
+      "replicationgroup",
+      "serverlesscache",
+      "user"
+    ],
+    "elasticache:CreateCacheCluster": [
+      "cluster",
+      "parametergroup",
+      "replicationgroup",
+      "securitygroup",
+      "snapshot",
+      "subnetgroup"
+    ],
+    "elasticache:CreateGlobalReplicationGroup": [
+      "globalreplicationgroup",
+      "replicationgroup"
+    ],
+    "elasticache:CreateReplicationGroup": [
+      "cluster",
+      "globalreplicationgroup",
+      "parametergroup",
+      "replicationgroup",
+      "securitygroup",
+      "snapshot",
+      "subnetgroup",
+      "usergroup"
+    ],
+    "elasticache:CreateServerlessCache": [
+      "serverlesscache",
+      "serverlesscachesnapshot",
+      "snapshot",
+      "usergroup"
+    ],
+    "elasticache:CreateServerlessCacheSnapshot": [
+      "serverlesscache",
+      "serverlesscachesnapshot"
+    ],
+    "elasticache:CreateSnapshot": [
+      "cluster",
+      "replicationgroup",
+      "snapshot"
+    ],
+    "elasticache:DescribeUpdateActions": [
+      "cluster",
+      "replicationgroup"
+    ],
+    "elasticache:ListAllowedNodeTypeModifications": [
+      "cluster",
+      "replicationgroup"
+    ],
+    "elasticache:ListTagsForResource": [
+      "cluster",
+      "parametergroup",
+      "replicationgroup",
+      "reserved-instance",
+      "securitygroup",
+      "serverlesscache",
+      "serverlesscachesnapshot",
+      "snapshot",
+      "subnetgroup",
+      "user",
+      "usergroup"
+    ],
+    "elasticache:ModifyCacheCluster": [
+      "cluster",
+      "parametergroup",
+      "securitygroup"
+    ],
+    "elasticache:ModifyReplicationGroup": [
+      "parametergroup",
+      "replicationgroup",
+      "securitygroup",
+      "usergroup"
+    ],
+    "elasticache:ModifyServerlessCache": [
+      "serverlesscache",
+      "usergroup"
+    ],
+    "elasticache:RemoveTagsFromResource": [
+      "cluster",
+      "globalreplicationgroup",
+      "parametergroup",
+      "replicationgroup",
+      "reserved-instance",
+      "securitygroup",
+      "serverlesscache",
+      "serverlesscachesnapshot",
+      "snapshot",
+      "subnetgroup",
+      "user",
+      "usergroup"
     ],
     "memorydb:DeleteCluster": [
       "cluster",
@@ -12059,9 +12739,38 @@
         "upgradePolicy.supportType"
       ]
     },
+    "elasticache:CopyServerlessCacheSnapshot": {
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ]
+    },
     "elasticache:CopySnapshot": {
       "elasticache:KmsKeyId": [
         "KmsKeyId"
+      ]
+    },
+    "elasticache:CreateCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        "AuthToken"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ],
+      "elasticache:EngineType": [
+        "Engine"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "AZMode",
+        "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
       ]
     },
     "elasticache:CreateCacheParameterGroup": {
@@ -12069,9 +12778,166 @@
         "CacheParameterGroupName"
       ]
     },
+    "elasticache:CreateReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": [
+        "AtRestEncryptionEnabled"
+      ],
+      "elasticache:AuthTokenEnabled": [
+        "AuthToken"
+      ],
+      "elasticache:AutomaticFailoverEnabled": [
+        "AutomaticFailoverEnabled"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ],
+      "elasticache:ClusterModeEnabled": [
+        "ClusterMode",
+        "NodeGroupConfiguration.NodeGroupConfiguration.count()",
+        "NumNodeGroups"
+      ],
+      "elasticache:Durability": [
+        "Durability"
+      ],
+      "elasticache:EngineType": [
+        "Engine"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ],
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "MultiAZEnabled",
+        "NodeGroupConfiguration.NodeGroupConfiguration.*.PrimaryAvailabilityZone",
+        "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaAvailabilityZones.AvailabilityZone.*",
+        "PreferredCacheClusterAZs.AvailabilityZone.*"
+      ],
+      "elasticache:NumNodeGroups": [
+        "NodeGroupConfiguration.NodeGroupConfiguration.count()",
+        "NumNodeGroups"
+      ],
+      "elasticache:ReplicasPerNodeGroup": [
+        "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaCount",
+        "ReplicasPerNodeGroup"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        "TransitEncryptionEnabled",
+        "TransitEncryptionMode"
+      ]
+    },
+    "elasticache:CreateServerlessCache": {
+      "elasticache:ConnectionType": [
+        "ConnectionType"
+      ],
+      "elasticache:DataStorageUnit": [
+        "CacheUsageLimits.DataStorage.Unit"
+      ],
+      "elasticache:EngineType": [
+        "Engine"
+      ],
+      "elasticache:EngineVersion": [
+        "MajorEngineVersion"
+      ],
+      "elasticache:IntegrationType": [
+        "Integrations.IntegrationRequest.*.IntegrationType"
+      ],
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ],
+      "elasticache:MaximumDataStorage": [
+        "CacheUsageLimits.DataStorage.Maximum"
+      ],
+      "elasticache:MaximumECPUPerSecond": [
+        "CacheUsageLimits.ECPUPerSecond.Maximum"
+      ],
+      "elasticache:MinimumDataStorage": [
+        "CacheUsageLimits.DataStorage.Minimum"
+      ],
+      "elasticache:MinimumECPUPerSecond": [
+        "CacheUsageLimits.ECPUPerSecond.Minimum"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
+      ]
+    },
+    "elasticache:CreateServerlessCacheSnapshot": {
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ]
+    },
+    "elasticache:CreateSnapshot": {
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ]
+    },
+    "elasticache:CreateUser": {
+      "elasticache:UserAuthenticationMode": [
+        "AuthenticationMode.Type"
+      ]
+    },
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": {
+      "elasticache:NumNodeGroups": [
+        "NodeGroupCount"
+      ]
+    },
+    "elasticache:DecreaseReplicaCount": {
+      "elasticache:ReplicasPerNodeGroup": [
+        "NewReplicaCount",
+        "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount"
+      ]
+    },
     "elasticache:DeleteCacheParameterGroup": {
       "elasticache:CacheParameterGroupName": [
         "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:DescribeCacheParameterGroups": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:DescribeCacheParameters": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": {
+      "elasticache:NumNodeGroups": [
+        "NodeGroupCount"
+      ]
+    },
+    "elasticache:IncreaseReplicaCount": {
+      "elasticache:ReplicasPerNodeGroup": [
+        "NewReplicaCount",
+        "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount"
+      ]
+    },
+    "elasticache:ModifyCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        "AuthToken"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "AZMode"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
       ]
     },
     "elasticache:ModifyCacheParameterGroup": {
@@ -12086,8 +12952,77 @@
       "elasticache:CacheNodeType": [
         "CacheNodeType"
       ],
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ],
       "elasticache:EngineVersion": [
         "EngineVersion"
+      ]
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "elasticache:AuthTokenEnabled": [
+        "AuthToken"
+      ],
+      "elasticache:AutomaticFailoverEnabled": [
+        "AutomaticFailoverEnabled"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ],
+      "elasticache:ClusterModeEnabled": [
+        "ClusterMode"
+      ],
+      "elasticache:Durability": [
+        "Durability"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ],
+      "elasticache:MultiAZEnabled": [
+        "MultiAZEnabled"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        "TransitEncryptionEnabled",
+        "TransitEncryptionMode"
+      ]
+    },
+    "elasticache:ModifyReplicationGroupShardConfiguration": {
+      "elasticache:NumNodeGroups": [
+        "NodeGroupCount"
+      ]
+    },
+    "elasticache:ModifyServerlessCache": {
+      "elasticache:DataStorageUnit": [
+        "CacheUsageLimits.DataStorage.Unit"
+      ],
+      "elasticache:EngineVersion": [
+        "MajorEngineVersion"
+      ],
+      "elasticache:MaximumDataStorage": [
+        "CacheUsageLimits.DataStorage.Maximum"
+      ],
+      "elasticache:MaximumECPUPerSecond": [
+        "CacheUsageLimits.ECPUPerSecond.Maximum"
+      ],
+      "elasticache:MinimumDataStorage": [
+        "CacheUsageLimits.DataStorage.Minimum"
+      ],
+      "elasticache:MinimumECPUPerSecond": [
+        "CacheUsageLimits.ECPUPerSecond.Minimum"
+      ],
+      "elasticache:SnapshotRetentionLimit": [
+        "SnapshotRetentionLimit"
+      ]
+    },
+    "elasticache:ModifyUser": {
+      "elasticache:UserAuthenticationMode": [
+        "AuthenticationMode.Type"
       ]
     },
     "elasticache:ResetCacheParameterGroup": {
@@ -19160,14 +20095,100 @@
       "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean",
       "upgradePolicy.supportType": "SupportType"
     },
+    "elasticache:CopyServerlessCacheSnapshot": {
+      "KmsKeyId": "String"
+    },
     "elasticache:CopySnapshot": {
       "KmsKeyId": "String"
+    },
+    "elasticache:CreateCacheCluster": {
+      "AZMode": "AZMode",
+      "AuthToken": "String",
+      "CacheNodeType": "String",
+      "CacheParameterGroupName": "String",
+      "Engine": "String",
+      "EngineVersion": "String",
+      "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()": "PreferredAvailabilityZoneList",
+      "SnapshotRetentionLimit": "IntegerOptional"
     },
     "elasticache:CreateCacheParameterGroup": {
       "CacheParameterGroupName": "String"
     },
+    "elasticache:CreateReplicationGroup": {
+      "AtRestEncryptionEnabled": "BooleanOptional",
+      "AuthToken": "String",
+      "AutomaticFailoverEnabled": "BooleanOptional",
+      "CacheNodeType": "String",
+      "CacheParameterGroupName": "String",
+      "ClusterMode": "ClusterMode",
+      "Durability": "Durability",
+      "Engine": "String",
+      "EngineVersion": "String",
+      "KmsKeyId": "String",
+      "MultiAZEnabled": "BooleanOptional",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.PrimaryAvailabilityZone": "String",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaAvailabilityZones.AvailabilityZone.*": "String",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaCount": "IntegerOptional",
+      "NodeGroupConfiguration.NodeGroupConfiguration.count()": "NodeGroupConfigurationList",
+      "NumNodeGroups": "IntegerOptional",
+      "PreferredCacheClusterAZs.AvailabilityZone.*": "String",
+      "ReplicasPerNodeGroup": "IntegerOptional",
+      "SnapshotRetentionLimit": "IntegerOptional",
+      "TransitEncryptionEnabled": "BooleanOptional",
+      "TransitEncryptionMode": "TransitEncryptionMode"
+    },
+    "elasticache:CreateServerlessCache": {
+      "CacheUsageLimits.DataStorage.Maximum": "IntegerOptional",
+      "CacheUsageLimits.DataStorage.Minimum": "IntegerOptional",
+      "CacheUsageLimits.DataStorage.Unit": "DataStorageUnit",
+      "CacheUsageLimits.ECPUPerSecond.Maximum": "IntegerOptional",
+      "CacheUsageLimits.ECPUPerSecond.Minimum": "IntegerOptional",
+      "ConnectionType": "ConnectionType",
+      "Engine": "String",
+      "Integrations.IntegrationRequest.*.IntegrationType": "IntegrationType",
+      "KmsKeyId": "String",
+      "MajorEngineVersion": "String",
+      "SnapshotRetentionLimit": "IntegerOptional"
+    },
+    "elasticache:CreateServerlessCacheSnapshot": {
+      "KmsKeyId": "String"
+    },
+    "elasticache:CreateSnapshot": {
+      "KmsKeyId": "String"
+    },
+    "elasticache:CreateUser": {
+      "AuthenticationMode.Type": "InputAuthenticationType"
+    },
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": {
+      "NodeGroupCount": "Integer"
+    },
+    "elasticache:DecreaseReplicaCount": {
+      "NewReplicaCount": "IntegerOptional",
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "Integer"
+    },
     "elasticache:DeleteCacheParameterGroup": {
       "CacheParameterGroupName": "String"
+    },
+    "elasticache:DescribeCacheParameterGroups": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticache:DescribeCacheParameters": {
+      "CacheParameterGroupName": "String"
+    },
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": {
+      "NodeGroupCount": "Integer"
+    },
+    "elasticache:IncreaseReplicaCount": {
+      "NewReplicaCount": "IntegerOptional",
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "Integer"
+    },
+    "elasticache:ModifyCacheCluster": {
+      "AZMode": "AZMode",
+      "AuthToken": "String",
+      "CacheNodeType": "String",
+      "CacheParameterGroupName": "String",
+      "EngineVersion": "String",
+      "SnapshotRetentionLimit": "IntegerOptional"
     },
     "elasticache:ModifyCacheParameterGroup": {
       "CacheParameterGroupName": "String"
@@ -19175,7 +20196,36 @@
     "elasticache:ModifyGlobalReplicationGroup": {
       "AutomaticFailoverEnabled": "BooleanOptional",
       "CacheNodeType": "String",
+      "CacheParameterGroupName": "String",
       "EngineVersion": "String"
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "AuthToken": "String",
+      "AutomaticFailoverEnabled": "BooleanOptional",
+      "CacheNodeType": "String",
+      "CacheParameterGroupName": "String",
+      "ClusterMode": "ClusterMode",
+      "Durability": "Durability",
+      "EngineVersion": "String",
+      "MultiAZEnabled": "BooleanOptional",
+      "SnapshotRetentionLimit": "IntegerOptional",
+      "TransitEncryptionEnabled": "BooleanOptional",
+      "TransitEncryptionMode": "TransitEncryptionMode"
+    },
+    "elasticache:ModifyReplicationGroupShardConfiguration": {
+      "NodeGroupCount": "Integer"
+    },
+    "elasticache:ModifyServerlessCache": {
+      "CacheUsageLimits.DataStorage.Maximum": "IntegerOptional",
+      "CacheUsageLimits.DataStorage.Minimum": "IntegerOptional",
+      "CacheUsageLimits.DataStorage.Unit": "DataStorageUnit",
+      "CacheUsageLimits.ECPUPerSecond.Maximum": "IntegerOptional",
+      "CacheUsageLimits.ECPUPerSecond.Minimum": "IntegerOptional",
+      "MajorEngineVersion": "String",
+      "SnapshotRetentionLimit": "IntegerOptional"
+    },
+    "elasticache:ModifyUser": {
+      "AuthenticationMode.Type": "InputAuthenticationType"
     },
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "String"
@@ -23489,14 +24539,100 @@
       "resourcesVpcConfig.endpointPublicAccess": "boolean",
       "upgradePolicy.supportType": "string"
     },
+    "elasticache:CopyServerlessCacheSnapshot": {
+      "KmsKeyId": "string"
+    },
     "elasticache:CopySnapshot": {
       "KmsKeyId": "string"
+    },
+    "elasticache:CreateCacheCluster": {
+      "AZMode": "string",
+      "AuthToken": "string",
+      "CacheNodeType": "string",
+      "CacheParameterGroupName": "string",
+      "Engine": "string",
+      "EngineVersion": "string",
+      "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()": "list",
+      "SnapshotRetentionLimit": "integer"
     },
     "elasticache:CreateCacheParameterGroup": {
       "CacheParameterGroupName": "string"
     },
+    "elasticache:CreateReplicationGroup": {
+      "AtRestEncryptionEnabled": "boolean",
+      "AuthToken": "string",
+      "AutomaticFailoverEnabled": "boolean",
+      "CacheNodeType": "string",
+      "CacheParameterGroupName": "string",
+      "ClusterMode": "string",
+      "Durability": "string",
+      "Engine": "string",
+      "EngineVersion": "string",
+      "KmsKeyId": "string",
+      "MultiAZEnabled": "boolean",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.PrimaryAvailabilityZone": "string",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaAvailabilityZones.AvailabilityZone.*": "string",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaCount": "integer",
+      "NodeGroupConfiguration.NodeGroupConfiguration.count()": "list",
+      "NumNodeGroups": "integer",
+      "PreferredCacheClusterAZs.AvailabilityZone.*": "string",
+      "ReplicasPerNodeGroup": "integer",
+      "SnapshotRetentionLimit": "integer",
+      "TransitEncryptionEnabled": "boolean",
+      "TransitEncryptionMode": "string"
+    },
+    "elasticache:CreateServerlessCache": {
+      "CacheUsageLimits.DataStorage.Maximum": "integer",
+      "CacheUsageLimits.DataStorage.Minimum": "integer",
+      "CacheUsageLimits.DataStorage.Unit": "string",
+      "CacheUsageLimits.ECPUPerSecond.Maximum": "integer",
+      "CacheUsageLimits.ECPUPerSecond.Minimum": "integer",
+      "ConnectionType": "string",
+      "Engine": "string",
+      "Integrations.IntegrationRequest.*.IntegrationType": "string",
+      "KmsKeyId": "string",
+      "MajorEngineVersion": "string",
+      "SnapshotRetentionLimit": "integer"
+    },
+    "elasticache:CreateServerlessCacheSnapshot": {
+      "KmsKeyId": "string"
+    },
+    "elasticache:CreateSnapshot": {
+      "KmsKeyId": "string"
+    },
+    "elasticache:CreateUser": {
+      "AuthenticationMode.Type": "string"
+    },
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": {
+      "NodeGroupCount": "integer"
+    },
+    "elasticache:DecreaseReplicaCount": {
+      "NewReplicaCount": "integer",
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "integer"
+    },
     "elasticache:DeleteCacheParameterGroup": {
       "CacheParameterGroupName": "string"
+    },
+    "elasticache:DescribeCacheParameterGroups": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticache:DescribeCacheParameters": {
+      "CacheParameterGroupName": "string"
+    },
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": {
+      "NodeGroupCount": "integer"
+    },
+    "elasticache:IncreaseReplicaCount": {
+      "NewReplicaCount": "integer",
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "integer"
+    },
+    "elasticache:ModifyCacheCluster": {
+      "AZMode": "string",
+      "AuthToken": "string",
+      "CacheNodeType": "string",
+      "CacheParameterGroupName": "string",
+      "EngineVersion": "string",
+      "SnapshotRetentionLimit": "integer"
     },
     "elasticache:ModifyCacheParameterGroup": {
       "CacheParameterGroupName": "string"
@@ -23504,7 +24640,36 @@
     "elasticache:ModifyGlobalReplicationGroup": {
       "AutomaticFailoverEnabled": "boolean",
       "CacheNodeType": "string",
+      "CacheParameterGroupName": "string",
       "EngineVersion": "string"
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "AuthToken": "string",
+      "AutomaticFailoverEnabled": "boolean",
+      "CacheNodeType": "string",
+      "CacheParameterGroupName": "string",
+      "ClusterMode": "string",
+      "Durability": "string",
+      "EngineVersion": "string",
+      "MultiAZEnabled": "boolean",
+      "SnapshotRetentionLimit": "integer",
+      "TransitEncryptionEnabled": "boolean",
+      "TransitEncryptionMode": "string"
+    },
+    "elasticache:ModifyReplicationGroupShardConfiguration": {
+      "NodeGroupCount": "integer"
+    },
+    "elasticache:ModifyServerlessCache": {
+      "CacheUsageLimits.DataStorage.Maximum": "integer",
+      "CacheUsageLimits.DataStorage.Minimum": "integer",
+      "CacheUsageLimits.DataStorage.Unit": "string",
+      "CacheUsageLimits.ECPUPerSecond.Maximum": "integer",
+      "CacheUsageLimits.ECPUPerSecond.Minimum": "integer",
+      "MajorEngineVersion": "string",
+      "SnapshotRetentionLimit": "integer"
+    },
+    "elasticache:ModifyUser": {
+      "AuthenticationMode.Type": "string"
     },
     "elasticache:ResetCacheParameterGroup": {
       "CacheParameterGroupName": "string"
@@ -26314,6 +27479,25 @@
     "eks:DisassociateAccessPolicy": {
       "/policyArn": "policyArn"
     },
+    "elasticache:CreateCacheCluster": {
+      "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()": "PreferredAvailabilityZones.distinct()"
+    },
+    "elasticache:CreateReplicationGroup": {
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.PrimaryAvailabilityZone": "NodeGroupConfiguration.*.PrimaryAvailabilityZone",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaAvailabilityZones.AvailabilityZone.*": "NodeGroupConfiguration.*.ReplicaAvailabilityZones.*",
+      "NodeGroupConfiguration.NodeGroupConfiguration.*.ReplicaCount": "NodeGroupConfiguration.*.ReplicaCount",
+      "NodeGroupConfiguration.NodeGroupConfiguration.count()": "NodeGroupConfiguration.count()",
+      "PreferredCacheClusterAZs.AvailabilityZone.*": "PreferredCacheClusterAZs.*"
+    },
+    "elasticache:CreateServerlessCache": {
+      "Integrations.IntegrationRequest.*.IntegrationType": "Integrations.*.IntegrationType"
+    },
+    "elasticache:DecreaseReplicaCount": {
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "ReplicaConfiguration.*.NewReplicaCount"
+    },
+    "elasticache:IncreaseReplicaCount": {
+      "ReplicaConfiguration.ConfigureShard.*.NewReplicaCount": "ReplicaConfiguration.*.NewReplicaCount"
+    },
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
       "SecurityGroups.member.*": "SecurityGroups.*"
     },
@@ -27131,11 +28315,29 @@
     "eks:CreateCluster": "rest-json",
     "eks:DisassociateAccessPolicy": "rest-json",
     "eks:UpdateClusterConfig": "rest-json",
+    "elasticache:CopyServerlessCacheSnapshot": "query",
     "elasticache:CopySnapshot": "query",
+    "elasticache:CreateCacheCluster": "query",
     "elasticache:CreateCacheParameterGroup": "query",
+    "elasticache:CreateReplicationGroup": "query",
+    "elasticache:CreateServerlessCache": "query",
+    "elasticache:CreateServerlessCacheSnapshot": "query",
+    "elasticache:CreateSnapshot": "query",
+    "elasticache:CreateUser": "query",
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": "query",
+    "elasticache:DecreaseReplicaCount": "query",
     "elasticache:DeleteCacheParameterGroup": "query",
+    "elasticache:DescribeCacheParameterGroups": "query",
+    "elasticache:DescribeCacheParameters": "query",
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": "query",
+    "elasticache:IncreaseReplicaCount": "query",
+    "elasticache:ModifyCacheCluster": "query",
     "elasticache:ModifyCacheParameterGroup": "query",
     "elasticache:ModifyGlobalReplicationGroup": "query",
+    "elasticache:ModifyReplicationGroup": "query",
+    "elasticache:ModifyReplicationGroupShardConfiguration": "query",
+    "elasticache:ModifyServerlessCache": "query",
+    "elasticache:ModifyUser": "query",
     "elasticache:ResetCacheParameterGroup": "query",
     "elasticbeanstalk:CreateConfigurationTemplate": "query",
     "elasticbeanstalk:CreateEnvironment": "query",
@@ -27723,6 +28925,138 @@
     "ecs:StartTask": {
       "ecs:enable-execute-command": "false"
     },
+    "elasticache:AddTagsToResource": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:BatchApplyUpdateAction": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:BatchStopUpdateAction": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:CompleteMigration": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:Connect": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:CreateCacheCluster": {
+      "elasticache:AuthTokenEnabled": "false",
+      "elasticache:MultiAZEnabled": "false"
+    },
+    "elasticache:CreateGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:CreateReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false",
+      "elasticache:ClusterModeEnabled": "false",
+      "elasticache:EngineType": "redis",
+      "elasticache:MultiAZEnabled": "false",
+      "elasticache:TransitEncryptionEnabled": "false"
+    },
+    "elasticache:CreateSnapshot": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DecreaseNodeGroupsInGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DecreaseReplicaCount": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DeleteGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DescribeCacheClusters": {
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DescribeGlobalReplicationGroups": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DescribeReplicationGroups": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DescribeUpdateActions": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:DisassociateGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:FailoverGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:IncreaseNodeGroupsInGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:IncreaseReplicaCount": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:InterruptClusterAzPower": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ListAllowedNodeTypeModifications": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ListTagsForResource": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ModifyCacheCluster": {
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ModifyGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:ModifyReplicationGroupShardConfiguration": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:RebalanceSlotsInGlobalReplicationGroup": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:RebootCacheCluster": {
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:RemoveTagsFromResource": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:StartMigration": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:TestFailover": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
+    "elasticache:TestMigration": {
+      "elasticache:AtRestEncryptionEnabled": "false",
+      "elasticache:AuthTokenEnabled": "false"
+    },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
     },
@@ -27982,6 +29316,315 @@
       "payment-cryptography:ExportDukptInitialKey": {
         "ExportDukptInitialKey": "true"
       }
+    }
+  },
+  "memberCases": {
+    "elasticache:CreateCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        {
+          "when": {
+            "AuthToken": [
+              "*"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AuthToken": [
+              ""
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:MultiAZEnabled": [
+        {
+          "when": {
+            "AZMode": [
+              "cross-az"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AZMode": [
+              "single-az"
+            ]
+          },
+          "value": "false"
+        },
+        {
+          "when": {
+            "AZMode": [
+              ""
+            ],
+            "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()": [
+              ">1"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AZMode": [
+              ""
+            ],
+            "PreferredAvailabilityZones.PreferredAvailabilityZone.distinct()": [
+              "1"
+            ]
+          },
+          "value": "false"
+        }
+      ]
+    },
+    "elasticache:CreateReplicationGroup": {
+      "elasticache:AuthTokenEnabled": [
+        {
+          "when": {
+            "AuthToken": [
+              "*"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AuthToken": [
+              ""
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:ClusterModeEnabled": [
+        {
+          "when": {
+            "ClusterMode": [
+              "enabled"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              "disabled"
+            ]
+          },
+          "value": "false"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              ""
+            ],
+            "NumNodeGroups": [
+              "1"
+            ]
+          },
+          "value": "false"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              ""
+            ],
+            "NumNodeGroups": [
+              ">1"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              ""
+            ],
+            "NumNodeGroups": [
+              ""
+            ],
+            "NodeGroupConfiguration.NodeGroupConfiguration.count()": [
+              "1"
+            ]
+          },
+          "value": "false"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              ""
+            ],
+            "NumNodeGroups": [
+              ""
+            ],
+            "NodeGroupConfiguration.NodeGroupConfiguration.count()": [
+              ">1"
+            ]
+          },
+          "value": "true"
+        }
+      ],
+      "elasticache:MultiAZEnabled": [
+        {
+          "when": {
+            "MultiAZEnabled": [
+              "true"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "MultiAZEnabled": [
+              "false"
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        {
+          "when": {
+            "TransitEncryptionEnabled": [
+              "true"
+            ],
+            "TransitEncryptionMode": [
+              "",
+              "required"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "TransitEncryptionEnabled": [
+              "",
+              "false"
+            ],
+            "TransitEncryptionMode": [
+              "",
+              "preferred"
+            ]
+          },
+          "value": "false"
+        }
+      ]
+    },
+    "elasticache:ModifyCacheCluster": {
+      "elasticache:AuthTokenEnabled": [
+        {
+          "when": {
+            "AuthToken": [
+              "*"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AuthToken": [
+              ""
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:MultiAZEnabled": [
+        {
+          "when": {
+            "AZMode": [
+              "cross-az"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AZMode": [
+              "single-az"
+            ]
+          },
+          "value": "false"
+        }
+      ]
+    },
+    "elasticache:ModifyReplicationGroup": {
+      "elasticache:AuthTokenEnabled": [
+        {
+          "when": {
+            "AuthToken": [
+              "*"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "AuthToken": [
+              ""
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:ClusterModeEnabled": [
+        {
+          "when": {
+            "ClusterMode": [
+              "enabled"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "ClusterMode": [
+              "disabled"
+            ]
+          },
+          "value": "false"
+        }
+      ],
+      "elasticache:TransitEncryptionEnabled": [
+        {
+          "when": {
+            "TransitEncryptionEnabled": [
+              "",
+              "true"
+            ],
+            "TransitEncryptionMode": [
+              "required"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "TransitEncryptionEnabled": [
+              "",
+              "false",
+              "true"
+            ],
+            "TransitEncryptionMode": [
+              "preferred"
+            ]
+          },
+          "value": "false"
+        },
+        {
+          "when": {
+            "TransitEncryptionEnabled": [
+              "false"
+            ],
+            "TransitEncryptionMode": [
+              ""
+            ]
+          },
+          "value": "false"
+        }
+      ]
     }
   },
   "apiValues": {

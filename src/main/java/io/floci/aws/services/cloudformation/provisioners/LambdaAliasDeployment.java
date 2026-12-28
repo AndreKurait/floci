@@ -10,12 +10,14 @@ import io.floci.aws.services.codedeploy.model.Deployment;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -25,7 +27,14 @@ import java.util.function.LongSupplier;
 @ApplicationScoped
 public class LambdaAliasDeployment {
     static final String DEPLOYMENT_ATTR = "__FlociLambdaAliasDeployment";
+    static final String CREATE_DEPLOYMENT = "codedeploy:CreateDeployment";
+    /**
+     * What the request needs of what AWS lists for the update handler of {@code AWS::Lambda::Alias}, which has neither
+     * of the actions on application revisions that CodeDeploy documents for a caller of its own.
+     */
+    static final List<String> NEEDED = List.of(CREATE_DEPLOYMENT, "codedeploy:GetDeploymentConfig");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final TypeReference<Map<String, Object>> REVISION = new TypeReference<>() { };
     private static final Duration POLL_INTERVAL = Duration.ofMillis(200);
     private static final Duration TIMEOUT = Duration.ofHours(24);
 
@@ -84,16 +93,19 @@ public class LambdaAliasDeployment {
         return policy;
     }
 
-    void shift(StackResource resource, String region, LambdaAlias current, String target,
-               JsonNode policy, Consumer<StackEvent> progress) {
+    /**
+     * The {@link #CREATE_DEPLOYMENT} request that {@link #shift} makes to bring the alias from {@code current} to the
+     * version {@code target}, or null where it makes none.
+     */
+    static ObjectNode request(StackResource resource, LambdaAlias current, String target, JsonNode policy) {
         if (policy == null) {
-            return;
+            return null;
         }
         if (target == null || target.isBlank()) {
             throw invalid("CodeDeployLambdaAliasUpdate requires an alias FunctionVersion.");
         }
         if (target.equals(current.getFunctionVersion())) {
-            return;
+            return null;
         }
         ObjectNode content = MAPPER.createObjectNode().put("version", "0.0");
         ObjectNode function = content.putArray("Resources").addObject().putObject("Function");
@@ -110,10 +122,24 @@ public class LambdaAliasDeployment {
         if (!hooks.isEmpty()) {
             content.set("Hooks", hooks);
         }
-        String deployment = service.createDeployment(region, JsonNodes.asText(policy.path("ApplicationName")),
-                JsonNodes.asText(policy.path("DeploymentGroupName")), null,
-                Map.of("revisionType", "AppSpecContent", "appSpecContent", Map.of("content", content.toString())),
-                "CloudFormation alias update " + resource.getLogicalId());
+        ObjectNode request = MAPPER.createObjectNode()
+                .put("applicationName", JsonNodes.asText(policy.path("ApplicationName")))
+                .put("deploymentGroupName", JsonNodes.asText(policy.path("DeploymentGroupName")))
+                .put("description", "CloudFormation alias update " + resource.getLogicalId());
+        request.putObject("revision").put("revisionType", "AppSpecContent")
+                .putObject("appSpecContent").put("content", content.toString());
+        return request;
+    }
+
+    void shift(StackResource resource, String region, LambdaAlias current, String target,
+               JsonNode policy, Consumer<StackEvent> progress) {
+        ObjectNode request = request(resource, current, target, policy);
+        if (request == null) {
+            return;
+        }
+        String deployment = service.createDeployment(region, JsonNodes.asText(request.path("applicationName")),
+                JsonNodes.asText(request.path("deploymentGroupName")), null,
+                MAPPER.convertValue(request.get("revision"), REVISION), JsonNodes.asText(request.path("description")));
         resource.getAttributes().put(DEPLOYMENT_ATTR, deployment);
         ProvisionContext.report(progress, resource.getPhysicalId(), "UPDATE_IN_PROGRESS",
                 "CodeDeploy deployment " + deployment + " started");

@@ -606,6 +606,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         List<String> arn = List.of(resource.getPhysicalId());
+        elbV2Service.requireTaggable(resource.getPhysicalId());
         List<String> touched = new ArrayList<>();
         saved.path("touched").forEach(key -> touched.add(key.asString()));
         CfnRollback.reconcileTags(touched, CfnRollback.snapshotTags(saved), keys -> elbV2Service.removeTags(arn, keys),
@@ -1049,7 +1050,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
         nameListener(r, prior.getListenerArn());
-        listenerSettings.record(r, prior);
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
             if (!ctx.leavesAllBut(LISTENER, props, "ListenerAttributes", "Tags")) {
                 elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
@@ -1117,7 +1120,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
         nameRule(r, prior);
-        listenerSettings.record(r, prior);
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorRule(r), () -> {
             if (!String.valueOf(priority).equals(prior.getPriority())
                     && !ctx.leaves(LISTENER_RULE, props, "Priority")) {

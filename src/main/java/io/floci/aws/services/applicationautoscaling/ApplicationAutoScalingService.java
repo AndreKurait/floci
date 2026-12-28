@@ -75,6 +75,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(ApplicationAutoScalingService.class);
     private static final int MAX_TARGET_PAGE_SIZE = 50;
+    private static final int MAX_ALARM_NAME_LENGTH = 255;
     private static final int MAX_POLICY_PAGE_SIZE = 10;
 
     static final Set<String> SERVICE_NAMESPACES = Set.of(
@@ -351,15 +352,18 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         }
     }
 
-    /** Gives a target the bounds, the role, the suspended state and the tags it had {@code before} an update. */
+    /**
+     * Gives a target the bounds, the role, the suspended state and the tags it had {@code before} an update. One that
+     * was deregistered since is not registered again.
+     */
     public void restoreScalableTarget(ScalableTarget before, String region) {
         String namespace = before.getServiceNamespace();
         String resourceId = before.getResourceId();
         String dimension = before.getScalableDimension();
         synchronized (targetLock(region, namespace, resourceId, dimension)) {
             String key = targetKey(region, namespace, resourceId, dimension);
-            boolean suspended = targets.get(key).map(target -> target.getSuspendedState().isScheduledScalingSuspended())
-                    .orElse(before.getSuspendedState().isScheduledScalingSuspended());
+            boolean suspended = requireTarget(region, namespace, resourceId, dimension).getSuspendedState()
+                    .isScheduledScalingSuspended();
             if (suspended != before.getSuspendedState().isScheduledScalingSuspended()) {
                 runTargetScheduledActions(namespace, resourceId, dimension, region, Instant.now());
             }
@@ -1202,11 +1206,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 .toList();
     }
 
-    /** Names a policy's alarm. CloudWatch takes 255 characters and a resource can have more, so the resource is cut. */
-    static String alarmName(ScalingPolicy policy, String suffix) {
-        String start = "TargetTracking-" + policy.getResourceId();
-        String end = "-" + suffix + "-" + UUID.randomUUID();
-        return start.substring(0, Math.min(start.length(), 255 - end.length())) + end;
+    static String targetTrackingAlarmName(String resourceId, String kind) {
+        String prefix = "TargetTracking-" + resourceId;
+        String suffix = "-" + kind + "-" + UUID.randomUUID();
+        int available = MAX_ALARM_NAME_LENGTH - suffix.length();
+        int prefixLength = Math.min(prefix.codePointCount(0, prefix.length()), available);
+        return prefix.substring(0, prefix.offsetByCodePoints(0, prefixLength)) + suffix;
     }
 
     /**
@@ -1217,7 +1222,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private List<Alarm> createTargetTrackingAlarms(ScalingPolicy policy, String region) {
         List<Alarm> alarms = new ArrayList<>();
         for (String suffix : List.of("AlarmHigh", "AlarmLow")) {
-            String alarmName = alarmName(policy, suffix);
+            String alarmName = targetTrackingAlarmName(policy.getResourceId(), suffix);
             MetricAlarm alarm = new MetricAlarm();
             alarm.setActionsEnabled(true);
             alarm.setAlarmName(alarmName);

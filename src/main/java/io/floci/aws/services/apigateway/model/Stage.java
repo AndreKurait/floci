@@ -36,6 +36,7 @@ public class Stage {
     public record CanarySettings(Double percentTraffic, String deploymentId,
                                  Map<String, String> stageVariableOverrides, Boolean useStageCache) {}
 
+    /** The id of a certificate API Gateway generated, or the ARN of one in ACM. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String clientCertificateId;
     @JsonInclude(JsonInclude.Include.NON_NULL)

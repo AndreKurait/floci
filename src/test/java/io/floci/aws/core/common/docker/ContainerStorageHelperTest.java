@@ -6,11 +6,17 @@ import io.floci.core.docker.LabelAliases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -99,6 +105,24 @@ class ContainerStorageHelperTest {
         EmulatorConfig config = config("run-one");
 
         assertEquals(Path.of("/tmp/floci/run-one/rds/db1"), ContainerStorageHelper.hostResourcePath(config, "rds", "db1"));
+    }
+
+    /** A reset keeps the directories of these services, so one that takes to a host path has to be among them. */
+    @Test
+    void everyServiceWithAHostPathIsNamed() throws IOException {
+        Pattern call = Pattern.compile("hostResourcePath\\(\\s*config,\\s*(?:\"([^\"]+)\"|(\\w+))");
+        Set<String> services = new TreeSet<>();
+        try (Stream<Path> sources = Files.walk(Path.of("src/main/java/io/floci/aws/services"))) {
+            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String text = Files.readString(source);
+                for (MatchResult found : call.matcher(text).results().toList()) {
+                    services.add(found.group(1) != null ? found.group(1)
+                            : text.replaceFirst("(?s).* String " + found.group(2) + " = \"([^\"]+)\".*", "$1"));
+                }
+            }
+        }
+
+        assertEquals(new TreeSet<>(ContainerStorageHelper.HOST_PATH_SERVICES), services);
     }
 
     @Test

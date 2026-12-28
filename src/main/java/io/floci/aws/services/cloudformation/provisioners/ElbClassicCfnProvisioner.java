@@ -91,8 +91,10 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                 Predicate<String> left = property -> ctx.leaves(TYPE, properties, property);
                 requireNetwork(resource, prior, props, left, ctx);
                 requireEntries(resource, prior, props, listeners, left, ctx);
-                resource.getAttributes().put(SNAPSHOT, snapshot(prior, ctx.region(),
-                        resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED)).toString());
+                ObjectNode snapshot = snapshot(prior, ctx.region(),
+                        resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED));
+                CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+                resource.getAttributes().put(SNAPSHOT, snapshot.toString());
             }
             CfnRollback.guarded(resource, ctx, created,
                     () -> service.deleteLoadBalancer(ctx.region(), physicalName),
@@ -357,8 +359,11 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return true;
         }
-        service.restoreLoadBalancerConfiguration(snapshot.path("region").asString(), snapshot.path("name").asString(),
-                MAPPER.convertValue(snapshot.path("configuration"), ClassicLoadBalancer.class));
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            service.restoreLoadBalancerConfiguration(snapshot.path("region").asString(),
+                    snapshot.path("name").asString(),
+                    MAPPER.convertValue(snapshot.path("configuration"), ClassicLoadBalancer.class));
+        }
         MovedTags.restore(resource, this::tagCalls);
         attributes(resource, service.requireLoadBalancer(snapshot.path("region").asString(), snapshot.path("name").asString()));
         if (snapshot.hasNonNull("managedPolicies")) {

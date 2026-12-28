@@ -23,6 +23,7 @@ AWS::ApiGateway::Account	own
 AWS::ApiGateway::ApiKey	own
 AWS::ApiGateway::Authorizer	own
 AWS::ApiGateway::BasePathMapping	own
+AWS::ApiGateway::ClientCertificate	own
 AWS::ApiGateway::Deployment	own
 AWS::ApiGateway::DocumentationPart	own
 AWS::ApiGateway::DocumentationVersion	own

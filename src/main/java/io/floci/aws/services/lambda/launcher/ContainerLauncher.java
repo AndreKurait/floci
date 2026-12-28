@@ -32,6 +32,7 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.EfsVolumeMount;
 import io.floci.aws.services.efs.model.AccessPointDescription;
@@ -90,6 +91,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -163,6 +165,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final LambdaExecutionRoleCredentials executionRoleCredentials;
     private final Ec2Service ec2Service;
     private final EfsService efsService;
+    /** Null only where a test has no IAM; with enforcement on, no file system is mounted then. */
+    private final EfsClientAccess efsAccess;
     /** When off, each container's exit is watched with its own wait stream (ContainerExitWatcher). */
     private final DockerExitEvents exitEvents;
     private final LambdaContainerReconciler containerReconciler;
@@ -291,11 +295,13 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              DockerExitEvents exitEvents,
                              LambdaFunctionStore functionStore,
                              LambdaVpcNetworkManager vpcNetworkManager,
-                             LambdaImagePullService imagePulls, EfsService efsService) {
+                             LambdaImagePullService imagePulls, EfsService efsService,
+                             EfsClientAccess efsAccess) {
         this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
                 imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
-                functionStore, vpcNetworkManager, imagePulls, System::nanoTime, efsService);
+                functionStore, vpcNetworkManager, imagePulls, System::nanoTime, efsService, efsAccess,
+                EXTENSION_SHUTDOWN_BUDGET);
     }
 
     public ContainerLauncher(ContainerBuilder containerBuilder,
@@ -434,7 +440,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this(containerBuilder, lifecycleManager, streamingDocker, controlPlaneHttp, logStreamer,
                 imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager, layerService, awsEnv, executionRoleCredentials, ec2Service, exitEvents,
-                functionStore, vpcNetworkManager, imagePulls, nanoTime, efsService, EXTENSION_SHUTDOWN_BUDGET);
+                functionStore, vpcNetworkManager, imagePulls, nanoTime, efsService, null,
+                EXTENSION_SHUTDOWN_BUDGET);
     }
 
     /** Lets tests set the extension shutdown budget; {@code nanoTime} measures it. */
@@ -457,7 +464,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              LambdaFunctionStore functionStore,
                              LambdaVpcNetworkManager vpcNetworkManager,
                              LambdaImagePullService imagePulls,
-                             LongSupplier nanoTime, EfsService efsService,
+                             LongSupplier nanoTime, EfsService efsService, EfsClientAccess efsAccess,
                              Duration extensionShutdownBudget) {
         this.exitEvents = exitEvents;
         this.containerBuilder = containerBuilder;
@@ -476,6 +483,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this.executionRoleCredentials = executionRoleCredentials;
         this.ec2Service = ec2Service;
         this.efsService = efsService;
+        this.efsAccess = efsAccess;
         this.containerReconciler = new LambdaContainerReconciler(config, lifecycleManager);
         this.dnsResolver = new LambdaDnsResolver(containerBuilder, lifecycleManager, config);
         this.functionStore = functionStore;
@@ -747,7 +755,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
 
         if (fn.getFileSystemConfigs() != null && !fn.getFileSystemConfigs().isEmpty()) {
-            fn.getFileSystemConfigs().forEach(fileSystem -> mountEfsVolume(specBuilder, fileSystem));
+            fn.getFileSystemConfigs().forEach(fileSystem -> mountEfsVolume(specBuilder, fileSystem, () ->
+                    decideMount(fn, fileSystem.getArn(), lambdaAccountId, lambdaRegion)));
         }
 
         // For Image package type use ImageConfig.Command/EntryPoint/WorkingDirectory if set, otherwise fall back to Handler (Zip-style)
@@ -1590,14 +1599,36 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         return ContainerStorageHelper.prefixedDockerName(config, resolveContainerNamePrefix(config), "code-");
     }
 
-    private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem) {
+    /** {@code decision} is what the file system decides of the function, asked only with IAM enforcement on. */
+    private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem,
+                                Supplier<EfsClientAccess.Mount> decision) {
         String accessPointArn = fileSystem.getArn();
-        AccessPointDescription accessPoint = efsService.findAccessPointByArn(accessPointArn).orElse(null);
+        EfsClientAccess.Mount mount = config.services().iam().enforcementEnabled() ? decision.get()
+                : new EfsClientAccess.Mount(efsService.findAccessPointByArn(accessPointArn).orElse(null), true);
+        AccessPointDescription accessPoint = mount.accessPoint();
         if (accessPoint == null) {
             LOG.warnv("EFS access point {0} metadata unavailable; using floci.storage.efs fallback", accessPointArn);
         }
         EfsVolumeMount.attachLambda(specBuilder, lifecycleManager, config.storage().efs(), accessPoint,
-                efsVolumeName(accessPointArn), fileSystem.getLocalMountPath());
+                efsVolumeName(accessPointArn), fileSystem.getLocalMountPath(), !mount.writable());
+    }
+
+    /**
+     * Whether the function may mount the file system of the access point, as its execution role: "If the file system
+     * has a user-configured IAM policy, your function's execution role must have the correct elasticfilesystem
+     * permissions", with {@code elasticfilesystem:ClientWrite} "not required for read-only connections".
+     *
+     * @throws FileSystemMountException when it may not
+     */
+    private EfsClientAccess.Mount decideMount(LambdaFunction fn, String accessPointArn, String account,
+                                              String region) {
+        EfsClientAccess authorizer = Objects.requireNonNull(efsAccess, "The authorizer of EFS clients is unavailable");
+        try {
+            return authorizer.require(new EfsClientAccess.Client(account, region, fn::getVpcId, true, true,
+                    fn.getRole()), accessPointArn);
+        } catch (EfsClientAccess.MountRefusedException e) {
+            throw new FileSystemMountException(accessPointArn, e.getMessage());
+        }
     }
 
     /**

@@ -20,8 +20,8 @@ durations retain the default weight.
 
 The compiled-class comparison and disjoint-union gate still check the complete
 test manifest. Each shard runs plain JUnit classes concurrently with a five-minute fork limit,
-then Quarkus classes sequentially with a 25-minute fork limit, within a 45-minute job limit. The partitioner tests run on shard 1; run them
-locally with `python3 -m unittest discover -s .github/ci -p 'test_partition.py'`.
+then Quarkus classes sequentially with a 35-minute fork limit, within a 60-minute job limit. The partitioner tests run on
+shard 1; run them locally with `python3 -m unittest discover -s .github/ci -p 'test_partition.py'`.
 
 ## Runner capacity
 

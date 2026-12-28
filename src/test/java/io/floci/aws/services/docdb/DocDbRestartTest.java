@@ -51,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -1017,7 +1018,7 @@ class DocDbRestartTest {
             atTheWipe.run();
             clusterStore.clear();
             return null;
-        }).when(factory).clearAll();
+        }).when(factory).clearAll(anySet());
         StateResets.reset(factory, service);
     }
 

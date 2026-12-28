@@ -26,6 +26,8 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     private static final String DOCUMENT_ENGINE = "docdb";
     private static final String GRAPH_ENGINE = "neptune";
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
+    private static final String SOURCE = "Source";
+    private static final String TARGET = "Target";
 
     private static final Map<String, String> NAMED_ALIKE = Map.of(
             "TargetDBParameterGroupIdentifier", "DBParameterGroupName",
@@ -125,7 +127,11 @@ public class RdsStoredResourceArns implements StoredResourceArns {
             return Map.of(CLUSTER_MEMBERS, held);
         }
         Map<String, List<String>> recorded = new LinkedHashMap<>();
-        instanceMembers(arn).forEach((member, value) -> {
+        // The databases of a blue/green deployment, as DescribeBlueGreenDeployments names them.
+        Map<String, String> reported = rds.storedBlueGreenDeployment(arn)
+                .map(deployment -> Map.of(SOURCE, deployment.getSource(), TARGET, deployment.getTarget()))
+                .orElseGet(() -> instanceMembers(arn));
+        reported.forEach((member, value) -> {
             if (members.contains(member) && value != null && !value.isBlank()) {
                 recorded.put(member, List.of(value));
             }

@@ -91,6 +91,24 @@ class CloudFormationBucketPolicyOfAnotherAccountIntegrationTest extends CloudFor
         assertEquals(before, policy(own, ownBucket));
     }
 
+    // Guard: a second policy for the bucket needs the right to put it as the first did, and its refusal leaves that.
+    @Test
+    void aSecondPolicyOfTheStackNeedsTheRightToPutIt() {
+        String first = template("{\"Ref\":\"Bucket\"}");
+        deploy("CreateStack", caller(EVERYTHING), first, "CREATE_COMPLETE");
+        String before = policy(own, ownBucket);
+        String second = "\"Second\":{\"Type\":\"AWS::S3::BucketPolicy\",\"DependsOn\":\"Resource\",\"Properties\":{"
+                + "\"Bucket\":{\"Ref\":\"Bucket\"},\"PolicyDocument\":"
+                + document(account, "Second", ownBucket) + "}},";
+
+        deploy("UpdateStack", caller(allow("cloudformation:*", "s3:GetBucketPolicy")),
+                first.replace("\"Resource\":{", second + "\"Resource\":{"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("not authorized to perform: s3:PutBucketPolicy"));
+        assertEquals(before, policy(own, ownBucket));
+    }
+
     @Test
     void aStackStillWritesAndClearsThePolicyOfItsOwnBucket() {
         Map<String, String> caller = caller(EVERYTHING);

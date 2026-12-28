@@ -110,6 +110,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
                 .put("policy", held.getAccessPolicy());
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             settle(arn, wanted, region);
@@ -126,11 +127,13 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(before, "region");
         String arn = CfnRollback.snapshotText(before, "arn");
-        LogDestination prior = new LogDestination();
-        prior.setTargetArn(CfnRollback.snapshotText(before, "target"));
-        prior.setRoleArn(CfnRollback.snapshotText(before, "role"));
-        prior.setAccessPolicy(CfnRollback.snapshotText(before, "policy"));
-        settle(arn, prior, region);
+        if (!CfnRollback.takeTagsAlone(before)) {
+            LogDestination prior = new LogDestination();
+            prior.setTargetArn(CfnRollback.snapshotText(before, "target"));
+            prior.setRoleArn(CfnRollback.snapshotText(before, "role"));
+            prior.setAccessPolicy(CfnRollback.snapshotText(before, "policy"));
+            settle(arn, prior, region);
+        }
         retag(arn, region, CfnRollback.snapshotTagKeys(before), CfnRollback.snapshotTags(before));
         r.getAttributes().put(TAG_KEYS_ATTR, before.path("ownedTagKeys").toString());
         r.getAttributes().remove(SNAPSHOT_ATTR);

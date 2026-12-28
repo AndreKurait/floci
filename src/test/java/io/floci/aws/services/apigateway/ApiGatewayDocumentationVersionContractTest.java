@@ -91,7 +91,7 @@ class ApiGatewayDocumentationVersionContractTest {
             service.createDocumentationVersion(REGION, "old-api", Map.of("documentationVersion", version));
         }
         ApiGatewayService.DocumentationVersionPage page = service.getDocumentationVersions(REGION, "old-api", 1, null);
-        assertEquals(List.of("a"), page.items().stream().map(DocumentationVersion::version).toList());
+        assertEquals(List.of("c"), page.items().stream().map(DocumentationVersion::version).toList());
         String token = page.position();
         assertEquals(400, assertThrows(AwsException.class,
                 () -> service.getDocumentationVersions(REGION, "old-api", 2, token)).getHttpStatus());
@@ -108,8 +108,8 @@ class ApiGatewayDocumentationVersionContractTest {
             assertEquals(400, assertThrows(AwsException.class,
                     () -> service.getDocumentationVersions(REGION, "old-api", 1, invalid)).getHttpStatus());
         }
-        service.deleteDocumentationVersion(REGION, "old-api", "a");
-        assertEquals(List.of("b"), service.getDocumentationVersions(REGION, "old-api", 1, token).items().stream()
+        service.deleteDocumentationVersion(REGION, "old-api", "c");
+        assertEquals(List.of("a"), service.getDocumentationVersions(REGION, "old-api", 1, token).items().stream()
                 .map(DocumentationVersion::version).toList());
         for (int limit : List.of(0, -1, 501)) {
             assertEquals(400, assertThrows(AwsException.class,
@@ -190,7 +190,7 @@ class ApiGatewayDocumentationVersionContractTest {
                 new DocumentationVersion.Part(Map.of("type", "MODEL", "name", "Pet"), "{\"description\":\"Model docs\"}"),
                 new DocumentationVersion.Part(Map.of("type", "RESPONSE", "path", "/pets", "method", "GET", "statusCode", "200"),
                         "{\"description\":\"Response docs\"}"));
-        RestApiDocumentationExporter.apply(document, new DocumentationVersion("v1", null, 123, ACCOUNT, REGION, "old-api", parts), swagger);
+        RestApiDocumentationExporter.apply(document, new DocumentationVersion("v1", null, 123, 1, ACCOUNT, REGION, "old-api", parts), swagger);
         assertEquals(5, document.path("x-amazon-apigateway-documentation").path("documentationParts").size());
         assertEquals("deployed", document.path("info").path("version").asText());
         assertEquals("Deployed title", document.path("info").path("title").asText());

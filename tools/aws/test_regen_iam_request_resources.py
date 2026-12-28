@@ -4342,7 +4342,7 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {
-            "VpcId": {"shape": "String"}, "SubnetId": {"shape": "String"},
+            "VpcId": {"shape": "String", "documentation": "<p>The ID of the VPC.</p>"}, "SubnetId": {"shape": "String"},
             "NetworkInterfaceId": {"shape": "String"}, "Groups": {"shape": "GroupList"}}},
         "String": {"type": "string"}, "GroupList": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
@@ -4356,8 +4356,9 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
                                "ec2:Region", "ec2:Groups", "ec2:Attribute/${AttributeName}"]},
             {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
              "ConditionKeys": []}]}
-    # A key named as the member or as it without its Id; a list member, a key no member names, an ARN key with no
-    # type named as it and a key with a variable are left out.
+    # A key named as the member, and an ARN key the member botocore documents as the ID of the type the key names
+    # holds, with that type's ARN; a list member, a key no member names, an ARN key with no type named as it and a key
+    # with a variable are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
@@ -4367,6 +4368,48 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    # A member named as the key with `Id` after it, which botocore does not document as the type's ID, is not the key.
+    undocumented = {"shapes": {**model["shapes"], "NetworkInterface": {"type": "structure", "members": {
+        **model["shapes"]["NetworkInterface"]["members"], "VpcId": {"shape": "String"}}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": undocumented})
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
+        "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}}}}
+
+
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_id_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
+    model = {"shapes": {
+        "Subnet": {"type": "structure", "members": {
+            "SubnetId": documented("The ID of the subnet."),
+            "VpcId": documented("The ID of the VPC the subnet is in."),
+            "Ipv6Pool": documented("The ID of the VPC endpoint the subnet routes to."),
+            "OutpostArn": documented("The Amazon Resource Name (ARN) of the Outpost.")}},
+        "SecurityGroup": {"type": "structure", "members": {
+            "GroupId": documented("The ID of the security group."),
+            "VpcId": documented("The ID of the VPC for the security group.")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"
+
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": "ec2:Vpc", "Types": ["ARN"]},
+                                                 {"Name": "ec2:Outpost", "Types": ["ARN"]}],
+                "Resources": [{"Name": "subnet", "ARNFormats": [arn("subnet")], "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "security-group", "ARNFormats": [arn("security-group")],
+                               "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "vpc", "ARNFormats": [arn("vpc")]}]}
+    # What the ID is of ends before a clause of its own ("the VPC the subnet is in") or a "for" clause; a member
+    # documented as the ID of another type (the VPC endpoint's) is not the key's.
+    expected = {"ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}},
+                        "subnet": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == expected
+    # Two members documented as one type's ID name none of them.
+    model["shapes"]["Subnet"]["members"]["DefaultVpcId"] = documented("The ID of the default VPC.")
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {
+        "ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
 def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
@@ -4932,11 +4975,17 @@ def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_hol
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": twice}})
     assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
         "member": "OwnerId"}
-    # A namespace with no such source names no alias.
+    # The row gives the key as the owner of the resource with an AWS account ID among its values, so it is the one
+    # member documented as an account's ID; a row giving it as another resource's owner, or a namespace with no such
+    # source, reads no member for the key, no member being named as it.
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    another = ("Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS "
+               "account ID)")
+    rows.write_text(json.dumps({"keys": [{"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"],
+                                          "row": another}]}))
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
     monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
-    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
-        "member": "OwnerId"}
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
 
 
 PARENT_SHAPES = {
@@ -8599,6 +8648,54 @@ def test_a_rename_also_names_the_resource_under_its_new_name_and_path():
     with pytest.raises(ValueError, match="no NewUserName and NewPath"):
         r.with_renames([{"type": "user", "fill": {"UserNameWithPath": "UserName"}}], "iam:UpdateUser", sentence,
                        USERS_ARNS, USERS_FORMATS, models)
+
+
+def new_name_model(**documentation: str) -> dict:
+    codedeploy = model({"UpdateApplication": {"applicationName": "AppName", "newApplicationName": "AppName"},
+                        "UpdateDeploymentGroup": {"applicationName": "AppName",
+                                                  "currentDeploymentGroupName": "GroupName",
+                                                  "newDeploymentGroupName": "GroupName"},
+                        "GetApplication": {"applicationName": "AppName"}}, "codedeploy")
+    says = {"newApplicationName": "<p>The new name to give the application.</p>",
+            "newDeploymentGroupName": "<p>The new name of the deployment group, if you want to change it.</p>",
+            **documentation}
+    for operation in codedeploy["operations"].values():
+        for member, spec in codedeploy["shapes"][operation["input"]["shape"]]["members"].items():
+            spec["documentation"] = says.get(member, "<p>The current name.</p>")
+    return codedeploy
+
+
+APPLICATION_ROW = {"type": "application", "fill": {"ApplicationName": "applicationName"}}
+GROUP_ROW = {"type": "deploymentgroup", "fill": {"ApplicationName": "applicationName",
+                                                 "DeploymentGroupName": "currentDeploymentGroupName"}}
+
+
+def test_what_a_guide_says_needs_the_permission_on_both_names_is_checked_under_its_new_name_too():
+    models = {"codedeploy": new_name_model()}
+    assert r.with_new_names([APPLICATION_ROW], "codedeploy:UpdateApplication", models) == [
+        APPLICATION_ROW, {"type": "application", "fill": {"ApplicationName": "newApplicationName"},
+                          "unless": {"newApplicationName": [None]}}]
+    # A group keeps its application, and a row naming another resource by its ARN stays as it is.
+    trigger = {"types": ["deploymentgroup"], "arn": "triggerConfigurations[].triggerTargetArn"}
+    assert r.with_new_names([trigger, GROUP_ROW], "codedeploy:UpdateDeploymentGroup", models) == [
+        trigger, GROUP_ROW, {"type": "deploymentgroup",
+                             "fill": {"ApplicationName": "applicationName",
+                                      "DeploymentGroupName": "newDeploymentGroupName"},
+                             "unless": {"newDeploymentGroupName": [None]}}]
+    # Only what the guide says it of.
+    assert r.with_new_names([APPLICATION_ROW], "codedeploy:GetApplication", models) == [APPLICATION_ROW]
+    assert r.with_new_names([APPLICATION_ROW], "svc:UpdateApplication", models) == [APPLICATION_ROW]
+
+
+@pytest.mark.parametrize("rows, documentation", [
+    ([], {}),
+    ([APPLICATION_ROW, dict(APPLICATION_ROW, fill={"ApplicationName": "newApplicationName"})], {}),
+    ([APPLICATION_ROW], {"newApplicationName": "The name to give the application."}),
+    ([APPLICATION_ROW], {"newApplicationName": "The new name to give the deployment group."}),
+])
+def test_a_rename_whose_request_names_no_one_old_and_new_name_is_refused(rows, documentation):
+    with pytest.raises(ValueError, match="needs its permission on the old and the new name of the application"):
+        r.with_new_names(rows, "codedeploy:UpdateApplication", {"codedeploy": new_name_model(**documentation)})
 
 
 def test_an_operation_acting_on_its_signer_names_that_user_when_its_request_names_none():

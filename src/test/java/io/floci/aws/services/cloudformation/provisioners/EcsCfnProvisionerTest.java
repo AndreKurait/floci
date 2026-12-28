@@ -1439,7 +1439,25 @@ class EcsCfnProvisionerTest {
         assertEquals(renamed ? "old" : null, r.getPhysicalId());
         verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
         verify(ecs, never()).deleteCluster(anyString(), anyString());
+    }
+
+    // Catches: a stack's cluster with tags that CreateCluster and TagResource refuse.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aClustersTagsAreCheckedAsARequestsAreBeforeAnythingChanges(boolean update) {
+        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+        r.setPhysicalId(update ? "web" : null);
+        ObjectNode props = clusterWithInsights("enabled");
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, update ? ctx("web", clusterWithInsights("enabled")) : ctx()));
+
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
     }
 
     // Catches: a new cluster left behind under its name, which the next create of the stack is then refused.

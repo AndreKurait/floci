@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.servicediscovery.ServiceDiscoveryClient;
 import software.amazon.awssdk.services.servicediscovery.model.ServiceFilterName;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -87,6 +88,18 @@ abstract class CloudFormationConcurrentResources {
         assertEquals(CHILDREN, ec2.describeNatGateways(request -> request.filter(
                 Filter.builder().name("vpc-id").values(id("Vpc")).build())).natGateways().stream()
                 .flatMap(nat -> nat.natGatewayAddresses().stream()).map(address -> address.allocationId()).distinct().count());
+    }
+
+    // Catches: a policy that takes the one written beside it for one from outside the stack, and fails.
+    @Test
+    void policiesOfOneBucket() {
+        create("'Bucket':{'Type':'AWS::S3::Bucket'}",
+                each("Policy", "S3::BucketPolicy", "'Bucket':{'Ref':'Bucket'},'PolicyDocument':{'Version':'2012-10-17',"
+                        + "'Statement':[{'Sid':'Policy#','Effect':'Deny','Principal':'*','Action':'s3:GetObject',"
+                        + "'Resource':{'Fn::Sub':'${Bucket.Arn}/*'}}]}"));
+
+        assertEquals(1, statements(stack.client(S3Client.builder())
+                .getBucketPolicy(request -> request.bucket(id("Bucket"))).policy()));
     }
 
     @Test

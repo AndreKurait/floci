@@ -639,12 +639,13 @@ public class StsQueryHandler {
      * in the header or presigned in the query, which for an IAM user or a session is the account
      * that owns the key rather than the default one. A role session is matched as the role that
      * issued it, whose ARN keeps the path the session ARN drops. The trust policy's conditions see
-     * the request's keys: the global keys, those of the connection it was sent on, {@code sts:RoleSessionName},
-     * {@code sts:ExternalId} when the caller sends one, and the keys that say who is calling, which the resolved caller
-     * writes itself so that a trust policy reads the same principal as any other policy. A
-     * credential that resolves to no identity is the account root stand-in, carrying the account
-     * id as its {@code aws:userid} and {@code Account} as its {@code aws:PrincipalType}, as that
-     * principal does wherever else Floci builds it.
+     * the request's keys: the global keys, those of the connection it was sent on,
+     * {@code sts:RoleSessionName}, {@code sts:ExternalId} when the caller sends one, and the keys
+     * that say who is calling, which the resolved caller writes itself so that a trust policy
+     * reads the same principal as any other policy. A credential that resolves to no identity is
+     * the account root stand-in, carrying the account id as its {@code aws:userid} and
+     * {@code Account} as its {@code aws:PrincipalType}, as that principal does wherever else
+     * Floci builds it.
      */
     private Response enforceTrustPolicy(String iamAction, String roleArn, IamRole role, String roleAccountId,
                                         MultivaluedMap<String, String> params, MfaOutcome mfa,
@@ -679,8 +680,8 @@ public class StsQueryHandler {
         }
 
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
-                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId, "sts:AssumeRole");
-        putConnectionKeys(trustContext, "sts:AssumeRole");
+                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId, iamAction);
+        putConnectionKeys(trustContext, iamAction);
         if (sourceIdentity != null) {
             trustContext.put("sts:SourceIdentity", List.of(sourceIdentity));
         }
@@ -767,26 +768,6 @@ public class StsQueryHandler {
             }
         }
         return null;
-    }
-
-    /**
-     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
-     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
-     */
-    private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
-        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
-                regionResolver.getRegion(), roleAccountId, action);
-        putConnectionKeys(keys, action);
-        return keys;
-    }
-
-    /**
-     * Adds the keys the connection of the request being served gives it, {@code aws:SecureTransport},
-     * {@code aws:SourceIp} and the ones the client sends in a header, read as the enforcement filter reads them for the
-     * caller's own policies. AWS has no gateway endpoint for STS, so none is made through one.
-     */
-    private void putConnectionKeys(Map<String, List<String>> keys, String action) {
-        IamConditionContextResolver.putConnectionKeys(keys, RequestConnection.ofCurrent(currentRequest), action);
     }
 
     /** AssumeRole's refusal of {@code callerArn} by the role's trust policy, for {@code action}, logged. */
@@ -885,6 +866,26 @@ public class StsQueryHandler {
     /** The ARN STS names the caller by, as {@code GetCallerIdentity} reports it. */
     private String callerArn() {
         return CallerIdentityArn.of(iamService, regionResolver, callerAccessKeyId(), regionResolver.getAccountId());
+    }
+
+    /**
+     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
+     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     */
+    private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
+        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
+                regionResolver.getRegion(), roleAccountId, action);
+        putConnectionKeys(keys, action);
+        return keys;
+    }
+
+    /**
+     * Adds the keys the connection of the request being served gives it, {@code aws:SecureTransport},
+     * {@code aws:SourceIp} and the ones the client sends in a header, read as the enforcement filter reads them for the
+     * caller's own policies. AWS has no gateway endpoint for STS, so none is made through one.
+     */
+    private void putConnectionKeys(Map<String, List<String>> keys, String action) {
+        IamConditionContextResolver.putConnectionKeys(keys, RequestConnection.ofCurrent(currentRequest), action);
     }
 
     private String canonicalRoleArn(IamRole role, String accountId, String roleName) {
@@ -1021,7 +1022,7 @@ public class StsQueryHandler {
                 CognitoIdentityCredentials.Credentials issued = cognitoIdentities.get().assumeRole(
                         webIdentityToken, roleArn, sessionName, durationSeconds, getParam(params, "Policy"),
                         getIntParam(params, "MinimumSessionTokenSize", 0),
-                        federatedRequestKeys("sts:AssumeRoleWithWebIdentity", roleArn, accountId));
+                        federatedRequestKeys(iamAction, roleArn, accountId));
                 String result = new XmlBuilder()
                         .raw(credentialsXml(issued.accessKeyId(), issued.secretKey(), issued.sessionToken(), issued.expiration()))
                         .start("AssumedRoleUser").elem("Arn", issued.assumedRoleArn())
@@ -1345,8 +1346,7 @@ public class StsQueryHandler {
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> requestKeys = federatedRequestKeys("sts:AssumeRoleWithWebIdentity", roleArn,
-                roleAccountId);
+        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
@@ -1619,7 +1619,7 @@ public class StsQueryHandler {
         // have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
-        Map<String, List<String>> requestKeys = federatedRequestKeys("sts:AssumeRoleWithSAML", roleArn, accountId);
+        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, accountId);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
         requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.signingKeyHash()));

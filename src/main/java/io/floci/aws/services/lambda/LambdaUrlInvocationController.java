@@ -44,7 +44,6 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -167,11 +166,15 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
-        Optional<String> scopeRefusal = urlAuthorizer.scopeRefusal(urlConfig, region, headers, uriInfo);
-        if (scopeRefusal.isPresent()) {
-            return withCors(invalidSignature(scopeRefusal.get()), cors, headers);
+        LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, region, headers, uriInfo);
+        if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_SERVICE) {
+            return withCors(invalidSignature("Credential should be scoped to correct service: '"
+                    + LambdaUrlAuthorizer.SIGNING_NAME + "'. "), cors, headers);
         }
-        if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
+        if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_REGION) {
+            return withCors(invalidSignature("Credential should be scoped to a valid region. "), cors, headers);
+        }
+        if (decision != LambdaUrlAuthorizer.Decision.INVOKE) {
             return withCors(forbidden(), cors, headers);
         }
 
@@ -416,7 +419,7 @@ public class LambdaUrlInvocationController {
                 .build();
     }
 
-    /** Lambda's answer to a request that is signed for something else. */
+    /** Lambda's answer to a request that is signed for something else, down to the space that ends its message. */
     private Response invalidSignature(String message) {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "InvalidSignatureException")

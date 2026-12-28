@@ -115,6 +115,7 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
                 .put("accepterDns", held.isAccepterAllowRemoteVpcDnsResolution())
                 .put("requesterDns", held.isRequesterAllowRemoteVpcDnsResolution());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             settleOptions(region, id, role, accepterDns, requesterDns);
@@ -201,10 +202,12 @@ public class Ec2VpcPeeringConnectionCfnProvisioner implements CfnResourceProvisi
         }
         String region = CfnRollback.snapshotText(before, "region");
         String id = CfnRollback.snapshotText(before, "id");
-        PeerRole role = new PeerRole(CfnRollback.snapshotText(before, "roleArn"),
-                CfnRollback.snapshotText(before, "stsRegion"));
-        settleOptions(region, id, role, before.path("accepterDns").booleanValue(),
-                before.path("requesterDns").booleanValue());
+        if (!CfnRollback.takeTagsAlone(before)) {
+            PeerRole role = new PeerRole(CfnRollback.snapshotText(before, "roleArn"),
+                    CfnRollback.snapshotText(before, "stsRegion"));
+            settleOptions(region, id, role, before.path("accepterDns").booleanValue(),
+                    before.path("requesterDns").booleanValue());
+        }
         Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }

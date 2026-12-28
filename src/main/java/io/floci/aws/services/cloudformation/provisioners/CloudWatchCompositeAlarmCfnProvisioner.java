@@ -88,6 +88,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
             if (held != null) {
                 snapshot.set("alarm", MAPPER.valueToTree(held));
+                CfnRollback.noteTagsAlone(snapshot, resource, ctx);
             }
             snapshot.set("attributes", MAPPER.valueToTree(priorAttributes));
             Set<String> changedKeys = new TreeSet<>(desiredTags.keySet());
@@ -109,6 +110,10 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                 new CloudWatchAlarmPut(CloudWatchAlarmPut.COMPOSITE, name, held.getAlarmActions(),
                         held.getActionConfiguration(), Map.of()).undoes(resource, ctx);
             }
+        }
+        if (inPlace && held == null) {
+            // It was deleted outside the stack, and the rollback deletes the one made again.
+            ctx.undoneByDelete(resource);
         }
         if (inPlace) {
             if (!ctx.leavesTags(resource)) {
@@ -188,7 +193,9 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             if (snapshot.has("alarm")) {
                 CompositeAlarm original = MAPPER.treeToValue(snapshot.get("alarm"), CompositeAlarm.class);
                 Map<String, String> originalTags = Map.copyOf(original.getTags());
-                service.putCompositeAlarm(original, region);
+                if (!CfnRollback.takeTagsAlone(snapshot)) {
+                    service.putCompositeAlarm(original, region);
+                }
                 Set<String> changed = tagKeys(snapshot.path("changedTagKeys").toString());
                 reconcileTags(original.getAlarmArn(), changed, originalTags.entrySet().stream()
                         .filter(entry -> changed.contains(entry.getKey()))

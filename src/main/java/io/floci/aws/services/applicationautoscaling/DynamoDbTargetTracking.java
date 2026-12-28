@@ -142,7 +142,8 @@ final class DynamoDbTargetTracking {
         List<Alarm> result = new ArrayList<>();
         try {
             for (int kind : alarmKinds(policy)) {
-                String name = ApplicationAutoScalingService.alarmName(policy, SUFFIXES.get(kind));
+                String name = ApplicationAutoScalingService.targetTrackingAlarmName(
+                        policy.getResourceId(), SUFFIXES.get(kind));
                 MetricAlarm alarm = configuration(policy, kind, current.capacity(), name);
                 // Track a new name before a persistence call whose failure may follow its write.
                 Alarm identity = new Alarm(name, null);

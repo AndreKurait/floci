@@ -79,9 +79,8 @@ import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
-import io.floci.aws.services.efs.EfsVolumeMount;
-import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -186,7 +185,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final EcsTaskRoleCredentials taskRoleCredentials;
     private final EcsCredentialsProxy credentialsProxy;
     private final EcsTaskLinkLocalAddresses linkLocalAddresses;
-    private final EfsService efsService;
+    private final EcsEfsVolumes efsMounts;
     private EcsHostAlias hostAlias;
     private final EcsImagePullService imagePulls;
     private final EcsServiceConnectProxy serviceConnectProxy;
@@ -225,7 +224,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsImagePullService imagePulls,
                                EcsServiceConnectProxy serviceConnectProxy,
                                EcsTaskSecrets taskSecrets,
-                               EcsRoleTrust roleTrust) {
+                               EcsRoleTrust roleTrust,
+                               EfsClientAccess efsAccess) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -244,7 +244,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.taskRoleCredentials = taskRoleCredentials;
         this.credentialsProxy = credentialsProxy;
         this.linkLocalAddresses = linkLocalAddresses;
-        this.efsService = efsService;
+        this.efsMounts = new EcsEfsVolumes(config, lifecycleManager, efsService, efsAccess);
         this.serviceConnectProxy = serviceConnectProxy;
         this.taskSecrets = taskSecrets;
         this.roleTrust = roleTrust;
@@ -278,7 +278,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
                 ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
-                vpcNetworks, imagePulls, serviceConnectProxy, taskSecrets, null);
+                vpcNetworks, imagePulls, serviceConnectProxy, taskSecrets, null, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -964,7 +964,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                 specBuilder.withBind(sourcePath, mp.containerPath());
                             }
                         } else if (efs != null) {
-                            mountEfsVolume(specBuilder, efs, mp, region);
+                            efsMounts.mount(specBuilder, efs, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()),
+                                    efsClient(task, taskDef, efs, region, dnsVpc));
                         } else if (ephemeralVolume != null) {
                             if (taskVolumeNames.add(ephemeralVolume)) {
                                 Map<String, String> labels = new LinkedHashMap<>(ownerLabels());
@@ -3078,6 +3079,15 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return new TaskRoleCredentialEndpoint(relativeUri.get(), network.get());
     }
 
+    /** The task as it mounts {@code efs}: with IAM authorization as its task role, which ECS has to be let assume. */
+    private EcsEfsVolumes.Task efsClient(EcsTask task, TaskDefinition taskDef, EfsVolumeConfiguration efs,
+                                         String region, ClientVpc vpc) {
+        String roleArn = "ENABLED".equals(efs.iam()) ? taskRoleArn(task, taskDef) : null;
+        requireRoleAssumable(task, roleArn, "task role");
+        return new EcsEfsVolumes.Task(AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()),
+                region, roleArn, () -> vpc == null ? null : vpc.vpcId());
+    }
+
     /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */
     public static String taskRoleArn(EcsTask task, TaskDefinition taskDef) {
         TaskOverride overrides = task.getOverrides();
@@ -3983,40 +3993,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Materialises an EFS-configured task volume as a shared local Docker named volume scoped to
-     * both the file system and the mount's effective root (see {@link #efsVolumeToken}), then
-     * initialises the volume root's POSIX ownership to emulate the EFS access point's
-     * RootDirectory.CreationInfo and PosixUser. Missing access point metadata falls back to
-     * {@code floci.storage.efs}. Identity is emulated by changing the container's user and groups.
-     */
-    private void mountEfsVolume(ContainerBuilder.Builder specBuilder, EfsVolumeConfiguration efs, MountPoint mp,
-                                String region) {
-        String efsVolumeName = efsVolumeName(efs.fileSystemId(), efs.accessPointId(), efs.rootDirectory());
-        EfsVolumeMount.attach(specBuilder, lifecycleManager, config.storage().efs(), resolveEfsAccessPoint(efs, region),
-                efsVolumeName, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()));
-    }
-
-    private AccessPointDescription resolveEfsAccessPoint(EfsVolumeConfiguration efs, String region) {
-        if (efs.accessPointId() == null || efs.accessPointId().isBlank()) {
-            return null;
-        }
-        List<AccessPointDescription> accessPoints = efsService != null
-                ? efsService.describeAccessPoints(region, null, efs.accessPointId()) : List.of();
-        if (accessPoints.isEmpty()) {
-            LOG.warnv("EFS access point {0} metadata unavailable in region {1}; using floci.storage.efs fallback",
-                    efs.accessPointId(), region);
-            return null;
-        }
-        AccessPointDescription accessPoint = accessPoints.getFirst();
-        if (!efs.fileSystemId().equals(accessPoint.getFileSystemId())) {
-            throw new AwsException("ClientException",
-                    "EFS access point " + efs.accessPointId() + " does not belong to file system " + efs.fileSystemId(),
-                    400);
-        }
-        return accessPoint;
-    }
-
-    /**
      * Name of the local Docker named volume backing an EFS-configured task volume, scoped to
      * both the file system and the mount's effective root so two mounts of the same file system
      * with a different {@code rootDirectory}/{@code accessPointId} land on isolated volumes
@@ -4025,7 +4001,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * AWS an access point's own root directory takes precedence over any {@code rootDirectory}
      * on the volume.
      */
-    static String efsVolumeToken(String fileSystemId, String accessPointId, String rootDirectory) {
+    public static String efsVolumeToken(String fileSystemId, String accessPointId, String rootDirectory) {
         if (accessPointId != null && !accessPointId.isBlank()) {
             return "efs-" + fileSystemId + "-" + Digests.sha256Hex("accessPoint:" + accessPointId);
         }
@@ -4034,22 +4010,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return "efs-" + fileSystemId;
         }
         return "efs-" + fileSystemId + "-" + Digests.sha256Hex(normalizedRoot);
-    }
-
-    /**
-     * The volume name for {@link #efsVolumeToken}. EFS volumes hold user data but carry no
-     * persisted-name record, so probe: one created before the {@code floci-aws-} migration keeps
-     * its legacy name, and its data, forever. Only when no legacy volume exists is the current
-     * name used. The probe stays indefinitely; it is what makes upgrades across several versions
-     * safe.
-     */
-    private String efsVolumeName(String fileSystemId, String accessPointId, String rootDirectory) {
-        String token = efsVolumeToken(fileSystemId, accessPointId, rootDirectory);
-        String legacyName = ContainerStorageHelper.legacyDockerName(config, token);
-        if (lifecycleManager.volumeExists(legacyName)) {
-            return legacyName;
-        }
-        return ContainerStorageHelper.dockerName(config, token);
     }
 
     /**

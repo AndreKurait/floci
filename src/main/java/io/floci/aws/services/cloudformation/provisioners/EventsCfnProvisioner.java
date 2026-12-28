@@ -333,7 +333,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             if (ctx.isUpdate()) {
-                snapshotBeforeUpdate(r, ruleName, busName, ctx.region(), priorIdentity, settingsBefore,
+                snapshotBeforeUpdate(r, ruleName, busName, kept, ctx, priorIdentity, settingsBefore,
                         before == null ? null : before.getCreatedAt());
             }
             if (!leavesTargets) {
@@ -471,9 +471,14 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      * <p>The rule name, its bus and the region travel with the targets because the rollback hook is
      * handed the stack resource alone, and those three are how targets are addressed.
      */
-    private void snapshotBeforeUpdate(StackResource r, String ruleName, String busName, String region,
-                                      ObjectNode priorIdentity, JsonNode settingsBefore, Instant createdAt) {
+    private void snapshotBeforeUpdate(StackResource r, String ruleName, String busName, boolean kept,
+                                      ProvisionContext ctx, ObjectNode priorIdentity, JsonNode settingsBefore,
+                                      Instant createdAt) {
+        String region = ctx.region();
         ObjectNode snapshot = MAPPER.createObjectNode();
+        if (kept) {
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        }
         snapshot.put("ruleName", ruleName);
         snapshot.put("busName", busName);
         snapshot.put("region", region);
@@ -656,6 +661,13 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreRule(StackResource resource, JsonNode snapshot, String ruleName, String busName,
                              String region) {
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(snapshot, ruleName, busName, region);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+    }
+
+    private void restoreSettings(JsonNode snapshot, String ruleName, String busName, String region) {
         List<Target> restored = MAPPER.convertValue(
                 snapshot.path("targets"), new TypeReference<List<Target>>() { });
         Set<String> restoredIds = restored.stream().map(Target::getId).collect(Collectors.toSet());
@@ -673,7 +685,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         if (!restored.isEmpty()) {
             eventBridgeService.restoreAcceptedTargets(ruleName, busName, restored, region);
         }
-        MovedTags.restore(resource, this::tagCalls);
     }
 
     /** A snapshotted string, or null when the rule carried none. */
@@ -1109,6 +1120,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("policy", bus.getPolicy());
             snapshot.put("managedPolicy", r.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR));
         }
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         CfnRollback.putTagSnapshot(snapshot, leavesTags ? Set.of() : touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         if (!leavesTags) {
@@ -1183,7 +1195,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
         reconcileEventBusTags(JsonNodes.asText(snapshot.path("arn")), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot), JsonNodes.asText(snapshot.path("region")));
-        if (snapshot.has("name")) {
+        if (snapshot.has("name") && !CfnRollback.takeTagsAlone(snapshot)) {
             eventBridgeService.restoreEventBusConfiguration(JsonNodes.asText(snapshot.path("name")),
                     snapshotText(snapshot, "kmsKeyIdentifier"), snapshotText(snapshot, "deadLetterConfig"),
                     snapshotText(snapshot, "logConfig"), JsonNodes.asText(snapshot.path("region")));

@@ -644,7 +644,7 @@ class MemoryDbRuntimeRestoreTest {
             atTheWipe.run();
             clusters.clear();
             return null;
-        }).when(factory).clearAll();
+        }).when(factory).clearAll(anySet());
         StateResets.reset(factory, service);
     }
 

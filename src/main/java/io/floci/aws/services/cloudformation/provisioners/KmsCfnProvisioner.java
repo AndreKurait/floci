@@ -314,6 +314,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
         snapshot.put("rotationPeriod", rotationPeriodOf(key));
         Ec2Tags.snapshotOwned(snapshot, priorTagKeys, desiredTags, key.getTags(), r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.setPhysicalId(keyId);
         r.getAttributes().put("Arn", key.getArn());
         r.getAttributes().put("KeyId", keyId);
@@ -407,6 +408,12 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private void restore(JsonNode snapshot) {
         String keyId = JsonNodes.asText(snapshot.path("keyId"));
         String region = JsonNodes.asText(snapshot.path("region"));
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            CfnRollback.reconcileTags(Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot),
+                    dropped -> kmsService.untagResource(keyId, dropped, region),
+                    added -> kmsService.tagResource(keyId, added, region));
+            return;
+        }
         String description = CfnRollback.snapshotText(snapshot, "description");
         converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
                 CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),

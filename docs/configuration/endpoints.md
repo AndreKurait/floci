@@ -46,6 +46,24 @@ curl -s http://localhost:4566/_floci/health
 
 `POST /_floci/state/reset` clears every service's state, stops the containers Floci started, and runs each service's bootstrap again, so the emulator looks freshly started. It answers 409 and changes nothing when a service cannot be reset, such as DynamoDB with the DynamoDB Local backend.
 
+Reset also removes persisted JSON stores and WAL files for services not used since startup. It keeps the local CA,
+cached AWS price lists under `<persistent-path>/pricing`, and every file or directory that a setting names, such as
+`AI_MOCK_CONFIG`, `SFN_MOCK_CONFIG`, the Pricing snapshot path, `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH`,
+`FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH`, `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE`,
+`FLOCI_STORAGE_REGION_MIGRATION_FILE`, `FLOCI_SERVICES_LAMBDA_PACKAGES_PATH` and the `FLOCI_DOCKER_DOCKER_CONFIG_PATH`
+directory, so there is no need to replace the data volume, trust a new CA or log in to registries again.
+
+Any other file under the persistent path that ends in `.json` or `.wal` is deleted, also one that Floci did not write,
+such as the source of a function that is mounted from there for hot reload. Keep such files outside of it.
+
+With `FLOCI_STORAGE_HOST_PERSISTENT_PATH`, the data of databases, brokers and other containers stays in the directory of
+its service, such as `<persistent-path>/rds`. A directory that Floci may not read, such as `lost+found` at the top of a
+volume, makes reset keep the stores of services not used since startup that lie beside it; the log names it.
+
+Reset keeps the Region migration file but can delete the stores its mappings name. A service not used since startup,
+such as AppConfig, then fails its next call with a missing migration source. Unset
+`FLOCI_STORAGE_REGION_MIGRATION_FILE` and restart Floci after a reset.
+
 ## TLS certificate
 
 ```bash

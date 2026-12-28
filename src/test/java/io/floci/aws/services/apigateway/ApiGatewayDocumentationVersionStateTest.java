@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -95,7 +96,7 @@ class ApiGatewayDocumentationVersionStateTest {
         read.setDescription("changed alias");
         assertEquals(stored, rows.get(ACCOUNT + "/" + key).orElseThrow());
         assertEquals("original", store.get(key).orElseThrow().getTags().get("owned"));
-        DocumentationVersion snapshot = new DocumentationVersion("v1", "description", 123, ACCOUNT, REGION, "api",
+        DocumentationVersion snapshot = new DocumentationVersion("v1", "description", 123, 1, ACCOUNT, REGION, "api",
                 List.of(new DocumentationVersion.Part(Map.of("type", "API"), "{}")));
         store.publish(snapshot, null, null);
         assertEquals(Set.of(key), store.keys());
@@ -107,6 +108,30 @@ class ApiGatewayDocumentationVersionStateTest {
         assertTrue(store.keys().isEmpty());
         assertEquals("v1", store.version(REGION, "api", "v1").orElseThrow().version());
         assertFalse(JSON.writeValueAsString(original).contains("documentationVersion"));
+    }
+
+    /** Versions an earlier Floci stored have no place in the order of creation: they come first, by name. */
+    @Test
+    void versionsStoredWithoutASequenceAreReadAndListedFirst() {
+        InMemoryStorage<String, JsonNode> rows = new InMemoryStorage<>();
+        ApiGatewayService service = service(rows);
+        String api = service.createRestApi(REGION, Map.of("name", "earlier")).getId();
+        for (String version : List.of("b", "a")) {
+            service.createDocumentationVersion(REGION, api, Map.of("documentationVersion", version));
+        }
+        for (String key : Set.copyOf(rows.keys())) {
+            ObjectNode row = (ObjectNode) rows.get(key).orElseThrow().deepCopy();
+            assertTrue(row.has("sequence"));
+            row.remove("sequence");
+            rows.put(key, row);
+        }
+
+        service.createDocumentationVersion(REGION, api, Map.of("documentationVersion", "0"));
+
+        ApiGatewayService.DocumentationVersionPage first = service.getDocumentationVersions(REGION, api, 2, null);
+        assertEquals(List.of("a", "b"), first.items().stream().map(DocumentationVersion::version).toList());
+        assertEquals(List.of("0"), service.getDocumentationVersions(REGION, api, 2, first.position()).items().stream()
+                .map(DocumentationVersion::version).toList());
     }
 
     @ParameterizedTest

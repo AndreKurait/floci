@@ -41,6 +41,8 @@
     "AWS::ECS::Service": "AWS::ECS::Service",
     "AWS::ElastiCache::CacheCluster": "AWS::ElastiCache::CacheCluster",
     "AWS::ElastiCache::ReplicationGroup": "AWS::ElastiCache::ReplicationGroup",
+    "AWS::ElastiCache::ServerlessCache": "AWS::ElastiCache::ServerlessCache",
+    "AWS::ElastiCache::User": "AWS::ElastiCache::User",
     "AWS::ElasticLoadBalancing::LoadBalancer": "AWS::ElasticLoadBalancing::LoadBalancer",
     "AWS::ElasticLoadBalancingV2::Listener": "AWS::ElasticLoadBalancingV2::Listener",
     "AWS::ElasticLoadBalancingV2::ListenerRule": "AWS::ElasticLoadBalancingV2::ListenerRule",
@@ -6916,6 +6918,189 @@
         "Key"
       ]
     },
+    "AWS::ElastiCache::ServerlessCache": {
+      "type": "structure",
+      "members": {
+        "ServerlessCacheName": "String",
+        "Description": "String",
+        "Engine": "String",
+        "MajorEngineVersion": "String",
+        "FullEngineVersion": "String",
+        "CacheUsageLimits": "AWS::ElastiCache::ServerlessCache/CacheUsageLimits",
+        "KmsKeyId": "String",
+        "SecurityGroupIds": "AWS::ElastiCache::ServerlessCache.SecurityGroupIds",
+        "SnapshotArnsToRestore": "AWS::ElastiCache::ServerlessCache.SnapshotArnsToRestore",
+        "Tags": "AWS::ElastiCache::ServerlessCache.Tags",
+        "UserGroupId": "String",
+        "SubnetIds": "AWS::ElastiCache::ServerlessCache.SubnetIds",
+        "SnapshotRetentionLimit": "Integer",
+        "DailySnapshotTime": "String",
+        "NetworkType": "AWS::ElastiCache::ServerlessCache/NetworkType",
+        "ConnectionType": "AWS::ElastiCache::ServerlessCache/ConnectionType",
+        "CreateTime": "String",
+        "Status": "String",
+        "Endpoint": "AWS::ElastiCache::ServerlessCache/Endpoint",
+        "ReaderEndpoint": "AWS::ElastiCache::ServerlessCache/Endpoint",
+        "ARN": "String",
+        "FinalSnapshotName": "String"
+      },
+      "required": [
+        "ServerlessCacheName",
+        "Engine"
+      ]
+    },
+    "AWS::ElastiCache::ServerlessCache.SecurityGroupIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::ServerlessCache.SnapshotArnsToRestore": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::ServerlessCache.SubnetIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::ServerlessCache.Tags": {
+      "type": "list",
+      "member": "AWS::ElastiCache::ServerlessCache/Tag",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::ServerlessCache/CacheUsageLimits": {
+      "type": "structure",
+      "members": {
+        "DataStorage": "AWS::ElastiCache::ServerlessCache/DataStorage",
+        "ECPUPerSecond": "AWS::ElastiCache::ServerlessCache/ECPUPerSecond"
+      }
+    },
+    "AWS::ElastiCache::ServerlessCache/ConnectionType": {
+      "type": "string"
+    },
+    "AWS::ElastiCache::ServerlessCache/DataStorage": {
+      "type": "structure",
+      "members": {
+        "Minimum": "Integer",
+        "Maximum": "Integer",
+        "Unit": "String"
+      },
+      "required": [
+        "Unit"
+      ]
+    },
+    "AWS::ElastiCache::ServerlessCache/ECPUPerSecond": {
+      "type": "structure",
+      "members": {
+        "Minimum": "Integer",
+        "Maximum": "Integer"
+      }
+    },
+    "AWS::ElastiCache::ServerlessCache/Endpoint": {
+      "type": "structure",
+      "members": {
+        "Address": "String",
+        "Port": "String"
+      }
+    },
+    "AWS::ElastiCache::ServerlessCache/NetworkType": {
+      "type": "string"
+    },
+    "AWS::ElastiCache::ServerlessCache/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ElastiCache::ServerlessCache/Tag.Key",
+        "Value": "AWS::ElastiCache::ServerlessCache/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::ElastiCache::ServerlessCache/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::ElastiCache::ServerlessCache/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::ElastiCache::User": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "UserId": "AWS::ElastiCache::User.UserId",
+        "UserName": "String",
+        "Engine": "String",
+        "AccessString": "String",
+        "NoPasswordRequired": "Boolean",
+        "Passwords": "AWS::ElastiCache::User.Passwords",
+        "Arn": "String",
+        "AuthenticationMode": "AWS::ElastiCache::User.AuthenticationMode",
+        "Tags": "AWS::ElastiCache::User.Tags"
+      },
+      "required": [
+        "UserId",
+        "UserName",
+        "Engine"
+      ]
+    },
+    "AWS::ElastiCache::User.AuthenticationMode": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Passwords": "AWS::ElastiCache::User.AuthenticationMode.Passwords"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::ElastiCache::User.AuthenticationMode.Passwords": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::User.Passwords": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::User.Tags": {
+      "type": "list",
+      "member": "AWS::ElastiCache::User/Tag",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::ElastiCache::User.UserId": {
+      "type": "string",
+      "pattern": "[a-z][a-z0-9\\\\-]*"
+    },
+    "AWS::ElastiCache::User/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::ElastiCache::User/Tag.Key",
+        "Value": "AWS::ElastiCache::User/Tag.Value"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::ElastiCache::User/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
+    "AWS::ElastiCache::User/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.\\/=+:\\-@]*$"
+    },
     "AWS::ElasticLoadBalancing::LoadBalancer": {
       "type": "structure",
       "members": {
@@ -12248,15 +12433,16 @@
     "AWS::SES::ConfigurationSet": {
       "type": "structure",
       "members": {
-        "Name": "AWS::SES::ConfigurationSet.Name",
-        "TrackingOptions": "AWS::SES::ConfigurationSet/TrackingOptions",
-        "DeliveryOptions": "AWS::SES::ConfigurationSet/DeliveryOptions",
-        "ReputationOptions": "AWS::SES::ConfigurationSet/ReputationOptions",
         "SendingOptions": "AWS::SES::ConfigurationSet/SendingOptions",
         "SuppressionOptions": "AWS::SES::ConfigurationSet/SuppressionOptions",
+        "TrackingOptions": "AWS::SES::ConfigurationSet/TrackingOptions",
+        "ReputationOptions": "AWS::SES::ConfigurationSet/ReputationOptions",
         "VdmOptions": "AWS::SES::ConfigurationSet/VdmOptions",
         "ArchivingOptions": "AWS::SES::ConfigurationSet/ArchivingOptions",
-        "Tags": "AWS::SES::ConfigurationSet.Tags"
+        "ContactListOptions": "AWS::SES::ConfigurationSet/ContactListOptions",
+        "DeliveryOptions": "AWS::SES::ConfigurationSet/DeliveryOptions",
+        "Tags": "AWS::SES::ConfigurationSet.Tags",
+        "Name": "AWS::SES::ConfigurationSet.Name"
       }
     },
     "AWS::SES::ConfigurationSet.Name": {
@@ -12275,6 +12461,15 @@
         "ArchiveArn": "String"
       }
     },
+    "AWS::SES::ConfigurationSet/ContactListOptions": {
+      "type": "structure",
+      "members": {
+        "ListManagementOptions": "AWS::SES::ConfigurationSet/ListManagementOptions"
+      },
+      "required": [
+        "ListManagementOptions"
+      ]
+    },
     "AWS::SES::ConfigurationSet/DashboardOptions": {
       "type": "structure",
       "members": {
@@ -12291,9 +12486,9 @@
     "AWS::SES::ConfigurationSet/DeliveryOptions": {
       "type": "structure",
       "members": {
-        "TlsPolicy": "AWS::SES::ConfigurationSet/DeliveryOptions.TlsPolicy",
+        "MaxDeliverySeconds": "Double",
         "SendingPoolName": "String",
-        "MaxDeliverySeconds": "Double"
+        "TlsPolicy": "AWS::SES::ConfigurationSet/DeliveryOptions.TlsPolicy"
       }
     },
     "AWS::SES::ConfigurationSet/DeliveryOptions.TlsPolicy": {
@@ -12313,13 +12508,31 @@
       "type": "string",
       "pattern": "ENABLED|DISABLED"
     },
+    "AWS::SES::ConfigurationSet/ListManagementOptions": {
+      "type": "structure",
+      "members": {
+        "ContactListName": "AWS::SES::ConfigurationSet/ListManagementOptions.ContactListName",
+        "TopicName": "AWS::SES::ConfigurationSet/ListManagementOptions.TopicName"
+      },
+      "required": [
+        "ContactListName"
+      ]
+    },
+    "AWS::SES::ConfigurationSet/ListManagementOptions.ContactListName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
+    "AWS::SES::ConfigurationSet/ListManagementOptions.TopicName": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+    },
     "AWS::SES::ConfigurationSet/MessageThreading": {
       "type": "structure",
       "members": {
         "Status": "String",
-        "ReplyRuleSetArn": "AWS::SES::ConfigurationSet/MessageThreading.ReplyRuleSetArn",
+        "ReplyToDisplayName": "AWS::SES::ConfigurationSet/MessageThreading.ReplyToDisplayName",
         "ReplyToLocalPartPrefix": "AWS::SES::ConfigurationSet/MessageThreading.ReplyToLocalPartPrefix",
-        "ReplyToDisplayName": "AWS::SES::ConfigurationSet/MessageThreading.ReplyToDisplayName"
+        "ReplyRuleSetArn": "AWS::SES::ConfigurationSet/MessageThreading.ReplyRuleSetArn"
       },
       "required": [
         "Status"
@@ -12381,8 +12594,8 @@
     "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold": {
       "type": "structure",
       "members": {
-        "ConditionThresholdEnabled": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.ConditionThresholdEnabled",
-        "OverallConfidenceThreshold": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold"
+        "OverallConfidenceThreshold": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.OverallConfidenceThreshold",
+        "ConditionThresholdEnabled": "AWS::SES::ConfigurationSet/SuppressionOptions.ValidationOptions.ConditionThreshold.ConditionThresholdEnabled"
       },
       "required": [
         "ConditionThresholdEnabled"
@@ -12408,8 +12621,8 @@
     "AWS::SES::ConfigurationSet/Tag": {
       "type": "structure",
       "members": {
-        "Key": "AWS::SES::ConfigurationSet/Tag.Key",
-        "Value": "AWS::SES::ConfigurationSet/Tag.Value"
+        "Value": "AWS::SES::ConfigurationSet/Tag.Value",
+        "Key": "AWS::SES::ConfigurationSet/Tag.Key"
       },
       "required": [
         "Key",
@@ -12429,8 +12642,8 @@
     "AWS::SES::ConfigurationSet/TrackingOptions": {
       "type": "structure",
       "members": {
-        "CustomRedirectDomain": "String",
         "HttpsPolicy": "AWS::SES::ConfigurationSet/TrackingOptions.HttpsPolicy",
+        "CustomRedirectDomain": "String",
         "MessageThreading": "AWS::SES::ConfigurationSet/MessageThreading"
       }
     },

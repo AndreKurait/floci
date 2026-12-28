@@ -74,6 +74,7 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
@@ -1113,7 +1114,8 @@ class ContainerLauncherTest {
                 imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
                 ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
                 executionRoleCredentials, ec2Service, exitEvents,
-                codeVolumeFunctionStore(), vpcNetworkManager, null, nanoClock, efsService, PATIENT_EXTENSION_BUDGET);
+                codeVolumeFunctionStore(), vpcNetworkManager, null, nanoClock, efsService, null,
+                PATIENT_EXTENSION_BUDGET);
     }
 
     @Test
@@ -1946,6 +1948,85 @@ class ContainerLauncherTest {
         assertEquals(MountType.VOLUME, mount.getType());
         assertEquals(expectedVolumeName, mount.getSource());
         assertTrue(!Boolean.TRUE.equals(mount.getReadOnly()));
+    }
+
+    /** With IAM enforcement on, the file system decides about the function's role; one that may not write reads. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEnforcedFileSystemIsWritableOnlyToARoleThatMayWrite(boolean mayWrite) throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        AccessPointDescription accessPoint = new AccessPointDescription();
+        when(access.require(any(), eq(EFS_ACCESS_POINT))).thenReturn(new EfsClientAccess.Mount(accessPoint, mayWrite));
+
+        enforcedEfsLauncher(access).launch(functionWithFileSystem());
+
+        Mount mount = captureRealContainerSpec().mounts().stream()
+                .filter(candidate -> "/mnt/shared".equals(candidate.getTarget())).findFirst().orElseThrow();
+        assertEquals(!mayWrite, Boolean.TRUE.equals(mount.getReadOnly()));
+        ArgumentCaptor<EfsClientAccess.Client> client = ArgumentCaptor.captor();
+        verify(access).require(client.capture(), eq(EFS_ACCESS_POINT));
+        assertEquals("111122223333", client.getValue().account());
+        assertEquals("eu-west-1", client.getValue().region());
+        assertEquals("arn:aws:iam::111122223333:role/fn", client.getValue().roleArn());
+        assertEquals("vpc-1", client.getValue().vpcId().get());
+        assertTrue(client.getValue().iam());
+        assertTrue(client.getValue().tls());
+        verify(efsService, never()).findAccessPointByArn(any());
+    }
+
+    @Test
+    void aFunctionWhoseFileSystemRefusesItGetsNoContainer() throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        when(access.require(any(), eq(EFS_ACCESS_POINT))).thenThrow(
+                new EfsClientAccess.MountRefusedException("mount.nfs4: access denied by server"));
+        ContainerLauncher enforced = enforcedEfsLauncher(access);
+        LambdaFunction fn = functionWithFileSystem();
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> enforced.launch(fn));
+
+        FileSystemMountException refused = FileSystemMountException.findIn(failure);
+        assertEquals("EFSMountFailureException", refused.getErrorCode());
+        assertEquals(403, refused.getHttpStatus());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void withoutAnAuthorizerAnEnforcedFileSystemIsNotMounted() throws Exception {
+        ContainerLauncher enforced = enforcedEfsLauncher(null);
+        LambdaFunction fn = functionWithFileSystem();
+
+        assertThrows(RuntimeException.class, () -> enforced.launch(fn));
+
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    private static final String EFS_ACCESS_POINT =
+            "arn:aws:elasticfilesystem:eu-west-1:111122223333:access-point/fsap-0123456789abcdef0";
+
+    private LambdaFunction functionWithFileSystem() throws IOException {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("efs-role-fn");
+        fn.setFunctionArn("arn:aws:lambda:eu-west-1:111122223333:function:efs-role-fn");
+        fn.setRole("arn:aws:iam::111122223333:role/fn");
+        fn.setVpcId("vpc-1");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(Files.createDirectory(tempDir.resolve("efs-role-code")).toString());
+        fn.setFileSystemConfigs(List.of(new LambdaFileSystemConfig(EFS_ACCESS_POINT, "/mnt/shared")));
+        return fn;
+    }
+
+    private ContainerLauncher enforcedEfsLauncher(EfsClientAccess access) {
+        enforceIam();
+        ContainerReachableEndpoint endpoint =
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
+        ContainerBuilder builder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer,
+                null, new ContainerEngineDetector(dockerClient));
+        return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer,
+                imageResolver, runtimeApiServerFactory, dockerHostResolver, config, regionResolver,
+                ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
+                executionRoleCredentials, ec2Service, exitEvents,
+                codeVolumeFunctionStore(), vpcNetworkManager, null, efsService, access);
     }
 
     @Test

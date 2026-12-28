@@ -10,6 +10,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.BadRequestException;
 import software.amazon.awssdk.services.apigateway.model.CreateDocumentationVersionResponse;
 import software.amazon.awssdk.services.apigateway.model.DocumentationPartLocation;
 import software.amazon.awssdk.services.apigateway.model.GetDocumentationVersionsResponse;
@@ -300,11 +301,11 @@ class ApiGatewayDocumentationVersionSdkIntegrationTest {
             String api = createApi(client);
             try {
                 String deployment = deployment(client, api);
-                assertThrows(NotFoundException.class, () -> client.createStage(r -> r.restApiId(api)
+                assertThrows(BadRequestException.class, () -> client.createStage(r -> r.restApiId(api)
                         .stageName("absent").deploymentId(deployment).documentationVersion("missing")));
                 assertThrows(NotFoundException.class, () -> client.getStage(r -> r.restApiId(api).stageName("absent")));
                 client.createStage(r -> r.restApiId(api).stageName("live").deploymentId(deployment).description("Original"));
-                assertThrows(NotFoundException.class, () -> client.updateStage(r -> r.restApiId(api).stageName("live")
+                assertThrows(BadRequestException.class, () -> client.updateStage(r -> r.restApiId(api).stageName("live")
                         .patchOperations(replace("/description", "Must not commit"), replace("/documentationVersion", "missing"))));
                 assertEquals("Original", client.getStage(r -> r.restApiId(api).stageName("live")).description());
                 assertNull(client.getStage(r -> r.restApiId(api).stageName("live")).documentationVersion());

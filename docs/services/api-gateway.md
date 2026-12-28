@@ -323,6 +323,7 @@ invocation support or change live viewer execution.
 | **Models** | CreateModel, GetModel, GetModels, GetModelTemplate, UpdateModel, DeleteModel |
 | **Documentation Parts** | CreateDocumentationPart, GetDocumentationPart, GetDocumentationParts, UpdateDocumentationPart, DeleteDocumentationPart |
 | **Documentation Versions** | CreateDocumentationVersion, GetDocumentationVersion, GetDocumentationVersions, UpdateDocumentationVersion, DeleteDocumentationVersion |
+| **Client Certificates** | GenerateClientCertificate, GetClientCertificate, GetClientCertificates, UpdateClientCertificate, DeleteClientCertificate |
 | **Domain Names** | CreateDomainName, GetDomainName, GetDomainNames, UpdateDomainName, DeleteDomainName |
 | **Base Path Mappings** | CreateBasePathMapping, GetBasePathMapping, GetBasePathMappings, UpdateBasePathMapping, DeleteBasePathMapping |
 | **Account** | GetAccount, UpdateAccount |
@@ -354,13 +355,14 @@ with `Invalid ARN. ARN is not well formed <value>`.
 
 `CreateStage` refuses the name of a stage the API has already with `409` `ConflictException` and leaves that stage as it is. A stack's `AWS::ApiGateway::Stage` fails the same way, on a create and on a changed `StageName`, with `AlreadyExists`. A deployment is different: `CreateDeployment` with the `stageName` of an existing stage, and an `AWS::ApiGateway::Deployment` with its `StageName`, move the stage to the new deployment and leave the settings they don't name.
 
-A stage stores and returns a `clientCertificateId` and `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which `CreateStage` and `UpdateStage` accept. Floci has no client certificates, so the id is kept as given, and it does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
+`UpdateStage` gives a stage a [client certificate](#client-certificates), which it returns as `clientCertificateId`; an empty value takes it away. `CreateStage` and `UpdateStage` accept `canarySettings` (`percentTraffic` from 0 to 100, `deploymentId`, `stageVariableOverrides`, `useStageCache`), which a stage stores and returns. Floci does not split traffic to a canary: requests reach the stage's own deployment. A CloudFormation `AWS::ApiGateway::RestApi` applies `ApiKeySourceType`, `BinaryMediaTypes`, `DisableExecuteApiEndpoint`, `MinimumCompressionSize`, `Version` and `Tags` on create and update, and an `AWS::ApiGateway::Stage` applies `Variables`, `CacheClusterEnabled`, `CacheClusterSize`, `CanarySetting`, `ClientCertificateId`, `DocumentationVersion` and `Tags`. Once a stack has used `Tags`, an update leaves the resource with exactly the tags the template lists, and a stage's `Variables` the previous template declared and the new one drops are removed, while variables set outside the stack stay. A failed update puts the settings it changed back.
 
 Documentation part listing covers created parts. The `UNDOCUMENTED` location status does not
 discover API locations without documentation content yet.
 
-`TagResource`, `UntagResource` and `GetTags` also accept API key and usage plan ARNs,
-`arn:aws:apigateway:<region>::/apikeys/<id>` and `arn:aws:apigateway:<region>::/usageplans/<id>`.
+`TagResource`, `UntagResource` and `GetTags` also accept API key, usage plan and client certificate ARNs,
+`arn:aws:apigateway:<region>::/apikeys/<id>`, `arn:aws:apigateway:<region>::/usageplans/<id>` and
+`arn:aws:apigateway:<region>::/clientcertificates/<id>`.
 An ARN nested under `/restapis/<id>/` other than a stage, such as a deployment or resource, is rejected with `BadRequestException`.
 An ARN with an account segment is rejected with `BadRequestException` and an ARN from another region with `NotFoundException`, as on AWS.
 Tagged REST APIs, stages, API keys, usage plans and custom domain names are discoverable through the
@@ -378,7 +380,8 @@ creation date and snapshot.
 
 Associate a snapshot through `CreateDocumentationVersion.stageName`,
 `CreateStage.documentationVersion`, or `UpdateStage` with `replace /documentationVersion`.
-The stage response includes its selected version. Stage patch operations `add`, `remove`
+The stage response includes its selected version, and replacing it with an empty value clears
+it. A version the API does not have is a `400` for a stage. Stage patch operations `add`, `remove`
 and `copy` for this path are unsupported. Floci returns `ConflictException` when deleting
 a version still associated with a stage; this association conflict is a local compatibility
 policy. Deleting the stage removes the association.
@@ -394,8 +397,8 @@ stage may first move unchanged into the default account's storage partition; tha
 representation change can survive a later refused publication. Reads and IAM checks do
 not perform this migration. Hybrid mode retains its asynchronous durability behavior.
 
-Version listing defaults to 25 items and accepts limits from 1 through 500. Floci sorts
-versions lexically and binds each pagination token to the caller, Region, API and supplied
+Version listing defaults to 25 items and accepts limits from 1 through 500. Floci lists
+versions in the order of their creation and binds each pagination token to the caller, Region, API and supplied
 limit. Keep those arguments unchanged between pages. Tokens are valid only for the current
 server process; listing does not hold a snapshot across concurrent mutations.
 
@@ -927,8 +930,6 @@ treated as a gateway response.
 These management-plane operations have no handler in v1. Calls will return `404` or an error:
 
 - Authorizer testing: `TestInvokeAuthorizer`
-- Documentation versions (5 operations)
-- Client Certificates (5 operations)
 
 The execute plane (actual proxied HTTP traffic via `/restapis/{id}/{stage}/_user_request_/…`)
 is implemented separately and is not counted as management-plane operations. A deployed REST
@@ -1029,6 +1030,15 @@ configuration. Resources without methods omit `resourceMethods`.
 For example, `aws apigateway get-resources --rest-api-id <id> --embed methods` lists method
 metadata without a separate `get-method` call for each operation.
 
+### Client certificates
+
+`GenerateClientCertificate` makes a self-signed RSA 2048 certificate, valid for 365 days, whose private key API Gateway
+keeps. A stage given one with `UpdateStage` (`/clientCertificateId`) presents it to the HTTPS backends of its `HTTP` and
+`HTTP_PROXY` integrations that ask for a client certificate. The path also takes the ARN of an ACM certificate that is
+issued, imported or from a private CA, and made for client authentication; ACM then refuses to delete it. A certificate
+a stage uses cannot be deleted. A stage stored by an earlier Floci with the ID of no certificate keeps the ID and
+presents none.
+
 ### Stage OpenAPI Export
 
 `GetExport` returns a deployed REST API as OpenAPI 3.0 (`oas30`) or Swagger 2.0 (`swagger`).
@@ -1061,8 +1071,10 @@ persisted deployments without a snapshot must be redeployed before export; Floci
 `BadRequestException` rather than exporting the live definition.
 
 This exports Floci's stored configuration, not the original uploaded document. Unsupported metadata,
-Postman extensions and inline documentation beyond the supported projections described above are outside this operation's scope. Non-JSON models are rejected. Swagger supports only one body schema per
-operation, so methods using different request models per content type cannot be exported as Swagger;
+Postman extensions and inline documentation beyond the supported projections described above are outside this
+operation's scope. A stage with a documentation version exports its parts under
+`x-amazon-apigateway-documentation`, unless `extensions` names others only. Non-JSON models are rejected.
+Swagger supports only one body schema per operation, so methods using different request models per content type cannot be exported as Swagger;
 use `oas30` instead. Swagger response headers do not retain the method-response required flag.
 Integration responses must have distinct selection patterns to fit OpenAPI's response map. Duplicate
 patterns (including multiple default responses) and the literal regex `default`, which is reserved

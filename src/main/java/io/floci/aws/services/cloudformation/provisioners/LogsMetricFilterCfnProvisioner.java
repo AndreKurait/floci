@@ -110,6 +110,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         setIdentity(r, target, explicitName != null);
         if (replacement) {
             report(ctx.progress(), target.name(), "CREATE_COMPLETE", null);
+        } else if (snapshot != null && JsonNodes.asBoolean(snapshot.path("absent"), false)) {
+            // It was deleted outside the stack, and the rollback deletes the one made again.
+            ctx.undoneByDelete(r);
         }
     }
 

@@ -362,6 +362,12 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         return resource.getAttributes().containsKey(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
     }
 
+    /** An update of the tags alone records nothing of the plan. */
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return MovedTags.recorded(resource);
+    }
+
     /**
      * The engine calls this for every resource once a stack update commits, so the snapshot is
      * dropped here: the update committed and nothing will roll it back, and a snapshot left behind

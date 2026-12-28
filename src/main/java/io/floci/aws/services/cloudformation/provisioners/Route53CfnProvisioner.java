@@ -1208,7 +1208,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                         ctx.requireUpdateCall(resource, DELETE_QUERY_LOGGING, queryLogging(config)));
             }
             if (ctx.isUpdate()) {
-                snapshotZone(resource, id);
+                snapshotZone(resource, id, ctx);
             }
         }
 
@@ -1394,8 +1394,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return value == null ? null : Boolean.valueOf(value);
     }
 
-    private void snapshotZone(StackResource resource, String id) {
+    private void snapshotZone(StackResource resource, String id, ProvisionContext ctx) {
         ObjectNode snapshot = MAPPER.createObjectNode();
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         snapshot.set("zone", MAPPER.valueToTree(route53Service.getHostedZone(id)));
         route53Service.findQueryLoggingConfig(id)
                 .ifPresent(config -> snapshot.set("queryLogging", MAPPER.valueToTree(config)));
@@ -1411,6 +1412,14 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         HostedZone before = MAPPER.convertValue(snapshot.get("zone"), HostedZone.class);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreZoneSettings(before, snapshot);
+        }
+        restoreZoneTags(before.getId(), snapshot);
+        resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    private void restoreZoneSettings(HostedZone before, JsonNode snapshot) {
         String id = before.getId();
         route53Service.updateHostedZoneComment(id, before.getComment());
         route53Service.restoreHostedZoneFeatures(id, before.getFeatures());
@@ -1432,6 +1441,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             route53Service.findQueryLoggingConfig(id)
                     .ifPresent(config -> route53Service.deleteQueryLoggingConfig(config.getId()));
         }
+    }
+
+    private void restoreZoneTags(String id, JsonNode snapshot) {
         Map<String, String> tags = new LinkedHashMap<>();
         snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         String type = Route53ResourceType.HOSTED_ZONE.stem();
@@ -1441,7 +1453,6 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                             .map(tag -> Map.of("Key", tag.getKey(), "Value", tag.getValue())).toList(),
                     current.keySet().stream().filter(key -> !tags.containsKey(key)).toList());
         }
-        resource.getAttributes().remove(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
     }
 
     /** Puts back the attributes the new zone overwrote, so the resource describes the prior zone again. */

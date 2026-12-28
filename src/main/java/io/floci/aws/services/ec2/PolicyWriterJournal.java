@@ -149,7 +149,7 @@ class PolicyWriterJournal {
         if (persistent == null || persistent.isBlank()) {
             throw new IllegalStateException("Security-group writer fencing requires the persistent data path");
         }
-        return Path.of(persistent).toAbsolutePath().resolve("security-group-writers").resolve(ownerKey(owner));
+        return Path.of(persistent).toAbsolutePath().resolve(SecurityGroupFirewallManager.POLICY_WRITERS_DIRECTORY).resolve(ownerKey(owner));
     }
 
     private static String ownerKey(String owner) {

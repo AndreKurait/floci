@@ -91,6 +91,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** Where a {@link Location} names a deployment: the deployment id in place of the resource id. */
     private static final String DEPLOYMENT_KIND = "DEPLOYMENT";
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
+    /** The stage's properties that name another resource, by the path UpdateStage patches each at. */
+    private static final Map<String, String> STAGE_REFERENCES = Map.of(
+            "ClientCertificateId", "/clientCertificateId", "DocumentationVersion", "/documentationVersion");
     private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
             "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
             "CachingEnabled", "cachingEnabled", "DataTraceEnabled", "dataTraceEnabled",
@@ -659,6 +662,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         RestApi api;
         if (existing != null) {
             snapshotBeforeUpdate(r, existing, region);
+            if (tagsAlone && !writesDocument) {
+                // The update leaves the settings, so its rollback has none to put back.
+                markRestored(r, PATCH_RESTORED_KEY);
+            }
             List<Map<String, String>> operations = new ArrayList<>(nameAndDescription);
             if (endpoint != null) {
                 operations.addAll(endpointPatchOps(existing.getEndpointConfiguration(),
@@ -1696,7 +1703,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         req.put("description", ctx.resolveOptional(props, "Description"));
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
         // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        // Its variables are read first, as a deployment is not deleted when they are refused.
         String stageName = ctx.resolveOptional(props, "StageName");
         boolean createsStage = stageName != null && !stageName.isBlank();
         JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
@@ -1747,7 +1753,19 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 if (!variables.isEmpty()) {
                     stageReq.put("variables", variables);
                 }
-                apiGatewayService.createStage(region, apiId, stageReq);
+                putIfPresent(stageReq, "documentationVersion",
+                        ctx.resolveOptional(stageDescription, "DocumentationVersion"));
+                String certificate = ctx.resolveOptional(stageDescription, "ClientCertificateId");
+                try {
+                    apiGatewayService.createStage(region, apiId, stageReq, certificate);
+                } catch (RuntimeException refused) {
+                    if (!ctx.isUpdate()) {
+                        // The rollback of a create leaves a deployment to its API, which can be outside the stack.
+                        CfnRollback.removeCreated(r, ctx, deployment.id(), refused,
+                                () -> apiGatewayService.deleteDeployment(region, apiId, deployment.id()));
+                    }
+                    throw refused;
+                }
                 if (ctx.isUpdate()) {
                     recordInlineStage(r, region, apiId, stageName, deployment.id(), null);
                 }
@@ -1758,14 +1776,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Describes the standing deployment as the template does, and says whether that is all the update has to do. A
      * deployment that is gone, or whose API, canary release or stage the update changes, is made again instead. AWS
-     * lists no interruption for StageName and StageDescription as well, but not what becomes of the stage.
+     * lists no interruption for StageName and StageDescription as well, but not what becomes of the stage. After an
+     * update that failed, the stage may be another one than the template's, too.
      */
     private boolean keepDeployment(StackResource r, JsonNode props, ProvisionContext ctx, String apiId) {
         if (!ctx.isUpdate()) {
             return false;
         }
         PropertyChanges changes = ctx.changes(DEPLOYMENT, props);
-        if (changes.requiresReplacement()
+        if (changes.requiresReplacement() || ctx.writesAll() && ctx.resolveOptional(props, "StageName") != null
                 || !Collections.disjoint(changes.written(), Set.of("StageName", "StageDescription"))) {
             return false;
         }
@@ -1863,7 +1882,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("cacheClusterEnabled", cacheClusterEnabled);
         }
         putIfPresent(req, "cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
-        putIfPresent(req, "clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
         putIfPresent(req, "documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
         putIfPresent(req, "canarySettings", canarySetting(props, "CanarySetting", ctx.engine()));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
@@ -1871,7 +1889,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("tags", tags);
         }
         ctx.requireCreate(r, props);
-        apiGatewayService.createStage(region, apiId, req);
+        apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         if (ctx.isUpdate() && !replaces) {
@@ -1909,6 +1927,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         } else if (ctx.changes(STAGE, props).dropped().contains("TracingEnabled")) {
             changes.put("/tracingEnabled", "false");
         }
+        STAGE_REFERENCES.forEach((property, path) -> {
+            String value = ctx.resolveOptional(props, property);
+            if (value != null || ctx.changes(STAGE, props).dropped().contains(property)) {
+                changes.put(path, value == null || value.isEmpty() ? null : value);
+            }
+        });
         Map<String, String> logs = accessLogSettings(props, ctx);
         logs.forEach((field, value) -> changes.put("/accessLogSettings/" + field, value));
         if (logs.size() < ACCESS_LOG_FIELDS.size() && ctx.priorProperties() != null) {
@@ -1931,8 +1955,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             changes.put("/cacheClusterEnabled", cacheClusterEnabled.toString());
         }
         putIfPresent(changes, "/cacheClusterSize", ctx.resolveOptional(props, "CacheClusterSize"));
-        putIfPresent(changes, "/clientCertificateId", ctx.resolveOptional(props, "ClientCertificateId"));
-        putIfPresent(changes, "/documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
         Map<String, Object> canary = canarySetting(props, "CanarySetting", ctx.engine());
         if (canary != null) {
             changes.put("/canarySettings", objectMapper.valueToTree(canary).toString());

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -27,6 +28,9 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ecs.container.EcsEfsVolumes;
+import io.floci.aws.services.efs.EfsClientAccess;
+import io.floci.aws.services.efs.EfsService;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -100,23 +104,26 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                              Ec2Service ec2Service,
                              BatchImagePullService imagePulls,
                              BatchJobSecrets jobSecrets,
-                             BatchJobRoleCredentials jobRoles) {
+                             BatchJobRoleCredentials jobRoles,
+                             EfsService efsService,
+                             EfsClientAccess efsAccess) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector,
-                regionResolver, ec2Service, RunTimer.SYSTEM, imagePulls, jobSecrets, jobRoles);
+                regionResolver, ec2Service, RunTimer.SYSTEM, imagePulls, jobSecrets, jobRoles, efsService,
+                efsAccess);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RegionResolver regionResolver, Ec2Service ec2Service) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver, ec2Service,
-                RunTimer.SYSTEM, null, null, null);
+                RunTimer.SYSTEM, null, null, null, null, null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RunTimer timer) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, null, null, timer, null, null,
-                null);
+                null, null, null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -124,14 +131,15 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                       ContainerDetector containerDetector, RegionResolver regionResolver,
                       Ec2Service ec2Service, RunTimer timer) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver,
-                ec2Service, timer, null, null, null);
+                ec2Service, timer, null, null, null, null, null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RegionResolver regionResolver,
                       Ec2Service ec2Service, RunTimer timer, BatchImagePullService imagePulls,
-                      BatchJobSecrets jobSecrets, BatchJobRoleCredentials jobRoles) {
+                      BatchJobSecrets jobSecrets, BatchJobRoleCredentials jobRoles, EfsService efsService,
+                      EfsClientAccess efsAccess) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -144,7 +152,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         this.imagePulls = imagePulls;
         this.jobSecrets = jobSecrets;
         this.jobRoles = jobRoles;
-        this.containerSettings = new BatchContainerSettings(config);
+        this.containerSettings = new BatchContainerSettings(config,
+                new EcsEfsVolumes(config, lifecycleManager, efsService, efsAccess));
     }
 
     /** The wall clock run results are stamped with, and how a run waits for its container to exit. */
@@ -272,7 +281,12 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             if (command != null && !command.isEmpty()) {
                 builder.withCmd(command);
             }
-            containerSettings.apply(builder, job.getJobId(), container, resourceRequirements);
+            // The access points of a volume are those of the job's account, which no request names here.
+            EcsEfsVolumes.Task task = new EcsEfsVolumes.Task(job.getAccountId(), job.getRegion(),
+                    container == null ? null : container.getJobRoleArn(),
+                    () -> subnet.id() == null ? null : vpcLeases.vpcOf(job.getRegion(), subnet.id()));
+            RequestScopes.runAs(job.getAccountId(), job.getRegion(), () -> containerSettings.apply(builder,
+                    job.getJobId(), task, container, resourceRequirements));
 
             ContainerSpec spec = builder.build();
             // Job state does not outlive the process, so a crash's job containers have nothing left to finish.

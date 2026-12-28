@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.when;
 
 class AmazonMqServiceTest {
@@ -780,7 +781,7 @@ class AmazonMqServiceTest {
             atTheWipe.run();
             brokers.clear();
             return null;
-        }).when(factory).clearAll();
+        }).when(factory).clearAll(anySet());
         StateResets.reset(factory, service);
     }
 

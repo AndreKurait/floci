@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
+import io.floci.aws.services.efs.EfsFileSystemPolicies;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.BackupPolicy;
@@ -75,11 +77,13 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             new TypeReference<>() { };
 
     private final EfsService efsService;
+    private final EfsFileSystemPolicies policies;
     private final EfsCfnReplication replications;
 
     @Inject
-    public EfsCfnProvisioner(EfsService efsService) {
+    public EfsCfnProvisioner(EfsService efsService, EfsFileSystemPolicies policies) {
         this.efsService = efsService;
+        this.policies = policies;
         this.replications = new EfsCfnReplication(efsService);
     }
 
@@ -89,7 +93,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
      * dropped is carried as its AWS default, so it is reset rather than left standing.
      */
     private record Desired(ThroughputMode throughputMode, Double provisionedThroughput, String backupStatus,
-                           List<LifecyclePolicy> lifecyclePolicies, String policy,
+                           List<LifecyclePolicy> lifecyclePolicies, String policy, boolean bypassesLockoutCheck,
                            ReplicationOverwriteProtection protection, EfsCfnReplication.Declared replication,
                            Map<String, String> tags) {
 
@@ -100,7 +104,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                     leavesThroughput ? null : provisionedThroughput,
                     left.test("BackupPolicy") ? null : backupStatus,
                     left.test("LifecyclePolicies") ? null : lifecyclePolicies,
-                    left.test("FileSystemPolicy") ? null : policy,
+                    left.test("FileSystemPolicy") ? null : policy, bypassesLockoutCheck,
                     left.test("FileSystemProtection") ? null : protection,
                     left.test("ReplicationConfiguration") ? new EfsCfnReplication.Declared(null, null) : replication,
                     left.test("FileSystemTags") ? null : tags);
@@ -226,6 +230,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             fileSystem = prior;
             ObjectNode snapshot = snapshot(prior, region);
             snapshot.set("replication", replications.snapshot(region, prior.getFileSystemId(), desired.replication()));
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             r.getAttributes().put(CfnRollback.EFS_FILE_SYSTEM_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             if (desired.provisionedThroughput() != null && desired.throughputMode() != ThroughputMode.provisioned) {
@@ -253,7 +258,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                 () -> efsService.deleteFileSystem(region, fileSystemId),
                 () -> undoInPlace(r),
                 () -> {
-                    reconcile(fileSystemId, desired, reuse, region);
+                    reconcile(fileSystemId, desired, reuse, ctx);
                     if (reuse) {
                         MovedTags.move(r, props, ctx, fileSystemId, fileSystemTags());
                     }
@@ -562,6 +567,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         return new Desired(throughputMode, provisionedThroughput, backupStatus, lifecyclePolicies, policy,
+                Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "BypassPolicyLockoutSafetyCheck")),
                 protection, new EfsCfnReplication.Declared(replication(props, ctx.engine()),
                         ctx.isUpdate() ? replication(ctx.priorProperties(), ctx.priorEngine()) : null),
                 ctx.resolveTags(props, "FileSystemTags"));
@@ -609,9 +615,11 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Drives an existing file system to the template's desired state, and sets what creation does
      * not take (lifecycle, policy, protection) on a new one. A null member of {@code desired} is
-     * left alone.
+     * left alone. A policy may not lock out the principal the stack operation runs as, unless the template sets
+     * {@code BypassPolicyLockoutSafetyCheck}.
      */
-    private void reconcile(String fileSystemId, Desired desired, boolean existing, String region) {
+    private void reconcile(String fileSystemId, Desired desired, boolean existing, ProvisionContext ctx) {
+        String region = ctx.region();
         if (existing && (desired.throughputMode() != null || desired.provisionedThroughput() != null)) {
             UpdateFileSystemRequest update = new UpdateFileSystemRequest();
             update.setThroughputMode(desired.throughputMode());
@@ -629,7 +637,8 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             if (desired.policy().isEmpty()) {
                 efsService.deleteFileSystemPolicy(region, fileSystemId);
             } else {
-                efsService.putFileSystemPolicy(region, fileSystemId, desired.policy());
+                policies.put(region, fileSystemId, desired.policy(), desired.bypassesLockoutCheck(),
+                        ctx.executionIdentity().map(ExecutionIdentity::caller).orElse(null));
             }
         }
         // The protection a destination needs turned off reads REPLICATING, and cannot be changed, while it is one.
@@ -753,7 +762,9 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     private void restoreFrom(StackResource resource, JsonNode snapshot) {
         switch (resource.getResourceType()) {
             case FILE_SYSTEM -> {
-                restore(snapshot);
+                if (!CfnRollback.takeTagsAlone(snapshot)) {
+                    restore(snapshot);
+                }
                 MovedTags.restore(resource, fileSystemTags());
             }
             case MOUNT_TARGET -> restoreMountTarget(snapshot);

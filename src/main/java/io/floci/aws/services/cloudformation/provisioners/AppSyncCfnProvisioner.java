@@ -26,6 +26,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.net.URI;
@@ -598,7 +599,9 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("environmentVariables", environment);
         }
         try {
-            r.getAttributes().put(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            ObjectNode noted = MAPPER.valueToTree(snapshot);
+            CfnRollback.noteTagsAlone(noted, r, ctx);
+            r.getAttributes().put(CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(noted));
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not record the AppSync update snapshot for "
                     + r.getLogicalId(), e);
@@ -616,15 +619,18 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (node == null) {
             return;
         }
+        boolean tagsAlone = CfnRollback.takeTagsAlone(node);
         Map<String, Object> snapshot = MAPPER.convertValue(node, OBJECT_MAP);
         Map<String, Object> members = (Map<String, Object>) snapshot.get("members");
         String apiId = str(snapshot.get("apiId"));
         switch (r.getResourceType()) {
             case GRAPHQL_API -> {
-                members.computeIfAbsent("xrayEnabled", name -> false);
-                members.computeIfAbsent("additionalAuthenticationProviders", name -> List.of());
-                appSyncService.updateGraphqlApi(apiId, members, str(snapshot.get("region")));
-                appSyncService.putEnvironmentVariables(apiId, stringMap(snapshot.get("environmentVariables")));
+                if (!tagsAlone) {
+                    members.computeIfAbsent("xrayEnabled", name -> false);
+                    members.computeIfAbsent("additionalAuthenticationProviders", name -> List.of());
+                    appSyncService.updateGraphqlApi(apiId, members, str(snapshot.get("region")));
+                    appSyncService.putEnvironmentVariables(apiId, stringMap(snapshot.get("environmentVariables")));
+                }
                 MovedTags.restore(r, this::tagCalls);
             }
             case DATA_SOURCE -> appSyncService.updateDataSource(apiId, str(snapshot.get("name")), members);

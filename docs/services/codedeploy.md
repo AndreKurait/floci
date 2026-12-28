@@ -27,7 +27,7 @@ are not implemented.
 |---|---|
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
-| `UpdateApplication` | Renames an application, which keeps its deployment groups, revisions and tags |
+| `UpdateApplication` | Renames an application, which keeps its deployment groups, revisions and tags; with IAM enforcement enabled it needs the permission on the old and the new name |
 | `DeleteApplication` | Removes application and all its deployment groups and revisions; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
@@ -63,7 +63,7 @@ S3 object or the GitHub commit exists.
 |---|---|
 | `CreateDeploymentGroup` | Stores group config; supports `ecsServices` and `loadBalancerInfo` for ECS blue/green; deployment config defaults to `CodeDeployDefault.OneAtATime`; `deploymentQueue.status` (`ENABLED` or `DISABLED`) is stored and returned, but a deployment created while another is in progress is not queued |
 | `GetDeploymentGroup` | Returns group metadata |
-| `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName` |
+| `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName`, which with IAM enforcement enabled needs the permission on the old and the new name |
 | `DeleteDeploymentGroup` | Removes managed launch hooks and reports any `hooksNotCleanedUp`; succeeds when the group or its application does not exist |
 | `ListDeploymentGroups` | Returns the group names of an application with `nextToken` continuation |
 | `BatchGetDeploymentGroups` | Returns info for multiple groups |
@@ -127,6 +127,12 @@ Stack deletion removes the owned configuration.
 | `GetDeploymentTarget` | Returns one target and its lifecycle event diagnostics |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; a failed hook fails the deployment |
+
+With IAM enforcement enabled, `CreateDeployment` also needs `codedeploy:GetDeploymentConfig` on the deployment
+configuration it names, or on its deployment group's where it names none, and `codedeploy:GetApplicationRevision` or
+`codedeploy:RegisterApplicationRevision` on the application, as the
+[permissions reference](https://docs.aws.amazon.com/codedeploy/latest/userguide/auth-and-access-control-permissions-reference.html)
+says.
 
 Lambda deployment workers retain the requesting account and region while
 resolving deployment configurations, invoking lifecycle hooks, and shifting

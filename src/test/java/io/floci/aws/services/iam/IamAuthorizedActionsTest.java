@@ -721,6 +721,64 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void aDeploymentTakesItsGroupsConfigurationOnlyWithoutOneOfItsOwnAndEitherActionOfItsRevision() {
+        List<IamAuthorizedActions.Companion> deployment =
+                IamAuthorizedActions.companions("codedeploy:CreateDeployment");
+        IamAuthorizedActions.Companion held = deployment.stream()
+                .filter(companion -> companion.held() != null).findFirst().orElseThrow();
+        assertEquals("deploymentConfigName", held.without());
+        assertTrue(held.leftOut(member -> List.of()));
+        assertTrue(held.leftOut(member -> List.of(" ")));
+        assertFalse(held.leftOut(member -> List.of(member)));
+        IamAuthorizedActions.Companion revision = deployment.stream()
+                .filter(companion -> "applicationName".equals(companion.member())).findFirst().orElseThrow();
+        assertEquals(List.of("codedeploy:GetApplicationRevision", "codedeploy:RegisterApplicationRevision"),
+                revision.actions());
+        assertTrue(revision.leftOut(member -> List.of(member)));
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"codedeploy\": {\"CreateDeployment\": [";
+        String named = "{\"action\": \"codedeploy:GetApplicationRevision\", \"member\": \"applicationName\", "
+                + "\"on\": [\"applicationName\"], \"types\": [\"application\"]";
+        String recorded = "{\"action\": \"codedeploy:GetDeploymentConfig\", \"held\": \"deploymentConfigName\"";
+        for (String companion : List.of(
+                // No other action, one of another service, its own, or no resource named for them.
+                named + ", \"named\": true, \"or\": []}",
+                named + ", \"named\": true, \"or\": [\"iam:PassRole\"]}",
+                named + ", \"named\": true, \"or\": [\"codedeploy:GetApplicationRevision\"]}",
+                named + ", \"or\": [\"codedeploy:RegisterApplicationRevision\"]}",
+                recorded + ", \"types\": [\"deploymentconfig\"], \"or\": [\"codedeploy:GetDeployment\"]}",
+                // A member that stands in for no record, for one with no type, or that is blank.
+                named + ", \"named\": true, \"without\": \"applicationName\"}",
+                recorded + ", \"without\": \"deploymentConfigName\"}",
+                recorded + ", \"types\": [\"deploymentconfig\"], \"without\": \" \"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    @Test
+    void whatAnOperationMakesIsMadeFromWhatItsRequestNamesAndOfOneType() {
+        assertEquals(List.of("rds:AddTagsToResource true", "rds:CreateDBInstanceReadReplica false",
+                        "rds:CreateDBInstanceReadReplica true"),
+                IamAuthorizedActions.companions("rds:CreateBlueGreenDeployment").stream()
+                        .map(companion -> companion.action() + " " + companion.makes()).toList());
+
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"rds\": {\"CreateBlueGreenDeployment\": [";
+        String replica = "{\"action\": \"rds:CreateDBInstanceReadReplica\", \"member\": \"Source\"";
+        for (String companion : List.of(
+                replica + ", \"on\": [\"Source\"], \"types\": [\"db\"], \"makes\": false}",
+                replica + ", \"types\": [\"db\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"cluster\", \"db\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"table\"], \"makes\": true}",
+                replica + ", \"on\": [\"Source\"], \"types\": [\"db\"], \"named\": true, \"makes\": true}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
+    @Test
     void aValueThatIsNoFlagIsReadAsItStands() {
         IamAuthorizedActions.Companion expedited = IamAuthorizedActions.companions("codedeploy:CreateDeployment")
                 .stream().filter(companion -> "priority".equals(companion.member())).findFirst().orElseThrow();

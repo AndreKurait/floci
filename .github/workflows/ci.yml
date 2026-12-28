@@ -89,7 +89,9 @@ jobs:
     # suite grew into it: on 2026-11-02 one shard was cut here twice at 25m15s and 25m26s with no
     # test having failed, which is why the suite runs in five shards rather than four. A later
     # shard's Run tests step was canceled at the 25-minute job limit; leave room for normal variance.
-    timeout-minutes: 45
+    # On 2026-12-28 the Quarkus pass of shard 6 ran 1,476 s on a slow runner and the job, which also
+    # waits for 8 minutes of Quarkus preparation that no surefire timeout counts, reached 43 of 45 minutes.
+    timeout-minutes: 60
     # Drafts skip the suite to spare runners; it runs once the PR is ready for review.
     # Written on the job rather than as a gate job so it costs no runner. Pushes
     # always run; `closed` and `edited` are excluded so widening the trigger types cannot
@@ -187,7 +189,7 @@ jobs:
           python3 -m unittest discover -s .github/ci -p test_maven_compile.py
           python3 -m unittest discover -s .github/ci -p test_maven_cache.py
 
-      # A shard runs 16 to 26 minutes of its 35: a Maven Central throttle that outlasts five minutes of
+      # A shard runs 27 to 43 minutes of its 60: a Maven Central throttle that outlasts five minutes of
       # retries fails here, quickly, instead of at the job timeout.
       - name: Compile
         env:
@@ -216,9 +218,10 @@ jobs:
       # empty includesFile makes surefire run the whole suite.
       # surefire.timeout bounds each pass's reused test fork from its first test set, including
       # deadlocks or blocking I/O that ignore JUnit's interrupt: 5 minutes for the plain pass, which
-      # took at most two on 2026-11-23, and 25 for the Quarkus one. Their sum stays under the
-      # 45-minute job ceiling with room for compilation and report upload, so a hung pass ends with
-      # surefire's thread dump instead of the job being cancelled.
+      # took at most two on 2026-11-23, and 35 for the Quarkus one, 40% more than the 1,476 s measured
+      # on a slow runner. Eight minutes of Quarkus preparation come before the first class and count
+      # only against the job's 60-minute ceiling, with the plain pass and compilation, so a hung pass
+      # ends with surefire's thread dump instead of the job being cancelled.
       - name: Run tests
         run: |
           # Protected workload DNS must reach this host JVM. Bind only the
@@ -242,7 +245,7 @@ jobs:
             ./mvnw surefire:test -B \
               -Dsurefire.includesFile="$GITHUB_WORKSPACE/quarkus.txt" \
               -Dsurefire.failIfNoTests=true \
-              -Dsurefire.timeout=1500 || status=$?
+              -Dsurefire.timeout=2100 || status=$?
           fi
           exit "$status"
 

@@ -309,17 +309,43 @@ def test_only_an_update_has_members_it_gives_where_their_property_changes():
                                                             (None, None)]
 
 
-def test_a_changed_property_that_the_sdk_keeps_out_of_its_logs_is_a_secret():
+def test_a_changed_property_that_the_sdk_keeps_out_of_its_logs_or_whose_value_no_key_reads_is_a_secret():
     types = json.loads(r.OUTPUT.read_text())["types"]
     assert {name: entry["secrets"] for name, entry in types.items() if "secrets" in entry} == {
-        "AWS::CodeBuild::SourceCredential": ["Token"]}
+        "AWS::CodeBuild::SourceCredential": ["Token"], "AWS::ElastiCache::ReplicationGroup": ["AuthToken"]}
+
+
+@pytest.mark.parametrize("cases, unread", [
+    ({"test:Set": [{"when": {"Token": ["*"]}, "value": "true"}, {"when": {"Token": [""]}, "value": "false"}]}, True),
+    ({"test:Set": [{"when": {"Token": ["*"]}, "value": "true"}, {"when": {"Token": ["none"]}, "value": "false"}]}, False),
+    ({"test:Set": [{"when": {"Mode": ["*"]}, "value": "true"}]}, False), ({}, False)])
+def test_a_member_whose_cases_take_any_value_is_not_read(cases, unread):
+    assert r.unread(cases, "Token") == unread
+
+
+def test_a_counted_list_is_the_list():
+    assert r.entry_members("NodeGroupConfiguration.count()") == ["NodeGroupConfiguration"]
+    assert r.entry_members("PreferredAvailabilityZones.distinct()") == ["PreferredAvailabilityZones"]
+
+
+@pytest.mark.parametrize("resource_type, member, given", [
+    ("AWS::ElastiCache::ReplicationGroup", "NodeGroupConfiguration", "NodeGroupConfiguration"),
+    ("AWS::ElastiCache::ReplicationGroup", "PreferredCacheClusterAZs[]", "PreferredCacheClusterAZs"),
+    ("AWS::ElastiCache::CacheCluster", "PreferredAvailabilityZones", "PreferredAvailabilityZones"),
+    ("AWS::ElastiCache::ServerlessCache", "CacheUsageLimits.DataStorage.Maximum", "CacheUsageLimits/DataStorage/Maximum"),
+    ("AWS::ElastiCache::User", "AuthenticationMode.Type", "AuthenticationMode/Type")])
+def test_a_cache_s_create_is_checked_with_the_members_its_keys_are_read_from(resource_type, member, given):
+    needed = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["create"]
+    assert [need["conditions"].get(member) for need in needed] == [given]
 
 
 def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_another_one_alone():
     # Any one of the actions writing a property will do for it, so one whose request has no member for it would let
     # through what the key on another refuses. AWS lists two requests that attach a group's load balancers, of which
-    # one has no such key.
+    # one has no such key. It lists `elasticache:EngineType` on creations alone, so a change of a group's engine by
+    # ModifyReplicationGroup has no key for it, while the CreateCacheCluster that its update may need has.
     either = {"autoscaling:AttachTrafficSources", "autoscaling:DetachTrafficSources"}
+    creations = {("AWS::ElastiCache::ReplicationGroup", "Engine")}
     for resource_type, entry in json.loads(r.OUTPUT.read_text())["types"].items():
         for name, needs_of in entry.get("granting", {}).items():
             for kind in ("give", "take"):
@@ -332,7 +358,8 @@ def test_no_action_writes_a_changed_property_that_a_condition_key_reads_of_anoth
                 for need in update}
         for name in set().union(*read.values()) - entry.get("granting", {}).keys():
             writers = [action for action, names in entry.get("writes", {}).items() if name in names] or list(read)
-            assert all(name in read[action] for action in writers), (resource_type, name)
+            assert all(name in read[action] for action in writers) != ((resource_type, name) in creations), \
+                (resource_type, name)
 
 
 @pytest.mark.parametrize("resource_type, member, given", [
@@ -360,7 +387,7 @@ def test_the_access_logs_of_a_stage_are_an_update_of_it_and_of_nothing_else():
 def test_the_settings_of_a_new_stage_are_on_another_resource_than_the_stages_its_create_is_checked_on():
     stage = json.loads(r.OUTPUT.read_text())["types"]["AWS::ApiGateway::Stage"]
     update, = stage["needs"]["update"]
-    for setting in ("AccessLogSetting", "MethodSettings"):
+    for setting in ("AccessLogSetting", "ClientCertificateId", "MethodSettings"):
         create, = stage["granting"][setting]["create"]
         assert create["apart"] and create["members"] == update["members"]
 
@@ -442,6 +469,12 @@ def test_of_several_a_create_or_a_delete_needs_the_one_named_after_the_type():
                        "delete": ["test:DeleteThing", "test:DeleteThingSettings", "test:UpdateThing"]})
 
     assert actions(needed) == {"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}
+
+
+def test_a_create_of_what_the_service_generates_is_its_request():
+    needed, _ = needs({"create": ["test:GenerateThing", "test:PutThingSettings"]})
+
+    assert needed["create"] == [{"action": "test:GenerateThing", "call": "test:GenerateThing"}]
 
 
 def test_an_update_that_may_be_made_as_another_role_is_not_asked_for():

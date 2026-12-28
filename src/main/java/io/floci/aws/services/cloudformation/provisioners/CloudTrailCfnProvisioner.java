@@ -136,6 +136,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region())
                     .put("switchesLogging", switchesLogging);
             snapshot.set("trail", MAPPER.valueToTree(trailService.storedTrail(ctx.region(), previousPhysicalId)));
+            CfnRollback.noteTagsAlone(snapshot, resource, ctx);
             resource.getAttributes().put(SNAPSHOT, snapshot.toString());
             Set<String> dropped = ctx.changes(CLOUDTRAIL_TRAIL, props).dropped();
             // UpdateTrail keeps a setting given as null and removes one given as an empty string, so a key or a
@@ -209,9 +210,11 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
         if (snapshot != null) {
-            trailService.restoreTrail(CfnRollback.snapshotText(snapshot, "region"), resource.getPhysicalId(),
-                    MAPPER.treeToValue(snapshot.path("trail"), CloudTrailEntry.class),
-                    JsonNodes.asBoolean(snapshot.path("switchesLogging"), false));
+            if (!CfnRollback.takeTagsAlone(snapshot)) {
+                trailService.restoreTrail(CfnRollback.snapshotText(snapshot, "region"), resource.getPhysicalId(),
+                        MAPPER.treeToValue(snapshot.path("trail"), CloudTrailEntry.class),
+                        JsonNodes.asBoolean(snapshot.path("switchesLogging"), false));
+            }
             MovedTags.restore(resource, this::tagCalls);
             resource.getAttributes().remove(SNAPSHOT);
         }

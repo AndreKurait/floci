@@ -158,6 +158,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
                 .put("description", Objects.requireNonNullElse(held.getDescription(), ""));
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         KmsService.GrantCaller caller = KmsCfnProvisioner.operationCaller(kms, ctx);
         boolean leavesTags = ctx.leaves(TYPE, props, "Tags");
@@ -173,8 +174,8 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
         String id = r.getPhysicalId();
-        settle(id, snapshot.path("before"), CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
-                region, null);
+        JsonNode wanted = CfnRollback.takeTagsAlone(snapshot) ? MAPPER.createObjectNode() : snapshot.path("before");
+        settle(id, wanted, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot), region, null);
         String window = CfnRollback.snapshotText(snapshot, "pendingWindow");
         if (window == null) {
             r.getAttributes().remove(PENDING_WINDOW_ATTR);

@@ -535,6 +535,9 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.held() != null) {
+                if (!companion.leftOut(request::values)) {
+                    continue;
+                }
                 Function<String, StoredResourceArns> services =
                         namespace -> stored != null && namespace.equals(stored.namespace()) ? stored : null;
                 if (companion.namesRegion()) {
@@ -592,8 +595,12 @@ public final class RequestChecks {
                     : companion.types().isEmpty() ? resources
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);
-            for (String resource : on) {
-                contexts.forEach(context -> checks.add(new Check(companion.action(), resource, Map.copyOf(context))));
+            String anyOf = companion.or().isEmpty() ? null : String.join(" or ", companion.actions());
+            for (String needed : companion.actions()) {
+                for (String resource : on) {
+                    contexts.forEach(context -> checks.add(new Check(needed, resource, Map.copyOf(context), null,
+                            anyOf, null)));
+                }
             }
         }
         return checks;
@@ -655,7 +662,7 @@ public final class RequestChecks {
             return Optional.of(action);
         }
         Optional<String> companion = IamAuthorizedActions.companions(operation).stream()
-                .filter(each -> each.action().equals(check.action()))
+                .filter(each -> each.actions().contains(check.action()))
                 .findFirst()
                 .map(each -> each.anyResource() ? check.action() : action);
         if (companion.isPresent()) {

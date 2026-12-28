@@ -18,8 +18,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *
  * <p>{@code transitEncryption} and {@code transitEncryptionPort} are modelled for
  * RegisterTaskDefinition/DescribeTaskDefinition round-trip fidelity (so Terraform sees no
- * drift) but have no effect on the local mount, since Docker has no notion of an encrypted
- * NFS transport to emulate.
+ * drift) but do not change the local mount, since Docker has no notion of an encrypted
+ * NFS transport to emulate. With IAM enforcement on, {@code transitEncryption} is what a file
+ * system policy reads as {@code aws:SecureTransport}.
  */
 @RegisterForReflection
 public record EfsVolumeConfiguration(

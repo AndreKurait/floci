@@ -617,7 +617,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
-                snapshotBeforeUpdate(r, scope, tableName, table, currentTtl, currentPitr, kinesisManaged,
+                snapshotBeforeUpdate(r, ctx, scope, tableName, table, currentTtl, currentPitr, kinesisManaged,
                         policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null,
                         scaled == null ? null : capacityScaling.snapshot(tableName, scaled, region));
                 if (asksForReplicas) {
@@ -1586,12 +1586,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * when the update writes it, and its stream's policy when the stack manages it, so
      * {@link #rollbackUpdate} can put them back. Warm throughput is not kept, as it cannot be lowered.
      */
-    private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
-                                             TimeToLive ttl, PointInTimeRecovery pitr,
-                                             boolean kinesisManaged,
+    private static void snapshotBeforeUpdate(StackResource r, ProvisionContext ctx, Scope scope,
+                                             String tableName, TableDefinition table, TimeToLive ttl,
+                                             PointInTimeRecovery pitr, boolean kinesisManaged,
                                              boolean policyApplies, String resourcePolicy,
                                              ObjectNode streamPolicy, ArrayNode scaling) {
         ObjectNode snapshot = MAPPER.createObjectNode();
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
         snapshot.put("tableName", tableName);
@@ -1714,6 +1715,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
 
         MovedTags.restore(resource, this::tagCalls);
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            resource.getAttributes().remove(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR);
+            return true;
+        }
 
         if (snapshot.has("shape")) {
             table = tableShape.moveTo(scope, tableName, table, DynamoDbCfnTableShape.fromSnapshot(snapshot.get("shape")),

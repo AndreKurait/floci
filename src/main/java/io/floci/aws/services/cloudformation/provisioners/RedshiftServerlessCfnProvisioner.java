@@ -227,6 +227,11 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         if (raw != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(raw);
+                if (CfnRollback.takeTagsAlone(snapshot)) {
+                    MovedTags.restore(resource, this::tagCalls);
+                    resource.getAttributes().remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
+                    return true;
+                }
                 String region = JsonNodes.asText(snapshot.path("region"));
                 NamespaceUpdateSnapshot state = MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class);
                 service.restoreNamespaceUpdate(state, region);
@@ -286,6 +291,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             Map<String, String> held = new HashMap<>(r.getAttributes());
             held.remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             snapshot.set("attributes", MAPPER.valueToTree(held));
             snapshot.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, ctx.region())));
             snapshot.set("snapshotCopies", copiesAsJson(currentCopies(name, ctx.region())));

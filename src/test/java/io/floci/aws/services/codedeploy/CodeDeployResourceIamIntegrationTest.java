@@ -27,6 +27,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * CodeDeploy's operations are checked on the application, deployment group, deployment configuration or on-premises
@@ -94,15 +95,38 @@ class CodeDeployResourceIamIntegrationTest {
     }
 
     @Test
-    void aRenamedGroupIsCheckedByTheNameItHas() {
+    void aRenamedGroupIsCheckedByTheNameItHasAndTheNameItGets() {
         group(own, "spare");
         // The statement names `live`, which one request renames the group to and the other renames it from.
         refused(() -> caller.updateDeploymentGroup(r -> r.applicationName(own).currentDeploymentGroupName("spare")
-                .newDeploymentGroupName("live")));
+                .newDeploymentGroupName("free")));
+        refusedOn("deploymentgroup:" + own + "/renamed", () -> caller.updateDeploymentGroup(r -> r.applicationName(own)
+                .currentDeploymentGroupName("live").newDeploymentGroupName("renamed")));
+        assertEquals("live", admin.getDeploymentGroup(r -> r.applicationName(own).deploymentGroupName("live"))
+                .deploymentGroupInfo().deploymentGroupName());
+        // One that keeps its name is changed with the permission on that name alone.
+        caller.updateDeploymentGroup(r -> r.applicationName(own).currentDeploymentGroupName("live"));
+
+        policy(allow("deploymentgroup:own-*/live"), allow("deploymentgroup:own-*/renamed"));
         caller.updateDeploymentGroup(r -> r.applicationName(own).currentDeploymentGroupName("live")
                 .newDeploymentGroupName("renamed"));
         assertEquals("renamed", admin.getDeploymentGroup(r -> r.applicationName(own).deploymentGroupName("renamed"))
                 .deploymentGroupInfo().deploymentGroupName());
+    }
+
+    @Test
+    void aRenamedApplicationIsCheckedByTheNameItHasAndTheNameItGets() {
+        String renamed = "renamed-" + run;
+        cleanup.register(() -> quietly(() -> admin.deleteApplication(r -> r.applicationName(renamed))));
+        refusedOn("application:" + renamed,
+                () -> caller.updateApplication(r -> r.applicationName(own).newApplicationName(renamed)));
+        refusedOn("application:" + other,
+                () -> caller.updateApplication(r -> r.applicationName(other).newApplicationName(own + "-2")));
+        assertEquals(own, admin.getApplication(r -> r.applicationName(own)).application().applicationName());
+
+        policy(allow("application:own-*"), allow("application:renamed-*"));
+        caller.updateApplication(r -> r.applicationName(own).newApplicationName(renamed));
+        assertEquals(renamed, admin.getApplication(r -> r.applicationName(renamed)).application().applicationName());
     }
 
     @Test
@@ -183,9 +207,15 @@ class CodeDeployResourceIamIntegrationTest {
         return EnforcementFixtures.auth(ACCOUNT, "iam");
     }
 
-    private static void refused(Executable call) {
+    private static String refused(Executable call) {
         CodeDeployException refusal = assertThrows(CodeDeployException.class, call);
         assertEquals("AccessDeniedException", refusal.awsErrorDetails().errorCode(), refusal.getMessage());
+        return refusal.getMessage();
+    }
+
+    private static void refusedOn(String resource, Executable call) {
+        String refusal = refused(call);
+        assertTrue(refusal.contains(" on resource: " + ARNS + resource + " because "), refusal);
     }
 
     private static void quietly(Runnable removal) {

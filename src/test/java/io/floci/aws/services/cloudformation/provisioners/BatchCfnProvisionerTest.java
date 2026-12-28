@@ -1262,6 +1262,8 @@ class BatchCfnProvisionerTest {
         provisioner.provision(r, props, updateCtx(JQ_ARN));
 
         provisioner.clearUpdate(r);
+        // The engine drops the record of the tags with what the undo of the update needs.
+        r.getAttributes().remove(MovedTags.SNAPSHOT_ATTR);
 
         assertFalse(r.getAttributes().containsKey(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR));
         assertFalse(provisioner.rollbackUpdate(r), "a spent snapshot cannot be replayed");

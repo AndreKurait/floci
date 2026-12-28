@@ -89,6 +89,7 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
                 .put("subject", held.getSubject()).put("text", held.getTextPart()).put("html", held.getHtmlPart());
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), tagMap(held.getTags()));
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             if (!leavesTemplate) {
@@ -106,8 +107,10 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String region = CfnRollback.snapshotText(before, "region");
-        templates.updateTemplate(new EmailTemplate(r.getPhysicalId(), CfnRollback.snapshotText(before, "subject"),
-                CfnRollback.snapshotText(before, "text"), CfnRollback.snapshotText(before, "html")), region);
+        if (!CfnRollback.takeTagsAlone(before)) {
+            templates.updateTemplate(new EmailTemplate(r.getPhysicalId(), CfnRollback.snapshotText(before, "subject"),
+                    CfnRollback.snapshotText(before, "text"), CfnRollback.snapshotText(before, "html")), region);
+        }
         retag(CfnRollback.snapshotText(before, "arn"), region, CfnRollback.snapshotTagKeys(before),
                 CfnRollback.snapshotTags(before));
         r.getAttributes().put(TAG_KEYS_ATTR, before.path("ownedTagKeys").toString());

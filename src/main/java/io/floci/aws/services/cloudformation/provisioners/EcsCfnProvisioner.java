@@ -198,9 +198,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return;
         }
-        String region = JsonNodes.asText(snapshot.get("region"));
-        EcsCluster before = MAPPER.convertValue(snapshot.get("cluster"), EcsCluster.class);
-        ecsService.restoreCluster(before, region);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            String region = JsonNodes.asText(snapshot.get("region"));
+            EcsCluster before = MAPPER.convertValue(snapshot.get("cluster"), EcsCluster.class);
+            ecsService.restoreCluster(before, region);
+        }
         resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -210,7 +212,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        restoreService(MAPPER.convertValue(snapshot.get("service"), PriorService.class));
+        PriorService prior = MAPPER.convertValue(snapshot.get("service"), PriorService.class);
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            restoreServiceTags(prior);
+        } else {
+            restoreService(prior);
+        }
         endServiceUndo(resource);
         return true;
     }
@@ -268,9 +275,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * the name its first execution generated. Removing an explicit name replaces the cluster under
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
      * a no-op here; a new cluster is refused a name that is taken. A new cluster is created with its
-     * declared {@code ClusterSettings}; an existing one has them applied when they differ, and an in-place update snapshots the prior ones for
-     * its rollback. Settings the previous template declared and this one drops are cleared, as a
-     * cluster created without them holds none; settings nobody declared stay.
+     * declared {@code ClusterSettings} and {@code Tags}; an existing one has them applied when they
+     * differ, and an in-place update snapshots the prior ones for its rollback. Settings the previous
+     * template declared and this one drops are cleared, as a cluster created without them holds none;
+     * settings nobody declared stay.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         SNAPSHOTS.forEach(r.getAttributes()::remove);
@@ -289,8 +297,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
+        Map<String, String> tags = EcsJsonHandler.requireTags(declaredTags(props, ctx));
         // A new cluster takes its settings at creation; an existing one has them applied below.
-        Map<String, String> tags = declaredTags(props, ctx);
         boolean missing = ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty();
         if (!inPlace || missing) {
             ctx.requireCreate(r, props);
@@ -303,6 +311,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
             snapshot.set("cluster", MAPPER.valueToTree(cluster));
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         }
         // Settings the previous template declared and this one drops go back to none, which is what a cluster
@@ -593,6 +602,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             if (prior != null) {
                 ObjectNode snapshot = MAPPER.createObjectNode();
                 snapshot.set("service", MAPPER.valueToTree(undo));
+                CfnRollback.noteTagsAlone(snapshot, r, ctx);
                 snapshot.put("tagKeys", r.getAttributes().get(SERVICE_TAG_KEYS_ATTR));
                 r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             }

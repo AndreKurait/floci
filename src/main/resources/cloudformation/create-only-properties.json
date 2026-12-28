@@ -110,6 +110,7 @@
     "DomainName",
     "BasePath"
   ],
+  "AWS::ApiGateway::ClientCertificate": [],
   "AWS::ApiGateway::Deployment": [
     "DeploymentCanarySettings",
     "RestApiId"

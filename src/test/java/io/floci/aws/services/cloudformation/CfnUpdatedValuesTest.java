@@ -455,13 +455,13 @@ class CfnUpdatedValuesTest {
         return name -> CfnPropertyValues.part(name, triggers).get("");
     }
 
-    @Test
-    void aSecretIsCheckedAndNotKept() {
-        String type = "AWS::CodeBuild::SourceCredential";
-        CfnUpdatedValues updated = new CfnUpdatedValues(only("Token", text("former")), only("Token", text("new")),
+    @ParameterizedTest
+    @CsvSource({"AWS::CodeBuild::SourceCredential, Token", "AWS::ElastiCache::ReplicationGroup, AuthToken"})
+    void aSecretIsCheckedAndNotKept(String type, String property) {
+        CfnUpdatedValues updated = new CfnUpdatedValues(only(property, text("former")), only(property, text("new")),
                 false);
 
-        assertTrue(updated.gives(type, "Token"));
+        assertTrue(updated.gives(type, property));
         assertNull(updated.undo(type));
     }
 

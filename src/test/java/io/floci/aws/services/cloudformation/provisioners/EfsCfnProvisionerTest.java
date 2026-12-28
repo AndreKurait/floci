@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
+import io.floci.aws.services.efs.EfsFileSystemPolicies;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.BackupPolicy;
@@ -41,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -56,7 +58,8 @@ class EfsCfnProvisionerTest {
     private static final String FS_ID = "fs-0123456789abcdef0";
 
     private final EfsService efs = mock(EfsService.class);
-    private final EfsCfnProvisioner provisioner = new EfsCfnProvisioner(efs);
+    private final EfsFileSystemPolicies policies = mock(EfsFileSystemPolicies.class);
+    private final EfsCfnProvisioner provisioner = new EfsCfnProvisioner(efs, policies);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
@@ -270,7 +273,7 @@ class EfsCfnProvisionerTest {
         ArgumentCaptor<List<LifecyclePolicy>> lifecycle = ArgumentCaptor.forClass(List.class);
         verify(efs).putLifecycleConfiguration(eq(REGION), eq(FS_ID), lifecycle.capture());
         assertEquals("AFTER_30_DAYS", lifecycle.getValue().get(0).getTransitionToIA());
-        verify(efs).putFileSystemPolicy(REGION, FS_ID, "{\"Version\":\"2012-10-17\",\"Statement\":[]}");
+        verify(policies).put(REGION, FS_ID, "{\"Version\":\"2012-10-17\",\"Statement\":[]}", false, null);
         verify(efs).updateFileSystemProtection(eq(REGION), eq(FS_ID), any());
     }
 
@@ -281,7 +284,7 @@ class EfsCfnProvisionerTest {
         provisioner.provision(resource(), props(), createCtx());
 
         verify(efs, never()).putLifecycleConfiguration(any(), any(), anyList());
-        verify(efs, never()).putFileSystemPolicy(any(), any(), any());
+        verify(policies, never()).put(any(), any(), any(), anyBoolean(), any());
         verify(efs, never()).deleteFileSystemPolicy(any(), any());
         verify(efs, never()).updateFileSystemProtection(any(), any(), any());
         verify(efs, never()).putBackupPolicy(any(), any(), any());
@@ -290,7 +293,8 @@ class EfsCfnProvisionerTest {
     @Test
     void failedFollowUpStepDeletesTheFileSystemItCreated() throws Exception {
         when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
-        doThrow(EfsException.badRequest("bad policy")).when(efs).putFileSystemPolicy(any(), any(), any());
+        doThrow(EfsException.invalidPolicy("bad policy")).when(policies)
+                .put(any(), any(), any(), anyBoolean(), any());
         ObjectNode props = (ObjectNode) mapper.readTree("{\"FileSystemPolicy\": {\"Statement\": []}}");
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, createCtx()));

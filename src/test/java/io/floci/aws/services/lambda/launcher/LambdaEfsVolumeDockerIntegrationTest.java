@@ -88,7 +88,7 @@ class LambdaEfsVolumeDockerIntegrationTest {
                                  AccessPointDescription accessPoint, String volume, String script) {
         ContainerBuilder.Builder builder = containerBuilder.newContainer(TestImages.BUSYBOX)
                 .withCmd(List.of("sh", "-c", script));
-        EfsVolumeMount.attachLambda(builder, manager, efsConfig, accessPoint, volume, "/mnt/test");
+        EfsVolumeMount.attachLambda(builder, manager, efsConfig, accessPoint, volume, "/mnt/test", false);
         String containerId = manager.createAndStart(builder.build()).containerId();
         try {
             return dockerClient.waitContainerCmd(containerId).exec(new WaitContainerResultCallback())

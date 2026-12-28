@@ -265,11 +265,14 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             catalog.updatePortfolioShare(request);
             r.setPhysicalId(id);
         } else if (request.has("ShareTagOptions")) {
+            Runnable update = () -> catalog.updatePortfolioShare(request);
             if (sharedWith(portfolio, account) == null) {
                 // It was taken back outside the stack, and is given again.
                 ctx.requireCreate(r, props);
+                makeAgain(r, ctx, update);
+            } else {
+                change(r, null, Map.of(), ctx, update);
             }
-            change(r, null, Map.of(), ctx, () -> catalog.updatePortfolioShare(request));
         }
     }
 
@@ -298,8 +301,8 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             case SHARE -> {
                 String[] parts = physicalId.split("\\|", 2);
                 JsonNode share = sharedWith(parts[0], parts[1]);
-                yield MAPPER.createObjectNode().put("PortfolioId", parts[0]).put("AccountId", parts[1])
-                        .put("ShareTagOptions", share != null && share.path("ShareTagOptions").asBoolean());
+                yield share == null ? null : MAPPER.createObjectNode().put("PortfolioId", parts[0])
+                        .put("AccountId", parts[1]).put("ShareTagOptions", share.path("ShareTagOptions").asBoolean());
             }
             default -> throw new IllegalArgumentException("Unhandled resource type " + resourceType);
         };
@@ -307,13 +310,23 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        if (held.isNull()) {
+            // A share that was taken back outside the stack, and that the update gave again.
+            delete(resourceType, physicalId, region);
+            return;
+        }
         ObjectNode before = (ObjectNode) held;
         switch (resourceType) {
             case PORTFOLIO -> catalog.restorePortfolio(before);
             case PRODUCT -> catalog.restoreProduct(before);
             case TAG_OPTION -> catalog.restoreTagOption(before);
             case ACTION -> catalog.restoreServiceAction(before);
-            case SHARE -> catalog.updatePortfolioShare(before);
+            case SHARE -> {
+                if (sharedWith(text(before, "PortfolioId"), text(before, "AccountId")) == null) {
+                    throw new AwsException("ResourceNotFoundException", "Unknown portfolio share: " + physicalId, 400);
+                }
+                catalog.updatePortfolioShare(before);
+            }
             default -> throw new IllegalArgumentException("Unhandled resource type " + resourceType);
         }
     }

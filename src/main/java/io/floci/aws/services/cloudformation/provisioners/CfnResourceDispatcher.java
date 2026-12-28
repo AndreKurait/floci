@@ -395,7 +395,8 @@ public class CfnResourceDispatcher {
                 };
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
-                boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
+                boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource)
+                        || engine.goesBack() && keepsStableState(resource);
                 CfnHandlerWork.beginOwedUndo(resource, restores);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {
@@ -499,7 +500,7 @@ public class CfnResourceDispatcher {
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
             if (!restores && ProvisionContext.isUpdate(existingPhysicalId)
-                    && wroteNothing(resource, existingPhysicalId, found.get())) {
+                    && wroteNothing(resource, existingPhysicalId, existingAttributes, found.get())) {
                 // What an earlier update left is there as before, and to undo that takes what that one did, not this.
                 resource.setAttributes(new HashMap<>(existingAttributes));
                 resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, CfnRollback.WROTE_NOTHING);
@@ -518,18 +519,20 @@ public class CfnResourceDispatcher {
     /**
      * Whether a failed update is known to have written nothing: its provisioner did not run, or keeps a record of what
      * it changes before it does, and has none but that of an earlier update. One that leaves the undo to the stack may
-     * have dropped that one first.
+     * have dropped that one first, as the record of the tags is before it runs. Any such record is of this update.
      *
-     * @param found what the provisioner found, or null where it did not run
+     * @param existing what the resource had, with what an earlier update is undone from
+     * @param found    what the provisioner found, or null where it did not run
      */
-    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> found) {
+    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> existing,
+                                 Map<String, String> found) {
         if (found == null) {
             return true;
         }
         StackResource before = new StackResource();
         before.setResourceType(resource.getResourceType());
-        before.setAttributes(found);
-        return existingPhysicalId.equals(resource.getPhysicalId())
+        before.setAttributes(existing);
+        return existingPhysicalId.equals(resource.getPhysicalId()) && !MovedTags.recorded(resource)
                 && registry.forType(resource.getResourceType())
                         .filter(owner -> owner.retainsFailedUpdateState(resource)
                                 ? CfnHandlerWork.recordedNothing(resource, found)
@@ -844,6 +847,14 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Whether the resource has what the last stable state had in its place, which an update back to that state puts
+     * back also where the failed updates left the resource itself as it was then.
+     */
+    public boolean keepsStableState(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.STABLE_BUCKET_POLICY_ATTR);
+    }
+
+    /**
      * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
      * those still in the stack, other than itself, that kept a claim on what they wrote (see
      * {@link CfnWrittenPolicy}). Empty for almost every resource.
@@ -880,11 +891,20 @@ public class CfnResourceDispatcher {
         delete(resourceType, resource.getPhysicalId(), region);
     }
 
-    /** Whether the create being rolled back took over what was there, which is as it was again now. */
-    public boolean undoTakeover(StackResource resource, String region) {
+    /**
+     * Whether the create being rolled back took over what was there, which is as it was again now. {@code peers} are
+     * the {@link #claimingPeers} of the resource.
+     */
+    public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
         return registry.forType(resource.getResourceType())
                 .filter(owner -> SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
-                        () -> owner.undoTakeover(resource, region))).isPresent();
+                        () -> owner.undoTakeover(resource, region, peers))).isPresent();
+    }
+
+    /** As above, for what the stack had when it was last stable ({@link CfnResourceProvisioner#putBackStableState}). */
+    public boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.putBackStableState(resource, peers)).isPresent();
     }
 
     /** Whether the create of the resource wrote over what was there, which is not back yet. */
@@ -1141,9 +1161,9 @@ public class CfnResourceDispatcher {
 
     /** Whether the resource may have what undoes its last update, which failed or whose rollback was skipped. */
     public boolean keepsUndo(StackResource resource) {
-        return retainsFailedUpdateState(resource) || registry.forType(resource.getResourceType())
-                .map(owner -> owner.leavesUndoToTheStack(resource))
-                .orElse(false);
+        return retainsFailedUpdateState(resource) || MovedTags.recorded(resource)
+                || registry.forType(resource.getResourceType())
+                        .map(owner -> owner.leavesUndoToTheStack(resource)).orElse(false);
     }
 
     /** Has the next update write all of a resource whose failed update could not be undone. */

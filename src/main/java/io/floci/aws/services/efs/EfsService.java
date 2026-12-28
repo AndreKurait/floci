@@ -269,6 +269,42 @@ public class EfsService implements Resettable {
                 .filter(point -> accessPointArn.equals(point.getAccessPointArn()));
     }
 
+    /**
+     * The file system of the id that a client of {@code accountId} reaches in the Region: its account's own, or else
+     * another account's, as an id is given out once.
+     */
+    Optional<FileSystem> fileSystemReachedFrom(String accountId, String region, String fileSystemId) {
+        String key = regionKey(region, fileSystemId);
+        return AccountAwareStorageBackend.readInAccount(fileSystemStore, accountId, key)
+                .or(() -> AccountAwareStorageBackend.entryInAnyAccount(fileSystemStore, accountId, key, any -> true)
+                        .map(AccountAwareStorageBackend.AccountEntry::value));
+    }
+
+    /** The access point of the id that {@code fileSystem} has; empty for one of another file system, or none. */
+    Optional<AccessPointDescription> accessPointOf(FileSystem fileSystem, String accessPointId) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fileSystem.getFileSystemArn());
+        return AccountAwareStorageBackend.readInAccount(accessPointStore, arn.accountId(),
+                        regionKey(arn.region(), accessPointId))
+                .filter(point -> fileSystem.getFileSystemId().equals(point.getFileSystemId()));
+    }
+
+    /** Whether {@code fileSystem} has a mount target in the VPC, outside of which its DNS name does not resolve. */
+    boolean hasMountTargetIn(FileSystem fileSystem, String vpcId) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fileSystem.getFileSystemArn());
+        // One that was stored before the VPC was read from its subnet says nothing of where it is.
+        return vpcId != null && !vpcId.isBlank() && !LEGACY_VPC_ID.equals(vpcId)
+                && AccountAwareStorageBackend.scanInAccount(mountTargetStore, arn.accountId(),
+                                key -> key.startsWith(arn.region() + "::")).stream()
+                        .anyMatch(target -> fileSystem.getFileSystemId().equals(target.getFileSystemId())
+                                && vpcId.equals(target.getVpcId()));
+    }
+
+    /** The policy put on the file system the ARN names, read in its account; empty while it has the default one. */
+    Optional<String> storedFileSystemPolicy(AwsArnUtils.Arn fileSystem) {
+        return AccountAwareStorageBackend.readInAccount(fileSystemPolicyStore, fileSystem.accountId(),
+                regionKey(fileSystem.region(), fileSystem.resourceId()));
+    }
+
     public FileSystem getFileSystem(String region, String fileSystemId) {
         FileSystem fs = fileSystemStore.get(regionKey(region, fileSystemId)).orElse(null);
         if (fs == null) {

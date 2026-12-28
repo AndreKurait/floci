@@ -2160,6 +2160,52 @@
         ]
       }
     },
+    "AWS::ApiGateway::ClientCertificate": {
+      "identifier": [
+        "ClientCertificateId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:GenerateClientCertificate",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateClientCertificate",
+            "members": {
+              "clientCertificateId": "ClientCertificateId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteClientCertificate",
+            "members": {
+              "clientCertificateId": "ClientCertificateId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
     "AWS::ApiGateway::Deployment": {
       "identifier": [
         "DeploymentId",
@@ -2719,6 +2765,23 @@
       },
       "granting": {
         "AccessLogSetting": {
+          "create": [
+            {
+              "action": "apigateway:PATCH",
+              "call": "apigateway:UpdateStage",
+              "members": {
+                "restApiId": "RestApiId",
+                "stageName": "StageName"
+              },
+              "conditions": {
+                "patchOperations[path=/accessLogSettings/destinationArn].value": "AccessLogSetting/DestinationArn",
+                "patchOperations[path=/accessLogSettings/format].value": "AccessLogSetting/Format"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ClientCertificateId": {
           "create": [
             {
               "action": "apigateway:PATCH",
@@ -9537,6 +9600,7 @@
             "members": {
               "applicationName": "ApplicationName",
               "currentDeploymentGroupName": "DeploymentGroupName",
+              "newDeploymentGroupName": "DeploymentGroupName",
               "triggerConfigurations[].triggerTargetArn": "TriggerConfigurations[]/TriggerTargetArn"
             }
           },
@@ -19256,6 +19320,14 @@
               "CacheSubnetGroupName": "CacheSubnetGroupName",
               "CacheClusterId": "ClusterName"
             },
+            "conditions": {
+              "AZMode": "AZMode",
+              "CacheNodeType": "CacheNodeType",
+              "Engine": "Engine",
+              "EngineVersion": "EngineVersion",
+              "PreferredAvailabilityZones": "PreferredAvailabilityZones",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit"
+            },
             "requestTags": true
           }
         ],
@@ -19266,6 +19338,12 @@
             "members": {
               "NotificationTopicArn": "NotificationTopicArn",
               "CacheParameterGroupName": "CacheParameterGroupName"
+            },
+            "changed": {
+              "AZMode": "AZMode",
+              "CacheNodeType": "CacheNodeType",
+              "EngineVersion": "EngineVersion",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit"
             }
           },
           {
@@ -19413,6 +19491,25 @@
               "CacheSubnetGroupName": "CacheSubnetGroupName",
               "UserGroupIds[]": "UserGroupIds"
             },
+            "conditions": {
+              "AtRestEncryptionEnabled": "AtRestEncryptionEnabled",
+              "AuthToken": "AuthToken",
+              "AutomaticFailoverEnabled": "AutomaticFailoverEnabled",
+              "CacheNodeType": "CacheNodeType",
+              "ClusterMode": "ClusterMode",
+              "Durability": "Durability",
+              "Engine": "Engine",
+              "EngineVersion": "EngineVersion",
+              "KmsKeyId": "KmsKeyId",
+              "MultiAZEnabled": "MultiAZEnabled",
+              "NodeGroupConfiguration": "NodeGroupConfiguration",
+              "NumNodeGroups": "NumNodeGroups",
+              "PreferredCacheClusterAZs[]": "PreferredCacheClusterAZs",
+              "ReplicasPerNodeGroup": "ReplicasPerNodeGroup",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit",
+              "TransitEncryptionEnabled": "TransitEncryptionEnabled",
+              "TransitEncryptionMode": "TransitEncryptionMode"
+            },
             "requestTags": true
           }
         ],
@@ -19424,6 +19521,18 @@
               "NotificationTopicArn": "NotificationTopicArn",
               "CacheParameterGroupName": "CacheParameterGroupName",
               "ReplicationGroupId": "ReplicationGroupId"
+            },
+            "changed": {
+              "AuthToken": "AuthToken",
+              "AutomaticFailoverEnabled": "AutomaticFailoverEnabled",
+              "CacheNodeType": "CacheNodeType",
+              "ClusterMode": "ClusterMode",
+              "Durability": "Durability",
+              "EngineVersion": "EngineVersion",
+              "MultiAZEnabled": "MultiAZEnabled",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit",
+              "TransitEncryptionEnabled": "TransitEncryptionEnabled",
+              "TransitEncryptionMode": "TransitEncryptionMode"
             },
             "added": {
               "UserGroupIdsToAdd[]": "UserGroupIds"
@@ -19460,6 +19569,13 @@
               "ReplicationGroupId": "ReplicationGroupId",
               "SnapshotName": "SnapshotName",
               "CacheSubnetGroupName": "CacheSubnetGroupName"
+            },
+            "changed": {
+              "AuthToken": "AuthToken",
+              "CacheNodeType": "CacheNodeType",
+              "Engine": "Engine",
+              "EngineVersion": "EngineVersion",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit"
             }
           },
           {
@@ -19524,7 +19640,10 @@
           "TransitEncryptionMode",
           "UserGroupIds"
         ]
-      }
+      },
+      "secrets": [
+        "AuthToken"
+      ]
     },
     "AWS::ElastiCache::ServerlessCache": {
       "identifier": [
@@ -19539,6 +19658,18 @@
               "ServerlessCacheName": "ServerlessCacheName",
               "UserGroupId": "UserGroupId"
             },
+            "conditions": {
+              "CacheUsageLimits.DataStorage.Maximum": "CacheUsageLimits/DataStorage/Maximum",
+              "CacheUsageLimits.DataStorage.Minimum": "CacheUsageLimits/DataStorage/Minimum",
+              "CacheUsageLimits.DataStorage.Unit": "CacheUsageLimits/DataStorage/Unit",
+              "CacheUsageLimits.ECPUPerSecond.Maximum": "CacheUsageLimits/ECPUPerSecond/Maximum",
+              "CacheUsageLimits.ECPUPerSecond.Minimum": "CacheUsageLimits/ECPUPerSecond/Minimum",
+              "ConnectionType": "ConnectionType",
+              "Engine": "Engine",
+              "KmsKeyId": "KmsKeyId",
+              "MajorEngineVersion": "MajorEngineVersion",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit"
+            },
             "requestTags": true
           }
         ],
@@ -19549,6 +19680,15 @@
             "members": {
               "ServerlessCacheName": "ServerlessCacheName",
               "UserGroupId": "UserGroupId"
+            },
+            "changed": {
+              "CacheUsageLimits.DataStorage.Maximum": "CacheUsageLimits/DataStorage/Maximum",
+              "CacheUsageLimits.DataStorage.Minimum": "CacheUsageLimits/DataStorage/Minimum",
+              "CacheUsageLimits.DataStorage.Unit": "CacheUsageLimits/DataStorage/Unit",
+              "CacheUsageLimits.ECPUPerSecond.Maximum": "CacheUsageLimits/ECPUPerSecond/Maximum",
+              "CacheUsageLimits.ECPUPerSecond.Minimum": "CacheUsageLimits/ECPUPerSecond/Minimum",
+              "MajorEngineVersion": "MajorEngineVersion",
+              "SnapshotRetentionLimit": "SnapshotRetentionLimit"
             }
           }
         ],
@@ -19594,6 +19734,9 @@
               "CacheClusterId": "CacheClusterId",
               "ReplicationGroupId": "ReplicationGroupId",
               "SnapshotName": "SnapshotName"
+            },
+            "conditions": {
+              "KmsKeyId": "KmsKeyId"
             },
             "requestTags": true
           }
@@ -19692,6 +19835,9 @@
             "members": {
               "UserId": "UserId"
             },
+            "conditions": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
+            },
             "requestTags": true
           }
         ],
@@ -19701,6 +19847,9 @@
             "call": "elasticache:ModifyUser",
             "members": {
               "UserId": "UserId"
+            },
+            "changed": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
             }
           }
         ],

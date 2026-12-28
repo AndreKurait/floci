@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
@@ -491,7 +492,7 @@ class DsqlServiceTest {
 
         assertThrows(IllegalStateException.class, () -> StateResets.reset(factory, service));
 
-        verify(factory, never()).clearAll();
+        verify(factory, never()).clearAll(anySet());
         assertEquals(List.of("stuck"),
                 storage.scanAllAccounts().stream().map(DsqlCluster::getIdentifier).toList());
         when(dataPlane.deprovisionForReset(any(), anyBoolean(), any())).thenReturn(true);
@@ -521,7 +522,7 @@ class DsqlServiceTest {
         doAnswer(call -> {
             storage.clear();
             return null;
-        }).when(factory).clearAll();
+        }).when(factory).clearAll(anySet());
         return factory;
     }
 

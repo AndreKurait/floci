@@ -72,13 +72,16 @@ class RequestMemberPermissionsIamIntegrationTest {
         String own = service + ":" + target.substring(target.indexOf('.') + 1);
         String arn = "arn:aws:" + service + ":" + REGION + ":" + ACCOUNT + ":" + resource;
 
-        String lacking = user(EnforcementFixtures.statement("Allow", own, "*"));
+        // A deployment needs a permission for its application's revisions whatever the request gives.
+        String needed = EnforcementFixtures.statement("Allow", own, "*") + (!"codedeploy".equals(service) ? ""
+                : "," + EnforcementFixtures.statement("Allow", "codedeploy:GetApplicationRevision", "*"));
+
+        String lacking = user(needed);
         json(lacking, service, target, without).when().post("/").then().body(not(containsString("not authorized")));
         json(lacking, service, target, with).when().post("/").then().statusCode(400)
                 .body(containsString("is not authorized to perform: " + permission + " on resource: " + arn));
 
-        String having = user(EnforcementFixtures.statement("Allow", own, "*") + ","
-                + EnforcementFixtures.statement("Allow", permission, arn));
+        String having = user(needed + "," + EnforcementFixtures.statement("Allow", permission, arn));
         json(having, service, target, with).when().post("/").then().body(not(containsString("not authorized")));
     }
 

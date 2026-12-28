@@ -188,8 +188,9 @@ and, as those of a create do, the ones that name what the request passes, which 
 connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an UpdateTable. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
 leaves as it is, so its request is known to have the member only where the property changes. `secrets` are the
-properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential): their values
-are not to be kept anywhere. Where no property gives a create's and the key has the type's own service as one of its
+properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential), or of which a
+key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their values are not to be kept anywhere.
+Where no property gives a create's and the key has the type's own service as one of its
 values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
@@ -243,14 +244,14 @@ ASSUMES = "sts:AssumeRole"
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
     CREATE: ("Create", "Register", "Request", "Run", "Start", "Put", "Allocate", "Associate", "Attach", "Import",
-             "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe"),
+             "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe", "Generate"),
     UPDATE: ("Update", "Modify", "Put", "Set", "Replace", "Reimport"),
     DELETE: ("Delete", "Deregister", "Terminate", "Release", "Disassociate", "Detach", "Remove", "Revoke", "Disable",
              "Unsubscribe"),
 }
 # Those that make the thing, or end it, where a type's actions do more to it (`StartInstances` beside `RunInstances`).
 MAKERS = {
-    CREATE: ("Create", "Import", "Run", "Register", "Allocate", "Issue", "Request"),
+    CREATE: ("Create", "Import", "Run", "Register", "Allocate", "Issue", "Request", "Generate"),
     DELETE: ("Delete", "Terminate", "Release", "Deregister", "Remove"),
 }
 # What the name of an action starts with, or has after the type, that makes the thing out of another one instead.
@@ -1131,9 +1132,10 @@ PAGES = {
         "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
                      "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
                      "MinimumCompressionSize", "Name", "Policy", "SecurityPolicy")},
-    # "A map that defines the method settings for a Stage resource", which is UpdateStage's too.
+    # "A map that defines the method settings for a Stage resource" and "The identifier of a client certificate for a
+    # Stage", which are UpdateStage's too.
     ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS | {
-        "own": STAGE_LOGS["own"] | {"MethodSettings": ("apigateway:PATCH",)}},
+        "own": STAGE_LOGS["own"] | by("apigateway:PATCH", "ClientCertificateId", "MethodSettings")},
     ("AWS::ApiGateway::Stage", UPDATE): STAGE_LOGS,
     ("AWS::ApiGatewayV2::Api", CREATE): HTTP_API,
     ("AWS::ApiGatewayV2::DomainName", CREATE): DOMAIN_CERTIFICATES,
@@ -1582,9 +1584,18 @@ def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, 
 
 
 def entry_members(path: str) -> list[str]:
-    """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`."""
+    """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`. A
+    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list."""
+    path = path.removesuffix(".count()").removesuffix(".distinct()")
     return [ENTRY.sub(".*", path), *(ENTRY.sub(".*", path[:entry.start()]) + f".*.{entry[1]}"
                                      for entry in ENTRY.finditer(path))]
+
+
+def unread(cases: dict[str, list[dict]], member: str) -> bool:
+    """Whether the cases of a call's keys read of the member only whether the request has it: the `AuthToken`, by
+    `elasticache:AuthTokenEnabled`."""
+    accepted = [case["when"][member] for each in cases.values() for case in each if member in case["when"]]
+    return bool(accepted) and all(set(values) <= {"*", ""} for values in accepted)
 
 
 def named_as(names: Collection[str], member: str, holder: str = "", alike: bool = False) -> str | None:
@@ -2546,7 +2557,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
                                                  for need in each.get(kind, ()))]
             secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()
-                              if secret(need["call"], member)})
+                              if secret(need["call"], member)
+                              or unread(condition_keys.get("memberCases", {}).get(need["call"], {}), member)})
             if secrets:
                 entry["secrets"] = secrets
     return {

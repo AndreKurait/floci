@@ -165,6 +165,27 @@ class CloudFormationCircularDependencyIntegrationTest {
     }
 
     /**
+     * A read in {@code Metadata} is a dependency, as AWS's own validators have it: cloudformation-validate reads the
+     * resource's {@code Metadata} into the graph of its rule F3004, a template that "CloudFormation rejects", and
+     * cfn-lint's E3004 finds a Ref anywhere in the resource:
+     * https://github.com/aws-cloudformation/cloudformation-validate/blob/f6c874292d9a3f1b2be6779ad034cdf2053975cd/src/template-model/src/model.rs
+     * https://github.com/aws-cloudformation/cfn-lint/blob/3ba5a32484ae719b3fd78400293d7c1cf345b754/src/cfnlint/graph.py
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"FirstQueue\": {\"Type\": \"AWS::SQS::Queue\", \"DependsOn\": \"SecondQueue\"},"
+                + " \"SecondQueue\": {\"Type\": \"AWS::SQS::Queue\", \"Metadata\": {\"peer\": {\"Ref\": \"FirstQueue\"}}}",
+        "\"FirstQueue\": {\"Type\": \"AWS::SQS::Queue\", \"Metadata\": {\"self\": {\"Fn::Sub\": \"${FirstQueue.Arn}\"}}}"
+    })
+    void validateTemplate_rejectsACycleClosedByMetadata(String resources) {
+        validateTemplate("{\"Resources\": {" + resources + "}}")
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", containsString("Circular dependency between resources"))
+            .body("ErrorResponse.Error.Message", containsString("FirstQueue"));
+    }
+
+    /**
      * ValidateTemplate is given no parameter values, so a cycle that a resource's Condition or an
      * Fn::If may open passes it; CreateStack refuses it once the values given close it.
      */

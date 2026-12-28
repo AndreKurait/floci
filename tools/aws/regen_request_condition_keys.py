@@ -126,6 +126,11 @@ it. Two readings say which, and where:
     container is checked on its own (`nestedEntries`). A SubmitJob or SubmitServiceJob request is checked with its
     `shareIdentifier` as `batch:ShareIdentifier`. The reference lists `batch:EKSImage` and `batch:EKSNamespace` on the
     job a SubmitJob makes too, whose job definition gives what the request does not override, so they are not read there.
+  - `elasticache`: a request is checked with what it creates or changes a cache to: its node type, engine, version,
+    replicas, snapshots kept, serverless limits and the like, as `elasticache:CacheNodeType`, `elasticache:EngineType`
+    and so on. The node groups a request configures are counted (`NodeGroupConfiguration.count()`) where it does not
+    give their number, and whether transit encryption, cluster mode, several zones or a token are on is what several
+    members say together (`memberCases`).
   - `ram`: a request that makes a resource share, or changes what it shares and with whom, is checked with its
     `principals`, `resourceArns` and `permissionArns` as `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and
     `ram:RequestedPermissionArns`, and CreateResourceShare and UpdateResourceShare with `allowExternalPrincipals` as
@@ -305,6 +310,7 @@ import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
+import fetch_elasticache_conditions
 import fetch_emr_containers_conditions
 import fetch_eventbridge_conditions
 import fetch_kms_attestation
@@ -349,6 +355,9 @@ SERVICE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.
 FLAT_PROTOCOLS = ("query", "ec2")
 # The protocols whose requests are told apart by their path, which names the resource.
 REST_PROTOCOLS = ("rest-json", "rest-xml")
+# The last step of a path that holds how many a list of a flat form has, in place of the `*` standing for each of them:
+# its structures (`NodeGroupConfiguration.count()`), or its different values (`PreferredAvailabilityZones.distinct()`).
+COUNT_STEPS = {"count()": "structure", "distinct()": "scalar"}
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
@@ -519,7 +528,11 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # defaults to true value if parameter is not present", read at that member where a request has it and true on the other
 # operations listing the key (`operationValues`), and that of `memorydb:UserAuthenticationMode` "the
 # UserAuthenticationMode.Type parameter", read at the field of the member holding every value its developer guide's
-# policies give the key; tools/aws/fetch_memorydb_conditions.py vendors both. And for AWS Payment Cryptography: the
+# policies give the key; tools/aws/fetch_memorydb_conditions.py vendors both. And for ElastiCache: the reference's rows
+# name the parameters each key is, and what it holds without them; where a row leaves open how several parameters go
+# together, the ElastiCache guide's example policies, botocore's documentation of them and the CloudFormation template
+# reference say it, each sentence vendored beside its row; tools/aws/fetch_elasticache_conditions.py vendors both, with
+# the value by what the members hold (`cases`). And for AWS Payment Cryptography: the
 # Service Authorization Reference's rows give each key a request carries as the member of its name "specified in the
 # request", read wherever the request holds a member of that name (`payment-cryptography:WrappingKeyIdentifier`, in
 # each member of the request's key material that holds one), or as "the type of key material being imported" followed
@@ -587,6 +600,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                     {"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-subnet-condition-keys.json",
                      "fetcher": fetch_autoscaling_subnet_conditions}],
+    "elasticache": [{"model": "elasticache", "source": fetch_elasticache_conditions.OUTPUT,
+                     "fetcher": fetch_elasticache_conditions}],
     "memorydb": [{"model": "memorydb", "source": fetch_memorydb_conditions.OUTPUT,
                   "fetcher": fetch_memorydb_conditions}],
     "payment-cryptography": [{"model": "payment-cryptography", "source": fetch_payment_cryptography_conditions.OUTPUT,
@@ -794,11 +809,14 @@ def vendored_service(namespace: str) -> dict:
     says restricts the actions on a resource by what that resource is associated with (`associated`, by key, the
     resource and what it is associated with) holds the ARN of the latter, on each action the reference lists it on
     (`associated_reading`). A key the page says describes what a resource has (`described`, by key, the resource),
-    beside the operations setting it, is read from the resource's record on an action that sets none (`record_keys`)."""
+    beside the operations setting it, is read from the resource's record on an action that sets none (`record_keys`).
+    A key a page gives by what several members of a request hold together (`cases`, by key and operation) takes the
+    value of the first case that holds (`member_cases`)."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, present, operation_values, forms, headers, api_values, associated = {}, {}, {}, {}, {}, {}, {}
     described: dict[str, str] = {}
+    cases: dict[str, dict[str, list[dict]]] = {}
     vpc_of: dict[str, dict] = {}
     stored_members: dict[str, dict] = {}
     of: dict[str, str] = {}
@@ -820,7 +838,8 @@ def vendored_service(namespace: str) -> dict:
                            "qualifiers": qualifiers, "present": present, "operationValues": operation_values,
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
                            "described": described, "clients": clients, "byClient": by_client,
-                           "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags},
+                           "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
+                            "cases": cases},
                           granted["model"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
@@ -833,7 +852,8 @@ def vendored_service(namespace: str) -> dict:
             "present": present, "operationValues": operation_values, "forms": forms, "headers": headers,
             "apiValues": api_values, "associated": associated, "described": described,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
-            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags}
+            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
+            "cases": cases}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -867,10 +887,17 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                 _client_reading(readings, client, entry["key"], operation, tuple(read.get("paths", ())))
                 given[operation] = given.get(operation, ()) + tuple(read.get("paths", ()))
                 readings["paths"].update((entry["key"], path) for path in read.get("paths", ()))
+                if "cases" in read:
+                    readings["cases"].setdefault(entry["key"], {})[operation] = read["cases"]
                 if "headers" in read:
                     readings["byClient"][client]["headers"].setdefault(entry["key"], {})[operation] = read["headers"]
                     readings["headers"].setdefault(entry["key"], {})[operation] = read["headers"]
             operations[entry["key"]] = operations.get(entry["key"], frozenset()) | frozenset(entry["request"])
+            if "default" in entry:
+                readings["defaults"][entry["key"]] = {"value": entry["default"], "always": [], "alwaysValue": None,
+                                                      "operations": list(entry["request"]),
+                                                      "defaultOperations": entry.get("defaultOperations"),
+                                                      "unless": entry.get("defaultUnless")}
             continue
         if "qualifier" in entry:
             readings["qualifiers"][entry["key"]] = {
@@ -1010,7 +1037,8 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
-              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}, "flags": {}}
+              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}, "flags": {},
+              "cases": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -1960,7 +1988,16 @@ def flat_carried(model: dict, shape: str, path: str, protocol: str) -> tuple[str
     """The member at `path` of a flat form, each list's elements under `*` (`Destinations.*.Destination.ToAddresses`),
     with the shape of each value: each list the path passes through or ends at numbered as `flat_list_carried` numbers
     a top-level one (`Destinations.member.*.Destination.ToAddresses.member.*`), each other member under its name. A
-    path stepping into a list's elements anywhere but after the list fails."""
+    path stepping into a list's elements anywhere but after the list fails. A path ending in one of `COUNT_STEPS` is that
+    list's with that step in place of the number, and the shape of the list, whose elements must be what it counts."""
+    listed, _, step = path.rpartition(".")
+    if step in COUNT_STEPS:
+        numbered, element = flat_carried(model, shape, listed, protocol)
+        if not numbered.endswith(".*"):
+            raise ValueError(f"{path} counts what is no list")
+        if (model["shapes"][element].get("type") == "structure") != (COUNT_STEPS[step] == "structure"):
+            raise ValueError(f"{path} counts the {COUNT_STEPS[step]}s of a list of {element}")
+        return numbered.removesuffix("*") + step, _path_shape(model, shape, listed)
     steps = path.split(".")
     carried = []
     for index, step in enumerate(steps):
@@ -2049,7 +2086,10 @@ def _input_member(found: dict, action: str, carried: str, path: str) -> None:
 
 
 def _input_path(model: dict, shape: str, path: str) -> str:
-    """A scalar member's SDK input path, each value of a list, retaining payload and variable-filling steps."""
+    """A scalar member's SDK input path, each value of a list, retaining payload and variable-filling steps, and the
+    step that counts a list (`COUNT_STEPS`)."""
+    if path.rpartition(".")[2] in COUNT_STEPS:
+        return path
     for step in uncaptured(path).split("."):
         spec = model["shapes"][shape]
         shape = (spec.get("member") or spec["value"])["shape"] if step == "*" or spec.get("type") == "map" \
@@ -2365,8 +2405,10 @@ def validate(document: dict) -> list[str]:
         # of another shape is left to the check of memberValues below.
         mapped = document.get("memberValues")
         mapped = mapped if isinstance(mapped, dict) else {}
+        by_case = document.get("memberCases", {})
         boolean = sorted(f"{action} {key}" for action, keys in members.items() for key, paths in keys.items()
                          if key_types.get(key) and set(key_types[key]) <= BOOLEAN_KEY_TYPES
+                         and key not in by_case.get(action, {})
                          and (not all(value in ("true", "false") for value in mapped[action][key].values())
                               if isinstance(mapped.get(action), dict) and isinstance(mapped[action].get(key), dict)
                               else any(member_types.get(action, {}).get(path) != "boolean" for path in paths)))
@@ -2500,6 +2542,20 @@ def validate(document: dict) -> list[str]:
             or member_values.get("kms:CreateKey", {}).get("kms:MultiRegionKeyType") != {"true": "PRIMARY"}:
         problems.append("kms:CreateKey does not give kms:MultiRegionKeyType the value PRIMARY where its MultiRegion "
                         "is true")
+    cases = document.get("memberCases", {})
+    if any(not set((key_types or {}).get(key, [""])) <= BOOLEAN_KEY_TYPES or not held or any(
+            set(case) != {"when", "value"} or case["value"] not in ("true", "false") or not case["when"]
+            or not set(case["when"]) <= set(members.get(action, {}).get(key, []))
+            or not all(accepted and all(isinstance(value, str) for value in accepted)
+                       for accepted in case["when"].values()) for case in held)
+            for action, keys in cases.items() for key, held in keys.items()):
+        problems.append("memberCases is not, for each boolean key it gives, cases of what members the key is read from "
+                        "hold, each with true or false")
+    elif cases.get("elasticache:ModifyReplicationGroup", {}).get("elasticache:TransitEncryptionEnabled", [])[:1] != [
+            {"when": {"TransitEncryptionEnabled": ["", "true"], "TransitEncryptionMode": ["required"]},
+             "value": "true"}]:
+        problems.append("elasticache:ModifyReplicationGroup does not give elasticache:TransitEncryptionEnabled as true "
+                        "for a TransitEncryptionMode of required")
     qualifiers = document.get("qualifiers", {})
     if not isinstance(qualifiers, dict) or any(
             not isinstance(qualifier, dict) or not isinstance(qualifier.get("type"), str)
@@ -3782,18 +3838,47 @@ def default_exception(action: str, key: str, model: dict, unless: dict[str, str]
     return {unless["member"]: unless["value"]}
 
 
+def member_cases(members: dict[str, dict[str, list[str]]],
+                 inputs: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
+    """For each action, the keys a vendored page gives by what several members of the request hold together (`cases`),
+    each with its cases in order: the value of the first that holds is the key's. A case gives, for each member it
+    names, as the request carries it, what the member may hold (`when`): `""` where it is left out, `*` for any value,
+    `>1` for a whole number above one, a number, or a text, letter case aside; and the value the key takes there
+    (`value`). A request having one of the key's members for which no case holds gives the key no one value: the reader
+    reads it as each of the two. So only a boolean key has cases (`validate`), and a member the key is not read from,
+    which could change the value unseen, fails the run."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    for action, keys in members.items():
+        namespace, operation = action.split(":", 1)
+        for key, paths in keys.items():
+            cases = SERVICES.get(namespace, NO_SERVICE)["cases"].get(key, {}).get(operation)
+            if cases is None:
+                continue
+            carried = {inputs.get(action, {}).get(path, path): path for path in paths}
+            unread = sorted({name for case in cases for name in case["when"]} - set(carried))
+            if unread:
+                raise ValueError(f"a vendored page gives {key} by {', '.join(unread)} of {action}, which it is not "
+                                 f"read from")
+            found.setdefault(action, {})[key] = [
+                {"when": {carried[name]: accepted for name, accepted in case["when"].items()}, "value": case["value"]}
+                for case in cases]
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `defaultExceptions`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`,
-    `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys`
-    and `sourceMembers` sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is read for where
+    `memberDefaults`, `defaultExceptions`, `memberValues`, `memberCases`, `apiValues`, `memberNames`, `namePrefixes`,
+    `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `storedMembers`, `elapsedKeys`,
+    `uploadKeys` and `sourceMembers` sections botocore and the vendored pages give, and botocore's provenance.
+    `memberApis` gives the APIs a member is read for where
     another API serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its
     protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it,
     `defaultExceptions` the member and its value with which a request gives the key none even then, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
+    `memberCases` the value it takes by what several members hold together (`member_cases`),
     `apiValues` the value it takes on a request of one API, its protocol and API version, whatever its members hold,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
     takes, `qualifiers` the type each key holds the qualifier of an ARN of, with the members of each action giving a
@@ -4044,6 +4129,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
             "defaultExceptions": {action: dict(sorted(read.items())) for action, read in sorted(exceptions.items())},
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
+            "memberCases": member_cases(members, inputs),
             "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
             "memberNames": {key: names for namespace in sorted(SERVICES)
                             for key, names in sorted(SERVICES[namespace]["names"].items())
@@ -4069,7 +4155,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "uploadKeys": upload_keys(members, actions, data),
             "sourceMembers": source_members(members, data),
             "entryLists": entry_lists(members, data, key_types),
-            "nestedEntries": nested_entries(members, key_types),
+            "nestedEntries": nested_entries(members, key_types, protocols),
             "addressForms": {key: form for namespace in sorted(SERVICES)
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
@@ -4130,16 +4216,20 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
     return found
 
 
-def nested_entries(members: dict[str, dict[str, list[str]]],
-                   key_types: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+def nested_entries(members: dict[str, dict[str, list[str]]], key_types: dict[str, list[str]] | None = None,
+                   protocols: dict[str, str | None] | None = None) -> dict[str, list[str]]:
     """What an action's request holds that its single-valued keys are read from fields of, one thing beside another,
     where a structure of the request and not its top level (`entry_lists`) holds the lists of them: the entries of each
     list, `*`, and each structure that stands beside those lists (`_beside`). Of an AWS Batch job definition these are
     `containerProperties`, the pod of `eksProperties` and each of its containers, and each task, node range and container.
     A key of one value has "at most one value in the request context", so such a request is checked once for each of the
-    innermost it holds, with its own values and those of what is around it."""
+    innermost it holds, with its own values and those of what is around it. A request in a flat form (`protocols`) is
+    checked once, its key holding every value: the replicas of each node group of a CreateReplicationGroup, which makes
+    one replication group of them."""
     found: dict[str, list[str]] = {}
     for action, keys in sorted(members.items()):
+        if (protocols or {}).get(action) in FLAT_PROTOCOLS:
+            continue
         paths = {path for key, read in keys.items() if (key_types or {}).get(key) and not listed(key_types[key])
                  for path in read if "#" not in path and "[" not in path}
         lists = {path[:step.start()] for path in paths for step in re.finditer(r"\.\*(?=\.)", path)}

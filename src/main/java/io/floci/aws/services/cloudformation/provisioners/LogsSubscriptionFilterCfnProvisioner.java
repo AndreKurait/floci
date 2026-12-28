@@ -132,6 +132,9 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         setIdentity(resource, target, explicitName == null ? "generated" : "explicit");
         if (replacement) {
             report(ctx.progress(), target.name(), "CREATE_COMPLETE", null);
+        } else if (!snapshot.has("definition")) {
+            // It was deleted outside the stack, and the rollback deletes the one made again.
+            ctx.undoneByDelete(resource);
         }
     }
 

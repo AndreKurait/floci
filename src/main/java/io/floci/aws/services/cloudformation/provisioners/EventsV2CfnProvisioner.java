@@ -122,10 +122,13 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             publishBusAttributes(r, prior.get());
             return;
         }
-        r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+        boolean tagsAlone = ctx.changesTagsAlone(r);
+        if (!tagsAlone) {
+            r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+        }
         Map<String, String> tags = takeTags(request, prior.get().getTags());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreUpdatedPrior(r), () -> {
-            if (!ctx.changesTagsAlone(r)) {
+            if (!tagsAlone) {
                 service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
             }
             MovedTags.move(r, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
@@ -190,10 +193,13 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
         if (prior.isPresent() && sameIdentity(prior.get(), request)) {
             if (ctx.writes(r.getResourceType(), props)) {
-                r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+                boolean tagsAlone = ctx.changesTagsAlone(r);
+                if (!tagsAlone) {
+                    r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
+                }
                 Map<String, String> tags = takeTags(request, prior.get().getTags());
                 CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreUpdatedPrior(r), () -> {
-                    if (!ctx.changesTagsAlone(r)) {
+                    if (!tagsAlone) {
                         service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
                     }
                     MovedTags.move(r, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
@@ -254,12 +260,19 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
      */
     private void restoreUpdatedPrior(StackResource r) {
         String raw = r.getAttributes().get(UPDATED_PRIOR_ATTR);
+        if (raw == null) {
+            // An update of the tags alone records only those.
+            return;
+        }
         if (EVENT_BUS.equals(r.getResourceType())) {
             EventBusV2 snapshot = readSnapshot(r, raw, EventBusV2.class);
             publishBusAttributes(r, service.restoreEventBus(snapshot, AwsArnUtils.parse(snapshot.getArn()).region()));
         } else {
             SubscriberV2 snapshot = readSnapshot(r, raw, SubscriberV2.class);
-            publishSubscriberAttributes(r, service.restoreSubscriber(snapshot, AwsArnUtils.parse(snapshot.getArn()).region()));
+            String region = AwsArnUtils.parse(snapshot.getArn()).region();
+            // One that was deleted since is not made again: who may only update it was not asked for more.
+            service.requireSubscriber(snapshot.getArn(), region);
+            publishSubscriberAttributes(r, service.restoreSubscriber(snapshot, region));
         }
         r.getAttributes().remove(UPDATED_PRIOR_ATTR);
     }
@@ -393,7 +406,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.rollback(resource, this::delete);
         if (resource.getAttributes().containsKey(DELETED_PRIOR_ATTR)) {
             restoreDeletedPrior(resource);
-        } else if (resource.getAttributes().containsKey(UPDATED_PRIOR_ATTR)) {
+        } else {
             restoreUpdatedPrior(resource);
             MovedTags.restore(resource, this::tagCalls);
         }

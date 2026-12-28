@@ -161,6 +161,7 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
                 .put("volumeType", volume.getVolumeType()).put("iops", volume.getIops())
                 .put("throughput", volume.getThroughput());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             if (!ctx.leavesTags(r)) {
@@ -192,6 +193,14 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(before, "region");
         String volumeId = CfnRollback.snapshotText(before, "volumeId");
+        if (!CfnRollback.takeTagsAlone(before)) {
+            restorePerformance(region, volumeId, before);
+        }
+        Ec2Tags.restoreOwned(ec2, region, volumeId, r, TAG_KEYS_ATTR, before);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private void restorePerformance(String region, String volumeId, JsonNode before) {
         Volume volume = volume(volumeId, region);
         String type = CfnRollback.snapshotText(before, "volumeType");
         int iops = JsonNodes.asInt(before.path("iops"), 0);
@@ -200,8 +209,6 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
                 || !Objects.equals(throughput, volume.getThroughput())) {
             modify(region, volumeId, null, type, TYPES_WITH_IOPS.contains(type) ? iops : null, throughput);
         }
-        Ec2Tags.restoreOwned(ec2, region, volumeId, r, TAG_KEYS_ATTR, before);
-        r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
     /** Every property is create-only; a volume still attached can't be attached again, on AWS too. */

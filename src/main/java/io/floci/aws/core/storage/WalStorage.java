@@ -45,6 +45,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.zip.CRC32C;
 
 /**
@@ -438,6 +439,12 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         } finally {
             compactionLock.writeLock().unlock();
         }
+    }
+
+    /** The files this store owns while it is open, and the ones it writes them through. */
+    List<Path> files() {
+        return Stream.of(snapshotPath, walPath)
+                .flatMap(file -> Stream.of(file, file.resolveSibling(file.getFileName() + ".tmp"))).toList();
     }
 
     @Override

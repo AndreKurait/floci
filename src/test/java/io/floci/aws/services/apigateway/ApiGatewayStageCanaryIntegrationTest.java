@@ -26,6 +26,7 @@ class ApiGatewayStageCanaryIntegrationTest {
         try (ApiGatewayClient client = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
                 Apache5HttpClient.builder())) {
             String apiId = client.createRestApi(r -> r.name("stage-canary")).id();
+            String certificate = client.generateClientCertificate(r -> r.description("canary")).clientCertificateId();
             try {
                 String deploymentId = client.createDeployment(r -> r.restApiId(apiId)).id();
                 String canaryId = client.createDeployment(r -> r.restApiId(apiId)).id();
@@ -41,10 +42,11 @@ class ApiGatewayStageCanaryIntegrationTest {
                         patch(Op.REPLACE, "/canarySettings/percentTraffic", "30"),
                         patch(Op.REPLACE, "/canarySettings/stageVariableOverrides/b", "y"),
                         patch(Op.REMOVE, "/canarySettings/stageVariableOverrides/a", null),
-                        patch(Op.REPLACE, "/clientCertificateId", "cert-1"))).canarySettings();
+                        patch(Op.REPLACE, "/clientCertificateId", certificate))).canarySettings();
                 assertEquals(CanarySettings.builder().percentTraffic(30.0).deploymentId(canaryId).useStageCache(false)
                         .stageVariableOverrides(Map.of("b", "y")).build(), patched);
-                assertEquals("cert-1", client.getStage(r -> r.restApiId(apiId).stageName("prod")).clientCertificateId());
+                assertEquals(certificate,
+                        client.getStage(r -> r.restApiId(apiId).stageName("prod")).clientCertificateId());
 
                 ApiGatewayException refused = assertThrows(ApiGatewayException.class,
                         () -> client.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(
@@ -59,6 +61,7 @@ class ApiGatewayStageCanaryIntegrationTest {
                 assertNull(client.getStage(r -> r.restApiId(apiId).stageName("prod")).canarySettings());
             } finally {
                 client.deleteRestApi(r -> r.restApiId(apiId));
+                client.deleteClientCertificate(r -> r.clientCertificateId(certificate));
             }
         }
     }

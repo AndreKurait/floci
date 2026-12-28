@@ -5779,6 +5779,42 @@
     "codedeploy": {
       "CreateDeployment": [
         {
+          "action": "codedeploy:GetDeploymentConfig",
+          "member": "deploymentConfigName",
+          "on": [
+            "deploymentConfigName"
+          ],
+          "named": true,
+          "types": [
+            "deploymentconfig"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "codedeploy:GetDeploymentConfig",
+          "held": "deploymentConfigName",
+          "types": [
+            "deploymentconfig"
+          ],
+          "without": "deploymentConfigName",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "codedeploy:GetApplicationRevision",
+          "or": [
+            "codedeploy:RegisterApplicationRevision"
+          ],
+          "member": "applicationName",
+          "on": [
+            "applicationName"
+          ],
+          "named": true,
+          "types": [
+            "application"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "codedeploy:StopDeployment",
           "member": "priority",
           "values": [
@@ -6977,6 +7013,43 @@
       ]
     },
     "rds": {
+      "CreateBlueGreenDeployment": [
+        {
+          "action": "rds:AddTagsToResource",
+          "member": "Source",
+          "on": [
+            "Source"
+          ],
+          "types": [
+            "db"
+          ],
+          "makes": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBInstanceReadReplica",
+          "member": "Source",
+          "on": [
+            "Source"
+          ],
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBInstanceReadReplica",
+          "member": "Source",
+          "on": [
+            "Source"
+          ],
+          "types": [
+            "db"
+          ],
+          "makes": true,
+          "callerPolicyWhenChained": false
+        }
+      ],
       "CreateDBCluster": [
         {
           "action": "rds:DisableVpcNetworking",
@@ -7008,6 +7081,16 @@
           ],
           "types": [
             "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteBlueGreenDeployment": [
+        {
+          "action": "rds:DeleteDBInstance",
+          "held": "Target",
+          "types": [
+            "db"
           ],
           "callerPolicyWhenChained": false
         }
@@ -7149,6 +7232,32 @@
           "types": [
             "db",
             "snapshot"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SwitchoverBlueGreenDeployment": [
+        {
+          "action": "rds:ModifyDBInstance",
+          "held": "Target",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:ModifyDBInstance",
+          "held": "Source",
+          "types": [
+            "db"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:PromoteReadReplica",
+          "held": "Target",
+          "types": [
+            "db"
           ],
           "callerPolicyWhenChained": false
         }
