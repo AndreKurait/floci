@@ -623,11 +623,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
 
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         given().when().put("/" + bucket).then().statusCode(200);
-        // The nested stack is validated as well, so its template gives the ARN through a resource.
-        given().contentType("application/json").body("{\"Resources\": {\"Source\": {"
-                        + "\"Type\": \"AWS::SSM::Parameter\", \"Properties\": {\"Type\": \"String\", \"Value\":"
-                        + " \"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"}}, "
-                        + takeOver("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}") + "}}")
+        given().contentType("application/json").body("{\"Resources\": {" + nestedTakeOver(fnName) + "}}")
                 .when().put("/" + bucket + "/nested.json").then().statusCode(200);
         try {
             addPreExistingGrant(fnName);
@@ -667,14 +663,23 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         assertFailedCreateLeavesNoPolicyOnceDeleted("OnFailure", "DELETE");
     }
 
+    /**
+     * The policy of a nested stack over the one {@code fnName} has. A nested stack is validated as well, which refuses
+     * a literal ARN whose function has a policy, so its template gives the ARN through a resource.
+     */
+    private static String nestedTakeOver(String fnName) {
+        return "\"Source\": {\"Type\": \"AWS::SSM::Parameter\", \"Properties\": {\"Type\": \"String\", \"Value\": "
+                + "\"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"}}, "
+                + takeOver("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}");
+    }
+
     private static void assertFailedCreateLeavesNoPolicyOnceDeleted(String parameter, String value) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String baseStack = "cfn-lambda-rp-keptbase-" + suffix;
         String parentStack = "cfn-lambda-rp-kept-" + suffix;
         String bucket = "cfn-lambda-rp-kept-" + suffix;
         String fnName = "rp-kept-fn-" + suffix;
-        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
-        String child = "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", " + broken(suffix, "TakeOver") + "}}";
+        String child = "{\"Resources\": {" + nestedTakeOver(fnName) + ", " + broken(suffix, "TakeOver") + "}}";
         String parent = "{\"Resources\": {\"Child\": {\"Type\": \"AWS::CloudFormation::Stack\", \"Properties\": "
                 + "{\"TemplateURL\": \"" + NestedTemplates.host(bucket, child) + "\"}}}}";
 
