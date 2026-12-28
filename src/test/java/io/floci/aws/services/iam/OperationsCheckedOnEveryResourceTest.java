@@ -57,6 +57,7 @@ class OperationsCheckedOnEveryResourceTest {
             entry("iotsitewise:DescribeAction", "not served: the route is FIS's, signed for fis"),
             entry("network-firewall:ListFirewallPolicies", "a list, its service's required types are not vendored yet"),
             entry("network-firewall:ListFirewalls", "a list, its service's required types are not vendored yet"),
+            entry("sdb:Select", "not served: the handler naming it is DynamoDB's, whose Select is a member"),
             entry("ses:ListReputationEntities", "lists resources of any type, AWS requires a tenant, which none names"),
             entry("sso-oauth:CreateToken", "answered without credentials, so no policy decides it"));
 
@@ -78,9 +79,9 @@ class OperationsCheckedOnEveryResourceTest {
     /**
      * The namespaces Floci serves no request of, though another service's handlers spell the names of their operations:
      * S3 Object Lambda's are S3's, asked through an Object Lambda access point, and Floci stores none. CodeConnections'
-     * ListConnections is EventBridge's, and SimpleDB's Select a word of DynamoDB's.
+     * ListConnections is EventBridge's.
      */
-    private static final Set<String> NOT_SERVED = Set.of("codeconnections", "s3-object-lambda", "sdb");
+    private static final Set<String> NOT_SERVED = Set.of("codeconnections", "s3-object-lambda");
 
     /** An operation's name as a handler that dispatches by it spells it. */
     private static final Pattern NAME = Pattern.compile("\"([A-Z]\\w+)\"");
