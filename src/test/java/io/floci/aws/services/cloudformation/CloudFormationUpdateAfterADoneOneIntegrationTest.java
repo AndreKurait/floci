@@ -10,6 +10,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -168,6 +169,71 @@ class CloudFormationUpdateAfterADoneOneIntegrationTest {
         stack.update(root, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals("47", visibilityTimeout(url));
+    }
+
+    /** A queue takes no signals, so its update fails before anything looks at the queue. */
+    @Test
+    void anUpdateWhoseCreationPolicyIsRefusedTakesNothingBack() {
+        String queue = "AWS::SQS::Queue";
+        String waiting = waiting(resource(queue, "\"VisibilityTimeout\": 60"));
+        stack.create(resource(queue, "\"VisibilityTimeout\": 30"));
+        stack.update(resource(queue, "\"VisibilityTimeout\": 47"), "UPDATE_COMPLETE");
+        String url = stack.resources(stack.name()).get("Resource");
+
+        stack.update(waiting, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("47", visibilityTimeout(url));
+
+        stack.updateWithoutRollback(waiting, "UPDATE_FAILED");
+
+        assertEquals("CreationPolicy resource signals are not supported for AWS::SQS::Queue.",
+                stack.reasonOf(stack.name(), "Resource"));
+        assertEquals("47", visibilityTimeout(url));
+
+        stack.update(resource(queue, "\"VisibilityTimeout\": 60"), "UPDATE_COMPLETE");
+
+        assertEquals("60", visibilityTimeout(url));
+    }
+
+    @Test
+    void anIntegrationWhoseCreationPolicyIsRefusedStays() {
+        String integration = "AWS::ApiGatewayV2::Integration";
+        String properties = "\"ApiId\": {\"Ref\": \"Api\"}, \"IntegrationType\": \"HTTP_PROXY\", "
+                + "\"IntegrationMethod\": \"GET\", \"IntegrationUri\": \"https://example.com\", "
+                + "\"PayloadFormatVersion\": \"1.0\", \"TimeoutInMillis\": ";
+        String api = ", \"Api\": {\"Type\": \"AWS::ApiGatewayV2::Api\", \"Properties\": {\"Name\": \"" + stack.name()
+                + "\", \"ProtocolType\": \"HTTP\"}}";
+        stack.create(resource(integration, properties + 1000, api));
+        stack.update(resource(integration, properties + 2000, api), "UPDATE_COMPLETE");
+
+        stack.update(waiting(resource(integration, properties + 3000, api)), "UPDATE_ROLLBACK_COMPLETE");
+
+        Map<String, String> ids = stack.resources(stack.name());
+        assertEquals(2000, stack.client(ApiGatewayV2Client.builder()).getIntegration(request -> request
+                .apiId(ids.get("Api")).integrationId(ids.get("Resource"))).timeoutInMillis());
+    }
+
+    @Test
+    void aNestedStackWhoseCreationPolicyIsRefusedStays() {
+        S3Client s3 = stack.client(S3Client.builder());
+        s3.createBucket(request -> request.bucket(stack.name()));
+        put(s3, "\"VisibilityTimeout\": 30");
+        String root = resource("AWS::CloudFormation::Stack",
+                "\"TemplateURL\": \"http://localhost/" + stack.name() + "/child.json\"");
+        stack.create(root);
+        String url = stack.resources(stack.resources(stack.name()).get("Resource")).get("Resource");
+        put(s3, "\"VisibilityTimeout\": 47");
+        stack.update(root, "UPDATE_COMPLETE");
+        put(s3, "\"VisibilityTimeout\": 60");
+
+        stack.update(waiting(root), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("47", visibilityTimeout(url));
+    }
+
+    /** {@code template} with a resource that waits for a signal once it is made. */
+    private static String waiting(String template) {
+        return template.replaceFirst("\"Type\"", "\"CreationPolicy\": {\"ResourceSignal\": {\"Count\": 1}}, \"Type\"");
     }
 
     private void put(S3Client s3, String properties) {

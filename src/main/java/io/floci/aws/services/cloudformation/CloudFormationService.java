@@ -5207,6 +5207,10 @@ public class CloudFormationService implements ResourceProvider {
                         signals = resourceSignals.begin(stack.getStackId(), logicalId, type, creationPolicy,
                                 creationPolicy == null ? null : engine.resolveNode(props));
                     } catch (AwsException invalidPolicy) {
+                        if (!creating) {
+                            resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR,
+                                    CfnRollback.WROTE_NOTHING);
+                        }
                         resource.setStatus(creating ? "CREATE_FAILED" : "UPDATE_FAILED");
                         resource.setStatusReason(invalidPolicy.getMessage());
                         addEvent(stack, logicalId, resource.getPhysicalId(), type,
