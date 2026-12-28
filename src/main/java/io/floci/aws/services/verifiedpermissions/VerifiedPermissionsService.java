@@ -152,6 +152,13 @@ public class VerifiedPermissionsService implements Resettable {
         return updated;
     }
 
+    /** Takes a policy store's description away, for the undo of an update that added it. */
+    public synchronized void clearDescription(String policyStoreId, String region) {
+        PolicyStore current = getPolicyStore(policyStoreId, region);
+        policyStores.put(storeKey(region, current.policyStoreId()), current.withSettings(current.validationMode(),
+                current.deletionProtection(), null, Instant.now()));
+    }
+
     public synchronized void deletePolicyStore(String identifier, String region) {
         String id = resolveStoreId(identifier, region, false);
         PolicyStore store = policyStores.get(storeKey(region, id)).orElse(null);

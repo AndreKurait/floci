@@ -13,4 +13,3 @@ AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	rollback, c
 AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	rollback, continued rollback, next operation	the undo writes the default where the template had no value
-AWS::VerifiedPermissions::PolicyStore	verifiedpermissions-policy-stores.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description

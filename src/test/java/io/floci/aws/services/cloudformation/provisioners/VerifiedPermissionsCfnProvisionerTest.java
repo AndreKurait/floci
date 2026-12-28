@@ -278,6 +278,25 @@ class VerifiedPermissionsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    // Catches: an empty description on a policy store that had none before the update.
+    @Test
+    void policyStoreRollbackTakesAwayTheDescriptionTheUpdateAdded() {
+        PolicyStore described = store("STRICT", SCHEMA, null);
+        when(service.getPolicyStore(STORE_ID, REGION)).thenReturn(described.withSettings("STRICT",
+                described.deletionProtection(), null, described.createdDate()));
+        when(service.updatePolicyStore(any(), eq(REGION))).thenReturn(described);
+        StackResource r = resource("AWS::VerifiedPermissions::PolicyStore", STORE_ID,
+                Map.of("Arn", STORE_ARN, "PolicyStoreId", STORE_ID));
+        ObjectNode prior = storeProps("STRICT");
+        prior.remove("Description");
+        provisioner.provision(r, storeProps("STRICT"), ctx(STORE_ID, prior));
+        verify(service, never()).clearDescription(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(service).clearDescription(STORE_ID, REGION);
+    }
+
     // Catches: a later resource failing the update leaving the store with this update's settings,
     // schema and tags, since an in-place change has no replacement to roll back.
     @Test

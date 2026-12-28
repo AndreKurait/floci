@@ -392,9 +392,12 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                 ObjectNode settings = MAPPER.createObjectNode();
                 settings.put("policyStoreId", policyStoreId);
                 settings.putObject("validationSettings").put("mode", JsonNodes.asText(snapshot.path("mode")));
-                settings.put("description", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "description"), ""));
+                settings.set("description", snapshot.path("description"));
                 settings.put("deletionProtection", JsonNodes.asText(snapshot.path("deletionProtection")));
                 PolicyStore restored = verifiedPermissions.updatePolicyStore(settings, region);
+                if (snapshot.path("description").isNull() && restored.description() != null) {
+                    verifiedPermissions.clearDescription(policyStoreId, region);
+                }
                 String schema = CfnRollback.snapshotText(snapshot, "schema");
                 if (!Objects.equals(schema, restored.schema())) {
                     // Verified Permissions has no call that removes a schema; an empty one is the nearest.
