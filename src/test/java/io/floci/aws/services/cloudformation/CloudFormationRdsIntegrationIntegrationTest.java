@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.rds.model.Integration;
 import software.amazon.awssdk.services.rds.model.IntegrationNotFoundException;
 import software.amazon.awssdk.services.rds.model.Tag;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -98,8 +99,11 @@ class CloudFormationRdsIntegrationIntegrationTest {
                 .formatted(cluster, stack.name(), source, properties, more);
     }
 
+    // The tags in the order of their keys: the order they are reported in says nothing.
     private Integration integration(String arn) {
-        return rds().describeIntegrations(request -> request.integrationIdentifier(arn)).integrations().getFirst();
+        Integration found = rds().describeIntegrations(request -> request.integrationIdentifier(arn)).integrations()
+                .getFirst();
+        return found.toBuilder().tags(found.tags().stream().sorted(Comparator.comparing(Tag::key)).toList()).build();
     }
 
     private String settings(String arn) {
