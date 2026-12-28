@@ -356,6 +356,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             } catch (RuntimeException refused) {
                 // The owner can allow it only now that there is a version, so the next cleanup asks again.
                 ReplacementCleanup.recordOrphan(r, versionArn, r.getResourceType(), ctx.region());
+                CfnRollback.reportLeftover(ctx, versionArn, refused);
                 cause.addSuppressed(refused);
             }
             return;

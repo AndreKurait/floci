@@ -172,7 +172,7 @@ class CloudFormationLogStreamIntegrationTest {
     }
 
     @Test
-    void deleteStackAfterFailedRollbackCleansBothOwnedStreams() throws Exception {
+    void deleteStackAfterARollbackThatLeftAStreamCleansBoth() throws Exception {
         String originalGroup = createGroup();
         String targetGroup = createGroup();
         String stream = "application";
@@ -182,7 +182,7 @@ class CloudFormationLogStreamIntegrationTest {
                 .when(logsService).deleteLogStream(targetGroup, stream, "us-east-1");
         try {
             updateStack(stack, template(targetGroup, stream, null, false, true));
-            awaitStatus(stack, "UPDATE_ROLLBACK_FAILED");
+            awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(List.of("original event"), messages(originalGroup, stream));
             assertEquals(List.of(stream), streams(targetGroup));
         } finally {
@@ -190,7 +190,7 @@ class CloudFormationLogStreamIntegrationTest {
         }
 
         deleteStack(stack);
-        assertTrue(streams(originalGroup).isEmpty(), "The original stream remains owned after failed rollback");
+        assertTrue(streams(originalGroup).isEmpty(), "The original stream remains owned after the rollback");
         assertTrue(streams(targetGroup).isEmpty(), "The failed replacement still needs cleanup");
     }
 

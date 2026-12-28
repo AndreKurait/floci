@@ -34,9 +34,9 @@ import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 
 /**
- * An update made a replacement, its rollback could not delete it, and {@code ResourcesToSkip} left it behind. The
- * resource still owes it a delete, so for some types its name is not taken by somebody else when a later update asks
- * for it again. What somebody makes under that name after removing it is theirs, and stays.
+ * An update made a replacement that its rollback could not delete. The resource still owes it a delete, so for some
+ * types its name is not taken by somebody else when a later update asks for it again. What somebody makes under that
+ * name after removing it is theirs, and stays.
  */
 @QuarkusTest
 class CloudFormationOwedReplacementIntegrationTest {
@@ -80,7 +80,7 @@ class CloudFormationOwedReplacementIntegrationTest {
         String second = stack.name() + "-second";
         stack.create(rule("first", "team", ""));
         doThrow(NOT_DELETED).when(eventBridgeService).deleteRule(eq(second), any(), anyString());
-        leaveBehind(rule("second", "failed", CfnStackWaits.failingResourceAfter("Named")));
+        stack.update(rule("second", "failed", CfnStackWaits.failingResourceAfter("Named")), "UPDATE_ROLLBACK_COMPLETE");
         doCallRealMethod().when(eventBridgeService).deleteRule(eq(second), any(), anyString());
         String arn = events.describeRule(r -> r.name(second)).arn();
         assertEquals(List.of("failed"), tagKeys(events, arn));
@@ -91,18 +91,16 @@ class CloudFormationOwedReplacementIntegrationTest {
         assertEquals(List.of(second), eventRuleNames(events));
     }
 
-    // Catches: a continued rollback that takes the targets off a rule somebody made by hand, or fails when the one it
-    // was to delete is gone.
+    // Catches: a cleanup that takes the targets off a rule somebody made by hand, or fails when the one it was to
+    // delete is gone.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void aContinuedRollbackLeavesAnEventRuleMadeAgainByHand(boolean madeAgain) {
+    void theNextUpdateLeavesAnEventRuleMadeAgainByHand(boolean madeAgain) {
         EventBridgeClient events = stack.client(EventBridgeClient.builder());
-        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
-        String first = stack.name() + "-first";
         String second = stack.name() + "-second";
         stack.create(rule("first", "team", ""));
         doThrow(NOT_DELETED).when(eventBridgeService).deleteRule(eq(second), any(), anyString());
-        stack.update(rule("second", "failed", CfnStackWaits.failingResourceAfter("Named")), "UPDATE_ROLLBACK_FAILED");
+        stack.update(rule("second", "failed", CfnStackWaits.failingResourceAfter("Named")), "UPDATE_ROLLBACK_COMPLETE");
         doCallRealMethod().when(eventBridgeService).deleteRule(eq(second), any(), anyString());
         events.deleteRule(r -> r.name(second));
         if (madeAgain) {
@@ -111,10 +109,10 @@ class CloudFormationOwedReplacementIntegrationTest {
                     .arn("arn:aws:sqs:us-east-1:000000000000:by-hand")));
         }
         try {
-            cloudFormation.continueUpdateRollback(r -> r.stackName(stack.name()));
+            stack.update(rule("third", "team", ""), "UPDATE_COMPLETE");
 
-            CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals(madeAgain ? List.of(first, second) : List.of(first), eventRuleNames(events));
+            String third = stack.name() + "-third";
+            assertEquals(madeAgain ? List.of(second, third) : List.of(third), eventRuleNames(events));
             if (madeAgain) {
                 assertEquals("rate(2 days)", events.describeRule(r -> r.name(second)).scheduleExpression());
                 assertEquals(List.of("by-hand"), events.listTargetsByRule(r -> r.rule(second)).targets().stream()
@@ -148,7 +146,8 @@ class CloudFormationOwedReplacementIntegrationTest {
         String second = stack.name() + "-second";
         stack.create(configRule("first", "one", ""));
         doThrow(NOT_DELETED).when(configService).deleteConfigRule("us-east-1", second);
-        leaveBehind(configRule("second", "two", CfnStackWaits.failingResourceAfter("Named")));
+        stack.update(configRule("second", "two", CfnStackWaits.failingResourceAfter("Named")),
+                "UPDATE_ROLLBACK_COMPLETE");
 
         // Taken back by an update that fails as well, it stays owed.
         stack.update(configRule("second", "three", CfnStackWaits.failingResourceAfter("Named")),
@@ -188,7 +187,8 @@ class CloudFormationOwedReplacementIntegrationTest {
         String second = stack.name() + "-second";
         stack.create(configRule("first", "one", ""));
         doThrow(NOT_DELETED).when(configService).deleteConfigRule("us-east-1", second);
-        leaveBehind(configRule("second", "two", CfnStackWaits.failingResourceAfter("Named")));
+        stack.update(configRule("second", "two", CfnStackWaits.failingResourceAfter("Named")),
+                "UPDATE_ROLLBACK_COMPLETE");
         makeAgainByHand(config, second);
         try {
             stack.update(configRule("second", "three", ""), "UPDATE_ROLLBACK_COMPLETE");
@@ -196,27 +196,6 @@ class CloudFormationOwedReplacementIntegrationTest {
             assertEquals("by hand", description(config, second));
             stack.update(configRule("third", "three", ""), "UPDATE_COMPLETE");
             assertEquals(List.of(second, stack.name() + "-third"), ruleNames(config));
-            assertEquals("by hand", description(config, second));
-        } finally {
-            config.deleteConfigRule(r -> r.configRuleName(second));
-        }
-    }
-
-    @Test
-    void aContinuedRollbackLeavesAConfigRuleMadeAgainByHand() {
-        ConfigClient config = stack.client(ConfigClient.builder());
-        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
-        String second = stack.name() + "-second";
-        stack.create(configRule("first", "one", ""));
-        doThrow(NOT_DELETED).when(configService).deleteConfigRule("us-east-1", second);
-        stack.update(configRule("second", "two", CfnStackWaits.failingResourceAfter("Named")),
-                "UPDATE_ROLLBACK_FAILED");
-        makeAgainByHand(config, second);
-        try {
-            cloudFormation.continueUpdateRollback(r -> r.stackName(stack.name()));
-
-            CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals(List.of(stack.name() + "-first", second), ruleNames(config));
             assertEquals("by hand", description(config, second));
             assertEquals("AWS::Config::ConfigRule " + second + LEFT_IN_PLACE, skippedReason(second));
         } finally {
@@ -239,7 +218,8 @@ class CloudFormationOwedReplacementIntegrationTest {
         String second = arn("second");
         stack.create(topic("first", "\"DisplayName\": \"one\"", ""));
         doThrow(NOT_DELETED).when(snsService).deleteTopic(second, "us-east-1");
-        leaveBehind(topic("second", "\"DisplayName\": \"two\"", CfnStackWaits.failingResourceAfter("Named")));
+        stack.update(topic("second", "\"DisplayName\": \"two\"", CfnStackWaits.failingResourceAfter("Named")),
+                "UPDATE_ROLLBACK_COMPLETE");
         doCallRealMethod().when(snsService).deleteTopic(second, "us-east-1");
     }
 
@@ -254,13 +234,6 @@ class CloudFormationOwedReplacementIntegrationTest {
     private List<String> ruleNames(ConfigClient config) {
         return config.describeConfigRules().configRules().stream().map(ConfigRule::configRuleName)
                 .filter(name -> name.startsWith(stack.name())).sorted().toList();
-    }
-
-    private void leaveBehind(String template) {
-        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
-        stack.update(template, "UPDATE_ROLLBACK_FAILED");
-        cloudFormation.continueUpdateRollback(r -> r.stackName(stack.name()).resourcesToSkip("Named"));
-        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
     }
 
     private String arn(String name) {

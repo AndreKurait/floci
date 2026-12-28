@@ -533,6 +533,10 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
         String created = CfnRollback.snapshotText(snapshot, "createdAlias");
+        if (created != null && created.equals(ReplacementCleanup.rollbackDeletes(resource))) {
+            resource.getAttributes().remove(ALIAS_SNAPSHOT_ATTR);
+            return ReplacementCleanup.rollback(resource, (type, aliasName, in) -> deleteAlias(aliasName, in));
+        }
         if (created != null) {
             deleteAlias(created, region);
             String prior = CfnRollback.snapshotText(snapshot, "priorAliasName");

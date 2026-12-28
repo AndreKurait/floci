@@ -978,7 +978,7 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
-    void aReplacementThatCannotBeDeletedEitherReportsTheRollbackFailure() {
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() {
         EcsServiceModel replacement = service("front-v2");
         when(ecs.createService(creating("web", "front-v2"), eq(REGION))).thenReturn(replacement);
         AwsException notStable = new AwsException("NotStabilized", "did not stabilize", 500);
@@ -994,8 +994,7 @@ class EcsCfnProvisionerTest {
 
         assertEquals(notStable, e, "the stabilization failure is what fails the update");
         assertEquals("busy", e.getSuppressed()[0].getMessage());
-        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
-                .contains(replacement.getServiceArn()));
+        ProvisionContexts.assertLeftToTheCleanup(r, replacement.getServiceArn());
     }
 
     @Test

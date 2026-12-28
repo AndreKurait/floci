@@ -608,10 +608,10 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
   skipped, and that the next update of the resource finishes, needs the action then. AWS does not say what it asks in
   these cases.
 - The new resource of a replacement is deleted again when the update fails, also when the replacement itself fails half
-  way, and that needs the action of a delete. Where it is refused, the new resource stays, with a `DELETE_FAILED` event
-  that has the reason, and the rollback goes on: CloudFormation deletes new resources once the stack is rolled back. The
-  next successful update or the delete of the stack deletes it. One made again under the physical ID the resource
-  had is what the resource then is, so it fails the rollback when it stays.
+  way, and that needs the action of a delete. Where it is refused, or the delete fails otherwise, the new resource
+  stays, with a `DELETE_FAILED` event that has the reason, and the rollback goes on (see
+  [Failed update rollbacks](#failed-update-rollbacks)). One made again under the physical ID the resource had is what
+  the resource then is, so it fails the rollback when it stays.
 - What the create of a resource made before it failed is deleted only by who may, too. A stack that was being created
   otherwise ends in `ROLLBACK_FAILED`.
 - A request made with the caller's own permissions carries `aws:ViaAWSService` and `aws:CalledVia`
@@ -1215,15 +1215,14 @@ that the parameter exists: one deleted outside the stack fails it with `Paramete
 anything is written. A rollback that finds the parameter gone fails the same way, leaving the stack
 in `UPDATE_ROLLBACK_FAILED`.
 
-Giving `Name` a new value replaces the parameter. The previous parameter stays until the update
-commits, and is then deleted unless `UpdateReplacePolicy` is `Retain`; a failed update deletes the
-replacement instead. A restore or delete that fails during the rollback leaves the stack in
-`UPDATE_ROLLBACK_FAILED`, and `ContinueUpdateRollback` retries it (see
-[Failed update rollbacks](#failed-update-rollbacks)). Deleting a parameter that is already gone
-counts as deleted. Known differences: removing an explicit `Name` keeps the parameter under that
-name, where AWS replaces it with one under a generated name; and an update in place of a parameter
-deleted outside the stack ends in `UPDATE_ROLLBACK_COMPLETE`, since nothing was written, where AWS's
-rollback repeats the existence check and likely ends in `UPDATE_ROLLBACK_FAILED`.
+Giving `Name` a new value replaces the parameter. The previous parameter stays until the update commits, and is then
+deleted unless `UpdateReplacePolicy` is `Retain`; a failed update deletes the replacement instead. A restore that
+fails during the rollback leaves the stack in `UPDATE_ROLLBACK_FAILED`, and `ContinueUpdateRollback` retries it. A
+replacement that cannot be deleted stays for the next cleanup (see [Failed update
+rollbacks](#failed-update-rollbacks)). Deleting a parameter that is already gone counts as deleted. Known differences:
+removing an explicit `Name` keeps the parameter under that name, where AWS replaces it with one under a generated
+name; and an update in place of a parameter deleted outside the stack ends in `UPDATE_ROLLBACK_COMPLETE`, since
+nothing was written, where AWS's rollback repeats the existence check and likely ends in `UPDATE_ROLLBACK_FAILED`.
 
 ## Supported Resource Types
 
@@ -3754,19 +3753,24 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
 
 - `DeleteStack` deletes the stack and its resources, the `UPDATE_FAILED` ones included (see
   [Deletion Policies](#deletion-policies)).
-- `ContinueUpdateRollback` runs the rollback again for the resources still owed one, starting with
-  an `UPDATE_ROLLBACK_IN_PROGRESS` stack event whose reason is `User Initiated`. A retry re-runs
-  the restore of each resource still owed one, including the delete of a replacement whose earlier
-  delete failed; a resource whose restore cannot be redone fails again, leaving the stack in
-  `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. The stack keeps what the failed
-  update declared until then, also over a restart, so a retry takes away what only that update gave.
-  `ResourcesToSkip` names
-  `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped
-  during UpdateRollback`, without rolling them back; a skipped resource keeps the state its failed
-  update and rollback left it in. A replacement whose delete failed before the skip is deleted by the
-  next successful update, also when that update removes the resource. Once every other resource
-  rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and
-  outputs from before the failed update, and takes updates again.
+- `ContinueUpdateRollback` runs the rollback again for the resources still owed one, starting with an
+  `UPDATE_ROLLBACK_IN_PROGRESS` stack event whose reason is `User Initiated`. A retry re-runs the restore of each
+  resource still owed one; a resource whose restore cannot be redone fails again, leaving the stack in
+  `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. The stack keeps what the failed update declared
+  until then, also over a restart, so a retry takes away what only that update gave. `ResourcesToSkip` names
+  `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped during UpdateRollback`,
+  without rolling them back; a skipped resource keeps the state its failed update and rollback left it in. Once every
+  other resource rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs
+  from before the failed update, and takes updates again.
+
+A replacement that the rollback cannot delete does not fail it: the original is the resource again, the stack ends in
+`UPDATE_ROLLBACK_COMPLETE`, and a `DELETE_FAILED` event names the replacement and the reason. It is deleted by the next
+successful update, also one that removes the resource, or with the stack. AWS
+[describes](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html) the removal of new
+resources as a cleanup after the stack "has been rolled back to its previous working state", and does not say there what
+a failed delete leads to. The rollback still fails where the replacement keeps something from being as it was: a gateway
+that takes the place of the one attached before, a schedule moved to another group, or a policy written over one that
+another function or bucket had.
 
 The rollback of a resource changed in place gives it back what it held before the update. That includes what was
 changed outside the stack before, and for some types more than the template says:

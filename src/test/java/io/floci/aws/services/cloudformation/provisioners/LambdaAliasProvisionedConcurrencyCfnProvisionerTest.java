@@ -239,7 +239,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
 
         assertEquals("InternalFailure", failure.getErrorCode());
         assertArrayEquals(new Throwable[] {denied}, failure.getSuppressed());
-        assertTrue(attempted.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("cleanup denied"));
+        ProvisionContexts.assertLeftToTheCleanup(attempted, ARN);
         assertEquals(Set.of(ARN), ReplacementCleanup.owedPhysicalIds(attempted));
         StackResource previous = resource();
         previous.setPhysicalId(priorArn);

@@ -6585,10 +6585,7 @@ public class CloudFormationService implements ResourceProvider {
                 boolean unknown = CfnRollback.RESTORED_AS_FAR_AS_KNOWN.equals(
                         resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
                 if (!putFailedBack(stack, resource, previous, region, deployment)) {
-                    // Where only a replacement is left, the resource itself is as it was.
-                    if (!CfnResourceDispatcher.leaveToCleanup(resource)) {
-                        notUndone.put(resource.getLogicalId(), true);
-                    }
+                    notUndone.put(resource.getLogicalId(), true);
                 } else if (unknown) {
                     notUndone.put(resource.getLogicalId(), false);
                 }

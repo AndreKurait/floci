@@ -811,7 +811,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         recordEventBusManagedPolicy(r, policy);
 
         if (createdBus && !policy.isNull()) {
-            eventBridgeService.putPermission(busName, null, null, null, null, policy.toString(), ctx.region());
+            CfnRollback.guarded(r, ctx, true, () -> eventBridgeService.deleteEventBus(busName, ctx.region()), () -> { },
+                    () -> eventBridgeService.putPermission(busName, null, null, null, null, policy.toString(),
+                            ctx.region()));
         }
     }
 

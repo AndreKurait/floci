@@ -347,10 +347,8 @@ class CloudFormationPipesCleanupIntegrationTest {
     /**
      * The rollback of a rename deletes the replacement the failed update created, and that delete
      * can fail. The pipe the rollback exists to preserve is the prior one, so the resource names it
-     * and the rename cleanup is spent before the delete is attempted. The stack still reports
-     * UPDATE_ROLLBACK_FAILED naming the resource, the replacement is what stays orphaned, and the
-     * next update, once ContinueUpdateRollback has skipped the resource, finds nothing on it that
-     * would delete the prior pipe.
+     * and the rollback is done. The replacement stays owed, so the next update deletes that one
+     * and not the prior pipe.
      */
     @Test
     void aRollbackThatCannotDeleteTheReplacementStillKeepsThePriorPipe() {
@@ -378,17 +376,7 @@ class CloudFormationPipesCleanupIntegrationTest {
                       }
                     }""".formatted(suffix)));
 
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeStacks")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackStatus>UPDATE_ROLLBACK_FAILED</StackStatus>"))
-            .body(containsString("The following resource(s) failed to roll back: [MyPipe]."));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
         // The physical id is what a later cleanup and a later DeleteStack address, so it names the
         // pipe that survived the rollback rather than the replacement left behind.
@@ -406,12 +394,6 @@ class CloudFormationPipesCleanupIntegrationTest {
         assertPipe(priorName);
         assertPipe(replacementName);
 
-        // AWS refuses an update over UPDATE_ROLLBACK_FAILED. The pipe's rollback already restored
-        // the prior pipe and only failed to delete the replacement, so skipping it finishes the
-        // rollback and the stack takes updates again.
-        CfnStackWaits.continueUpdateRollback(stackName, null, "MyPipe");
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
-
         Mockito.doCallRealMethod().when(pipesService).deletePipe(eq(replacementName), anyString());
         // The rollback left the stack on this very template, which AWS refuses to update to with
         // "No updates are to be performed.": a new output makes it an update.
@@ -427,12 +409,9 @@ class CloudFormationPipesCleanupIntegrationTest {
             .body("Name", equalTo(priorName))
             .body("Target", equalTo("arn:aws:sqs:us-east-1:000000000000:pipe-rename-rollback-target"));
         verify(pipesService, never()).deletePipe(eq(priorName), anyString());
+        given().when().get("/v1/pipes/" + replacementName).then().statusCode(404);
 
         deleteStack(stackName);
-        // The replacement the rollback orphaned is no resource of the stack, so this test removes
-        // it itself, and the prior pipe too should DeleteStack have left it.
-        given().when().delete("/v1/pipes/" + priorName);
-        given().when().delete("/v1/pipes/" + replacementName);
     }
 
     /**

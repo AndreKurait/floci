@@ -2385,7 +2385,7 @@ class Ec2NetworkCfnProvisionerTest {
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(SUBNET_ID)));
 
-        assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("Could not remove subnet-replacement"));
+        ProvisionContexts.assertLeftToTheCleanup(r, "subnet-replacement");
         assertTrue(provisioner.hasReplacementUpdate(r), "the replacement is listed in the attempt's cleanup record");
         // The engine restores the previous resource and carries the record across (mergeFailedUpdateResourceTracking).
         StackResource previous = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));

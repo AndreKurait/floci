@@ -35,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -484,7 +485,7 @@ public class CfnResourceDispatcher {
                 value -> ctx.engine().resolveNode(value));
         ctx.handlerWork().names(told);
         if (ctx.isUpdate()) {
-            leaveToCleanup(resource);
+            ReplacementCleanup.endRollbackRetry(resource);
         }
         // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
         Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
@@ -493,6 +494,13 @@ public class CfnResourceDispatcher {
         try {
             SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
+            String undeleted = ReplacementCleanup.undeletedByRollback(resource);
+            if (undeleted != null) {
+                // Its provisioner rolled a replacement back, and all that is left is a new resource to delete.
+                ReplacementCleanup.endRollbackRetry(resource);
+                ProvisionContext.report(ctx.progress(), undeleted, "DELETE_FAILED", Objects.requireNonNullElse(
+                        resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR), e.getMessage()));
+            }
             if (!Objects.equals(resource.getPhysicalId(), ctx.priorPhysicalId())) {
                 CfnHandlerAccess.keep(resource, told);
             }
@@ -512,17 +520,6 @@ public class CfnResourceDispatcher {
         }
         CfnHandlerAccess.keep(resource, told);
         MovedTags.keep(resource, tags);
-    }
-
-    /**
-     * Has the next cleanup, and no rollback, delete a replacement that the undo of an update could not.
-     *
-     * @return whether there is one
-     */
-    public static boolean leaveToCleanup(StackResource resource) {
-        boolean left = ReplacementCleanup.retriesDelete(resource);
-        ReplacementCleanup.endRollbackRetry(resource);
-        return left;
     }
 
     /**
@@ -1137,12 +1134,32 @@ public class CfnResourceDispatcher {
         }
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
-        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> {
+        BooleanSupplier rollback = () -> {
             boolean done = SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()), () -> undo.test(owner));
-            // A provisioner with a record of its own does not look for one that its failed update could not delete.
+            // A provisioner with a record of its own does not look for one that an earlier rollback could not delete.
             return ReplacementCleanup.retriesDelete(resource)
                     ? ReplacementCleanup.rollback(resource, owner::delete) : done;
-        });
+        };
+        boolean rolledBack;
+        try {
+            rolledBack = CfnRollback.keepingRecords(resource, rollback);
+        } catch (RuntimeException failure) {
+            String undeleted = ReplacementCleanup.undeletedByRollback(resource);
+            if (undeleted == null) {
+                throw failure;
+            }
+            // CloudFormation deletes new resources once the stack is rolled back, so one that stays does not undo that.
+            ProvisionContext.report(progress, undeleted, "DELETE_FAILED",
+                    Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName()));
+            ReplacementCleanup.keepReplacement(resource);
+            try {
+                rolledBack = CfnRollback.keepingRecords(resource, rollback);
+            } catch (RuntimeException notRestored) {
+                // What stays can be in the way of the prior resource, so a continued rollback deletes it first.
+                ReplacementCleanup.retryDelete(resource, undeleted);
+                throw notRestored;
+            }
+        }
         if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
                 && attributes.equals(SettledValues.without(resource))) {
             // An undo ends the record it was done from. Where there was none, the failed update is still in place.

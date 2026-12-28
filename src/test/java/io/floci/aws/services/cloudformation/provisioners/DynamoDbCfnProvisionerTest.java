@@ -1168,10 +1168,10 @@ class DynamoDbCfnProvisionerTest {
 
     /**
      * The engine puts the previous resource back after a failed update and never learns the new
-     * table, so a cleanup that fails there is reported as a rollback failure naming it.
+     * table, so one that stays is named by what the next cleanup deletes.
      */
     @Test
-    void replacingUpdateWhoseCleanupFailsReportsTheTableAsARollbackFailure() throws Exception {
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
         doThrow(new AwsException("InternalServerError", "delete failed", 500))
                 .when(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
@@ -1184,9 +1184,7 @@ class DynamoDbCfnProvisionerTest {
 
         assertEquals("LimitExceededException", e.getErrorCode());
         assertEquals(1, e.getSuppressed().length);
-        String reason = r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-        assertTrue(reason != null && reason.contains(TABLE_NAME) && reason.contains("delete failed"), reason);
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        ProvisionContexts.assertLeftToTheCleanup(r, TABLE_NAME);
     }
 
     /**

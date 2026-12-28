@@ -631,7 +631,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     failure.addSuppressed(cleanupFailure);
                 }
                 resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                        "Could not delete replacement API " + replacement.getApiId());
+                        "Could not delete replacement API " + replacement.getApiId() + ": "
+                                + cleanupFailure.getMessage());
             }
             throw failure;
         }

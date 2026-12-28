@@ -45,6 +45,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -216,38 +217,48 @@ class CfnFailedUpdateUndoTest {
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("unrecorded").getStatus());
     }
 
-    /** The first rollback has the resource back and only the entity left that the failed update had made. */
+    /** A former version of Floci failed the rollback over that delete, which is all that is left to do then. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void aReplacementThatStayedGoesWhenTheRollbackIsContinued(boolean ownRecord) throws Exception {
-        String stack = "replaced-" + ownRecord;
+    void aContinuedRollbackDeletesTheReplacementThatIsOwed(boolean ownRecord) {
+        StackResource resource = owesTheDeleteOfTwo();
         looksForItsRecord = ownRecord;
-        replaceAndFail(stack);
-        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
 
-        failingUndos = 1;
-        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
-        assertEquals("UPDATE_ROLLBACK_FAILED", stack(stack).getStatus());
+        assertTrue(dispatcher.rollbackUpdate(resource, REGION, event -> fail(event.getResourceStatusReason())));
 
-        service.continueUpdateRollback(stack, List.of(), false, REGION).get(30, TimeUnit.SECONDS);
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
-        assertEquals("one", stack(stack).getResources().get("One").getPhysicalId());
-        assertEquals(List.of("write", "delete two"), done);
+        assertEquals(List.of("delete two"), done);
+        assertEquals("one", resource.getPhysicalId());
+        assertEquals(Set.of(), ReplacementCleanup.owedPhysicalIds(resource));
     }
 
-    @Test
-    void aReplacementThatStayedIsDeletedOnlyByWhoMay() throws Exception {
-        replaceAndFail("not-allowed");
+    @ParameterizedTest
+    @CsvSource({"false, true, Not now", "true, true, Not now", "false, false, sqs:DeleteQueue"})
+    void aContinuedRollbackIsDoneThoughTheReplacementStays(boolean ownRecord, boolean allowed, String reason) {
+        StackResource resource = owesTheDeleteOfTwo();
+        looksForItsRecord = ownRecord;
+        failingUndos = 1;
+        policy = allowed ? policy : allow();
+        List<StackEvent> events = new ArrayList<>();
 
-        // As for the undo of any update: what the update needed, and the delete beside it.
-        policy = allow("sqs:SetQueueAttributes");
-        service.continueUpdateRollback("not-allowed", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("not-allowed").getStatus());
-        assertEquals(List.of("write"), done);
-        StackEvent refused = stack("not-allowed").getEvents().stream()
-                .filter(event -> "DELETE_FAILED".equals(event.getResourceStatus())).findFirst().orElseThrow();
-        assertEquals("two", refused.getPhysicalResourceId());
-        assertTrue(refused.getResourceStatusReason().contains("sqs:DeleteQueue"), refused.getResourceStatusReason());
+        assertTrue(dispatcher.rollbackUpdate(resource, REGION, events::add));
+
+        assertEquals(1, events.size());
+        assertEquals("two", events.getFirst().getPhysicalResourceId());
+        assertEquals("DELETE_FAILED", events.getFirst().getResourceStatus());
+        assertTrue(events.getFirst().getResourceStatusReason().contains(reason),
+                events.getFirst().getResourceStatusReason());
+        assertEquals(List.of(), done);
+        assertEquals("one", resource.getPhysicalId());
+        assertEquals(Set.of("two"), ReplacementCleanup.owedPhysicalIds(resource));
+    }
+
+    private static StackResource owesTheDeleteOfTwo() {
+        StackResource resource = ProvisionContexts.resource("AWS::SQS::Queue", "One");
+        resource.setPhysicalId("one");
+        resource.getAttributes().put("Arn", "one");
+        ReplacementCleanup.recordOrphan(resource, "two", "AWS::SQS::Queue", REGION);
+        ReplacementCleanup.retryDelete(resource, "two");
+        return resource;
     }
 
     /** The resource is as it was, so the next update has nothing to put right and deletes the other one. */
@@ -268,9 +279,8 @@ class CfnFailedUpdateUndoTest {
 
     /** The next cleanup deletes it, and the rollback of the next update undoes that one. */
     @Test
-    void aReplacementLeftByASkippedRollbackIsNotTakenForTheNextUpdate() throws Exception {
+    void aReplacementThatStayedIsNotTakenForTheNextUpdate() throws Exception {
         replaceAndFail("left-over");
-        service.continueUpdateRollback("left-over", List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
 
         allowEverything();
@@ -279,6 +289,8 @@ class CfnFailedUpdateUndoTest {
         run("left-over", "UPDATE", "AWS::SQS::Queue", "{\"VisibilityTimeout\": \"3\"}");
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack("left-over").getStatus());
         assertEquals(List.of("write", "undo"), done);
+        assertEquals(Set.of("two"),
+                ReplacementCleanup.owedPhysicalIds(stack("left-over").getResources().get("One")));
     }
 
     private void replaceAndFail(String stack) throws Exception {
@@ -288,9 +300,11 @@ class CfnFailedUpdateUndoTest {
         afterTheWrite = allow("*");
         failingUndos = 1;
         run(stack, "UPDATE", type, "{\"VisibilityTimeout\": \"2\"}");
-        StackResource resource = stack(stack).getResources().get("One");
-        assertTrue(resource.getStatusReason().contains("Not now"), resource.getStatusReason());
-        assertEquals("one", resource.getPhysicalId());
+        StackEvent left = service.describeStackEvents(stack, REGION).stream()
+                .filter(event -> "DELETE_FAILED".equals(event.getResourceStatus())).findFirst().orElseThrow();
+        assertEquals("two", left.getPhysicalResourceId());
+        assertEquals("Not now", left.getResourceStatusReason());
+        assertEquals("one", stack(stack).getResources().get("One").getPhysicalId());
         assertEquals(List.of("write"), done);
     }
 
