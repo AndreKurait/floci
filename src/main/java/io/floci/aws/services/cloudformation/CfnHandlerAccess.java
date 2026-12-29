@@ -6,6 +6,8 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
+import io.floci.aws.core.common.TaggingApiActions;
+import io.floci.aws.core.common.TaggingApiActions.RequestKeys;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
@@ -122,13 +124,11 @@ public final class CfnHandlerAccess {
         Function<String, JsonNode> given = CfnPropertyValues.given(properties, resolve);
         needs = making(needs, given);
         Optional<Map<String, String>> tags = CfnHandlerRequests.tags(resourceType, given);
-        Map<String, List<String>> known = new HashMap<>(IamConditionContextResolver.requestTagKeys(
-                tags.orElse(Map.of())));
-        // The stack's tags may be in the request too, so the template's are not every key it has.
-        known.remove(TAG_KEYS);
+        Map<String, List<String>> known = IamConditionContextResolver.requestTagKeys(tags.orElse(Map.of()));
         List<String> open = tags.isEmpty() ? ANY_TAGS : openTags(stackTagKeys);
-        refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(), known,
-                mayHave(need, open, given)), bodiesOfNew(need, given, region), region)));
+        refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(),
+                tagged(known, need.requestTags()), mayHave(need, open, given)), bodiesOfNew(need, given, region),
+                region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
         refuse(besideRefusal(call, bodies(create, given), region));
@@ -154,8 +154,23 @@ public final class CfnHandlerAccess {
             return;
         }
         refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
-                new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(), known,
-                        open), bodies(create, given), region)));
+                new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(),
+                        tagged(known, TaggingApiActions.requestKeys(tagging.action()).filter(RequestKeys::tagKeys)
+                                .isPresent()), open), bodies(create, given), region)));
+    }
+
+    /**
+     * The condition keys {@code known} of the tags the resource gets, with their own keys as {@code aws:TagKeys} where
+     * the action takes that. The request may have others, as CloudFormation's own tags, so those are not every one.
+     */
+    private static Map<String, List<String>> tagged(Map<String, List<String>> known, boolean takesTagKeys) {
+        Map<String, List<String>> tagged = new HashMap<>(known);
+        if (!takesTagKeys) {
+            tagged.remove(TAG_KEYS);
+        } else if (tagged.containsKey(TAG_KEYS)) {
+            tagged.put(IamPolicyEvaluator.OPEN_VALUES, List.of(TAG_KEYS));
+        }
+        return tagged;
     }
 
     /**
