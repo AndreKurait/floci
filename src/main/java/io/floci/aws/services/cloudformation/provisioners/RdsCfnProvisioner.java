@@ -271,6 +271,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final String DB_TAGS_UNDO_ATTR = "__FlociDbTagsUndo";
     /** The ARN of a DB cluster parameter group, which the type has no attribute for. */
     private static final String CLUSTER_PARAMETER_GROUP_ARN_ATTR = "__FlociDbClusterParameterGroupArn";
+    private static final String MANAGED_SECRET_ATTR = "MasterUserSecret.SecretArn";
 
     /**
      * The {@code Tags} the template declared at the last successful provision of a DB instance or
@@ -809,6 +810,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreStoredTags(String arn, TagUndo undo) {
         rdsService.replaceTags(arn, undo.restore(), undo.absent());
+    }
+
+    /** The secret RDS keeps the master password in, null for a password it does not manage. */
+    private static void putManagedSecret(StackResource r, String secretArn) {
+        if (secretArn == null) {
+            r.getAttributes().remove(MANAGED_SECRET_ATTR);
+        } else {
+            r.getAttributes().put(MANAGED_SECRET_ATTR, secretArn);
+        }
     }
 
     /** Keeps what a rollback needs to undo the retag this update made, or drops what an earlier update kept. */
@@ -1530,6 +1540,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (instance.getDbiResourceId() != null) {
             r.getAttributes().put("DbiResourceId", instance.getDbiResourceId());
         }
+        putManagedSecret(r, instance.getMasterUserSecretArn());
         RdsService.InstanceCertificate ca = rdsService.instanceCertificate(instance);
         r.getAttributes().put("CertificateDetails.CAIdentifier", ca.caIdentifier());
         if (ca.validTill() != null) {
@@ -2646,6 +2657,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (cluster.getDbClusterResourceId() != null) {
             r.getAttributes().put("DBClusterResourceId", cluster.getDbClusterResourceId());
         }
+        putManagedSecret(r, cluster.getMasterUserSecretArn());
         recordDbClusterCreateOnly(r, ctx, attributesBefore, createOnly);
         DB_CLUSTER_DELETE_BACKUPS.record(r, ctx, attributesBefore, deleteBackupsRecord);
         recordDeclaredTags(r, ctx, attributesBefore, declaredTags);
