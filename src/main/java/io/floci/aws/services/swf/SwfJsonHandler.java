@@ -428,20 +428,23 @@ public class SwfJsonHandler {
 
     /**
      * Builds the filter from whichever of the mutually exclusive filter members is present.
-     * SWF applies at most one of executionFilter/typeFilter/tagFilter, plus the time filter
+     * SWF takes at most one of executionFilter/typeFilter/tagFilter/closeStatusFilter, plus the time filter
      * that matches the list flavour (startTimeFilter for open, either for closed). A filter without the member it
      * filters by is refused, not dropped: its answer would hold every execution.
      */
     private ExecutionFilter buildFilter(JsonNode request, boolean closed) {
         ExecutionFilter filter = ExecutionFilter.all();
+        List<String> exclusive = new ArrayList<>();
 
         String workflowId = filterValue(request, "executionFilter", "workflowId");
         if (workflowId != null) {
+            exclusive.add("WorkflowExecutionFilter");
             filter = filter.and(execution -> workflowId.equals(execution.getWorkflowId()));
         }
 
         String name = filterValue(request, "typeFilter", "name");
         if (name != null) {
+            exclusive.add("WorkflowTypeFilter");
             String version = nested(request, "typeFilter", "version");
             filter = filter.and(execution -> name.equals(execution.getWorkflowTypeName())
                     && (version == null || version.isEmpty() || version.equals(execution.getWorkflowTypeVersion())));
@@ -449,16 +452,21 @@ public class SwfJsonHandler {
 
         String tag = filterValue(request, "tagFilter", "tag");
         if (tag != null) {
+            exclusive.add("TagFilter");
             filter = filter.and(execution -> execution.getTagList().contains(tag));
         }
 
         if (closed) {
             String status = filterValue(request, "closeStatusFilter", "status");
             if (status != null) {
+                exclusive.add("CloseStatusFilter");
                 filter = filter.and(execution -> status.equals(execution.getCloseStatus()));
             }
             filter = filter.and(timeFilter(request.path("closeTimeFilter"),
                     execution -> execution.getCloseTimestamp() != null ? execution.getCloseTimestamp() : 0.0));
+        }
+        if (exclusive.size() > 1) {
+            throw SwfFaults.exclusiveFilters(exclusive);
         }
         return filter.and(timeFilter(request.path("startTimeFilter"),
                 SwfWorkflowExecution::getStartTimestamp));

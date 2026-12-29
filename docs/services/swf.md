@@ -94,8 +94,9 @@ lists for an action. A key has no value where the request leaves its parameter o
 | `swf:typeFilter.name`, `swf:typeFilter.version`, `swf:tagFilter.tag` | `ListOpenWorkflowExecutions`, `ListClosedWorkflowExecutions`, `CountOpenWorkflowExecutions`, `CountClosedWorkflowExecutions` |
 | `swf:tagList.member.0` to `swf:tagList.member.4` | `StartWorkflowExecution`: each key holds the tag at its place in `tagList` |
 
-An execution takes at most five tags, each a string, and a filter needs the member that it filters by. The next page
-of a decision task's history is returned only for the domain and the task list that the task was polled with.
+An execution takes at most five tags, each a string. A request has at most one of `executionFilter`, `typeFilter`,
+`tagFilter` and `closeStatusFilter`, with the member that it filters by. The next page of a decision task's history is
+returned only for the domain and the task list that the task was polled with.
 
 Each decision of a `RespondDecisionTaskCompleted` is checked as an action of its own on the task's domain, such as
 `swf:ScheduleActivityTask`, beside the request itself. A decision that the caller's policies do not allow does not fail
