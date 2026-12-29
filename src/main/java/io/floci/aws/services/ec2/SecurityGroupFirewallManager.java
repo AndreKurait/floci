@@ -2208,7 +2208,8 @@ public class SecurityGroupFirewallManager
         unnamed.expected.remove(attached.eniId());
         unnamed.devices.remove(device);
         try {
-            reconcileAll();
+            // Not forced: the namespace with the device and its peers decide otherwise now, and the others keep theirs.
+            policyPass(false);
             if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
                 vpcRouting.get().attachInterface(primary.endpoint(), attached, device, closedDevices(primary));
             }
@@ -2245,7 +2246,7 @@ public class SecurityGroupFirewallManager
             unnamedDevices.computeIfAbsent(primary.helperId(), ignored -> new UnnamedDevices())
                     .devices.add(removed.device().device());
         }
-        reconcileAll();
+        policyPass(false);
         if (primary != null && vpcRouting != null && !vpcRouting.isUnsatisfied()) {
             vpcRouting.get().detachInterface(primary.endpoint(), attachedEniId, closedDevices(primary));
         }
