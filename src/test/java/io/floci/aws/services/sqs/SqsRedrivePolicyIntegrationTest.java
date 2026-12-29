@@ -24,6 +24,7 @@ import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_JSON_MAP;
 import static io.floci.aws.testing.SqsRedrivePolicies.NOT_A_QUEUE;
 import static io.floci.aws.testing.SqsRedrivePolicies.OTHER_QUEUE_TYPE;
 import static io.floci.aws.testing.SqsRedrivePolicies.countOutOfRange;
+import static io.floci.aws.testing.SqsRedrivePolicies.permissionRefusal;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
@@ -77,6 +78,19 @@ class SqsRedrivePolicyIntegrationTest {
 
         String queueUrl = redrivePolicy(sourceUrl);
         assertRefused(queueUrl, "InvalidParameterValue", redrivePolicyRefusal(queueUrl, NOT_AN_ARN));
+    }
+
+    @Test
+    void aDeadLetterQueueThatAllowsNoSourceIsRefused() {
+        sqs.setQueueAttributes(r -> r.queueUrl(dlqUrl).attributes(
+                Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY, "{\"redrivePermission\":\"denyAll\"}")));
+
+        assertRefused(redrivePolicy(dlqArn, 2), "InvalidParameterValue", permissionRefusal(dlqArn, 2));
+
+        sqs.setQueueAttributes(r -> r.queueUrl(dlqUrl).attributes(Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY,
+                "{\"redrivePermission\":\"byQueue\",\"sourceQueueArns\":[\"" + queueArn(sourceUrl) + "\"]}")));
+        setRedrivePolicy(redrivePolicy(dlqArn, 2));
+        assertEquals(storedRedrivePolicy(dlqArn, 2), attributes(sourceUrl).get(QueueAttributeName.REDRIVE_POLICY));
     }
 
     @Test

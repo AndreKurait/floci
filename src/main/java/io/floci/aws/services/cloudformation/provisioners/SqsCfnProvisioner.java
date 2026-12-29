@@ -311,7 +311,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 Map<String, String> restoreAttrs = new HashMap<>();
                 snapshot.path("attributes").properties().iterator().forEachRemaining(e -> restoreAttrs.put(e.getKey(), JsonNodes.asText(e.getValue())));
                 if (!restoreAttrs.isEmpty()) {
-                    sqsService.setQueueAttributes(queueUrl, restoreAttrs, region);
+                    sqsService.restoreQueueAttributes(queueUrl, restoreAttrs, region);
                 }
                 MovedTags.restore(resource, this::tagCalls);
                 return true;

@@ -140,6 +140,13 @@ standard queue as AWS does.
 
 `CreateQueue` and `SetQueueAttributes` refuse a `RedrivePolicy` AWS refuses. One that is not a JSON object fails with `InvalidAttributeValue`. One that lacks `maxReceiveCount` or `deadLetterTargetArn`, whose `maxReceiveCount` is an integer outside 1 to 1000, whose `deadLetterTargetArn` is not an ARN or names something other than an SQS queue, or whose dead-letter queue does not exist, is in another Region, or is not of the same type (standard or FIFO) as the source queue, fails with `InvalidParameterValue`. `maxReceiveCount` may be a number or a string, and an empty `RedrivePolicy` removes the stored one. Floci still accepts a policy with a `maxReceiveCount` that is not an integer, or a `deadLetterTargetArn` that is `null`.
 
+A dead-letter queue's `RedriveAllowPolicy` decides which queues may name it. With `denyAll`, or with `byQueue` and the
+source queue not among its `sourceQueueArns`, `CreateQueue` and `SetQueueAttributes` refuse the source's `RedrivePolicy`
+with `InvalidParameterValue`. A queue that already uses the dead-letter queue keeps doing so, as on AWS, also when a
+stack update that took it off is rolled back. The document needs a `redrivePermission` of `allowAll`, `denyAll` or
+`byQueue`, and 1 to 10 `sourceQueueArns` with `byQueue` alone; an empty value removes it. A document an earlier Floci
+version stored without one of the three permissions lets no further queue in until it is set again.
+
 A `maxReceiveCount` sent as a string, such as `"3"`, reads back from `GetQueueAttributes` as the number `3`, as on AWS. Terraform compares the two and times out on a string, so give it a number. A queue saved with a string by an earlier Floci version keeps returning the string until its `RedrivePolicy` is set again.
 
 A receive that finds a message already received `maxReceiveCount` times from that queue moves it to the dead-letter queue instead of returning it. The move is not counted, so `ApproximateReceiveCount` is one more than `maxReceiveCount` on the first read from the dead-letter queue. The count goes on across queues, while each queue compares its own `maxReceiveCount` with its own receives, so a dead-letter queue with a `RedrivePolicy` delivers a message as often as its policy allows. `StartMessageMoveTask` starts the count over.

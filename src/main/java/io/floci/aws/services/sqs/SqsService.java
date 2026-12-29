@@ -963,6 +963,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
             validatePolicy(attributes);
+            validateRedriveAllowPolicy(attributes);
             String redrivePolicy = validateRedrivePolicy(attributes);
             attributes = compactRedrivePolicies(attributes);
 
@@ -1007,6 +1008,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 }
 
                 requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
+                requireRedrivePermission(redrivePolicy,
+                        regionResolver.buildArn("sqs", region, accountId, queueName), region);
                 Queue queue = new Queue(queueName, queueUrl);
                 Instant createdAt = timing.clock().instant();
                 queue.setCreatedTimestamp(createdAt);
@@ -1735,6 +1738,103 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             // AWS ends this message with two periods.
             throw invalidRedrivePolicy(redrivePolicy, "Dead-letter queue must be same type of queue as the source..");
         }
+    }
+
+    /**
+     * What a RedriveAllowPolicy says: which queues may name the queue that holds it as their dead-letter queue.
+     */
+    private record RedrivePermission(String permission, List<String> sourceQueueArns) {
+
+        private static final String ALLOW_ALL = "allowAll";
+        private static final String DENY_ALL = "denyAll";
+        private static final String BY_QUEUE = "byQueue";
+        private static final int MAX_SOURCE_QUEUES = 10;
+
+        /** Null when {@code document} is not a JSON object with one of the three permissions. */
+        static RedrivePermission parse(String document) {
+            JsonNode policy;
+            try {
+                policy = STRICT_JSON_MAPPER.readTree(document);
+            } catch (JacksonException ignored) {
+                return null;
+            }
+            JsonNode permission = policy.path("redrivePermission");
+            if (!permission.isString() || !Set.of(ALLOW_ALL, DENY_ALL, BY_QUEUE).contains(permission.asString())) {
+                return null;
+            }
+            JsonNode sources = policy.path("sourceQueueArns");
+            List<String> arns = new ArrayList<>();
+            if (sources.isArray()) {
+                sources.forEach(source -> arns.add(JsonNodes.asText(source)));
+            } else if (!sources.isMissingNode() && !sources.isNull()) {
+                arns.add(JsonNodes.asText(sources));
+            }
+            return new RedrivePermission(permission.asString(), arns);
+        }
+
+        boolean allows(String sourceQueueArn) {
+            return ALLOW_ALL.equals(permission)
+                    || BY_QUEUE.equals(permission) && sourceQueueArns.contains(sourceQueueArn);
+        }
+    }
+
+    private static void validateRedriveAllowPolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("RedriveAllowPolicy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        RedrivePermission permission = RedrivePermission.parse(value);
+        if (permission == null) {
+            // AWS writes this message with a typographic apostrophe in "it's".
+            throw new AwsException("InvalidAttributeValue", "Invalid value for the parameter RedriveAllowPolicy. "
+                    + "Reason: Amazon SQS can't create the redrive allow policy, as it\u2019s in an unsupported format.",
+                    400);
+        }
+        boolean byQueue = RedrivePermission.BY_QUEUE.equals(permission.permission());
+        int sources = permission.sourceQueueArns().size();
+        if (byQueue && sources == 0) {
+            throw invalidRedriveAllowPolicy(value, "When you specify the byQueue permission type, you must also "
+                    + "specify one or more sourceQueueArns values.");
+        }
+        if (!byQueue && sources > 0) {
+            throw invalidRedriveAllowPolicy(value,
+                    "To specify one or more source queue ARNs, you must set redrivePermission to byQueue.");
+        }
+        if (sources > RedrivePermission.MAX_SOURCE_QUEUES) {
+            throw invalidRedriveAllowPolicy(value, "The maximum number of source queue ARNs you can specify is "
+                    + RedrivePermission.MAX_SOURCE_QUEUES + ".");
+        }
+    }
+
+    private static AwsException invalidRedriveAllowPolicy(String policy, String reason) {
+        return new AwsException("InvalidParameterValue", "Value " + policy + " for parameter RedriveAllowPolicy is "
+                + "invalid. Reason: Amazon SQS can't create the redrive allow policy. " + reason, 400);
+    }
+
+    /**
+     * Refuses a RedrivePolicy whose dead-letter queue does not take messages from {@code sourceQueueArn}. A stored
+     * RedriveAllowPolicy that cannot be read allows no queue.
+     */
+    private void requireRedrivePermission(String redrivePolicy, String sourceQueueArn, String region) {
+        String dlqArn = redriveDlqArn(redrivePolicy);
+        String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
+        String allowPolicy = dlqUrl == null ? null : queueStore.get(regionKey(region, dlqUrl))
+                .map(dlq -> dlq.getAttributes().get("RedriveAllowPolicy")).orElse(null);
+        if (allowPolicy == null || allowPolicy.isEmpty()) {
+            return;
+        }
+        RedrivePermission permission = RedrivePermission.parse(allowPolicy);
+        if (permission == null || !permission.allows(sourceQueueArn)) {
+            throw invalidRedrivePolicy("RedrivePolicy(maxReceiveCount=" + maxReceiveCount(redrivePolicy)
+                            + ", deadLetterTargetArn=" + dlqArn + ")",
+                    "The value for the dead-letter queue's RedriveAllowPolicy attribute prevents you from completing "
+                            + "this request.");
+        }
+    }
+
+    private static String maxReceiveCount(String redrivePolicy) {
+        return JsonNodes.asText(STRICT_JSON_MAPPER.readTree(redrivePolicy).path("maxReceiveCount"));
     }
 
     private static AwsException redrivePolicyNotAJsonMap() {
@@ -2472,6 +2572,20 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * still being stored has already replaced, and must not store them before that write is committed.
      */
     public synchronized void setQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
+        writeQueueAttributes(queueUrl, attributes, region, false);
+    }
+
+    /**
+     * Puts back attributes the queue had before a stack update that failed. The queue held them, so its dead-letter
+     * queue is not asked again whether it may be one: like AWS, a changed RedriveAllowPolicy leaves the queues that
+     * already use the dead-letter queue as they are.
+     */
+    public synchronized void restoreQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
+        writeQueueAttributes(queueUrl, attributes, region, true);
+    }
+
+    private void writeQueueAttributes(String queueUrl, Map<String, String> attributes, String region,
+                                      boolean restoring) {
         try (Operation operation = resetAdmission.enter()) {
             String storageKey = regionKey(region, queueUrl);
             Queue queue = queueStore.get(storageKey)
@@ -2481,10 +2595,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
             validatePolicy(attributes);
+            if (!restoring) {
+                validateRedriveAllowPolicy(attributes);
+            }
             String redrivePolicy = validateRedrivePolicy(attributes);
             validateFifoQueueAttribute(attributes, queue.isFifo());
             attributes = compactRedrivePolicies(attributes);
             requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
+            if (!restoring) {
+                requireRedrivePermission(redrivePolicy, ownedQueueArn(queue, region), region);
+            }
             Map<String, String> requested = attributes;
             commitAttributes(storageKey, queue, changed -> {
                 if (requested != null) {

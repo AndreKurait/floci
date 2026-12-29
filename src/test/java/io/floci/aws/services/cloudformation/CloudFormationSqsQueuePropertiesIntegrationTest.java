@@ -12,11 +12,13 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -46,6 +48,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
+    private static final String REDRIVE_ROLLBACK_STACK = "cfn-sqs-queue-redrive-rollback";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -454,6 +457,43 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    /** A dead-letter queue that takes no new source keeps the ones it has, one whose update was rolled back as well. */
+    @Test
+    void aFailedUpdateGivesASourceItsDeadLetterQueueBack() {
+        String template = """
+                {
+                  "Resources": {
+                    "Source": {"Type": "AWS::SQS::Queue"%s}%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Source"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Source",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String deadLetterUrl = sqs.createQueue(r -> r.queueName(REDRIVE_ROLLBACK_STACK + "-dlq")).queueUrl();
+            String redrivePolicy = storedRedrivePolicy(queueAttributes(deadLetterUrl).get("QueueArn"), 2);
+            cloudFormation(REDRIVE_ROLLBACK_STACK, "CreateStack", template.formatted(
+                    ", \"Properties\": {\"RedrivePolicy\": " + redrivePolicy + "}", ""));
+            String queueUrl = XmlParser.extractPairs(describeStacks(REDRIVE_ROLLBACK_STACK, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue").get("QueueUrl");
+            sqs.setQueueAttributes(r -> r.queueUrl(deadLetterUrl).attributes(
+                    Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY, "{\"redrivePermission\":\"denyAll\"}")));
+
+            cloudFormation(REDRIVE_ROLLBACK_STACK, "UpdateStack", template.formatted("", later));
+            describeStacks(REDRIVE_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(redrivePolicy, queueAttributes(queueUrl).get("RedrivePolicy"));
+            cloudFormation(REDRIVE_ROLLBACK_STACK, "DeleteStack", null);
+            sqs.deleteQueue(r -> r.queueUrl(deadLetterUrl));
+        }
     }
 
     @Test
