@@ -331,6 +331,24 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** As {@link #updateIpv6Addresses(String, List)}, only where {@code accountId} has the ENI attached. */
+    public void updateIpv6Addresses(String accountId, String eniId, List<String> addresses) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.updateIpv6Addresses(accountId, eniId, addresses);
+        }
+    }
+
+    /**
+     * As {@link #updateSecurityGroups(String, Set, Map, Map)}, only where {@code accountId} has the ENI attached: of an
+     * interface two accounts have a record of, the other one's instance keeps its groups.
+     */
+    public void updateSecurityGroups(String accountId, String eniId, Set<String> groupIds,
+                                     Map<String, SecurityGroup> groups, Map<String, List<String>> prefixLists) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.updateGroups(accountId, eniId, groupIds, groups, prefixLists);
+        }
+    }
+
     public void updateSecurityGroups(String eniId, Set<String> groupIds,
                                      Map<String, SecurityGroup> groups,
                                      Map<String, List<String>> prefixLists) {

@@ -18,6 +18,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -117,6 +118,34 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
 
         manager.detachDevice("eni-0primary", "eni-0attached");
         assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+    }
+
+    /** A change by an account that has a record of the interface as well, but not the one it was attached from. */
+    @Test
+    void anotherAccountsChangeLeavesAnAttachedInterfaceAsItIs() {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        register(manager, config, primary(), "helper-0");
+        register(manager, config, client(), "helper-1");
+        manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+        Map<String, String> before = Map.copyOf(installed);
+        SecurityGroup others = new SecurityGroup();
+        others.setGroupId("sg-0others");
+        Map<String, SecurityGroup> groups = Map.of("sg-0others", others);
+
+        for (String eni : List.of("eni-0attached", "eni-0primary")) {
+            manager.updateGroups("333333333333", eni, Set.of("sg-0others"), groups, Map.of());
+            manager.updateGroups("333333333333", eni, Set.of("sg-0absent"), groups, Map.of());
+            manager.updateIpv6Addresses("333333333333", eni, List.of("2001:db8::30"));
+        }
+        manager.reconcileAll();
+        assertEquals(before, installed);
+        assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0others")));
+
+        manager.updateIpv6Addresses(CUSTOMER, "eni-0attached", List.of("2001:db8::30"));
+        assertNotEquals(before, installed);
+        manager.updateGroups(CUSTOMER, "eni-0attached", Set.of("sg-0others"), groups, Map.of());
+        assertTrue(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0others")));
     }
 
     @Test

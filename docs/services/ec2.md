@@ -3202,6 +3202,10 @@ entries and logs a warning ("Kept the records that accounts ..."). It is one int
 attaches or detaches it, both show it `in-use` or `available`, and while an instance of either has it, attaching it or
 launching with it is `InvalidNetworkInterface.InUse`.
 
+While an instance has such an interface, only the account from whose entry it was attached can change its security
+groups and its addresses, its Elastic IP address too. The other account gets `AuthFailure`: let the attaching account
+make the change, or detach the interface first.
+
 
 ### Volumes
 

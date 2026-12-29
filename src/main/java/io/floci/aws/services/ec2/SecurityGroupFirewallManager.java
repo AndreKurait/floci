@@ -2199,10 +2199,18 @@ public class SecurityGroupFirewallManager
                 .sorted(Comparator.comparing(policy -> policy.endpoint().eniId())).toList();
     }
 
-    public synchronized void updateIpv6Addresses(String eniId, List<String> addresses) {
+    public void updateIpv6Addresses(String eniId, List<String> addresses) {
+        updateIpv6Addresses(null, eniId, addresses);
+    }
+
+    /** Only where the ENI is {@code accountId}'s in its policy, or whosever it is for null. */
+    public synchronized void updateIpv6Addresses(String accountId, String eniId, List<String> addresses) {
         ProtectedEndpoint current = endpoints.get(eniId);
         if (current == null) {
-            updateAttachedIpv6Addresses(eniId, addresses);
+            updateAttachedIpv6Addresses(accountId, eniId, addresses);
+            return;
+        }
+        if (isOthers(accountId, current.endpoint())) {
             return;
         }
         ProtectedEndpoint updated = new ProtectedEndpoint(current.endpoint().withIpv6Addresses(addresses),
@@ -2217,10 +2225,14 @@ public class SecurityGroupFirewallManager
         }
     }
 
-    private void updateAttachedIpv6Addresses(String eniId, List<String> addresses) {
+    private static boolean isOthers(String accountId, SecurityGroupNftCompiler.Endpoint endpoint) {
+        return accountId != null && !accountId.equals(endpoint.accountId());
+    }
+
+    private void updateAttachedIpv6Addresses(String accountId, String eniId, List<String> addresses) {
         for (Map<String, AttachedPolicy> held : attachedDevices.values()) {
             AttachedPolicy current = held.get(eniId);
-            if (current == null) {
+            if (current == null || isOthers(accountId, current.endpoint())) {
                 continue;
             }
             AttachedPolicy updated = new AttachedPolicy(current.endpoint().withIpv6Addresses(addresses),
@@ -2236,12 +2248,21 @@ public class SecurityGroupFirewallManager
         }
     }
 
-    public synchronized void updateGroups(String eniId, Set<String> groupIds,
+    public void updateGroups(String eniId, Set<String> groupIds, Map<String, SecurityGroup> groups,
+                             Map<String, List<String>> prefixLists) {
+        updateGroups(null, eniId, groupIds, groups, prefixLists);
+    }
+
+    /** Only where the ENI is {@code accountId}'s in its policy, or whosever it is for null. */
+    public synchronized void updateGroups(String accountId, String eniId, Set<String> groupIds,
                                           Map<String, SecurityGroup> groups,
                                           Map<String, List<String>> prefixLists) {
         ProtectedEndpoint current = endpoints.get(eniId);
         if (current == null) {
-            updateAttachedGroups(eniId, groupIds, groups, prefixLists);
+            updateAttachedGroups(accountId, eniId, groupIds, groups, prefixLists);
+            return;
+        }
+        if (isOthers(accountId, current.endpoint())) {
             return;
         }
         SecurityGroupNftCompiler.Endpoint identity = current.endpoint();
@@ -2267,11 +2288,11 @@ public class SecurityGroupFirewallManager
                 : Map.copyOf(ec2.get().policyPrefixLists(endpoint.accountId(), endpoint.region(), endpoint.groups()));
     }
 
-    private void updateAttachedGroups(String eniId, Set<String> groupIds, Map<String, SecurityGroup> groups,
-                                      Map<String, List<String>> prefixLists) {
+    private void updateAttachedGroups(String accountId, String eniId, Set<String> groupIds,
+                                      Map<String, SecurityGroup> groups, Map<String, List<String>> prefixLists) {
         for (Map.Entry<String, Map<String, AttachedPolicy>> entry : attachedDevices.entrySet()) {
             AttachedPolicy policy = entry.getValue().get(eniId);
-            if (policy == null) {
+            if (policy == null || isOthers(accountId, policy.endpoint())) {
                 continue;
             }
             List<SecurityGroup> resolved = groupIds.stream().map(groups::get).toList();
