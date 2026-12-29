@@ -22,6 +22,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -104,12 +105,13 @@ class Gen3DatabasesTest {
     @Test
     void aCopyThatFailsLeavesNoDatabase() throws SQLException {
         Gen3Branch restored = branch.restored(1, "b2", 0);
-        doThrow(new SQLException("no space")).when(postgres).copy(any(), any());
+        doThrow(new SQLException("no space")).when(postgres).startCopy(any(), any(), any());
 
         assertThrows(SQLException.class, () -> databases.copy(branch, restored, () -> true));
         verify(postgres).stop("amplifygen3", "b2", true);
         verify(postgres, never()).stop("amplifygen3", "b1", true);
         assertThrows(SQLException.class, () -> databases.copy(branch, restored, () -> false));
-        verify(postgres).copy(any(), any());
+        verify(postgres).startCopy(argThat(from -> from.id().equals("b1")), argThat(to -> to.id().equals("b2")), any());
+        verify(postgres, never()).start(argThat(database -> database.id().equals("b2")), any());
     }
 }

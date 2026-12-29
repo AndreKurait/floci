@@ -8,6 +8,7 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -16,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * PostgreSQL containers that trust their connections, for a service with a database behind each of its resources. The
@@ -27,15 +29,10 @@ import java.util.Optional;
 @ApplicationScoped
 public class TrustingPostgres {
 
+    private static final Logger LOG = Logger.getLogger(TrustingPostgres.class);
     private static final int PORT = 5432;
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
     private static final int COPY_TIMEOUT_SECONDS = 600;
-    /** Copies the database $3 of the host $1 as the superuser $2. The dump is a file, so that its failure is seen. */
-    private static final String COPY = """
-            trap 'rm -f /tmp/floci-copy.sql' EXIT
-            pg_dump -h "$1" -U "$2" --create --clean --if-exists -f /tmp/floci-copy.sql "$3" &&
-            psql -X -q -v ON_ERROR_STOP=1 -U "$2" -d postgres -f /tmp/floci-copy.sql
-            """;
     private static final String DATA_PATH = "/var/lib/postgresql/data";
 
     private final ContainerBuilder containerBuilder;
@@ -74,6 +71,11 @@ public class TrustingPostgres {
      * keep running, and its data stays until {@link #stop}.
      */
     public EndpointInfo start(Database database, Setup setup) throws SQLException {
+        return start(database, setup, created -> { });
+    }
+
+    /** As above, once {@code fill} has put data into the created container. */
+    private EndpointInfo start(Database database, Setup setup, Consumer<String> fill) throws SQLException {
         String name = containerName(database.service(), database.id());
         Map<String, String> labels = ContainerStorageHelper.resourceIdentityLabels(
                 database.service(), database.id(), database.accountId(), database.region());
@@ -102,6 +104,7 @@ public class TrustingPostgres {
         ContainerSpec built = spec.build();
         String containerId = lifecycleManager.create(built);
         try {
+            fill.accept(containerId);
             EndpointInfo endpoint = lifecycleManager.startCreated(containerId, built).getEndpoint(PORT);
             awaitReady(database, endpoint);
             setup.run(endpoint);
@@ -118,27 +121,50 @@ public class TrustingPostgres {
 
     /** Where other containers on the Docker network of a database that runs reach it, at PostgreSQL's port. */
     public String networkAddress(Database database) throws SQLException {
-        String name = containerName(database.service(), database.id());
-        Container container = lifecycleManager.findByName(name)
-                .orElseThrow(() -> new SQLException("The container " + name + " does not run."));
-        return lifecycleManager.resolveContainerNetworkIp(container.getId(),
+        return lifecycleManager.resolveContainerNetworkIp(containerId(database),
                 containerBuilder.resolveDockerNetwork(database.dockerNetwork()).orElse(null));
     }
 
+    private String containerId(Database database) throws SQLException {
+        String name = containerName(database.service(), database.id());
+        return lifecycleManager.findByName(name).map(Container::getId)
+                .orElseThrow(() -> new SQLException("The container " + name + " does not run."));
+    }
+
     /**
-     * Replaces the database {@code to} with a copy of {@code from}. Both must run on the same Docker network, with the
-     * roles that own what is copied, and nothing may be connected to {@code to}.
+     * Starts the database {@code to}, which has no data yet, with a copy of what {@code from}, which runs, has now, its
+     * roles included. PostgreSQL copies its files: a dump would be loaded by the superuser, who would then call the
+     * functions that the constraints of its tables name.
      */
-    public void copy(Database from, Database to) throws SQLException {
-        String[] command = {"sh", "-c", COPY, "sh", networkAddress(from), from.superuser(), from.name()};
-        String target = containerName(to.service(), to.id());
-        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), target, command,
+    public EndpointInfo startCopy(Database from, Database to, Setup setup) throws SQLException {
+        String source = containerId(from);
+        String folder = "/tmp/floci-copy-" + to.id();
+        try {
+            exec(source, "pg_basebackup", "-U", from.superuser(), "-D", folder, "-c", "fast");
+            return start(to, setup, target -> ContainerFiles.copyFolder(lifecycleManager.getDockerClient(), source,
+                    folder, target, DATA_PATH));
+        } finally {
+            removeCopy(source, folder);
+        }
+    }
+
+    private void exec(String containerId, String... command) throws SQLException {
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, command,
                 COPY_TIMEOUT_SECONDS);
         if (result.timedOut()) {
             throw new SQLException("The database was not copied within " + COPY_TIMEOUT_SECONDS + " seconds.");
         }
         if (result.exitCode() != 0) {
             throw new SQLException("The database could not be copied: " + result.stderr().trim());
+        }
+    }
+
+    /** The copy goes with its container, too, so one that cannot be removed does not fail the caller. */
+    private void removeCopy(String containerId, String folder) {
+        try {
+            exec(containerId, "rm", "-rf", folder);
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnv("Could not remove {0} from container {1}: {2}", folder, containerId, e.getMessage());
         }
     }
 

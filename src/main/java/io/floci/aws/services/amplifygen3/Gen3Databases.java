@@ -251,8 +251,8 @@ public class Gen3Databases {
             try {
                 wake(source);
                 requireWanted(wanted);
-                wake(target);
-                postgres.copy(database(source), database(target));
+                running.put(target.id(), postgres.startCopy(database(source), database(target),
+                        Gen3Databases::setUp));
             } catch (SQLException | RuntimeException e) {
                 try {
                     remove(target);

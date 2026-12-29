@@ -99,6 +99,16 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             """;
 
     private static final String NOTES = "migrations/20260101000000_notes.sql";
+    /** A table whose rows a function of the app checks, which notes the role that calls it. */
+    private static final String CHECKED_SQL = """
+            create table public.callers (name text);
+            create function public.noted(body text) returns boolean language plpgsql as $$
+              begin
+                insert into public.callers values (current_user);
+                return true;
+              end $$;
+            create table public.checked (body text check (public.noted(body)));
+            """;
     /** The first migration of the User Guide, whose rows belong to users, and an extension. */
     private static final String NOTES_SQL = """
             create extension if not exists "pg_trgm" with schema extensions cascade;
@@ -288,12 +298,13 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     @Test
     void productionIsRestoredIntoANewBranch() throws Exception {
         gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
-        ended("production", deploy("production", Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL)),
-                "SUCCEEDED");
+        ended("production", deploy("production", Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
+                "migrations/20260102000000_checked.sql", CHECKED_SQL)), "SUCCEEDED");
         String branches = "/apps/" + app + "/environments/production/branches/";
         try (Connection production = connect(branches + "production");
              Statement statement = production.createStatement()) {
             statement.execute("INSERT INTO notes (body) VALUES ('kept')");
+            statement.execute("INSERT INTO checked VALUES ('kept')");
         }
 
         String arn = gen3().when().get(branches + "production").then().statusCode(200).extract().path("BranchArn");
@@ -320,7 +331,12 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 assertTrue(table.next());
                 assertTrue(table.getBoolean(1));
                 assertTrue(table.getBoolean(2));
-                assertEquals(1, table.getInt(3));
+                assertEquals(2, table.getInt(3));
+            }
+            // No role but the owner has called a function of the app, so the copy ran none.
+            try (ResultSet callers = statement.executeQuery("SELECT string_agg(DISTINCT name, ',') FROM callers")) {
+                assertTrue(callers.next());
+                assertEquals("amplify_admin", callers.getString(1));
             }
         }
         gen3().when().delete(branches + restored).then().statusCode(200);

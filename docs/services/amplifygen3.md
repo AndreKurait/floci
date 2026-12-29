@@ -380,6 +380,8 @@ aws amplifygen3 restore-branch --branch-arn $BRANCH --restore-to-time 2026-12-29
 - `GetBranch` returns `CREATING` until the data is copied, then `READY`, or `FAILED_TO_CREATE`.
 - A restore to the same second returns the same branch. After one that failed, delete its branch first.
 - The new branch has the users, sign-in settings and database settings of `production`, but no publishable key.
+- The rows of an `UNLOGGED` table are not copied, as PostgreSQL leaves them out of a base backup.
+- The rows of an `UNLOGGED` table are not copied, as PostgreSQL leaves them out of a base backup.
 - AWS does not document the messages of the refusals, so those are Floci's own.
 
 ### Publishable keys
