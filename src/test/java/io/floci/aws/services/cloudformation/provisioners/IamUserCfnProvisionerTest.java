@@ -24,6 +24,7 @@ import org.mockito.stubbing.Answer;
 import org.mockito.stubbing.Stubber;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -76,16 +77,10 @@ class IamUserCfnProvisionerTest {
         IamInlinePolicyMock.configure(iam);
         when(iam.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
         when(iam.getGroup(anyString())).thenAnswer(call -> group(call.getArgument(0)));
-        when(iam.getGroupById(anyString(), anyString())).thenAnswer(call -> group(call.getArgument(1)));
         when(iam.listGroupsForUser(anyString())).thenAnswer(call ->
                 iam.getUser(call.getArgument(0)).getGroupNames().stream().map(name -> group(name)).toList());
-        when(iam.withVerifiedUser(any(), any(), any())).thenAnswer(call -> {
-            IamUser user = iam.getUser(call.getArgument(0));
-            if (!user.getUserId().equals(call.getArgument(1))) {
-                throw new AwsException("EntityAlreadyExists", "User was replaced by a different user.", 409);
-            }
-            return call.<Function<IamUser, Object>>getArgument(2).apply(user);
-        });
+        when(iam.withUser(any(), any())).thenAnswer(call ->
+                call.<Function<IamUser, Object>>getArgument(1).apply(iam.getUser(call.getArgument(0))));
         carryOutWrites();
     }
 
@@ -96,13 +91,13 @@ class IamUserCfnProvisionerTest {
     /** Has the mocked IAM keep what it is told to write, as an undo compares it with what the update wrote. */
     private void carryOutWrites() {
         doAnswer(change(call -> user(call).setPath(call.getArgument(2))))
-                .when(iam).updateUser(any(), isNull(), any(), any());
+                .when(iam).updateUser(any(), isNull(), any());
         doAnswer(change(call -> user(call).setPermissionsBoundaryArn(call.getArgument(1))))
-                .when(iam).putUserPermissionsBoundary(any(), any(), any());
+                .when(iam).putUserPermissionsBoundary(any(), any());
         doAnswer(change(call -> user(call).setPermissionsBoundaryArn(call.getArgument(1))))
-                .when(iam).restoreUserPermissionsBoundary(any(), any(), any());
+                .when(iam).restoreUserPermissionsBoundary(any(), any());
         doAnswer(change(call -> user(call).setPermissionsBoundaryArn(null)))
-                .when(iam).deleteUserPermissionsBoundary(any(), any());
+                .when(iam).deleteUserPermissionsBoundary(any());
         doAnswer(change(call -> user(call).getAttachedPolicyArns().add(call.getArgument(1))))
                 .when(iam).attachUserPolicy(any(), any());
         doAnswer(change(call -> user(call).getAttachedPolicyArns().remove(call.<String>getArgument(1))))
@@ -376,7 +371,6 @@ class IamUserCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAuser");
         r.getAttributes().put("__FlociGroups", "keep-group\ndrop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", "arn:aws:iam::aws:policy/Keep\narn:aws:iam::aws:policy/Drop");
         r.getAttributes().put("__FlociInlinePolicyNames", "keep-inline\ndrop-inline");
@@ -505,7 +499,6 @@ class IamUserCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAuser");
 
         provisioner.provision(r, props("""
                 {
@@ -514,29 +507,27 @@ class IamUserCfnProvisionerTest {
                 }
                 """), updateCtx("my-user"));
 
-        verify(iam).updateUser("my-user", null, "/new-path/", "AIDAuser");
+        verify(iam).updateUser("my-user", null, "/new-path/");
     }
 
+    /** A stack goes by the UserName, the schema's primaryIdentifier, which gives a user no ID at all. */
     @Test
-    void updateRefusesToAdoptReplacementUserWithDifferentUserId() {
+    void updateActsOnTheUserItsNameNames() {
         IamUser replacement = new IamUser("AIDAnew-user", "my-user", "/", "arn:aws:iam::" + ACCOUNT_ID + ":user/my-user");
         when(iam.createUser(eq("my-user"), eq("/"), any())).thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
         when(iam.getUser("my-user")).thenReturn(replacement);
 
         StackResource r = resource();
         r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAold-user");
 
-        AwsException failure = assertThrows(AwsException.class, () ->
-                provisioner.provision(r, props("""
-                        {
-                          "UserName": "my-user"
-                        }
-                        """), updateCtx("my-user")));
+        provisioner.provision(r, props("""
+                {
+                  "UserName": "my-user",
+                  "ManagedPolicyArns": ["arn:aws:iam::aws:policy/Keep"]
+                }
+                """), updateCtx("my-user"));
 
-        assertEquals("EntityAlreadyExists", failure.getErrorCode());
-        verify(iam, never()).addUserToGroup(any(), any());
-        verify(iam, never()).attachUserPolicy(any(), any());
+        verify(iam).attachUserPolicy("my-user", "arn:aws:iam::aws:policy/Keep");
     }
 
     @Test
@@ -611,7 +602,6 @@ class IamUserCfnProvisionerTest {
         when(iam.getUser("my-user")).thenReturn(existing);
         StackResource r = resource();
         r.setPhysicalId("my-user");
-        r.getAttributes().put("__FlociUserId", "AIDAuser");
         return r;
     }
 
@@ -634,8 +624,8 @@ class IamUserCfnProvisionerTest {
                 {"UserName": "my-user", "PermissionsBoundary": "%s"}
                 """.formatted(BOUNDARY_NEW)), updateCtx("my-user"));
 
-        verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW, "AIDAuser");
-        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
+        verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW);
+        verify(iam, never()).deleteUserPermissionsBoundary(any());
     }
 
     @Test
@@ -646,7 +636,7 @@ class IamUserCfnProvisionerTest {
                 {"UserName": "my-user"}
                 """), updateCtx("my-user"));
 
-        verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        verify(iam).deleteUserPermissionsBoundary("my-user");
     }
 
     @Test
@@ -658,8 +648,8 @@ class IamUserCfnProvisionerTest {
                 {"UserName": "my-user"}
                 """), updateCtx("my-user"));
 
-        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
-        verify(iam, never()).putUserPermissionsBoundary(any(), any(), any());
+        verify(iam, never()).deleteUserPermissionsBoundary(any());
+        verify(iam, never()).putUserPermissionsBoundary(any(), any());
     }
 
     @Test
@@ -681,8 +671,8 @@ class IamUserCfnProvisionerTest {
                 {"UserName": "my-user", "PermissionsBoundary": {"Ref": "AWS::NoValue"}}
                 """), ProvisionContexts.standalone("my-user", null));
 
-        verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
-        verify(iam, never()).putUserPermissionsBoundary(any(), any(), any());
+        verify(iam).deleteUserPermissionsBoundary("my-user");
+        verify(iam, never()).putUserPermissionsBoundary(any(), any());
     }
 
     @ParameterizedTest
@@ -702,14 +692,13 @@ class IamUserCfnProvisionerTest {
         String after = createPolicy("after");
         StackResource r = resource();
         owner.provision(r, appUser("\"PermissionsBoundary\": \"" + before + "\""), ctx());
-        String userId = realIam.getUser("app-user").getUserId();
 
         assertThrows(AwsException.class, () -> owner.provision(r,
                 appUser(boundary(after) + managed("arn:aws:iam::aws:policy/Missing")), updateCtx("app-user")));
 
         InOrder order = inOrder(realIam);
-        order.verify(realIam).putUserPermissionsBoundary("app-user", after, userId);
-        order.verify(realIam).restoreUserPermissionsBoundary("app-user", before, userId);
+        order.verify(realIam).putUserPermissionsBoundary("app-user", after);
+        order.verify(realIam).restoreUserPermissionsBoundary("app-user", before);
         assertEquals(before, realIam.getUser("app-user").getPermissionsBoundaryArn());
         verify(realIam, never()).deleteUser(any());
     }
@@ -719,13 +708,11 @@ class IamUserCfnProvisionerTest {
         String after = createPolicy("after");
         StackResource r = resource();
         owner.provision(r, appUser(""), ctx());
-        String userId = realIam.getUser("app-user").getUserId();
 
         assertThrows(AwsException.class, () -> owner.provision(r,
                 appUser(boundary(after) + managed("arn:aws:iam::aws:policy/Missing")), updateCtx("app-user")));
 
-        // The ID makes IamService refuse the delete if the name now belongs to a replacement user.
-        verify(realIam).deleteUserPermissionsBoundary("app-user", userId);
+        verify(realIam).deleteUserPermissionsBoundary("app-user");
         assertNull(realIam.getUser("app-user").getPermissionsBoundaryArn());
     }
 
@@ -1075,8 +1062,8 @@ class IamUserCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
-        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
+        verify(iam).updateUser("my-user", null, "/");
         verify(iam).addUserToGroup("drop-group", "my-user");
         verify(iam).removeUserFromGroup("new-group", "my-user");
         verify(iam).attachUserPolicy("my-user", DROP_POLICY);
@@ -1196,25 +1183,6 @@ class IamUserCfnProvisionerTest {
         assertEquals(Set.of(), CfnTrackedSets.read(r, "__FlociGroups"));
     }
 
-    @Test
-    void rollbackRefusesAUserThatWasReplacedOutsideTheStack() {
-        // Catches: a rollback that restores groups and policies onto a user of the same name that the stack never
-        // made, found by a different user id.
-        StackResource r = adoptExistingUser(null);
-        IamUser existing = iam.getUser("my-user");
-        provisioner.provision(r, props("""
-                {"UserName": "my-user", "Groups": ["ops"]}
-                """), updateCtx("my-user"));
-        existing.setUserId("AIDAreplacement");
-        existing.getGroupNames().add("ops");
-
-        AwsException refused = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
-
-        assertEquals("EntityAlreadyExists", refused.getErrorCode());
-        verify(iam, never()).removeUserFromGroup(any(), any());
-        assertNotNull(r.getAttributes().get(SNAPSHOT));
-    }
-
     /**
      * An adopted user that held {@code BOUNDARY_OLD}, the group {@code drop-group} and the policy
      * {@code DROP_POLICY}, all tracked, which an update replaced with {@code BOUNDARY_NEW}, {@code new-group} and
@@ -1254,7 +1222,7 @@ class IamUserCfnProvisionerTest {
         // capped them is still missing, or that stops taking off what the update added because that step failed.
         StackResource r = updatedUserThatHeldABoundary();
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
 
         AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
@@ -1274,7 +1242,7 @@ class IamUserCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         InOrder order = inOrder(iam);
-        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertNull(r.getAttributes().get(SNAPSHOT));
@@ -1286,16 +1254,16 @@ class IamUserCfnProvisionerTest {
         StackResource r = updatedUserThatHeldABoundary();
         IamUser existing = iam.getUser("my-user");
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
         clearInvocations(iam);
-        doNothing().when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        doNothing().when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         leave(existing, List.of(), List.of(), Map.of(), Map.of());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         InOrder order = inOrder(iam);
-        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertEquals(Set.of("drop-group"), CfnTrackedSets.read(r, "__FlociGroups"));
@@ -1313,7 +1281,7 @@ class IamUserCfnProvisionerTest {
 
         assertEquals("ServiceFailure", failed.getErrorCode());
         verify(iam).removeUserFromGroup("ops", "my-user");
-        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
+        verify(iam, never()).deleteUserPermissionsBoundary(any());
         assertNotNull(r.getAttributes().get(SNAPSHOT));
     }
 
@@ -1327,7 +1295,7 @@ class IamUserCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
         order.verify(iam).removeUserFromGroup("ops", "my-user");
-        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        order.verify(iam).deleteUserPermissionsBoundary("my-user");
         assertNull(r.getAttributes().get(SNAPSHOT));
     }
 
@@ -1341,7 +1309,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        order.verify(iam).deleteUserPermissionsBoundary("my-user");
     }
 
     /**
@@ -1369,7 +1337,7 @@ class IamUserCfnProvisionerTest {
             existing.setPath(path);
             existing.setArn(arnAt(path));
             return null;
-        }).when(iam).updateUser(eq("my-user"), isNull(), anyString(), eq("AIDAuser"));
+        }).when(iam).updateUser(eq("my-user"), isNull(), anyString());
         return existing;
     }
 
@@ -1392,7 +1360,7 @@ class IamUserCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        verify(iam).updateUser("my-user", null, "/");
         assertEquals(arnAt("/"), r.getAttributes().get("Arn"));
     }
 
@@ -1410,7 +1378,7 @@ class IamUserCfnProvisionerTest {
                 {"UserName": "my-user", "Path": "/new/", "ManagedPolicyArns": ["%s"]}
                 """.formatted(NEW_POLICY)), updateCtx("my-user")));
 
-        verify(iam).updateUser("my-user", null, "/", "AIDAuser");
+        verify(iam).updateUser("my-user", null, "/");
         assertEquals(arnAt("/"), r.getAttributes().get("Arn"));
     }
 
@@ -1439,7 +1407,7 @@ class IamUserCfnProvisionerTest {
         // Catches: a failed update that puts the group and policy it removed back on a user whose boundary it
         // could not restore.
         doThrow(new AwsException("ServiceFailure", "boundary write failed", 500))
-                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+                .when(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
 
         failUpdateOfAUserThatHeldABoundary();
 
@@ -1455,8 +1423,8 @@ class IamUserCfnProvisionerTest {
         failUpdateOfAUserThatHeldABoundary();
 
         InOrder order = inOrder(iam);
-        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW, "AIDAuser");
-        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW);
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
     }
@@ -1582,7 +1550,7 @@ class IamUserCfnProvisionerTest {
         failUpdateOfAUserThatGotABoundary();
 
         verify(iam).removeUserFromGroup("ops", "my-user");
-        verify(iam, never()).deleteUserPermissionsBoundary(any(), any());
+        verify(iam, never()).deleteUserPermissionsBoundary(any());
     }
 
     @Test
@@ -1593,12 +1561,12 @@ class IamUserCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
         order.verify(iam).removeUserFromGroup("ops", "my-user");
-        order.verify(iam).deleteUserPermissionsBoundary("my-user", "AIDAuser");
+        order.verify(iam).deleteUserPermissionsBoundary("my-user");
     }
 
     /** Checks that the boundary, group and policy the user held went back to it in none of the three stages. */
     private void assertNothingWentBackWhileTheUpdateStaysOn() {
-        verify(iam, never()).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        verify(iam, never()).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         verify(iam, never()).addUserToGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
     }
@@ -1631,7 +1599,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD, "AIDAuser");
+        order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         order.verify(iam).addUserToGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         verify(iam, never()).removeUserFromGroup(any(), any());
@@ -1814,7 +1782,7 @@ class IamUserCfnProvisionerTest {
     void aRetryAcceptsThePasswordItHasRestoredAlready() {
         // Catches: a retry that takes the password of the first try for a change by someone else.
         StackResource r = updatedPassword(NEW_PASSWORD + ", \"Path\": \"/after/\"");
-        failOnce().when(realIam).updateUser(eq("app-user"), isNull(), eq("/"), any());
+        failOnce().when(realIam).updateUser(eq("app-user"), isNull(), eq("/"));
 
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(r, appUser(OLD_PASSWORD), ctx()));
         assertEquals("0ld$ecret!", realIam.getLoginProfile("app-user").getPassword());
@@ -2119,69 +2087,105 @@ class IamUserCfnProvisionerTest {
         assertEquals("/later/", user.getPath());
     }
 
+    /** The rollback goes to the user the name names, as AWS's handlers are given the UserName only. */
     @Test
-    void rollbackGivesARecreatedUserNothing() {
+    void rollbackGoesToTheUserTheNameNamesNow() {
         String before = createPolicy("before");
         StackResource r = updated(managed(before) + ", " + inline("app", DOCUMENT), "");
         realIam.deleteUser("app-user");
         realIam.createUser("app-user", "/");
 
-        assertEquals("EntityAlreadyExists", refusedRollback(r).getErrorCode());
+        assertTrue(owner.rollbackUpdate(r));
 
         IamUser recreated = realIam.getUser("app-user");
-        assertEquals(List.of(), recreated.getAttachedPolicyArns());
-        assertEquals(Map.of(), recreated.getInlinePolicies());
+        assertEquals(List.of(before), recreated.getAttachedPolicyArns());
+        assertEquals(Set.of("app"), recreated.getInlinePolicies().keySet());
+    }
+
+    /** A snapshot stored before the rollback went by the user's name holds the user's ID in each inline change. */
+    @Test
+    void rollbackReadsASnapshotStoredWithTheUsersId() {
+        StackResource r = updated(inline("app", DOCUMENT), "");
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper()
+                .readTree(r.getAttributes().get(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR));
+        snapshot.withObject("/changes/inline").properties()
+                .forEach(change -> ((ObjectNode) change.getValue()).put("principalId", "AIDAOLDUSERID"));
+        r.getAttributes().put(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(Set.of("app"), realIam.getUser("app-user").getInlinePolicies().keySet());
     }
 
     /** A policy that cannot be put back must not leave the user without its boundary or its groups. */
     @Test
-    void rollbackDoesNotAttachAPolicyRecreatedUnderTheSameArn() {
+    void rollbackRestoresTheBoundaryAndGroupsWhenAPolicyIsRefused() {
         String arn = createPolicy("app-policy");
         String boundary = createPolicy("boundary");
         realIam.createGroup("developers", "/");
         StackResource r = updated("\"Groups\": [\"developers\"], \"PermissionsBoundary\": \"" + boundary + "\", "
                 + managed(arn), "");
         realIam.deletePolicy(arn);
-        createPolicy("app-policy");
         InOrder order = inOrder(realIam);
 
         AwsException failure = refusedRollback(r);
 
-        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
-                + "refusing to restore it on user app-user.", failure.getMessage());
+        assertEquals("NoSuchEntity", failure.getErrorCode());
         assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
-        order.verify(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        order.verify(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary));
         order.verify(realIam).addUserToGroup("developers", "app-user");
     }
 
+    /** Groups go by name, as the type's {@code Groups} names them: the group recreated under it gets the user back. */
     @Test
-    void rollbackDoesNotAddTheUserToAGroupRecreatedUnderTheSameName() {
+    void rollbackAddsTheUserToTheGroupTheNameNamesNow() {
         realIam.createGroup("developers", "/");
         StackResource r = updated("\"Groups\": [\"developers\"]", "");
         realIam.deleteGroup("developers");
         realIam.createGroup("developers", "/");
 
-        assertEquals("The group with name developers cannot be found.", refusedRollback(r).getMessage());
+        assertTrue(owner.rollbackUpdate(r));
 
-        assertEquals(List.of(), realIam.getUser("app-user").getGroupNames());
+        assertEquals(List.of("developers"), realIam.getUser("app-user").getGroupNames());
     }
 
+    /** A group renamed since the update is not found under the name the template gave it. */
     @Test
-    void rollbackFollowsGroupsRenamedAfterTheUpdate() {
+    void rollbackGoesToTheGroupsByTheirNames() {
         realIam.createGroup("removed", "/");
         realIam.createGroup("added", "/");
         StackResource r = updated("\"Groups\": [\"removed\"]", "\"Groups\": [\"added\"]");
         realIam.updateGroup("removed", "removed-renamed", null);
         realIam.updateGroup("added", "added-renamed", null);
 
-        assertTrue(owner.rollbackUpdate(r));
+        assertEquals("The group with name removed cannot be found.", refusedRollback(r).getMessage());
 
-        assertEquals(List.of("removed-renamed"), realIam.getUser("app-user").getGroupNames());
+        assertEquals(List.of("added-renamed"), realIam.getUser("app-user").getGroupNames());
     }
 
-    /** Someone attached another policy of the same ARN after the update, which is not the update's to detach. */
+    /** A snapshot stored before holds each group by its ID, with the name it had: the rollback goes by that name. */
     @Test
-    void rollbackKeepsAPolicyRecreatedAndAttachedAfterTheUpdate() {
+    void rollbackReadsASnapshotStoredWithGroupIds() {
+        realIam.createGroup("removed", "/");
+        realIam.createGroup("added", "/");
+        StackResource r = updated("\"Groups\": [\"removed\"]", "\"Groups\": [\"added\"]");
+        String removedId = realIam.getGroup("removed").getGroupId();
+        String addedId = realIam.getGroup("added").getGroupId();
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper()
+                .readTree(r.getAttributes().get(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR));
+        snapshot.withObject("/prior").putArray("groups").add(removedId);
+        snapshot.withObject("/changes").putArray("groups").add(addedId).add(removedId);
+        snapshot.putObject("groupNames").put(addedId, "added").put(removedId, "removed");
+        r.getAttributes().put(CfnRollback.IAM_USER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(List.of("removed"), realIam.getUser("app-user").getGroupNames());
+    }
+
+    /** Someone attached another policy of the same ARN after the update: the ARN the update added is detached. */
+    @Test
+    void rollbackDetachesThePolicyTheArnNamesNow() {
         String arn = createPolicy("added");
         StackResource r = updated("", managed(arn));
         realIam.detachUserPolicy("app-user", arn);
@@ -2189,15 +2193,14 @@ class IamUserCfnProvisionerTest {
         createPolicy("added");
         realIam.attachUserPolicy("app-user", arn);
 
-        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
-                + "refusing to detach it from user app-user.", refusedRollback(r).getMessage());
+        assertTrue(owner.rollbackUpdate(r));
 
-        assertEquals(List.of(arn), realIam.getUser("app-user").getAttachedPolicyArns());
+        assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
     }
 
-    /** The update removes the boundary, and attaches the same policy once another caller recreated it. */
+    /** The update removes the boundary, and attaches the same ARN once another caller recreated the policy. */
     @Test
-    void rollbackDoesNotUseABoundaryRecreatedBeforeTheUpdateAttachedIt() {
+    void rollbackPutsBackABoundaryRecreatedBeforeTheUpdateAttachedIt() {
         String arn = createPolicy("shared");
         StackResource r = resource();
         owner.provision(r, appUser("\"PermissionsBoundary\": \"" + arn + "\""), ctx());
@@ -2205,15 +2208,14 @@ class IamUserCfnProvisionerTest {
             call.callRealMethod();
             realIam.deletePolicy(arn);
             return createPolicy("shared");
-        }).when(realIam).deleteUserPermissionsBoundary(eq("app-user"), any());
+        }).when(realIam).deleteUserPermissionsBoundary("app-user");
         owner.provision(r, appUser(managed(arn)), updateCtx("app-user"));
 
-        assertEquals("Policy " + arn + " was replaced by a different policy of the same ARN; "
-                + "refusing to restore it on user app-user.", refusedRollback(r).getMessage());
+        assertTrue(owner.rollbackUpdate(r));
 
         IamUser user = realIam.getUser("app-user");
         assertEquals(List.of(), user.getAttachedPolicyArns());
-        assertNull(user.getPermissionsBoundaryArn());
+        assertEquals(arn, user.getPermissionsBoundaryArn());
     }
 
     /** Another caller creates the group and changes the path while the update runs. */
@@ -2226,7 +2228,7 @@ class IamUserCfnProvisionerTest {
             realIam.createGroup("developers", "/");
             realIam.updateUser("app-user", null, "/outside/");
             return call.callRealMethod();
-        }).when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        }).when(realIam).putUserPermissionsBoundary(eq("app-user"), eq(boundary));
         owner.provision(r, appUser("\"Groups\": [\"developers\"], \"PermissionsBoundary\": \"" + boundary + "\""),
                 updateCtx("app-user"));
         assertEquals(List.of("developers"), realIam.getUser("app-user").getGroupNames());
@@ -2251,7 +2253,7 @@ class IamUserCfnProvisionerTest {
             realIam.putUserPermissionsBoundary("app-user", between);
             realIam.tagUser("app-user", Map.of("team", "between"));
             return read;
-        }).doCallRealMethod().when(realIam).withVerifiedUser(any(), any(), any());
+        }).doCallRealMethod().when(realIam).withUser(any(), any());
         owner.provision(r, appUser("\"PermissionsBoundary\": \"" + after + "\"" + tag.formatted("after")),
                 updateCtx("app-user"));
         assertEquals(after, realIam.getUser("app-user").getPermissionsBoundaryArn());
@@ -2316,7 +2318,7 @@ class IamUserCfnProvisionerTest {
                         + "\"Path\": \"/before/\", " + TEAM.formatted("before") + ", "
                         + inline("removed", DOCUMENT, "replaced", document(200)),
                 TEAM.formatted("after") + ", " + inline("replaced", document(300)));
-        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary));
 
         assertEquals("failed once", refusedRollback(r).getMessage());
 
@@ -2405,7 +2407,7 @@ class IamUserCfnProvisionerTest {
         owner.provision(r, appUser(boundary(boundary) + managed(old) + ", " + inline("app", DOCUMENT)), ctx());
         realIam.putUserPolicy("app-user", "outside", document(200));
         doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());
-        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary), any());
+        failOnce().when(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary));
 
         assertThrows(AwsException.class, () -> owner.provision(r,
                 appUser(TEAM.formatted("after") + ", " + inline("outside", DOCUMENT)), updateCtx("app-user")));
@@ -2458,7 +2460,7 @@ class IamUserCfnProvisionerTest {
             IamUser user = realIam.getUser("app-user");
             grants.add(List.of(user.getAttachedPolicyArns().size(), user.getInlinePolicies().size()));
             return call.callRealMethod();
-        }).when(realIam).deleteUserPermissionsBoundary(eq("app-user"), any());
+        }).when(realIam).deleteUserPermissionsBoundary("app-user");
 
         if (updateFails) {
             doThrow(new AwsException("ServiceFailure", "tag failed", 500)).when(realIam).tagUser(any(), any());

@@ -42,17 +42,11 @@ final class IamUserLegacyUndo {
      * added under the boundary or tags it had before the update. What the update added comes off first:
      * its groups, managed attachments, inline policies, a rewritten one included, and tags. Then the
      * boundary the user had comes back, or a boundary the update added goes. Only then do the tags, and
-     * after them the groups, attachments and policies the update took away or rewrote, return. A user
-     * deleted and recreated under its name since the update is not touched at all.
+     * after them the groups, attachments and policies the update took away or rewrote, return.
      */
     private boolean restoreUser(StackResource resource, JsonNode snapshot, String userName,
                                 IllegalStateException failure) {
-        String userId = CfnRollback.snapshotText(snapshot, "userId");
         IamUser current = iam.getUser(userName);
-        if (!userId.equals(current.getUserId())) {
-            throw new IllegalStateException("Could not restore user " + userName
-                    + ": it was replaced outside the stack");
-        }
         String boundary = CfnRollback.snapshotText(snapshot, "permissionsBoundary");
         JsonNode profile = snapshot.path("loginProfile");
         boolean restored = restoreLoginProfile(profile, userName, failure);
@@ -75,13 +69,13 @@ final class IamUserLegacyUndo {
             boolean boundaryBack = boundary == null || CfnRollback.attemptIamCleanup(failure,
                     "restore permissions boundary of user " + userName, () -> {
                         if (!boundary.equals(current.getPermissionsBoundaryArn())) {
-                            iam.restoreUserPermissionsBoundary(userName, boundary, userId);
+                            iam.restoreUserPermissionsBoundary(userName, boundary);
                         }
                     });
             boolean addedBoundaryOff = boundary != null || current.getPermissionsBoundaryArn() == null
                     || CfnRollback.attemptIamCleanup(failure,
                             "remove the permissions boundary the update added to user " + userName,
-                            () -> iam.deleteUserPermissionsBoundary(userName, userId));
+                            () -> iam.deleteUserPermissionsBoundary(userName));
             capBack = boundaryBack && addedBoundaryOff;
         }
         restored &= removalsDone && capBack;
@@ -104,7 +98,7 @@ final class IamUserLegacyUndo {
         restored &= CfnRollback.attemptIamCleanup(failure, "restore path of user " + userName, () -> {
             String path = CfnRollback.snapshotText(snapshot, "path");
             if (!path.equals(current.getPath())) {
-                iam.updateUser(userName, path, userId);
+                iam.updateUser(userName, path);
             }
             // GetAtt Arn names the user at its path, which the update changed and the rollback has put back.
             resource.getAttributes().put("Arn", iam.getUser(userName).getArn());

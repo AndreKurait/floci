@@ -180,7 +180,7 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String namesPathlessRole = createRole(trustAccountRoot(TRUSTED_ACCOUNT));
         // Preserve this historical ARN-row matcher control; new public saves reject the nonexistent path.
         RequestScopes.runAs(ROLE_ACCOUNT, () -> iamService.restoreAssumeRolePolicy(
-                namesPathlessRole, trustPrincipal(pathlessArn), iamService.getRole(namesPathlessRole).getRoleId()));
+                namesPathlessRole, trustPrincipal(pathlessArn)));
         String conditionOnRole = createRole(condition.formatted(TRUSTED_ACCOUNT, roleArn));
         String conditionOnPathlessRole = createRole(condition.formatted(TRUSTED_ACCOUNT, pathlessArn));
 

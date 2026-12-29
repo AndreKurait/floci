@@ -46,9 +46,13 @@ class IamServiceLinkedRoleCfnProvisionerTest {
                 .put("AWSServiceName", "autoscaling.amazonaws.com").put("Description", "old");
 
         provisioner.provision(scaling, prior, ctx());
+        String storedId = "__FlociServiceLinkedRoleId:" + role.getRoleName();
+        assertEquals("original-id", scaling.getAttributes().get(storedId), "an earlier image goes by it");
+        role.setRoleId("recreated-id");
         provisioner.provision(scaling, props, ctx(role.getRoleName(), prior));
 
         assertEquals(role.getRoleName(), scaling.getPhysicalId());
-        verify(iam).updateRole(role.getRoleName(), "", 0, null, false, role.getRoleId());
+        assertEquals("recreated-id", scaling.getAttributes().get(storedId));
+        verify(iam).updateRole(role.getRoleName(), "", 0, null, false);
     }
 }

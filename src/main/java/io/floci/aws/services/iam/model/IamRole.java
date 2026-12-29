@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -29,6 +30,13 @@ public class IamRole {
     private volatile String permissionsBoundaryArn;
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
     private boolean serviceLinkedRole;
+    /**
+     * Set only for a role IAM Identity Center made ({@code IamService#createIdentityCenterRole}): the path and name
+     * alone cannot classify a role, as an account may create one on that path itself. Left out of a stored record
+     * when unset, so every other role is stored as before.
+     */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean identityCenterRole;
 
     public IamRole() {}
 
@@ -59,6 +67,7 @@ public class IamRole {
         this.inlinePolicies = source.inlinePolicies == null ? null : new ConcurrentHashMap<>(source.inlinePolicies);
         this.permissionsBoundaryArn = source.permissionsBoundaryArn;
         this.serviceLinkedRole = source.serviceLinkedRole;
+        this.identityCenterRole = source.identityCenterRole;
     }
 
     public String getRoleId() { return roleId; }
@@ -110,4 +119,6 @@ public class IamRole {
 
     public boolean isServiceLinkedRole() { return serviceLinkedRole; }
     public void setServiceLinkedRole(boolean serviceLinkedRole) { this.serviceLinkedRole = serviceLinkedRole; }
+    public boolean isIdentityCenterRole() { return identityCenterRole; }
+    public void setIdentityCenterRole(boolean identityCenterRole) { this.identityCenterRole = identityCenterRole; }
 }
