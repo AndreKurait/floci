@@ -126,7 +126,7 @@ public class SAMLProviderService {
         synchronized (providerLock) {
             if (findForAccount(accountId, arn).isPresent()) {
                 throw new AwsException("EntityAlreadyExists",
-                        "SAML provider " + arn + " already exists.", 409);
+                        "Provider with name " + name + " already exists.", 409);
             }
             putInAccount(providers, accountId, arn, provider);
         }
@@ -189,7 +189,7 @@ public class SAMLProviderService {
 
     public SAMLProvider getForAccount(String accountId, String arn) {
         return findForAccount(accountId, arn).orElseThrow(() -> new AwsException("NoSuchEntity",
-                "The SAML provider with ARN " + arn + " cannot be found.", 404));
+                "Manifest not found for arn " + arn, 404));
     }
 
     /** Replaces the provider's metadata document when one is given. */
@@ -338,6 +338,10 @@ public class SAMLProviderService {
      * against the now-dangling ARN is what fails afterward, not this call.
      */
     public void delete(String accountId, String arn) {
+        if (AwsArnUtils.isArn(arn) && AwsArnUtils.resourceIfArnFor(arn, "iam")
+                .filter(resource -> resource.startsWith(IamResourceType.SAML_PROVIDER.prefix())).isEmpty()) {
+            throw new AwsException("ValidationError", "Invalid resource type in ARN", 400);
+        }
         // Existence check under the same lock as the delete: two concurrent deletes must not
         // both pass the check before either removes the provider, and a delete racing a
         // recreate of the same ARN must not remove the newly created one.

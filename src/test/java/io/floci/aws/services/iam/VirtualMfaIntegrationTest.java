@@ -33,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class VirtualMfaIntegrationTest {
 
+    /** What {@code GetMFADevice} answers for a serial number that is no security key's of the account. */
+    private static final String NO_FIDO_KEY = "The MFA device serial number sent in the request is invalid or not "
+            + "supported by this API. Currently, only hardware FIDO security keys are supported. Please use the "
+            + "compatible device or API.";
+
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request";
 
@@ -723,19 +728,17 @@ class VirtualMfaIntegrationTest {
     }
 
     /**
-     * {@code GetMFADevice} reads a FIDO security key, which nothing in the IAM API creates, so the
-     * answer is always {@code NoSuchEntity}. That is still the answer AWS's own SDKs model for the
-     * operation, where refusing it outright is not, which is the whole reason it is dispatched.
+     * {@code GetMFADevice} reads a FIDO security key, which nothing in the IAM API creates, and AWS is recorded
+     * refusing the ARN of one that is not there as a serial number the operation doesn't take.
      */
     @Test
-    void aFidoKeySerialIsReportedMissingRatherThanUnsupported() {
+    void aFidoKeySerialThatNamesNoKeyIsRefused() {
         iam("GetMFADevice")
             .formParam("SerialNumber", "arn:aws:iam::000000000000:u2f/root/testFidoKey-R1234")
         .when().post("/").then()
-            .statusCode(404)
-            .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"))
-            .body("ErrorResponse.Error.Message", equalTo("The MFA device with serial number "
-                    + "arn:aws:iam::000000000000:u2f/root/testFidoKey-R1234 cannot be found."));
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo(NO_FIDO_KEY));
     }
 
     /**
@@ -751,8 +754,9 @@ class VirtualMfaIntegrationTest {
         iam("GetMFADevice")
             .formParam("SerialNumber", device.serialNumber())
         .when().post("/").then()
-            .statusCode(404)
-            .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo(NO_FIDO_KEY));
 
         // And it is still the user's device, listed as before: the refusal reads nothing out and
         // changes nothing.

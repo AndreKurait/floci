@@ -357,7 +357,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MIN_SSH_PUBLIC_KEY_BITS = 2048;
     private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH = 16384;
     /** GetSSHPublicKey's Encoding: "To retrieve the public key in ssh-rsa format, use SSH." */
-    private static final Set<String> SSH_PUBLIC_KEY_ENCODINGS = Set.of("SSH", "PEM");
     /** certificateIdType is 24 to 128 of [\w]+, so a 32-character id sits inside that. */
     private static final int SIGNING_CERTIFICATE_ID_LENGTH = 32;
     /** Two of {@code statusType}'s values, which this service writes itself where the model reads the set. */
@@ -366,6 +365,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** {@code certificateBodyType} and {@code privateKeyType} are both 1 to 16384 characters. */
     private static final int MAX_CERTIFICATE_BODY_LENGTH = 16384;
     /** {@code certificateChainType} is far larger, at 1 to 2097152. */
+    private static final String UNREADABLE_CHAIN = "CertificateChain is not a valid PEM certificate.";
     private static final int MAX_CERTIFICATE_CHAIN_LENGTH = 2097152;
     /**
      * "You can register up to eight MFA devices of any combination of the currently supported MFA
@@ -1540,11 +1540,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void deleteGroup(String groupName) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            if (!group.getAttachedPolicyArns().isEmpty()) {
-                throw new AwsException("DeleteConflict", MUST_DETACH_POLICIES_FIRST, 409);
-            }
+            // A group with both kinds of policy is told of the inline ones, where a user is told of the attached ones.
             if (!group.getInlinePolicies().isEmpty()) {
                 throw new AwsException("DeleteConflict", MUST_DELETE_POLICIES_FIRST, 409);
+            }
+            if (!group.getAttachedPolicyArns().isEmpty()) {
+                throw new AwsException("DeleteConflict", MUST_DETACH_POLICIES_FIRST, 409);
             }
             if (!group.getUserNames().isEmpty()) {
                 throw new AwsException("DeleteConflict",
@@ -1583,8 +1584,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public void removeUserFromGroup(String groupName, String userName) {
         synchronized (resourceNameLock) {
-            IamGroup group = getGroup(groupName);
             IamUser user = getUser(userName);
+            IamGroup group = getGroup(groupName);
             List<String> members = new ArrayList<>(group.getUserNames());
             members.remove(userName);
             List<String> memberships = new ArrayList<>(user.getGroupNames());
@@ -2071,30 +2072,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * UntagRole are deliberately not guarded — AWS does not publish the error on either, and
      * TagRole's reference says the role "can be a regular role or a service-linked role".
      * Within the IAM API, {@link #deleteServiceLinkedRole} is the only way to remove such a role.
-     */
-    /**
-     * The refusal AWS was recorded answering for the one change this package guards on
-     * {@code UpdateRole}: {@code <roleName> is an AWS service linked role, max session duration
-     * cannot be changed.}, 400 {@code UnmodifiableEntity}, recorded 2026-10-29 with the role's own
-     * name substituted and the rest fixed. AWS words the clause after the change it refuses rather
-     * than after the service the role is linked to, which is what tells a caller what to stop
-     * asking for.
      *
-     * <p>The other ten actions this package guards answer through {@link #requireNotServiceLinked}:
-     * AWS's own message where its fidelity checks recorded the action's refusal, vendored in
-     * {@link ServiceLinkedRoleRefusals}, and this emulator's own sentence for the rest, as the clause
-     * AWS would write for each of them is not a thing that can be inferred from another, and some of
-     * those actions may not be refused by AWS at all. {@code docs/services/iam.md} says which. The
-     * same guard also stands on {@link #replaceRolePolicies}, which no IAM action reaches, so it is
-     * not one of the ten.
-     */
-    private static void requireMaxSessionDurationChangeable(IamRole role, String roleName) {
-        refuseIfServiceLinked(role, () -> roleName
-                + " is an AWS service linked role, max session duration cannot be changed.");
-    }
-
-    /**
-     * Refuses {@code operation} on a service-linked role with the message AWS was recorded answering it with
+     * <p>The message is the one AWS was recorded answering {@code operation} with
      * ({@link ServiceLinkedRoleRefusals}), or, for an operation nothing records, this emulator's own. A null
      * {@code operation} is a change no IAM action makes.
      */
@@ -2462,7 +2441,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public String getServiceLinkedRoleDeletionStatus(String deletionTaskId) {
         if (deletionTaskId == null || serviceLinkedRoleDeletions.get(deletionTaskId).isEmpty()) {
             throw new AwsException("NoSuchEntity",
-                    "The deletion task with id " + deletionTaskId + " cannot be found.", 404);
+                    "Cannot find deletion status for given id.", 404);
         }
         return "SUCCEEDED";
     }
@@ -2507,7 +2486,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
             if (maxSessionDuration > 0 || maxSigninSessionDuration != null || resetMaxSigninSessionDuration) {
-                requireMaxSessionDurationChangeable(role, roleName);
+                requireNotServiceLinked(role, roleName, "UpdateRole");
             }
             if (description != null) {
                 role.setDescription(description);
@@ -3238,7 +3217,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             synchronized (versions) {
                 if (versions.size() >= 5) {
                     throw new AwsException("LimitExceeded",
-                            "A managed policy can have up to 5 versions.", 409);
+                            "A managed policy can have up to 5 versions. Before you create a new version, you must"
+                                    + " delete an existing version.", 409);
                 }
                 // AWS version ids are monotonic and never reissued after a DeletePolicyVersion.
                 // The live keys' own max is only a floor, not the source of truth: deleting the
@@ -3383,7 +3363,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void untagPolicy(String policyArn, List<String> tagKeys) {
-        rejectIfAwsManaged(policyArn);
+        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
+            throw new AwsException("InvalidInput", "Tags not supported for policies in this domain", 400);
+        }
+        requireTagKeys(tagKeys);
         synchronized (resourceNameLock) {
             IamPolicy policy = getPolicy(policyArn);
             tagKeys.forEach(policy.getTags()::remove);
@@ -4191,16 +4174,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 && (recorded == null || !now.isBefore(recorded.lastUsedDate().plus(ACCESS_KEY_USE_SPAN)));
     }
 
-    /** The user's key with this id, or the NoSuchEntity each of these operations answers. */
+    /** The user's key with this id: AWS asks for the user first, and one of another user's is no key of this one. */
     private AccessKey userAccessKey(String userName, String accessKeyId) {
-        AccessKey key = accessKeys.get(accessKeyId)
+        getUser(userName);
+        return accessKeys.get(accessKeyId).filter(key -> key.getUserName().equals(userName))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "Access key " + accessKeyId + " not found.", 404));
-        if (!key.getUserName().equals(userName)) {
-            throw new AwsException("NoSuchEntity",
-                    "Access key " + accessKeyId + " does not belong to user " + userName + ".", 404);
-        }
-        return key;
+                        "The Access Key with id " + accessKeyId + " cannot be found.", 404));
     }
 
     // =========================================================================
@@ -4596,7 +4575,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (loginProfileLock) {
             if (loginProfiles.get(userName).isPresent()) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Login Profile for User " + userName + " already exists.", 409);
+                        "Login Profile for user " + userName + " already exists.", 409);
             }
             validatePassword(password, "password");
             // No profile to pass: a password being set for the first time replaces nothing, and a
@@ -5053,8 +5032,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     outboundFederation.get(OUTBOUND_FEDERATION_KEY).orElse(null);
             if (state != null && state.isEnabled()) {
                 throw new AwsException("FeatureEnabled",
-                        "Outbound identity federation is already enabled for your AWS account. "
-                                + "You cannot enable the feature multiple times.", 409);
+                        "Outbound identity federation is already enabled for account "
+                                + regionResolver.getAccountId(), 409);
             }
             if (state == null) {
                 state = new OutboundWebIdentityFederation();
@@ -5073,7 +5052,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** Turns it off. Disabling an already-disabled account is {@code FeatureDisabled}. */
     public void disableOutboundWebIdentityFederation() {
         synchronized (outboundFederationLock) {
-            OutboundWebIdentityFederation state = enabledOutboundFederation();
+            OutboundWebIdentityFederation state = enabledOutboundFederation("already disabled");
             state.setEnabled(false);
             outboundFederation.put(OUTBOUND_FEDERATION_KEY, state);
             LOG.info("Disabled outbound web identity federation");
@@ -5095,22 +5074,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The issuer URL and whether JWT vending is on, which it is while the feature is enabled. */
     public OutboundWebIdentityFederation getOutboundWebIdentityFederationInfo() {
         synchronized (outboundFederationLock) {
-            return enabledOutboundFederation();
+            return enabledOutboundFederation("disabled");
         }
     }
 
     /**
-     * The federation state, or {@code FeatureDisabled} when the feature is off. AWS answers the
-     * getter with the disable operation's own wording, so a getter reports that the feature cannot
-     * be disabled twice. Matched rather than improved.
+     * The federation state, or {@code FeatureDisabled} when the feature is off: {@code off} says how the caller's
+     * operation puts it, "disabled" to a reader and "already disabled" to who turns it off again.
      */
-    private OutboundWebIdentityFederation enabledOutboundFederation() {
+    private OutboundWebIdentityFederation enabledOutboundFederation(String off) {
         OutboundWebIdentityFederation state =
                 outboundFederation.get(OUTBOUND_FEDERATION_KEY).orElse(null);
         if (state == null || !state.isEnabled()) {
             throw new AwsException("FeatureDisabled",
-                    "Outbound identity federation is already disabled for your AWS account. You "
-                            + "cannot disable the feature multiple times", 404);
+                    "Outbound identity federation is " + off + " for account "
+                            + regionResolver.getAccountId(), 404);
         }
         return state;
     }
@@ -5228,7 +5206,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw new AwsException("LimitExceeded",
                     "Cannot exceed quota for TagsPerServerCertificate: " + MAX_TAGS_PER_RESOURCE, 409);
         }
-        X509Certificate certificate = parseUploadedCertificate(certificateBody, "CertificateBody");
+        X509Certificate certificate = parseUploadedCertificate(certificateBody,
+                "Unable to parse certificate. Please ensure the certificate is in PEM format.");
         if (certificateChain != null) {
             // An omitted chain is fine, an empty one is not: certificateChainType has a minimum
             // of 1, so a present-but-empty value breaks the request shape. Anything longer is
@@ -5261,7 +5240,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         if (!matches) {
             throw new AwsException("KeyPairMismatch",
-                    "The public key certificate and the private key do not match.", 400);
+                    "The private key did not match the public key provided. "
+                            + "Please verify the key material and try again.", 400);
         }
 
         String normalizedPath = normalizePath(path);
@@ -5313,23 +5293,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (block.isBlank()) {
                 continue;
             }
-            parseUploadedCertificate(block, "CertificateChain");
+            parseUploadedCertificate(block, UNREADABLE_CHAIN);
             blocks++;
         }
         if (blocks == 0) {
-            throw new AwsException("MalformedCertificate",
-                    "CertificateChain is not a valid PEM certificate.", 400);
+            throw new AwsException("MalformedCertificate", UNREADABLE_CHAIN, 400);
         }
     }
 
-    /** Parses uploaded PEM, reporting AWS's MalformedCertificate rather than a parse exception. */
-    private X509Certificate parseUploadedCertificate(String pem, String paramName) {
+    /** Parses uploaded PEM, answering {@code MalformedCertificate} with {@code refusal} when it is no certificate. */
+    private X509Certificate parseUploadedCertificate(String pem, String refusal) {
         try {
             return Pem.parseCertificate(pem);
         } catch (CertificateMaterialException e) {
-            LOG.debugv("Rejected unparseable {0}: {1}", paramName, e.getMessage());
-            throw new AwsException("MalformedCertificate",
-                    paramName + " is not a valid PEM certificate.", 400);
+            LOG.debugv("Rejected an unparseable certificate: {0}", e.getMessage());
+            throw new AwsException("MalformedCertificate", refusal, 400);
         }
     }
 
@@ -5509,7 +5487,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     "The request must contain the parameter CertificateBody.", 400);
         }
         checkMaterialLength(certificateBody, "CertificateBody", MAX_CERTIFICATE_BODY_LENGTH);
-        X509Certificate parsed = parseUploadedCertificate(certificateBody, "CertificateBody");
+        X509Certificate parsed = parseUploadedCertificate(certificateBody,
+                "Certificate " + certificateBody + " is malformed.");
         synchronized (signingCertificateLock) {
             // Confirmed under the lock, not before it: DeleteUser checks for certificates holding
             // the same lock, so the two cannot interleave into a certificate owned by a user that
@@ -5567,16 +5546,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private SigningCertificate userSigningCertificate(String userName, String certificateId) {
         getUser(userName); // validates existence
-        SigningCertificate certificate = signingCertificates.get(certificateId)
+        return signingCertificates.get(certificateId)
+                .filter(certificate -> userName.equals(certificate.getUserName()))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The Signing Certificate with id " + certificateId
-                                + " cannot be found.", 404));
-        if (!userName.equals(certificate.getUserName())) {
-            throw new AwsException("NoSuchEntity",
-                    "The Signing Certificate with id " + certificateId
-                            + " cannot be found.", 404);
-        }
-        return certificate;
+                        "The Certificate with id " + certificateId + " cannot be found.", 404));
     }
 
     private List<SigningCertificate> userSigningCertificates(String userName) {
@@ -5621,9 +5594,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * PEM, so both are read, and the body is kept exactly as it arrived: a caller that uploaded
      * PEM gets that PEM back rather than a re-encoding of it.
      *
-     * <p>The encoding is distinguished from the material, because the model separates them:
-     * something that is neither form is {@code UnrecognizedPublicKeyEncoding}, while something in
-     * a recognised form that will not parse is {@code InvalidPublicKey}.
+     * <p>A body no key can be read from is {@code UnrecognizedPublicKeyEncoding}, an {@code ssh-rsa} line whose
+     * second field is no key among them, and a key that is read but can't be used is {@code InvalidPublicKey}. AWS
+     * is recorded answering the first for text and for a broken {@code ssh-rsa} line and the second for a 1024 bit
+     * key.
      */
     public SshPublicKey uploadSshPublicKey(String userName, String body) {
         if (body == null || body.isBlank()) {
@@ -5633,9 +5607,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         checkMaterialLength(body, "SSHPublicKeyBody", MAX_SSH_PUBLIC_KEY_BODY_LENGTH);
         RSAPublicKey key = readSshPublicKey(body);
         if (key.getModulus().bitLength() < MIN_SSH_PUBLIC_KEY_BITS) {
-            throw new AwsException("InvalidPublicKey",
-                    "The minimum bit-length of the public key is " + MIN_SSH_PUBLIC_KEY_BITS
-                            + " bits.", 400);
+            throw unusableSshPublicKey();
         }
         String fingerprint = SshPublicKeys.openSshFingerprint(SshPublicKeys.openSshBlob(key));
         synchronized (sshPublicKeyLock) {
@@ -5654,9 +5626,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (existing.stream().anyMatch(k -> fingerprint.equals(k.getFingerprint()))) {
                 // 400, not 409. DuplicateCertificate next door is 409, but the model gives
                 // DuplicateSSHPublicKey a 400, so the neighbouring pattern is the wrong guide.
-                throw new AwsException("DuplicateSSHPublicKey",
-                        "The SSH public key is already associated with the specified IAM user.",
-                        400);
+                throw new AwsException("DuplicateSSHPublicKey", "Duplicate SSH public key uploaded.", 400);
             }
             SshPublicKey stored = new SshPublicKey();
             stored.setUserName(userName);
@@ -5673,14 +5643,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The key in the requested encoding. {@code Encoding} is required and is one of SSH or PEM, so
-     * a stored PEM key asked for as SSH is converted, and the other way round.
+     * The key in the requested encoding. {@code Encoding} is required and is one of SSH or PEM, which
+     * {@link IamRequestShapes} holds it to, so a stored PEM key asked for as SSH is converted, and the other way
+     * round.
      */
     public SshPublicKey getSshPublicKey(String userName, String keyId, String encoding) {
-        if (encoding == null || !SSH_PUBLIC_KEY_ENCODINGS.contains(encoding)) {
-            throw new AwsException("UnrecognizedPublicKeyEncoding",
-                    "The public key encoding format is unsupported or unrecognized.", 400);
-        }
         synchronized (sshPublicKeyLock) {
             SshPublicKey stored = userSshPublicKey(userName, keyId);
             String body = stored.getSshPublicKeyBody();
@@ -5731,8 +5698,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Reads either accepted encoding. The distinction the model draws is between an encoding it
-     * does not recognise and material in a recognised encoding that will not parse.
+     * Reads either accepted encoding. What no key can be read from is refused as an encoding that is not
+     * recognised, whichever form it begins as, and a key of another type than {@code ssh-rsa} as one that can't be
+     * used.
      */
     private RSAPublicKey readSshPublicKey(String body) {
         boolean pem = SshPublicKeys.looksLikePem(body);
@@ -5742,8 +5710,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         boolean openSsh = !pem && !SshPublicKeys.opensAsPem(body)
                 && body.stripLeading().startsWith("ssh-");
         if (!pem && !openSsh) {
-            throw new AwsException("UnrecognizedPublicKeyEncoding",
-                    "The public key encoding format is unsupported or unrecognized.", 400);
+            throw unreadableSshPublicKey();
         }
         try {
             if (pem) {
@@ -5760,27 +5727,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 throw new SshPublicKeyException(
                         "the line is labelled " + label + " but the blob declares " + blobType);
             }
-            // A key type other than ssh-rsa reaches rsaKeyOf and fails there: the encoding was
-            // recognised, so what is wrong is the key, which is the error the model separates.
+            if (!"ssh-rsa".equals(blobType) && SshPublicKeys.carriesAKey(blob)) {
+                throw unusableSshPublicKey();
+            }
             return SshPublicKeys.rsaKeyOf(blob);
         } catch (SshPublicKeyException | NumberFormatException e) {
             LOG.debugv("Rejected an unreadable SSH public key: {0}", e.getMessage());
-            throw new AwsException("InvalidPublicKey",
-                    "The public key is malformed or otherwise invalid.", 400);
+            throw unreadableSshPublicKey();
         }
+    }
+
+    private static AwsException unreadableSshPublicKey() {
+        return new AwsException("UnrecognizedPublicKeyEncoding", "Invalid public key uploaded.", 400);
+    }
+
+    private static AwsException unusableSshPublicKey() {
+        return new AwsException("InvalidPublicKey", "Invalid body for public key", 400);
     }
 
     /** A key of that id belonging to that user, reported as missing when it belongs to another. */
     private SshPublicKey userSshPublicKey(String userName, String keyId) {
         getUser(userName); // validates existence
-        SshPublicKey stored = sshPublicKeys.get(keyId)
+        return sshPublicKeys.get(keyId).filter(stored -> userName.equals(stored.getUserName()))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The SSH Public Key with id " + keyId + " cannot be found.", 404));
-        if (!userName.equals(stored.getUserName())) {
-            throw new AwsException("NoSuchEntity",
-                    "The SSH Public Key with id " + keyId + " cannot be found.", 404);
-        }
-        return stored;
+                        "The Public Key with id " + keyId + " cannot be found.", 404));
     }
 
     private List<SshPublicKey> userSshPublicKeys(String userName) {
@@ -5825,9 +5795,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * <p>The secret half is returned here and by the reset, and nowhere else: there is no get
      * operation, and the list is defined without it.
      *
-     * <p>A request wrong in both halves is answered for the user: recordings validated against AWS
-     * answer a user that does not exist beside a service that is not supported with the user, so
-     * the user is confirmed before the service name is read. What the bounds of
+     * <p>A request wrong in both halves is answered for the service, as AWS's evaluation suite
+     * records it. What the bounds of
      * {@code CredentialAgeDays} say is settled ahead of either, by the constraints every request
      * is held to; what is left here is whether the service this is takes the member at all, which
      * cannot be asked before the service is known.
@@ -5835,10 +5804,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public ServiceSpecificCredential createServiceSpecificCredential(
             String userName, String requestedServiceName, Integer credentialAgeDays) {
         synchronized (serviceCredentialLock) {
+            String serviceName = supportedServiceName(requestedServiceName);
             // Confirmed under the lock, as the other per-user credentials are: DeleteUser checks
             // for these holding the same lock.
             getUser(userName);
-            String serviceName = supportedServiceName(requestedServiceName);
             boolean longTermKey = LONG_TERM_API_KEY_SERVICES.contains(serviceName);
             if (credentialAgeDays != null) {
                 if (!longTermKey) {
@@ -6292,12 +6261,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void untagMfaDevice(String serialNumber, List<String> tagKeys) {
+        if (!AwsArnUtils.isArn(serialNumber)) {
+            throw new AwsException("NoSuchEntity", "Invalid ARN: " + serialNumber + ".", 404);
+        }
+        requireTagKeys(tagKeys);
         synchronized (mfaDeviceLock) {
             VirtualMfaDevice device = getVirtualMfaDevice(serialNumber);
             Map<String, String> remaining = new LinkedHashMap<>(device.getTags());
-            if (tagKeys != null) {
-                tagKeys.forEach(remaining::remove);
-            }
+            tagKeys.forEach(remaining::remove);
             device.setTags(remaining);
             virtualMfaDevices.put(serialNumber, device);
         }
@@ -6308,13 +6279,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public VirtualMfaDevice getVirtualMfaDevice(String serialNumber) {
-        if (serialNumber == null) {
-            throw new AwsException("NoSuchEntity",
-                    "The MFA device with serial number null cannot be found.", 404);
-        }
-        return virtualMfaDevices.get(serialNumber)
+        return Optional.ofNullable(serialNumber).flatMap(virtualMfaDevices::get)
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The MFA device with serial number " + serialNumber + " cannot be found.", 404));
+                        "MFA Device with serial number " + serialNumber + " does not exist.", 404));
     }
 
     private List<VirtualMfaDevice> mfaDevicesForUser(String userName) {
@@ -6850,8 +6817,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         requireProviderArn(arn);
         synchronized (oidcProviderLock) {
             if (oidcProviders.get(arn).isEmpty()) {
-                throw new AwsException("NoSuchEntity",
-                        "OpenId connect Provider " + arn + " cannot be found.", 404);
+                throw removedProviderNotFound(arn);
             }
             oidcProviders.delete(arn);
         }
@@ -6892,6 +6858,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             updated.remove(clientId);
             provider.setClientIdList(updated);
             oidcProviders.put(arn, provider);
+        }
+    }
+
+    /** What a provider that is not there is told by the operations that delete one or take a tag off it. */
+    private static AwsException removedProviderNotFound(String arn) {
+        return new AwsException("NoSuchEntity", "OpenId connect Provider " + arn + " cannot be found.", 404);
+    }
+
+    /** Refuses a request that takes tags off but names none. */
+    private static void requireTagKeys(List<String> tagKeys) {
+        if (tagKeys == null || tagKeys.isEmpty()) {
+            throw new AwsException("InvalidInput", "The provided tag keys must not be null/empty.", 400);
         }
     }
 
@@ -6942,11 +6920,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public void untagOpenIDConnectProvider(String arn, List<String> tagKeys) {
         requireProviderArn(arn);
-        if (tagKeys == null || tagKeys.isEmpty()) {
-            throw new AwsException("InvalidInput", "The provided tag keys must not be null/empty.", 400);
-        }
+        requireTagKeys(tagKeys);
         synchronized (oidcProviderLock) {
-            OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
+            OpenIDConnectProvider provider = oidcProviders.get(arn).orElseThrow(() -> removedProviderNotFound(arn));
             Map<String, String> remaining = new LinkedHashMap<>(provider.getTags());
             tagKeys.forEach(remaining::remove);
             provider.setTags(remaining);
@@ -10051,12 +10027,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId) {
         String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
         synchronized (resourceNameLock) {
-            IamUser user = getUser(userName);
+            IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
                     IamUser::setPermissionsBoundaryArn, canonicalArn);
         }
         LOG.infov("Set permissions boundary for user {0}: {1}", userName, permissionsBoundaryArn);
+    }
+
+    /** The user a boundary is put on or taken off, a missing one told in the sentence these two operations have. */
+    private IamUser boundaryUser(String userName) {
+        return findUser(userName).orElseThrow(() -> new AwsException("NoSuchEntity",
+                "User " + userName + " was not found.", 404));
     }
 
     public void deleteUserPermissionsBoundary(String userName) {
@@ -10066,7 +10048,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** ID-verified like {@link #putUserPermissionsBoundary(String, String, String)}. */
     public void deleteUserPermissionsBoundary(String userName, String expectedUserId) {
         synchronized (resourceNameLock) {
-            IamUser user = getUser(userName);
+            IamUser user = boundaryUser(userName);
             requireSameUser(user, userName, expectedUserId);
             if (user.getPermissionsBoundaryArn() == null) {
                 throw new AwsException("NoSuchEntity",
