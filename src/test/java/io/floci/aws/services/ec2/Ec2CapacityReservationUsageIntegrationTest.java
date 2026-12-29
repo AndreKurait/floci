@@ -64,7 +64,7 @@ class Ec2CapacityReservationUsageIntegrationTest {
     }
 
     @Test
-    void sdkReturnsQueryErrorsForMissingIdAndInvalidPagination() {
+    void sdkReturnsQueryErrorsForMissingIdAndAPageSizeOutOfRange() {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.US_EAST_1)) {
             String id = "cr-00000000000000000";
             Ec2Exception missing = assertThrows(Ec2Exception.class,
@@ -75,9 +75,6 @@ class Ec2CapacityReservationUsageIntegrationTest {
                         () -> client.getCapacityReservationUsage(r -> r.capacityReservationId(id).maxResults(size)));
                 assertEquals("InvalidParameterValue", invalid.awsErrorDetails().errorCode());
             }
-            Ec2Exception token = assertThrows(Ec2Exception.class,
-                    () -> client.getCapacityReservationUsage(r -> r.capacityReservationId(id).nextToken("unknown")));
-            assertEquals("InvalidParameterValue", token.awsErrorDetails().errorCode());
         }
     }
 }

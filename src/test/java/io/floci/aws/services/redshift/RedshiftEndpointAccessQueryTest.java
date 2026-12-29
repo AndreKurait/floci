@@ -35,7 +35,7 @@ class RedshiftEndpointAccessQueryTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         handler = new RedshiftQueryHandler(fixture.redshift(), new RedshiftCredentialBroker(), config,
                 mock(RedshiftIamDbUserResolver.class), fixture.regionResolver(), null, null, null, null, null,
-                fixture.service());
+                fixture.service(), null);
     }
 
     private static MultivaluedMap<String, String> createParams(String endpointName) {

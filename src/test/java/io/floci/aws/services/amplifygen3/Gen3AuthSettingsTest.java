@@ -1,13 +1,17 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.StringNode;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -152,6 +156,26 @@ class Gen3AuthSettingsTest {
         assertFalse(methods.at("/emailAndPassword/signUp").booleanValue());
         assertEquals(12, methods.at("/emailAndPassword/minPasswordLength").intValue());
         assertEquals(128, methods.at("/emailAndPassword/maxPasswordLength").intValue());
+    }
+
+    @Test
+    void onlyWhatABranchHasOfASignInIsStoredWithAMember() {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev", 0,
+                Gen3Branch.READY, null, List.of(), null, null, null);
+        JsonNode stored = mapper.valueToTree(branch);
+        // An earlier version cannot read a member it does not know.
+        assertFalse(stored.has("auth"));
+        assertFalse(stored.has("emailTemplates"));
+        assertFalse(stored.has("authSecrets"));
+        assertNull(mapper.treeToValue(stored, Gen3Branch.class).auth());
+
+        Map<String, String> templates = Map.of("emailOtp", "{{otp}}");
+        JsonNode withSettings = mapper.valueToTree(
+                branch.withAuth("{}", Map.of("SECRET", "s")).withEmailTemplates(templates));
+        assertEquals("{}", mapper.treeToValue(withSettings, Gen3Branch.class).auth());
+        assertEquals(templates, mapper.treeToValue(withSettings, Gen3Branch.class).emailTemplates());
+        assertEquals(Map.of("SECRET", "s"), mapper.treeToValue(withSettings, Gen3Branch.class).authSecrets());
     }
 
     @Test

@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
@@ -25,7 +24,6 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,7 +31,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 class CloudFormationDeferredDeleteStatusTest {
 
@@ -57,7 +54,6 @@ class CloudFormationDeferredDeleteStatusTest {
             """;
 
     private final CountDownLatch release = new CountDownLatch(1);
-    private final HandlerPrincipal deleter = mock(HandlerPrincipal.class);
     private CloudFormationService service;
     private Future<?> create;
     private Stack stack;
@@ -77,10 +73,8 @@ class CloudFormationDeferredDeleteStatusTest {
         }).when(backing).put(anyString(), any(Stack.class));
         InMemoryStorageFactory storage = new InMemoryStorageFactory("000000000000")
                 .withStore("cloudformation-stacks.json", backing);
-        StackHandlerAuthorizer stackHandlers = mock(StackHandlerAuthorizer.class);
-        when(stackHandlers.acting(REGION)).thenReturn(role -> DELETER_ROLE.equals(role) ? deleter : null);
-        service = CloudFormationServiceFixture.create(mock(CfnResourceDispatcher.class), mock(S3Service.class),
-                Clock.systemUTC(), storage, null, stackHandlers);
+        service = CloudFormationServiceFixture.create(
+                mock(CfnResourceDispatcher.class), mock(S3Service.class), Clock.systemUTC(), storage);
         service.createChangeSet(NAME, "create", "CREATE", TEMPLATE, null, Map.of(), List.of(), Map.of(), REGION);
         create = service.executeChangeSet(NAME, "create", REGION);
         assertTrue(complete.await(10, TimeUnit.SECONDS), "create did not reach its final storage write");
@@ -110,21 +104,18 @@ class CloudFormationDeferredDeleteStatusTest {
         assertNull(stack.getStatusReason());
     }
 
-    // Catches: a delete accepted while the stack's execution runs giving the stack its role and principal at once, so
-    // the execution's remaining resource handler calls, its cleanup and its rollback are made as the deleter.
+    // Catches: a delete accepted while the stack's execution runs giving the stack its role at once, so the rest of the
+    // execution, its cleanup and its rollback act as the deleter.
     @Test
-    void deleteAcceptedWhileTheCreateRunsActsAsItsCallerOnlyOnceItBegins() throws Exception {
-        Future<?> delete = service.deleteStackForRequest(NAME, List.of(), REGION, "delete-token", DELETER_ROLE);
-        assertAll(
-                () -> assertNull(stack.getRoleArn()),
-                () -> assertNull(stack.getHandlerPrincipal()));
+    void deleteAcceptedWhileTheCreateRunsTakesItsRoleOnlyOnceItBegins() throws Exception {
+        Future<?> delete = service.deleteStackWithRole(NAME, List.of(), REGION, DELETER_ROLE, "delete-token");
+        assertNull(stack.getRoleArn());
         release.countDown();
         create.get(10, TimeUnit.SECONDS);
         delete.get(10, TimeUnit.SECONDS);
         assertAll(
                 () -> assertEquals("DELETE_COMPLETE", service.reportedStackStatus(stack)),
-                () -> assertEquals(DELETER_ROLE, stack.getRoleArn()),
-                () -> assertSame(deleter, stack.getHandlerPrincipal()));
+                () -> assertEquals(DELETER_ROLE, stack.getRoleArn()));
     }
 
     private void assertDescribeReportsDeleteWithoutPreviousReason() {

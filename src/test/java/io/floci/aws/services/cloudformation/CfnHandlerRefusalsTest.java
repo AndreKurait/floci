@@ -1,20 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -112,45 +110,6 @@ class CfnHandlerRefusalsTest {
     }
 
     @Test
-    void eachOperationRefusesTheRoleOfTheMemberItsHandlerReads() {
-        assertEquals(Optional.of("RoleARN"), CfnHandlerRefusals.unassumableRoleMember("DeleteStack"));
-        assertEquals(Optional.of("AdministrationRoleARN"), CfnHandlerRefusals.unassumableRoleMember("UpdateStackSet"));
-        assertEquals(Optional.empty(), CfnHandlerRefusals.unassumableRoleMember("DescribeStacks"));
-    }
-
-    @Test
-    void aResourceHandsItsServiceEachRoleAPropertyNamedForOneHolds() {
-        String role = "arn:aws:iam::123456789012:role/";
-        ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode()
-                .put("Role", role + "a")
-                .put("ExecutionRoleArn", role + "b")
-                .put("TaskRoleARN", role + "a")
-                .put("RoleName", "c")
-                .put("UserArn", role + "d")
-                .put("LambdaRole", "arn:aws:iam::123456789012:user/e");
-        properties.putObject("Settings").put("ServiceRole", role + "f");
-        properties.putArray("Targets").addObject().put("RoleArn", role + "g");
-
-        assertEquals(List.of(role + "a", role + "b", role + "f", role + "g"),
-                CfnHandlerRefusals.passedRoles(properties));
-    }
-
-    @Test
-    void aRoleNestedPastTheWalksDepthIsNotRead() {
-        assertEquals(List.of("arn:aws:iam::123456789012:role/r"), CfnHandlerRefusals.passedRoles(nested(8)));
-        assertEquals(List.of(), CfnHandlerRefusals.passedRoles(nested(9)));
-    }
-
-    @Test
-    void theRolesAreDecidedAsTheCallerBeforeACreateOrAnUpdate() {
-        assertEquals("iam:PassRole", CfnHandlerRefusals.passRoleAction());
-        assertTrue(CfnHandlerRefusals.passesRoles(Handler.CREATE, true));
-        assertTrue(CfnHandlerRefusals.passesRoles(Handler.UPDATE, true));
-        assertFalse(CfnHandlerRefusals.passesRoles(Handler.DELETE, true));
-        assertFalse(CfnHandlerRefusals.passesRoles(Handler.CREATE, false));
-    }
-
-    @Test
     void aRoleTheCallerMayNotPassIsReportedWithNoCallsDiagnostic() {
         String message = refused("iam:PassRole", "arn:aws:iam::123456789012:role/r");
         assertReason(CfnHandlerRefusals.passRoleReason("AWS::StepFunctions::StateMachine", message), quoted(message),
@@ -162,6 +121,41 @@ class CfnHandlerRefusalsTest {
         String message = refused("iam:PassRole", "arn:aws:iam::123456789012:role/r");
         assertEquals(message, CfnHandlerRefusals.passRoleReason("AWS::CloudFormation::Stack", message));
         assertEquals(message, CfnHandlerRefusals.passRoleReason("AWS::AccessAnalyzer::Analyzer", message));
+    }
+
+    @Test
+    void aRefusalIsReportedByTheCallOrByTheActionItNamesWhereNoCallIsKnown() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/k";
+        String message = refused("kms:Decrypt", key);
+        assertReason(CfnHandlerRefusals.reported("AWS::Logs::LogGroup", "logs:CreateLogGroup", message),
+                quoted(message) + " \\(Service: CloudWatchLogs, Status Code: 400, Request ID: " + UUID
+                        + "\\) \\(SDK Attempt Count: 1\\)", "AccessDenied");
+        String queue = "arn:aws:sqs:us-east-1:123456789012:q";
+        assertReason(CfnHandlerRefusals.reported("AWS::SQS::Queue", null, refused("sqs:CreateQueue", queue)),
+                quoted(refused("sqs:createqueue", queue)) + " \\(Service: Sqs, Status Code: 403, Request ID: " + UUID
+                        + "\\) \\(SDK Attempt Count: 1\\)", "AccessDenied");
+        String pass = refused("iam:PassRole", "arn:aws:iam::123456789012:role/r");
+        assertReason(CfnHandlerRefusals.reported(null, "lambda:CreateFunction", pass), quoted(pass), "AccessDenied");
+    }
+
+    @Test
+    void aMessageThatIsNoRefusalByIamOrIsReportedAlreadyStaysAsItReads() {
+        String unnamed = "The request names no caller.";
+        assertEquals(unnamed, CfnHandlerRefusals.reported("AWS::SQS::Queue", "sqs:CreateQueue", unnamed));
+        String reported = CfnHandlerRefusals.reported("AWS::SQS::Queue", null,
+                refused("sqs:DeleteQueue", "arn:aws:sqs:us-east-1:123456789012:q"));
+        assertEquals(reported, CfnHandlerRefusals.reported("AWS::SQS::Queue", null, reported));
+        String own = refused("access-analyzer:CreateAnalyzer", "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/a");
+        assertEquals(own, CfnHandlerRefusals.reported("AWS::AccessAnalyzer::Analyzer", null, own));
+    }
+
+    @Test
+    void cloudControlHasTheRefusalAsItReads() {
+        String message = refused("sqs:CreateQueue", "arn:aws:sqs:us-east-1:123456789012:q");
+        ExecutionIdentity request = new ExecutionIdentity(CallerArns.accountRoot("arn:aws:iam::123456789012:root",
+                "123456789012"), CallerContext.of(List.of())).throughCloudControl();
+        assertEquals(message, CloudFormationExecutionScope.call(request,
+                () -> CfnHandlerRefusals.reported("AWS::SQS::Queue", null, message)));
     }
 
     @Test
@@ -180,17 +174,6 @@ class CfnHandlerRefusalsTest {
     private static String refused(String action, String resource) {
         return "User: " + CALLER + " is not authorized to perform: " + action + " on resource: " + resource
                 + " because no identity-based policy allows the " + action + " action";
-    }
-
-    /** Properties holding a role in an object {@code depth} levels below them. */
-    private static ObjectNode nested(int depth) {
-        ObjectNode properties = JacksonConfig.jsonMapper().createObjectNode();
-        ObjectNode inner = properties;
-        for (int level = 0; level < depth; level++) {
-            inner = inner.putObject("Level");
-        }
-        inner.put("Role", "arn:aws:iam::123456789012:role/r");
-        return properties;
     }
 
     private static String quoted(String message) {

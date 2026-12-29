@@ -16,14 +16,19 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.glue.model.Connection;
+import io.floci.aws.services.glue.model.PhysicalConnectionRequirements;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.UnenforcedS3Access;
+import io.floci.core.storage.InMemoryStorage;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -33,19 +38,23 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -56,6 +65,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -71,6 +81,7 @@ class DockerGlueScriptRunnerTest {
     private final LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final S3Service s3 = mock(S3Service.class);
+    private ServiceRoleS3Access s3Access = UnenforcedS3Access.over(s3);
     private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
     private final LambdaExecutionRoleCredentials roleCredentials = mock(LambdaExecutionRoleCredentials.class);
     private final GlueScriptRunner.Progress progress = mock(GlueScriptRunner.Progress.class);
@@ -80,7 +91,8 @@ class DockerGlueScriptRunnerTest {
     @Test
     void putsTheScriptAndItsArgumentsAfterFlocisSparkSettings() {
         List<String> command = DockerGlueScriptRunner.commandLine("/home/hadoop/workspace/job.py",
-                ENDPOINT, "us-east-1", "000000000000", List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"));
+                ENDPOINT, "http://glue.us-east-1.floci:4566", "us-east-1", "000000000000",
+                List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"));
 
         int script = command.indexOf("/home/hadoop/workspace/job.py");
         assertEquals(List.of("--bucket", "glue-demo", "--JOB_NAME", "etl"), command.subList(script + 1, command.size()));
@@ -94,7 +106,8 @@ class DockerGlueScriptRunnerTest {
                 + "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider,"
                 + "com.amazonaws.auth.EnvironmentVariableCredentialsProvider"));
         assertTrue(command.contains("spark.hadoop.fs.s3.impl=org.apache.hadoop.fs.s3a.S3AFileSystem"));
-        assertTrue(command.contains("spark.hadoop.aws.glue.endpoint=http://floci:4566"));
+        // Its client signs for the Region in this name.
+        assertTrue(command.contains("spark.hadoop.aws.glue.endpoint=http://glue.us-east-1.floci:4566"));
         assertTrue(command.contains("spark.hadoop.hive.metastore.glue.catalogid=000000000000"));
         assertTrue(command.contains("spark.hadoop.aws.region=us-east-1"));
     }
@@ -102,7 +115,7 @@ class DockerGlueScriptRunnerTest {
     @Test
     void enablesSslForAnHttpsEndpoint() {
         List<String> command = DockerGlueScriptRunner.commandLine("/job.py", "https://floci:4566",
-                "us-east-1", "000000000000", List.of());
+                "https://floci:4566", "us-east-1", "000000000000", List.of());
 
         assertTrue(command.contains("spark.hadoop.fs.s3a.connection.ssl.enabled=true"));
     }
@@ -162,7 +175,8 @@ class DockerGlueScriptRunnerTest {
 
         runner.run(request(Duration.ZERO), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
@@ -176,6 +190,42 @@ class DockerGlueScriptRunnerTest {
 
         assertTrue(outcome.failure().contains("Could not read the script " + SCRIPT));
         verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void theScriptIsReadAsTheJobsRole() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        s3Access = mock(ServiceRoleS3Access.class);
+        S3Object script = new S3Object("glue-demo", "scripts/job.py", "pass".getBytes(StandardCharsets.UTF_8), null);
+        when(s3Access.open(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py"))
+                .thenAnswer(read -> new S3Service.ObjectRead(script, new ByteArrayInputStream(script.getData())));
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd("script")).thenReturn(copy);
+        Map<String, String> copied = copiedIn(copy);
+
+        assertEquals(0, runner.run(request(Duration.ZERO), progress).exitCode());
+
+        verify(s3Access).head(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py");
+        assertEquals(Map.of("home/hadoop/workspace/job.py", "pass"), copied);
+    }
+
+    @Test
+    void aScriptTheJobsRoleMayNotReadFailsTheRunBeforeAnyContainerExists() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        s3Access = mock(ServiceRoleS3Access.class);
+        when(s3Access.head(session, "000000000000", "us-east-1", "glue-demo", "scripts/job.py"))
+                .thenThrow(new AwsException("AccessDenied", "Not authorized to perform: s3:GetObject", 403));
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertEquals("Could not read the script " + SCRIPT + ": Not authorized to perform: s3:GetObject",
+                outcome.failure());
+        verify(lifecycle, never()).create(any());
+        verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
     @Test
@@ -220,13 +270,15 @@ class DockerGlueScriptRunnerTest {
         SessionCreds session = new SessionCreds("ASIAFALLBACK", "secret", "token");
         when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.empty());
         when(roleCredentials.forAccount("000000000000")).thenReturn(session);
+        when(glueService.getConnection("rs-conn", true)).thenReturn(connection(null));
         DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L),
                 glueService, connectionResolver);
         inS3("glue-demo", "scripts/job.py", "pass");
 
         runner.run(runWithConnections(List.of("rs-conn")), progress);
 
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(connectionResolver).registerSession("ASIAFALLBACK");
         verify(connectionResolver).unregisterSession("ASIAFALLBACK");
         verify(roleCredentials).unregister("000000000000", "ASIAFALLBACK");
@@ -243,8 +295,38 @@ class DockerGlueScriptRunnerTest {
         runner.run(request(Duration.ZERO), progress);
 
         verify(roleCredentials, never()).forAccount(anyString());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.empty(), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verifyNoInteractions(connectionResolver);
+    }
+
+    // Catches: a run whose job's connection puts it in a VPC taken for one in none, or for one of the VPC that its job
+    // or the connection names by the time the script connects.
+    @Test
+    void aRunIsInTheSubnetsItsConnectionsNameWhenItStarts() {
+        GlueService glueService = mock(GlueService.class);
+        when(glueService.getConnection("public", true)).thenReturn(connection(null));
+        when(glueService.getConnection("orders", true)).thenReturn(connection("subnet-1"), connection("subnet-2"));
+        DockerGlueScriptRunner runner = runnerWithConnections(container("script", false, 0L), glueService,
+                mock(GlueJobConnectionResolver.class));
+        when(roleCredentials.forAccount("000000000000")).thenReturn(new SessionCreds("ASIAGLUE", "secret", "token"));
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.run(runWithConnections(List.of("public", "orders")), progress);
+
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of("subnet-1"), Set.of("sg-of-subnet-1"));
+        verify(glueService).getConnection("orders", true);
+        runner.run(request(Duration.ZERO), progress);
+        verify(spec).inVpcOf("000000000000", "us-east-1", null, List.of(), Set.of());
+    }
+
+    private static Connection connection(String subnetId) {
+        Connection connection = new Connection();
+        PhysicalConnectionRequirements placement = new PhysicalConnectionRequirements();
+        placement.setSubnetId(subnetId);
+        placement.setSecurityGroupIdList(List.of("sg-of-" + subnetId));
+        connection.setPhysicalConnectionRequirements(placement);
+        return connection;
     }
 
     private GlueScriptRunner.Run runWithConnections(List<String> connections) {
@@ -265,9 +347,10 @@ class DockerGlueScriptRunnerTest {
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
+        when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, null, null,
-                new RegionResolver("us-east-1", "000000000000"), s3, glueService, connectionResolver, config, clock,
-                Duration.ZERO);
+                new RegionResolver("us-east-1", "000000000000"), s3Access, glueService, connectionResolver, config,
+                clock, Duration.ZERO);
     }
 
     @Test
@@ -454,7 +537,8 @@ class DockerGlueScriptRunnerTest {
         GlueScriptRunner.Outcome outcome = runner.run(request("glue-role", clock.instant(), Duration.ZERO), progress);
 
         assertEquals(0, outcome.exitCode());
-        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000");
+        verify(awsEnv).sdkBaselineEnv("us-east-1", Optional.empty(), Optional.of(session), "000000000000",
+                LaunchedContainerAwsEnv.Launch.of("Glue"));
         verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
     }
 
@@ -609,6 +693,144 @@ class DockerGlueScriptRunnerTest {
         assertFalse(runner.isAvailable());
     }
 
+    // Catches: a closed account's script runs on after the purge, another account's purge stops it, or a container of
+    // another account, of another Floci or one Floci did not label goes with it.
+    @Test
+    void purgingAnAccountStopsItsRunAndRemovesItsContainersOnly() {
+        SessionCreds session = new SessionCreds("ASIAGLUE", "secret", "token");
+        DockerGlueScriptRunner runner = runner(container("script", true, null));
+        when(roleCredentials.forRole(ROLE, "000000000000", "jr_1")).thenReturn(Optional.of(session));
+        inS3("glue-demo", "scripts/job.py", "while True: pass");
+        Container unlabeled = mock(Container.class);
+        when(unlabeled.getId()).thenReturn("unlabeled");
+        when(unlabeled.getLabels()).thenReturn(Map.of(ContainerStorageHelper.SERVICE_LABEL, "glue"));
+        String owner = ContainerStorageHelper.ownerIdentity(config);
+        Container own = accountContainer("script", "000000000000", owner);
+        Container ofAnotherAccount = accountContainer("others", "111111111111", owner);
+        Container ofAnotherFloci = accountContainer("another-floci", "000000000000", "another-floci/1");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(own, ofAnotherAccount, ofAnotherFloci, unlabeled));
+        when(docker.inspectContainerCmd("script").exec().getState().getRunning()).thenAnswer(look -> {
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).removeIfExistsStrict(anyString(), anyBoolean());
+            runner.purgeAccount("000000000000");
+            return true;
+        });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle).removeIfExistsStrict("script", true);
+        verify(lifecycle, never()).removeIfExistsStrict(eq("others"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("another-floci"), anyBoolean());
+        verify(lifecycle, never()).removeIfExistsStrict(eq("unlabeled"), anyBoolean());
+        verify(lifecycle).stopAndRemove("script", null, 0);
+        verify(roleCredentials).unregister("000000000000", "ASIAGLUE");
+    }
+
+    // Catches: a purge while the image is pulled is taken for finished, or the script starts after it.
+    @Test
+    void aPurgeWhileARunStartsFailsAndIsDoneOnceTheRunHasStopped() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(lifecycle.create(any())).thenAnswer(pulling -> {
+            assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+            return "script";
+        });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle, never()).startCreated(anyString(), any());
+        verify(lifecycle).stopAndRemove("script", null, 0);
+        runner.purgeAccount("000000000000");
+        // A run handed over late starts no container either.
+        assertTrue(runner.run(request(Duration.ZERO), progress).stopped());
+        verify(lifecycle, times(1)).create(any());
+    }
+
+    // Catches: a run that is asked to stop before it has a container pulls an image and creates one all the same.
+    @Test
+    void aPurgeBeforeARunHasItsContainerKeepsItFromCreatingOne() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
+                .thenAnswer(pulling -> {
+                    assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+                    return new LaunchImage(pulling.getArgument(0), null);
+                });
+
+        GlueScriptRunner.Outcome outcome = runner.run(request(Duration.ZERO), progress);
+
+        assertTrue(outcome.stopped());
+        verify(lifecycle, never()).create(any());
+    }
+
+    // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
+    @Test
+    void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+        runner.run(request(Duration.ZERO), progress);
+        Container left = accountContainer("left", "000000000000", ContainerStorageHelper.ownerIdentity(config));
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec())
+                .thenReturn(List.of(left));
+        doThrow(new IllegalStateException("daemon busy")).doNothing().when(lifecycle)
+                .removeIfExistsStrict("left", true);
+
+        assertThrows(IllegalStateException.class, () -> runner.purgeAccount("000000000000"));
+        runner.purgeAccount("000000000000");
+
+        verify(lifecycle, times(2)).removeIfExistsStrict("left", true);
+    }
+
+    // Catches: a run handed to the runner after its account's purge starts a container nothing will ever remove.
+    @Test
+    void aRunOfAPurgedAccountStartsNoContainerUntilTheNextReset() {
+        DockerGlueScriptRunner runner = runner(container("script", false, 0L));
+        inS3("glue-demo", "scripts/job.py", "pass");
+
+        runner.purgeAccount("000000000000");
+
+        assertTrue(runner.run(request(Duration.ZERO), progress).stopped());
+        verify(lifecycle, never()).create(any());
+        runner.stopManagedContainers();
+        assertEquals(0, runner.run(request(Duration.ZERO), progress).exitCode());
+        verify(lifecycle).create(any());
+    }
+
+    // Catches: a purge in a deployment that runs no Glue scripts asks for Docker, and never finishes without it.
+    @Test
+    void purgingAnAccountThatRanNoScriptAsksNothingOfDocker() {
+        DockerGlueScriptRunner runner = runner("script");
+
+        runner.purgeAccount("000000000000");
+
+        verify(docker, never()).listContainersCmd();
+    }
+
+    // Catches: the runner removes the containers before the job run service has dropped its queue, so a queued run
+    // starts a container that nothing then removes.
+    @Test
+    void purgesAfterTheJobRunServiceWhoseRunsItStops() {
+        GlueJobRunService service =
+                new GlueJobRunService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, 0, Clock.systemUTC());
+
+        assertTrue(runner("script").purgeOrder() > service.purgeOrder());
+    }
+
+    private Container accountContainer(String id, String accountId, String owner) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(id);
+        when(container.getLabels()).thenReturn(Map.of(
+                ContainerStorageHelper.SERVICE_LABEL, DockerGlueScriptRunner.SERVICE,
+                ContainerStorageHelper.OWNER_LABEL, owner,
+                ContainerStorageHelper.ACCOUNT_LABEL, accountId));
+        return container;
+    }
+
     private GlueScriptRunner.Run request(Duration timeout) {
         return request(clock.instant(), timeout);
     }
@@ -646,8 +868,9 @@ class DockerGlueScriptRunnerTest {
         when(lifecycle.resolveImageForLaunch(anyString(), eq(ImagePullPolicy.DEFAULT), isNull()))
                 .thenAnswer(pull -> new LaunchImage(pull.getArgument(0), null));
         when(awsEnv.flociEndpoint()).thenReturn(ENDPOINT);
+        when(awsEnv.flociEndpoint(eq("glue"), anyString())).thenReturn(ENDPOINT);
         return new DockerGlueScriptRunner(builder, lifecycle, logStreamer, awsEnv, roleCredentials, iamService, authorizer,
-                regionResolver, s3, config, clock, Duration.ZERO);
+                regionResolver, s3Access, config, clock, Duration.ZERO);
     }
 
     private String container(String id, boolean running, Long exitCode) {

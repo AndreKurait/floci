@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -52,12 +53,12 @@ class CloudFormationStackPolicyServiceTest {
     @BeforeEach
     void setUp() {
         provisioner = mock(CfnResourceDispatcher.class);
-        // The last four arguments are the permissions boundary a delegation registered for the caller,
-        // which a stack deployed by an ordinary caller carries as null, the previous deployment's
-        // engine, which only an update has, the IAM user or role the operation acts for, and what is
-        // told each name the provisioner generates, null where no handler call is decided.
+        // The merged dispatcher includes the delegation boundary, previous engine, all three update policies and
+        // whether the operation may replace the resource.
+        when(provisioner.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
         when(provisioner.provision(anyString(), anyString(), any(), any(), anyString(), anyString(), anyString(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean())).thenAnswer(invocation -> {
                     StackResource resource = new StackResource();
                     resource.setLogicalId(invocation.getArgument(0));
                     resource.setResourceType(invocation.getArgument(1));
@@ -84,6 +85,7 @@ class CloudFormationStackPolicyServiceTest {
 
         service.executeChangeSet("policy-create", "create", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
 
+        assertEquals("CREATE_COMPLETE", service.describeStacks("policy-create", REGION, ACCOUNT).getFirst().getStatus());
         List<PersistedStack> inProgress = stackStore.puts.stream()
                 .filter(put -> "CREATE_IN_PROGRESS".equals(put.status()))
                 .toList();
@@ -94,7 +96,7 @@ class CloudFormationStackPolicyServiceTest {
 
     @Test
     void updateChangeSet_storesItsStackPolicyBeforeUpdateCompleteIsPersisted() throws Exception {
-        when(provisioner.completeUpdate(any())).thenReturn(UpdateCleanupResult.notApplicable());
+        when(provisioner.completeUpdate(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         createStack("policy-update");
         ChangeSet changeSet = service.createChangeSet("policy-update", "update", "UPDATE", UPDATED_TEMPLATE, null,
                 Map.of(), List.of(), Map.of(), REGION, ACCOUNT);

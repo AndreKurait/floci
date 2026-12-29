@@ -9,12 +9,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -57,6 +59,31 @@ class S3DeleteRefusalsIntegrationTest {
                 "The specified method is not allowed against this resource.")
                 .body("Error.Method", equalTo("DELETE"))
                 .body("Error.ResourceType", equalTo(resourceType));
+    }
+
+    static Stream<String> withoutADelete() {
+        S3BucketSubresources objects = S3BucketSubresources.ofObjects();
+        return objects.names().stream().filter(name -> objects.operations("DELETE", name).isEmpty());
+    }
+
+    @ParameterizedTest
+    @MethodSource("withoutADelete")
+    void noSubresourceWithoutADeleteRemovesTheObject(String subresource) {
+        for (String query : List.of(subresource, subresource + "&x-id=DeleteObject")) {
+            assertRefused(given(), KEY + "?" + query, 405, "MethodNotAllowed",
+                    "The specified method is not allowed against this resource.")
+                    .body("Error.Method", equalTo("DELETE"));
+        }
+    }
+
+    @Test
+    void aDeleteOfAVersionAndAnAbortedUploadAreNoSubresource() {
+        String uploadId = given().when().post("/" + bucket + "/" + KEY + "?uploads").then().statusCode(200)
+                .extract().path("InitiateMultipartUploadResult.UploadId");
+        given().when().delete("/" + bucket + "/" + KEY + "?uploadId=" + uploadId).then().statusCode(204);
+        assertKept();
+        given().when().delete("/" + bucket + "/" + KEY + "?versionId=null").then().statusCode(204);
+        given().when().head("/" + bucket + "/" + KEY).then().statusCode(404);
     }
 
     @Test

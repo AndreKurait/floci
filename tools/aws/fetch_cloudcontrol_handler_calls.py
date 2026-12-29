@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url, schemas=fetch_schemas, 
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT,
                                 lambda fetch_text: read_all(fetch_text, schemas, fetch_suite),
                                 FIELDS, fetch, build, "AWS's emulator, evaluation suite and resource schemas",
-                                "cloudcontrol-handler-requests-sync",
+                                "cfn-handler-requests-sync",
                                 lambda built: f"{len(built['types'])} resource types")
 
 

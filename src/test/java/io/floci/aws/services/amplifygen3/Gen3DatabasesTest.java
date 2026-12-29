@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplifygen3.Gen3PostgRest.Api;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.testing.ParallelLocks;
@@ -18,10 +19,12 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,5 +102,54 @@ class Gen3DatabasesTest {
 
         verify(postgres).stop("amplifygen3", "b1", false);
         assertThrows(SQLException.class, () -> databases.wake(branch));
+    }
+
+    @Test
+    void theyAreOnANetworkOfTheirOwnWhateverTheOneOfTheBuilds() throws SQLException {
+        when(config.services().amplify().dockerNetwork()).thenReturn(Optional.of("builds"));
+
+        databases.wake(branch);
+
+        verify(postgres).start(argThat(database -> database.dockerNetwork().isEmpty()), any());
+    }
+
+    @Test
+    void aResetFailsWhileADatabaseCannotBeRemovedAndGivesUpOnlyWhatNothingCanFind() {
+        doThrow(new IllegalStateException("in use")).when(postgres).stop("amplifygen3", "b1", true);
+        assertThrows(IllegalStateException.class, () -> databases.removeForReset(branch));
+
+        when(postgres.givesUpForReset("amplifygen3", "b1", false)).thenReturn(true);
+        databases.removeForReset(branch);
+        verify(postgres).stop("amplifygen3", "b1", true);
+    }
+
+    @Test
+    void aResetNeverGivesUpADatabaseThisProcessStarted() throws SQLException {
+        databases.wake(branch);
+
+        databases.removeForReset(branch);
+
+        verify(postgres).givesUpForReset("amplifygen3", "b1", true);
+        verify(postgres).stop("amplifygen3", "b1", true);
+    }
+
+    @Test
+    void anAccountsPurgeTriesEveryDatabaseBeforeItFails() {
+        Gen3BranchStore branches = new Gen3BranchStore(AccountAwareStorageBackend.inMemory("000000000000"),
+                AccountAwareStorageBackend.inMemory("000000000000"), databases, task -> { });
+        for (String name : List.of("a", "b", "c")) {
+            branches.put(new Gen3Branch("000000000000", "us-east-1", "shop", "preview", name, "arn:" + name, name, name,
+                    0, name.equals("b") ? Gen3Branch.FAILED_TO_CREATE : Gen3Branch.READY, null, List.of(), null,
+                    null, null));
+        }
+        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "a", true);
+        doThrow(new IllegalStateException("no Docker")).when(postgres).stop("amplifygen3", "b", true);
+        when(postgres.givesUpForReset("amplifygen3", "b", false)).thenReturn(true);
+
+        IllegalStateException refused =
+                assertThrows(IllegalStateException.class, () -> branches.purgeAccount("000000000000"));
+
+        assertEquals("Could not remove the databases of the Amplify Gen 3 branches [arn:a]", refused.getMessage());
+        verify(postgres).stop("amplifygen3", "c", true);
     }
 }

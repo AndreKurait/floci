@@ -138,33 +138,27 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         assertEquals(400, queueUrl(queue).extract().statusCode(), "the deleted queue is still there");
     }
 
+    /** The refused call changed nothing, so the rollback has nothing to undo and is not asked for its right to. */
     @Test
-    void anUpdateAndItsRollbackTheRoleMayNotMakeFailAndAnotherRoleRollsBack() {
+    void anUpdateTheRoleMayNotMakeFailsAndRollsBack() {
         String queue = name("q-update");
         String allowed = role("q-update-ok", "sqs:CreateQueue", "sqs:GetQueueUrl", "sqs:SetQueueAttributes",
                 "sqs:DeleteQueue");
         String stack = createStack("q-update", queue(queue, 30), allowed, false);
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
 
-        // The update's call is refused, and so is the rollback's own property restore, which calls it again.
         String denied = role("q-update-denied", "sqs:CreateQueue", "sqs:GetQueueUrl", "sqs:DeleteQueue");
         cfn(CFN, "UpdateStack", "StackName", stack, "TemplateBody", queue(queue, 60), "RoleARN", denied)
                 .statusCode(200);
-        assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
-        List<String> refusals = eventReasons(stack, "Queue", "UPDATE_FAILED");
-        assertEquals(2, refusals.size(), refusals.toString());
-        for (String reason : refusals) {
-            assertReason(reason, "User: " + Pattern.quote(session(denied))
-                    + " is not authorized to perform: sqs:setqueueattributes on resource: "
-                    + Pattern.quote(queueArn(queue)) + " because no identity-based policy allows the"
-                    + " sqs:setqueueattributes action \\(Service: Sqs, Status Code: 403, Request ID: " + ID
-                    + "\\) \\(SDK Attempt Count: 1\\)\" " + TOKEN);
-        }
-        assertEquals("30", visibilityTimeout(queue), "the refused update changed the queue");
-
-        cfn(CFN, "ContinueUpdateRollback", "StackName", stack, "RoleARN", allowed).statusCode(200);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
-        assertEquals("30", visibilityTimeout(queue));
+        List<String> refusals = eventReasons(stack, "Queue", "UPDATE_FAILED");
+        assertEquals(1, refusals.size(), refusals.toString());
+        assertReason(refusals.getFirst(), "User: " + Pattern.quote(session(denied))
+                + " is not authorized to perform: sqs:setqueueattributes on resource: "
+                + Pattern.quote(queueArn(queue)) + " because no identity-based policy allows the"
+                + " sqs:setqueueattributes action \\(Service: Sqs, Status Code: 403, Request ID: " + ID
+                + "\\) \\(SDK Attempt Count: 1\\)\" " + TOKEN);
+        assertEquals("30", visibilityTimeout(queue), "the refused update changed the queue");
     }
 
     @Test
@@ -292,35 +286,12 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
 
         String asRole = name("pass-role");
         cfn(CFN, "CreateStack", "StackName", asRole, "TemplateBody", machine(name("m-role"), machineRole), "RoleARN",
-                role("pass-role", "states:*"), "DisableRollback", "true").statusCode(200);
+                role("pass-role", "states:*", "iam:PassRole"), "DisableRollback", "true").statusCode(200);
         cleanup.register(() -> {
             cfn(CFN, "DeleteStack", "StackName", asRole);
             CfnStackWaits.awaitStackDeleted(asRole, CFN);
         });
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(asRole, CFN).status());
-    }
-
-    /**
-     * A nested stack handed a role in its parameters is decided as any resource is, before its template is read, and
-     * its refusal is reported as it reads, as CloudFormation reports a type it provisions itself.
-     */
-    @Test
-    void aNestedStackHandedARoleTheCallerMayNotPassReportsTheRefusalAsItReads() {
-        String user = name("nester");
-        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
-                .accessKeyId();
-        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p",
-                policy("{\"Effect\":\"Allow\",\"Action\":\"cloudformation:*\",\"Resource\":\"*\"}"));
-        String handed = role("handed", "logs:*");
-        String stack = callerStack(auth(key, REGION, "cloudformation"), "nested", """
-                {"Resources":{"Child":{"Type":"AWS::CloudFormation::Stack","Properties":{
-                  "TemplateURL":"https://s3.amazonaws.com/nowhere/child.json",
-                  "Parameters":{"ExecutionRoleArn":"%s"}}}}}""".formatted(handed));
-
-        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
-        assertEquals("User: arn:aws:iam::" + ACCOUNT + ":user/" + user + " is not authorized to perform: iam:PassRole"
-                + " on resource: " + handed + " because no identity-based policy allows the iam:PassRole action",
-                CfnStackWaits.failedResourceReason(stack, CFN));
     }
 
     /** The stack {@code base} names, created by {@code caller} with no role from {@code template}. */

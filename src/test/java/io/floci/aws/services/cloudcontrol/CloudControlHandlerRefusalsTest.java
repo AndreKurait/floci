@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.Account;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Account;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;

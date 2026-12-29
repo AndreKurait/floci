@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,18 +11,22 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 import tools.jackson.databind.ObjectMapper;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.StringReader;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -38,11 +43,42 @@ public final class CloudFormationServiceFixture {
     /** A service whose stacks are served by {@code provisioners} alone, through the real dispatcher and registry. */
     public static CloudFormationService create(CfnResourceProvisioner... provisioners) {
         return create(new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
-                new CloudFormationResourceRegistry(List.of(provisioners)), null, null));
+                new CloudFormationResourceRegistry(List.of(provisioners)), null, null,
+                CfnResourceAccesses.unchecked()));
+    }
+
+    /**
+     * As above, with the templates {@code s3} has for {@code TemplateURL}, publishing through {@code notifications},
+     * which may be null.
+     */
+    static CloudFormationService create(S3Service s3, StackNotifications notifications,
+            CfnResourceProvisioner... provisioners) {
+        return create(new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
+                new CloudFormationResourceRegistry(List.of(provisioners)), null, null,
+                CfnResourceAccesses.unchecked()), s3, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+                mock(GetStackOutputRoleAuthorizer.class), 1, new WaitConditionSignals(), null, notifications);
     }
 
     public static CloudFormationService create(CfnResourceDispatcher dispatcher) {
         return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
+    }
+
+    /** A service whose templates read secrets and parameters through {@code reads}. */
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, CfnReadAccess reads) {
+        return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+                mock(GetStackOutputRoleAuthorizer.class), 1, new WaitConditionSignals(), reads, null);
+    }
+
+    /** A service that creates up to {@code maxConcurrentResources} of a stack's resources at once. */
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, mock(S3Service.class), maxConcurrentResources, waitConditionSignals);
+    }
+
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service,
+            int maxConcurrentResources, WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, s3Service, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+                mock(GetStackOutputRoleAuthorizer.class), maxConcurrentResources, waitConditionSignals);
     }
 
     public static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
@@ -52,22 +88,40 @@ public final class CloudFormationServiceFixture {
 
     static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher) {
-        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, null);
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher,
+                mock(GetStackOutputRoleAuthorizer.class));
     }
 
-    /** As above, with what decides who a stack operation's resource handler calls are made as. */
     static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
-            StackHandlerAuthorizer stackHandlers) {
+            GetStackOutputRoleAuthorizer stackOutputRoles) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, stackOutputRoles, 1,
+                new WaitConditionSignals());
+    }
+
+    private static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, stackOutputRoles,
+                maxConcurrentResources, waitConditionSignals, null, null);
+    }
+
+    private static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals, CfnReadAccess reads, StackNotifications notifications) {
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
+        when(config.services().cloudformation().maxConcurrentResources()).thenReturn(maxConcurrentResources);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
-        return new CloudFormationService(dispatcher, s3Service, mock(SsmService.class),
-                mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, null, objectMapper),
+        return new CloudFormationService(dispatcher, CfnResourceAccesses.uncheckedDocuments(s3Service),
+                mock(CfnReadAccess.class),
+                stackOutputRoles, new CfnDynamicReferences(reads, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
-                new WaitConditionSignals(), stackHandlers);
+                waitConditionSignals, notifications);
     }
 
     /** Runs {@code template} as a change set of {@code type}, CREATE or UPDATE, and waits until the operation ends. */
@@ -109,5 +163,21 @@ public final class CloudFormationServiceFixture {
     static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
         return new CloudFormationQueryHandler(service, null, null, null, null)
                 .handle(action, new MultivaluedHashMap<>(params), region);
+    }
+
+    /** What the Query handler refuses {@code action} with, whether it throws the refusal or answers it. */
+    static AwsException refusal(CloudFormationService service, String action, Map<String, String> params,
+            String region) throws Exception {
+        try {
+            Response answer = query(service, action, params, region);
+            String body = answer.getEntity().toString();
+            assertNotEquals(200, answer.getStatus(), action + " was not refused: " + body);
+            Element root = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                    .parse(new InputSource(new StringReader(body))).getDocumentElement();
+            return new AwsException(root.getElementsByTagName("Code").item(0).getTextContent(),
+                    root.getElementsByTagName("Message").item(0).getTextContent(), answer.getStatus());
+        } catch (AwsException e) {
+            return e;
+        }
     }
 }

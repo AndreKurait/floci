@@ -1,7 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cognito.CognitoService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -23,7 +22,7 @@ class Gen3AuthProvidersTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final CognitoService cognito = mock(CognitoService.class);
-    private final ContainerReachableEndpoint floci = mock(ContainerReachableEndpoint.class);
+    private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final ObjectNode options = mapper.createObjectNode();
     private final ObjectNode plugins = mapper.createObjectNode();
 
@@ -41,7 +40,7 @@ class Gen3AuthProvidersTest {
     @Test
     void aUserPoolOfFlociIsAskedWhereItIs() {
         when(cognito.getAuthorizationEndpoint("p")).thenReturn("https://floci.test/cognito-idp/oauth2/authorize");
-        when(floci.baseUrl()).thenReturn("http://floci.internal");
+        when(sidecar.flociUrl()).thenReturn("http://floci.internal");
         add(POOL);
 
         assertFalse(options.path("socialProviders").has("cognito"));
@@ -80,6 +79,6 @@ class Gen3AuthProvidersTest {
     }
 
     private void add(String settings) {
-        new Gen3AuthProviders(cognito, floci).add(mapper.readTree(settings), Map.of("SECRET", "s"), options, plugins);
+        new Gen3AuthProviders(cognito, sidecar).add(mapper.readTree(settings), Map.of("SECRET", "s"), options, plugins);
     }
 }
