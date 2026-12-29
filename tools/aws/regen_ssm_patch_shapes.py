@@ -28,7 +28,7 @@ OPERATIONS = (
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=Path("ssm/2014-11-06"),
-                               output=OUTPUT, description=__doc__, operations=OPERATIONS)
+                               output=OUTPUT, description=__doc__, operations=OPERATIONS, rows=True)
 
 
 if __name__ == "__main__":

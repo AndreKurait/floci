@@ -34,7 +34,7 @@ OPERATIONS = (
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT, description=__doc__,
-                               operations=OPERATIONS)
+                               operations=OPERATIONS, rows=True)
 
 
 if __name__ == "__main__":
