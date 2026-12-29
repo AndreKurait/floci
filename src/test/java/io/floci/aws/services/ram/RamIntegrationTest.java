@@ -2,6 +2,7 @@ package io.floci.aws.services.ram;
 
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
@@ -369,6 +370,52 @@ class RamIntegrationTest {
         refused.statusCode(400).body("__type", equalTo("InvalidParameterException")).body("message", equalTo(
                 "Principal 666666666666 is not in your AWS organization. You do not have permission to add external AWS "
                         + "accounts to a resource share."));
+    }
+
+    /**
+     * EnableSharingWithAwsOrganization is the management account's call, and it covers the shares
+     * every member owns: one member shares a transit gateway with another (the hub-and-spoke flow),
+     * which sees it with no invitation to accept.
+     */
+    @Test
+    void organizationSharingEnabledByTheManagementAccountCoversSharesBetweenMembers() {
+        String management = TestAccounts.randomId();
+        ORGANIZATIONS.request(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            .post("/").then().statusCode(200);
+        String hub = ORGANIZATIONS.createAccount(management, "ram-hub@example.com", "RamHub");
+        String spoke = ORGANIZATIONS.createAccount(management, "ram-spoke@example.com", "RamSpoke");
+
+        given()
+            .header("Authorization", authFor(management))
+        .when()
+            .post("/enablesharingwithawsorganization")
+        .then()
+            .statusCode(200);
+
+        String shareArn =
+            given()
+                .contentType("application/json")
+                .header("Authorization", authFor(hub))
+                .body(("{\"name\":\"member-tgw-share\",\"principals\":[\"%s\"],"
+                        + "\"resourceArns\":[\"arn:aws:ec2:us-east-1:%s:transit-gateway/tgw-hub\"]}")
+                        .formatted(spoke, hub))
+            .when()
+                .post("/createresourceshare")
+            .then()
+                .statusCode(200)
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", authFor(spoke))
+            .body("{}")
+        .when()
+            .post("/getresourceshareinvitations")
+        .then()
+            .statusCode(200)
+            .body("resourceShareInvitations.size()", equalTo(0));
+        assertShareVisibility(shareArn, spoke, true);
+        assertShareVisibility(shareArn, "666666666666", false);
     }
 
     private static void assertShareVisibility(String shareArn, String caller, boolean visible) {

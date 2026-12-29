@@ -57,13 +57,14 @@ class RamServiceTest {
 
     private static final String OWNER = "111111111111";
     private static final String ACCEPTER = "222222222222";
+    private static final String MANAGEMENT = "999999999999";
     private static final String OU_ARN = "arn:aws:organizations::000000000000:ou/o-abc123/ou-root-infra";
     private static final String ORGANIZATION_ARN = "arn:aws:organizations::000000000000:organization/o-abc123";
     private static final String TGW_ARN = "arn:aws:ec2:us-east-1:111111111111:transit-gateway/tgw-0abc";
     private static final String OUTSIDER = "333333333333";
 
     private RamService service;
-    /** The organization the accounts are in, with OWNER its management account and RAM's trusted access on. */
+    /** The organization the accounts are in, with MANAGEMENT its management account and RAM's trusted access on. */
     private Organization organization;
     /** The accounts that are in another organization than the rest, or, with an empty id, in none. */
     private final Map<String, String> elsewhere = new HashMap<>();
@@ -73,7 +74,7 @@ class RamServiceTest {
         OrganizationsService organizations = mock(OrganizationsService.class);
         organization = new Organization();
         organization.setId("o-abc123");
-        organization.setMasterAccountId(OWNER);
+        organization.setMasterAccountId(MANAGEMENT);
         organization.getEnabledServicePrincipals().put(ServicePrincipals.of("ram"), Instant.now());
         when(organizations.describeOrganization(anyString())).thenAnswer(call -> {
             String other = elsewhere.get(call.<String>getArgument(0));
@@ -89,8 +90,7 @@ class RamServiceTest {
         });
         when(organizations.organizationPath(anyString(), anyString()))
                 .thenReturn("o-abc123/r-root/ou-root-infra/222222222222/");
-        service = new RamService(new SharedStorageFactory(), organizations);
-        service.initializeStorage();
+        service = ramServiceWith(organizations);
     }
 
     /**
@@ -119,7 +119,7 @@ class RamServiceTest {
         service.createResourceShare("organization", List.of(OU_ARN), List.of(TGW_ARN), false, "us-east-1", OWNER);
         assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
         assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
         assertTrue(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
     }
@@ -150,7 +150,7 @@ class RamServiceTest {
     void organizationResourceUseRequiresMembershipAndAccountAutoAcceptanceRequiresOptIn() {
         service.createResourceShare("account", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
         assertFalse(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertTrue(service.canUseResource(TGW_ARN, OWNER, ACCEPTER, "us-east-1"));
     }
 
@@ -168,7 +168,7 @@ class RamServiceTest {
         assertFalse(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
         assertFalse(service.isResourceSharedWithAccount(memberTgw, ACCEPTER, "us-east-1"));
 
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertTrue(service.canUseResource(memberTgw, member, ACCEPTER, "us-east-1"));
         assertTrue(service.isResourceSharedWithAccount(memberTgw, ACCEPTER, "us-east-1"));
 
@@ -183,7 +183,7 @@ class RamServiceTest {
     void anAccountOutsideTheOrganizationIsInvitedWhereItsMembersAreNot() {
         String member = "555555555555";
         elsewhere.put(OUTSIDER, "o-other1");
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
 
         service.createResourceShare("member", List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), true, "us-east-1", member);
 
@@ -310,7 +310,7 @@ class RamServiceTest {
         assertUse(false);
         elsewhere.put(ACCEPTER, "");
         assertUse(false);
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertUse(false);
 
         service.updateResourceShare(share.getResourceShareArn(), null, true, OWNER, "us-east-1");
@@ -327,7 +327,7 @@ class RamServiceTest {
     void aShareForTheOrganizationIsNotSeenOnceItsOwnerLeftIt(String principal, boolean joinedAnother) {
         String share = service.createResourceShare("organization", List.of(principal), List.of(TGW_ARN), true,
                 "us-east-1", OWNER).getResourceShareArn();
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertUse(true);
 
         elsewhere.put(OWNER, joinedAnother ? "o-other1" : "");
@@ -1196,12 +1196,55 @@ class RamServiceTest {
 
     @Test
     void accountPrincipalUnderEnabledOrganizationSharingCreatesNoInvitation() {
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
 
         service.createResourceShare(
                 "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
 
         assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
+    }
+
+    /**
+     * Only the management account can call EnableSharingWithAwsOrganization, and the setting then
+     * covers the shares of every member: a member's share reaches another member without an
+     * invitation, and an account outside the organization is still invited.
+     */
+    @Test
+    void organizationSharingEnabledByTheManagementAccountCoversSharesOfMembers() {
+        elsewhere.put(OUTSIDER, "");
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
+
+        ResourceShare share = service.createResourceShare(
+                "member-share", List.of(ACCEPTER, OUTSIDER), List.of(TGW_ARN), true, "us-east-1", OWNER);
+
+        assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .isEmpty(), "a member of the owner's organization gets no invitation");
+        assertEquals(List.of(share.getResourceShareArn()),
+                service.getResourceShares(ACCEPTER, "OTHER-ACCOUNTS", "us-east-1").stream()
+                        .map(ResourceShare::getResourceShareArn).toList());
+        assertEquals(1, service.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size(),
+                "the member reaches the shared resource without accepting anything");
+        List<ResourceShareInvitation> outsiderInvitations =
+                service.getResourceShareInvitations(OUTSIDER, List.of(), List.of(), "us-east-1");
+        assertEquals(1, outsiderInvitations.size(), "an account outside the organization is still invited");
+        assertEquals("PENDING", outsiderInvitations.getFirst().status());
+    }
+
+    @Test
+    void organizationSharingEnabledOnlyInAMembersOwnSettingDoesNotCoverItsShares() {
+        service.enableSharingWithAwsOrganization(OWNER);
+
+        service.createResourceShare(
+                "member-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+
+        assertEquals(1, service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .size(), "the organization's setting is the management account's, not the owner's");
+    }
+
+    private static RamService ramServiceWith(OrganizationsService organizations) {
+        RamService ram = new RamService(new SharedStorageFactory(), organizations);
+        ram.initializeStorage();
+        return ram;
     }
 
     @Test
@@ -1271,7 +1314,7 @@ class RamServiceTest {
 
         // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
         // ARN into a resource the attacker owns either.
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
     }
 
