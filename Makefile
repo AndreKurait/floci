@@ -312,6 +312,10 @@
 # message in, is generated from the messages AWS's evaluation suite records, which tools/aws/fetch_access_denied_forms.py
 # vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
+# src/main/resources/aws/error-message-members.json, the errors each service of the AWS JSON protocols writes with their
+# message in `Message` rather than `message`, is generated from the answers AWS's evaluation suite records, which
+# tools/aws/fetch_error_message_members.py vendors, and botocore, by tools/aws/regen_error_message_members.py
+# (make error-message-members-sync).
 # src/main/resources/aws/cfn-handler-requests.json, the requests CloudFormation's resource handlers make and the actions
 # they cannot do without, is generated from the calls AWS's emulator publishes, which
 # tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the vendored handler permissions, the action levels
@@ -396,6 +400,7 @@ PREFIX ?= $(HOME)/.local
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iam-principal-types-sync iam-principal-types-check iam-principal-types-verify \
         iam-access-denied-forms-sync iam-access-denied-forms-check iam-access-denied-forms-verify \
+        error-message-members-sync error-message-members-check error-message-members-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
         kms-request-shapes-verify kms-request-shapes-test \
         codeartifact-request-shapes-verify codeartifact-request-shapes-test \
@@ -1468,6 +1473,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iam-principal-types-check
 	@$(MAKE) --no-print-directory iam-access-denied-forms-check
+	@$(MAKE) --no-print-directory error-message-members-check
 	@$(MAKE) --no-print-directory cfn-handler-requests-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
@@ -2316,6 +2322,11 @@ IAM_ACCESS_DENIED_FORMS_PATHS := src/main/resources/aws/iam-access-denied-forms.
 	tools/aws/test_regen_iam_access_denied_forms.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/ses-address-condition-keys.json tools/aws/fetch_ses_address_conditions.py \
 	tools/aws/test_fetch_ses_address_conditions.py
+ERROR_MESSAGE_MEMBERS_PATHS := src/main/resources/aws/error-message-members.json \
+	tools/aws/sources/error-message-members.json tools/aws/fetch_error_message_members.py \
+	tools/aws/test_fetch_error_message_members.py tools/aws/regen_error_message_members.py \
+	tools/aws/test_regen_error_message_members.py tools/aws/vendored_sources.py \
+	tools/aws/fetch_access_denied_forms.py tools/aws/fetch_eks_conditions.py
 STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS := tools/aws/sources/stepfunctions-sdk-integrations.json \
 	tools/aws/fetch_stepfunctions_sdk_integrations.py tools/aws/test_fetch_stepfunctions_sdk_integrations.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
@@ -2418,6 +2429,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check dynamodb-stream-view-type-verify "$(DYNAMODB_STREAM_VIEW_TYPE_PATHS)" "what a DynamoDB stream allows of its view type"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
 	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \
+	check error-message-members-verify "$(ERROR_MESSAGE_MEMBERS_PATHS)" "the member AWS's evaluation suite records an error's message in"; \
 	check stepfunctions-sdk-integrations-verify "$(STEPFUNCTIONS_SDK_INTEGRATIONS_PATHS)" "the AWS SDK services and operations Step Functions integrates with"; \
 	check scheduler-templated-targets-verify "$(SCHEDULER_TEMPLATED_TARGETS_PATHS)" "the templated targets of EventBridge Scheduler"; \
 	check scheduler-unsupported-actions-verify "$(SCHEDULER_UNSUPPORTED_ACTIONS_PATHS)" "the API actions EventBridge Scheduler does not support"; \
@@ -2903,6 +2915,20 @@ iam-access-denied-forms-check: ## CI gate (offline): the access denied forms mus
 
 iam-access-denied-forms-verify: ## CI gate (online): the vendored access denied messages must still be what AWS's evaluation suite records
 	$(PYTHON) tools/aws/fetch_access_denied_forms.py --verify
+
+error-message-members-sync: ## Regenerate src/main/resources/aws/error-message-members.json from the vendored suite answers and botocore (commit the result)
+	$(PYTHON) tools/aws/regen_error_message_members.py
+
+error-message-members-check: ## CI gate (offline): the errors with their message in Message must be what the vendored suite answers and botocore give
+	@$(PYTHON) tools/aws/regen_error_message_members.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/error-message-members.json is out of date."; \
+		echo "       Run 'make error-message-members-sync' and commit the result."; \
+		exit 1; \
+	}
+
+error-message-members-verify: ## CI gate (online): the vendored members must still be what AWS's evaluation suite records an error's message in
+	$(PYTHON) tools/aws/fetch_error_message_members.py --verify
 
 iot-policy-variables-sync: ## Regenerate src/main/resources/aws/iot-policy-variables.json from the vendored pages and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iot_policy_variables.py

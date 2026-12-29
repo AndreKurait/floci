@@ -315,7 +315,7 @@ class CloudControlIntegrationTest {
     void requestTrackingAnswersWhatItCannotTakeAsAwsDoes() {
         trackRequest("CancelResourceRequest", "{\"RequestToken\":\"edge-token+with/slash=\"}", ACCOUNT_A_AUTH)
                 .statusCode(400).body("__type", containsString("RequestTokenNotFoundException"))
-                .body("message", equalTo("Request with token edge-token+with/slash= was not found"));
+                .body("Message", equalTo("Request with token edge-token+with/slash= was not found"));
         trackRequest("CancelResourceRequest", "{\"RequestToken\":\"\"}", ACCOUNT_A_AUTH).statusCode(400)
                 .body("message", equalTo("2 validation errors detected: Value '' at 'requestToken' failed to satisfy "
                         + "constraint: Member must satisfy regular expression pattern: [-A-Za-z0-9+/=]+; Value '' at "

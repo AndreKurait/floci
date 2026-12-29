@@ -80,7 +80,7 @@ class DynamoDbKeyRequestIntegrationTest {
                     .when().post("/")
                     .then().statusCode(400)
                     .body("__type", containsString("SerializationException"))
-                    .body("message", equalTo(MESSAGE));
+                    .body("Message", equalTo(MESSAGE));
         } finally {
             call("DeleteTable", "{\"TableName\":\"" + BINARY_TABLE + "\"}");
         }
@@ -121,7 +121,7 @@ class DynamoDbKeyRequestIntegrationTest {
                     .when().post("/")
                     .then().statusCode(400)
                     .body("__type", containsString("SerializationException"))
-                    .body("message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 2"));
+                    .body("Message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 2"));
         } finally {
             call("DeleteTable", "{\"TableName\":\"" + PADDING_TABLE + "\"}");
         }
@@ -135,7 +135,7 @@ class DynamoDbKeyRequestIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", containsString("SerializationException"))
-                .body("message", equalTo("Invalid last non-pad Base64 character dectected"));
+                .body("Message", equalTo("Invalid last non-pad Base64 character dectected"));
     }
 
     static Stream<Request> unusedBitsWithAnotherProblem() {

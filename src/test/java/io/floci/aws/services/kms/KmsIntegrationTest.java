@@ -142,7 +142,7 @@ class KmsIntegrationTest {
         createKeyWithMultiRegion(value)
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(message));
+                .body("Message", equalTo(message));
     }
 
     private static ValidatableResponse createKeyWithMultiRegion(String value) {
@@ -168,7 +168,7 @@ class KmsIntegrationTest {
             callKms(call.getKey(), call.getValue().formatted("1"))
                     .then().statusCode(400)
                     .body("__type", equalTo("SerializationException"))
-                    .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+                    .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
             callKms(call.getKey(), call.getValue().formatted("true")).then().statusCode(200);
         }
     }
@@ -1478,7 +1478,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(token + " can not be converted to a String"));
+                .body("Message", equalTo(token + " can not be converted to a String"));
     }
 
     @ParameterizedTest
@@ -1545,7 +1545,7 @@ class KmsIntegrationTest {
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(ownerKeyArn)).then()
                 .statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("kms:DescribeKey on resource: " + ownerKeyArn));
+                .body("Message", containsString("kms:DescribeKey on resource: " + ownerKeyArn));
         kmsAs(caller, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(callerAliasArn)).then()
                 .statusCode(200)
                 .body("KeyMetadata.Arn", equalTo(callerKeyArn));
@@ -3061,7 +3061,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(error));
+                .body("Message", equalTo(error));
 
         assertEquals(keysBefore, listKeyIds());
     }
@@ -3093,7 +3093,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo(error));
+                .body("Message", equalTo(error));
     }
 
     @ParameterizedTest
@@ -3281,7 +3281,7 @@ class KmsIntegrationTest {
         callKms("CreateAlias", "{\"AliasName\":\"alias/aws/reserved\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("The alias name for a customer managed CMK cannot begin with alias/aws/."));
+                .body("Message", equalTo("The alias name for a customer managed CMK cannot begin with alias/aws/."));
         // The model says the name "must begin with alias/ followed by a name": the bare prefix has none.
         callKms("CreateAlias", "{\"AliasName\":\"alias/\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(400)
@@ -3317,7 +3317,7 @@ class KmsIntegrationTest {
         callKms(operation, "{\"AliasName\":7" + target + "}")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+                .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
         callKms(operation, "{\"AliasName\":\"\"" + target + "}")
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
@@ -3407,7 +3407,7 @@ class KmsIntegrationTest {
             callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":%s}".formatted(keyArn, days))
                     .then().statusCode(400)
                     .body("__type", equalTo("SerializationException"))
-                    .body("message", equalTo((days.startsWith("\"") ? "STRING_VALUE" : "NUMBER_VALUE")
+                    .body("Message", equalTo((days.startsWith("\"") ? "STRING_VALUE" : "NUMBER_VALUE")
                             + " can not be converted to an Integer"));
         }
         callKms("DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyArn))
@@ -3453,7 +3453,7 @@ class KmsIntegrationTest {
         callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":5}".formatted(keyArn))
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+                .body("Message", equalTo("NUMBER_VALUE can not be converted to a String"));
         callKms("PutKeyPolicy", named.formatted(keyArn, "AWS_RAM"))
                 .then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))

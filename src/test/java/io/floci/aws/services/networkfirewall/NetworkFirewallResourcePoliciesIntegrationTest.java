@@ -199,7 +199,7 @@ class NetworkFirewallResourcePoliciesIntegrationTest {
     private static void absent(String action, String arn) {
         call(action, Map.of("ResourceArn", arn)).statusCode(400)
                 .body("__type", containsString("ResourceNotFoundException"))
-                .body("message", equalTo("No object with the provided name or resource identifier was found"));
+                .body("Message", equalTo("No object with the provided name or resource identifier was found"));
     }
 
     private void absentGroup(String action) {

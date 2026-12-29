@@ -157,7 +157,7 @@ class GlueSchemaRegistryIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidInputException"))
-            .body("message", equalTo("At least one of registryName or registryArn has to be provided."));
+            .body("Message", equalTo("At least one of registryName or registryArn has to be provided."));
     }
 
     @Test

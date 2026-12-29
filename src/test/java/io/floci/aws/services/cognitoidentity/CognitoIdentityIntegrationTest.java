@@ -863,7 +863,7 @@ class CognitoIdentityIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("AllowUnauthenticatedIdentities must be a boolean."));
+            .body("Message", equalTo("AllowUnauthenticatedIdentities must be a boolean."));
     }
 
     @Test

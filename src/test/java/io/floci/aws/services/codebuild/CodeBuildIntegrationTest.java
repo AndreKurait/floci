@@ -396,11 +396,11 @@ class CodeBuildIntegrationTest {
                     .body("{\"projectName\": \"privileged-override-project\", \"privilegedModeOverride\": 1}")
                     .post("/").then().statusCode(400)
                     .body("__type", containsString("SerializationException"))
-                    .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+                    .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
             given().header("X-Amz-Target", "CodeBuild_20161006.StartBuild").contentType(CONTENT_TYPE)
                     .body("{\"projectName\": \"privileged-override-project\", \"privilegedModeOverride\": {}}")
                     .post("/").then().statusCode(400)
-                    .body("message", equalTo("Start of structure or map found where not expected."));
+                    .body("Message", equalTo("Start of structure or map found where not expected."));
         } finally {
             given().header("X-Amz-Target", "CodeBuild_20161006.DeleteProject").contentType(CONTENT_TYPE)
                     .body("{\"name\": \"privileged-override-project\"}")

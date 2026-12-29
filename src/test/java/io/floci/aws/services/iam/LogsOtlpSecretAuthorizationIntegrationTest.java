@@ -201,7 +201,7 @@ class LogsOtlpSecretAuthorizationIntegrationTest {
 
     private static void refused(ValidatableResponse response, String action, String resource) {
         response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString(action)).body("message", containsString(resource));
+                .body("Message", containsString(action)).body("Message", containsString(resource));
     }
 
     private ValidatableResponse putFilter(String caller, String group, String method, String secretArn) {

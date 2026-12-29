@@ -69,7 +69,7 @@ class AthenaCreateWorkGroupIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("WorkGroup already exists"));
+            .body("Message", equalTo("WorkGroup already exists"));
     }
 
     @Test

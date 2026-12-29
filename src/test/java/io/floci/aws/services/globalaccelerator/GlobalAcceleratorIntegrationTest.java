@@ -689,7 +689,7 @@ class GlobalAcceleratorIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("AcceleratorNotFoundException"))
-            .body("message", containsString(acceleratorArn));
+            .body("Message", containsString(acceleratorArn));
     }
 
     @Test
@@ -723,6 +723,6 @@ class GlobalAcceleratorIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidArgumentException"))
-            .body("message", startsWith("Name"));
+            .body("Message", startsWith("Name"));
     }
 }

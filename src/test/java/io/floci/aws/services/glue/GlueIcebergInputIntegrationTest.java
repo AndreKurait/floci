@@ -172,7 +172,7 @@ class GlueIcebergInputIntegrationTest {
 
     private static void refused(String request, String type, String message) {
         call("CreateTable", request).statusCode(400).body("__type", containsString(type))
-                .body("message", containsString(message));
+                .body("ValidationException".equals(type) ? "message" : "Message", containsString(message));
     }
 
     private List<String> files() {

@@ -415,7 +415,7 @@ class DynamoDbPartiQLIntegrationTest {
                 """.formatted(TABLE))
             .statusCode(400)
             .body("__type", equalTo("TransactionCanceledException"))
-            .body("message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons [DuplicateItem]"))
+            .body("Message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons [DuplicateItem]"))
             .body("CancellationReasons[0].Code", equalTo("DuplicateItem"))
             .body("CancellationReasons[0].Message", equalTo("Duplicate primary key exists in table"))
             .body("CancellationReasons[0].Item", nullValue());
@@ -717,7 +717,7 @@ class DynamoDbPartiQLIntegrationTest {
                 """)
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 3"));
+            .body("Message", equalTo("Base64 encoded length is expected a multiple of 4 bytes but found: 3"));
         request("DynamoDB_20120810.ExecuteTransaction", """
                 {"TransactStatements":[{"Statement":"%1$s","Parameters":[{"N":"abc"}]},
                  {"Statement":"%1$s","Parameters":[{"B":"AQI"}]}]}

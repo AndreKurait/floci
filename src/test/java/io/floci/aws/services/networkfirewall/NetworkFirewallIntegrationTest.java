@@ -493,7 +493,7 @@ class NetworkFirewallIntegrationTest {
                 + "\"SubnetMappings\":[{\"SubnetId\":\"subnet-11111111111111122\"}]}")
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("Firewall already exists: " + name));
+            .body("Message", equalTo("Firewall already exists: " + name));
     }
 
     @Test
@@ -505,7 +505,7 @@ class NetworkFirewallIntegrationTest {
         call("CreateRuleGroup", body)
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("RuleGroup already exists: duplicate-rule-group"));
+            .body("Message", equalTo("RuleGroup already exists: duplicate-rule-group"));
     }
 
     @Test
@@ -587,7 +587,7 @@ class NetworkFirewallIntegrationTest {
         call("DescribeRuleGroup", "{\"RuleGroupName\":\"no-such-rule-group\"}")
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo(AWS_NOT_FOUND));
+            .body("Message", equalTo(AWS_NOT_FOUND));
     }
 
     @Test
@@ -1329,13 +1329,13 @@ class NetworkFirewallIntegrationTest {
         String arn = "arn:aws:network-firewall:us-east-1:723679240095:firewall/nope";
         call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
             .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo(AWS_NOT_FOUND));
+            .body("Message", equalTo(AWS_NOT_FOUND));
         call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}")
             .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo(AWS_NOT_FOUND));
+            .body("Message", equalTo(AWS_NOT_FOUND));
         call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
             .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo(AWS_NOT_FOUND));
+            .body("Message", equalTo(AWS_NOT_FOUND));
     }
 
     @Test
@@ -1387,9 +1387,9 @@ class NetworkFirewallIntegrationTest {
     @Test
     void describeAndDeleteFirewallPolicy_whenMissing_useTheAwsMessage() {
         call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"no-such-policy\"}")
-            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+            .statusCode(400).body("Message", equalTo(AWS_NOT_FOUND));
         call("DeleteFirewall", "{\"FirewallName\":\"no-such-firewall\"}")
-            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+            .statusCode(400).body("Message", equalTo(AWS_NOT_FOUND));
     }
 
     @Test

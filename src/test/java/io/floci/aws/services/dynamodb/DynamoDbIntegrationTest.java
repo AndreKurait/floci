@@ -253,7 +253,7 @@ class DynamoDbIntegrationTest {
         kms("DisableKey", "{\"KeyId\": \"" + keyArn + "\"}");
         ddb("PutItem", item).statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo(keyArn + " is disabled."));
+            .body("Message", equalTo(keyArn + " is disabled."));
         ddb("CreateTable", create.formatted("AnotherDisabledKeyTable", keyArn)).statusCode(400)
             .body("__type", endsWith("ValidationException"));
         ddb("CreateTable", create.formatted("NoKeyTable", keyArn.substring(0, keyArn.lastIndexOf('/')) + "/none"))
@@ -812,7 +812,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("NUMBER_VALUE cannot be converted to String"));
+            .body("Message", equalTo("NUMBER_VALUE cannot be converted to String"));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.UpdateTable")
@@ -828,7 +828,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
-            .body("message", equalTo("TRUE_VALUE cannot be converted to String"));
+            .body("Message", equalTo("TRUE_VALUE cannot be converted to String"));
     }
 
     @Test

@@ -321,7 +321,7 @@ class Route53ResolverIntegrationTest {
                 "{\"Name\":\"ep\",\"Direction\":\"INBOUND\","
                         + "\"CreatorRequestId\":\"no-addresses\",\"SecurityGroupIds\":[\"sg-abc123\"]}", AUTH_HEADER)
             .statusCode(400)
-            .body("message", equalTo("IpAddresses is required"));
+            .body("Message", equalTo("IpAddresses is required"));
     }
 
     // ── ListResolverEndpointIpAddresses ─────────────────────────────────────────
@@ -536,7 +536,7 @@ class Route53ResolverIntegrationTest {
                 AUTH_HEADER)
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("IpAddresses must contain at least two IP addresses."));
+            .body("Message", equalTo("IpAddresses must contain at least two IP addresses."));
     }
 
     @Test
@@ -545,7 +545,7 @@ class Route53ResolverIntegrationTest {
                 AUTH_HEADER)
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("IpAddresses must contain at most twenty IP addresses."));
+            .body("Message", equalTo("IpAddresses must contain at most twenty IP addresses."));
     }
 
     @Test

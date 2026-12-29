@@ -281,7 +281,7 @@ class PaymentCryptographyIntegrationTest {
                 + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}")
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("CertificateAuthorityPublicKeyIdentifier"));
+                    .body("Message", containsString("CertificateAuthorityPublicKeyIdentifier"));
     }
 
     @Test
@@ -295,7 +295,7 @@ class PaymentCryptographyIntegrationTest {
                 + "\"PIN_ENCRYPTION_KEY_VARIANT_28\"}}}")
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("WrappingKeyIdentifier"));
+                    .body("Message", containsString("WrappingKeyIdentifier"));
     }
 
 
@@ -308,7 +308,7 @@ class PaymentCryptographyIntegrationTest {
         call("ExportKey", "{\"ExportKeyIdentifier\":\"" + arn + "\",\"KeyMaterial\":{}}")
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("must specify exactly one variant"));
+                    .body("Message", containsString("must specify exactly one variant"));
     }
 
     /**
@@ -485,8 +485,8 @@ class PaymentCryptographyIntegrationTest {
     private static void assertTheModelRefused(Response answer, String member) {
         answer.then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", containsString("failed to satisfy constraint"))
-                .body("message", containsString(member));
+                .body("Message", containsString("failed to satisfy constraint"))
+                .body("Message", containsString(member));
     }
 
     @Test
@@ -572,13 +572,13 @@ class PaymentCryptographyIntegrationTest {
         call("CreateKey", createReplicatedKeyBody("[123]"))
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("ReplicationRegions"));
+                    .body("Message", containsString("ReplicationRegions"));
 
         call("AddKeyReplicationRegions",
                 "{\"KeyIdentifier\":\"" + arn + "\",\"ReplicationRegions\":[null]}")
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("ReplicationRegions"));
+                    .body("Message", containsString("ReplicationRegions"));
     }
 
     @Test
@@ -586,7 +586,7 @@ class PaymentCryptographyIntegrationTest {
         call("CreateKey", createReplicatedKeyBody("\"us-west-2\""))
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("ReplicationRegions"));
+                    .body("Message", containsString("ReplicationRegions"));
     }
 
 
@@ -695,13 +695,13 @@ class PaymentCryptographyIntegrationTest {
         call("CreateKey", createReplicatedKeyBody("[\"cn-north-1\"]"))
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("cn-north-1"));
+                    .body("Message", containsString("cn-north-1"));
 
         call("EnableDefaultKeyReplicationRegions", """
                 {"ReplicationRegions":["us-gov-west-1"]}""")
                 .then().statusCode(400)
                     .body("__type", equalTo("ValidationException"))
-                    .body("message", containsString("us-gov-west-1"));
+                    .body("Message", containsString("us-gov-west-1"));
     }
 
     @Test
@@ -1239,7 +1239,7 @@ class PaymentCryptographyIntegrationTest {
         call("CreateAlias", "{\"AliasName\":\"alias/team/reserved\"}")
                 .then().statusCode(400)
                     .body("__type", containsString("ValidationException"))
-                    .body("message", containsString("You can't create an alias without a key."));
+                    .body("Message", containsString("You can't create an alias without a key."));
 
         // The name was not taken by the refused request.
         String arn = keyArn();
@@ -1373,15 +1373,15 @@ class PaymentCryptographyIntegrationTest {
             call("GetKey", "{\"KeyIdentifier\":\"" + arn + "\"}")
                     .then().statusCode(400)
                         .body("__type", containsString("ValidationException"))
-                        .body("message", containsString("regular expression"));
+                        .body("Message", containsString("regular expression"));
             call("CreateAlias", "{\"AliasName\":\"alias/team/refused\",\"KeyArn\":\"" + arn + "\"}")
                     .then().statusCode(400)
                         .body("__type", containsString("ValidationException"))
-                        .body("message", containsString("regular expression"));
+                        .body("Message", containsString("regular expression"));
             call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
                     .then().statusCode(400)
                         .body("__type", containsString("ValidationException"))
-                        .body("message", containsString("regular expression"));
+                        .body("Message", containsString("regular expression"));
         }
     }
 }

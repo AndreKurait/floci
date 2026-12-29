@@ -681,7 +681,7 @@ class WafV2IntegrationTest {
     private static void refused(ValidatableResponse response) {
         response.statusCode(400)
                 .body("__type", equalTo("WAFAssociatedItemException"))
-                .body("message", equalTo(IN_USE_MESSAGE));
+                .body("Message", equalTo(IN_USE_MESSAGE));
     }
 
     private record Created(String type, String name, String id, String arn, String lockToken) {

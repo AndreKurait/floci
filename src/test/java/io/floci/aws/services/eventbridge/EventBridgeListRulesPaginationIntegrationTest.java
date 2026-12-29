@@ -118,7 +118,7 @@ class EventBridgeListRulesPaginationIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("SerializationException"))
-                .body("message", containsString("can not be converted to an Integer"));
+                .body("Message", containsString("can not be converted to an Integer"));
     }
 
     @ParameterizedTest

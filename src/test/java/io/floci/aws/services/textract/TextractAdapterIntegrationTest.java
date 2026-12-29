@@ -150,7 +150,7 @@ class TextractAdapterIntegrationTest {
     }
 
     private static void refused(String code, String message, String action, String request) {
-        call(action, request).statusCode(400).body("__type", equalTo(code)).body("message", equalTo(message));
+        call(action, request).statusCode(400).body("__type", equalTo(code)).body("Message", equalTo(message));
     }
 
     private static ValidatableResponse call(String action, String request) {

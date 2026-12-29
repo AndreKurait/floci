@@ -170,14 +170,14 @@ class RedshiftDataCredentialsIamIntegrationTest {
         for (String operation : operations) {
             for (String refused : List.of(without, elsewhere, denied)) {
                 send(refused, operation, way).statusCode(400).body("__type", containsString("AccessDeniedException"))
-                        .body("message", containsString("is not authorized to perform: " + way.action));
+                        .body("Message", containsString("is not authorized to perform: " + way.action));
             }
             if (way == Way.WORKGROUP) {
                 // What H2 answers the catalog queries is not the point: the caller reached the database.
                 assertReached(send(allowed, operation, way).extract().response().asString());
             } else {
                 send(allowed, operation, way).statusCode(400).body("__type", containsString("ValidationException"))
-                        .body("message", containsString("Cluster " + name + " was not found"));
+                        .body("Message", containsString("Cluster " + name + " was not found"));
             }
         }
     }

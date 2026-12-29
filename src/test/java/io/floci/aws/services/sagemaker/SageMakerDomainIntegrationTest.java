@@ -140,7 +140,7 @@ class SageMakerDomainIntegrationTest {
             post("CreateDomain", """
                     {"DomainName":"error-domain-%s","AuthMode":"IAM","DefaultUserSettings":{}}
                     """.formatted(suffix)).then().statusCode(400)
-                    .body("message", equalTo("The Domain Name 'error-domain-" + suffix
+                    .body("Message", equalTo("The Domain Name 'error-domain-" + suffix
                             + "' already exists in this account in this region."));
             String arn = post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
@@ -150,7 +150,7 @@ class SageMakerDomainIntegrationTest {
             post("CreateUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(400)
-                    .body("message", equalTo("A UserProfile with name '" + profile
+                    .body("Message", equalTo("A UserProfile with name '" + profile
                             + "' already exists in Domain " + domainId + "."));
             post("DeleteUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
@@ -159,7 +159,7 @@ class SageMakerDomainIntegrationTest {
             post("DescribeUserProfile", """
                     {"DomainId":"%s","UserProfileName":"%s"}
                     """.formatted(domainId, profile)).then().statusCode(400)
-                    .body("message", equalTo("UserProfile [" + arn + "] does not exist."));
+                    .body("Message", equalTo("UserProfile [" + arn + "] does not exist."));
         } finally {
             if (domainId != null) {
                 if (profileCreated) {
@@ -177,7 +177,7 @@ class SageMakerDomainIntegrationTest {
     void describeUnknownDomainUsesTheDocumentedResourceNotFoundError() {
         post("DescribeDomain", "{\"DomainId\":\"d-missing\"}")
                 .then().statusCode(400).body("__type", equalTo("ResourceNotFound"))
-                .body("message", equalTo("Domain [arn:aws:sagemaker:us-east-1:000000000000:domain/"
+                .body("Message", equalTo("Domain [arn:aws:sagemaker:us-east-1:000000000000:domain/"
                         + "d-missing] does not exist."));
     }
 
@@ -186,7 +186,7 @@ class SageMakerDomainIntegrationTest {
         post("DescribeUserProfile", """
                 {"DomainId":"d-missing","UserProfileName":"missing"}
                 """).then().statusCode(400).body("__type", equalTo("ResourceNotFound"))
-                .body("message", equalTo("UserProfile [arn:aws:sagemaker:us-east-1:000000000000:"
+                .body("Message", equalTo("UserProfile [arn:aws:sagemaker:us-east-1:000000000000:"
                         + "user-profile/d-missing/missing] does not exist."));
     }
 
@@ -375,7 +375,7 @@ class SageMakerDomainIntegrationTest {
             profileCreated = true;
             post("DeleteDomain", "{\"DomainId\":\"%s\"}".formatted(first), auth)
                     .then().statusCode(400).body("__type", equalTo("ResourceInUse"))
-                    .body("message", equalTo("Unable to delete Domain [arn:aws:sagemaker:us-east-1:"
+                    .body("Message", equalTo("Unable to delete Domain [arn:aws:sagemaker:us-east-1:"
                             + account + ":domain/" + first + "] because UserProfile(s) are associated with it."));
             post("DescribeDomain", "{\"DomainId\":\"%s\"}".formatted(first))
                     .then().statusCode(400).body("__type", equalTo("ResourceNotFound"));

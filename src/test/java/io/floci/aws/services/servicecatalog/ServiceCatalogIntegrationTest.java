@@ -217,7 +217,7 @@ class ServiceCatalogIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidParametersException"))
-                .body("message", equalTo("PortfolioId is required"));
+                .body("Message", equalTo("PortfolioId is required"));
     }
 
     @Test
@@ -249,7 +249,7 @@ class ServiceCatalogIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("InvalidParametersException"))
-                .body("message", equalTo("PortfolioId is required"));
+                .body("Message", equalTo("PortfolioId is required"));
     }
 
     @Test

@@ -211,7 +211,7 @@ class KmsKeyArnEnforcementIntegrationTest {
         keyCall(session, "DescribeKey", "{\"KeyId\": \"" + keyArn + "\"}").then().statusCode(200);
         keyCall(session, "Encrypt", encryptBody(keyArn))
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
+                .body("Message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
                         + " because no resource-based policy allows the kms:Encrypt action"));
 
         putKeyPolicy(keyArn, delegating("\"kms:DescribeKey\",\"kms:GetKeyPolicy\",\"kms:PutKeyPolicy\",\"kms:Encrypt\""));
@@ -465,7 +465,7 @@ class KmsKeyArnEnforcementIntegrationTest {
 
         keyCall(session, "ReplicateKey", "{\"KeyId\": \"" + keyArn + "\", \"ReplicaRegion\": \"us-west-2\"}")
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("kms:CreateKey"));
+                .body("Message", containsString("kms:CreateKey"));
     }
 
     /**
@@ -609,7 +609,7 @@ class KmsKeyArnEnforcementIntegrationTest {
                 + "\", \"EncryptionContext\": {\"Dept\": \"IT\"}}";
 
         keyCall(grantee, "Encrypt", encrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
+                .body("Message", containsString(" is not authorized to perform: kms:Encrypt on resource: " + keyArn
                         + " because no identity-based policy allows the kms:Encrypt action"));
         String encryptGrant = accountCall("CreateGrant", "{\"KeyId\": \"" + keyArn + "\", \"GranteePrincipal\": \""
                 + granteeArn + "\", \"Operations\": [\"Encrypt\"]}").then().statusCode(200).extract().path("GrantId");

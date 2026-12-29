@@ -106,7 +106,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
                     + "constraint: Member must not be null"));
     }
 
@@ -255,7 +255,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
                     + "constraint: Member must not be null"));
     }
 
@@ -348,7 +348,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value null at 'priceListArn' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value null at 'priceListArn' failed to satisfy "
                     + "constraint: Member must not be null"));
     }
 
@@ -555,14 +555,14 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value '101' at 'maxResults' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value '101' at 'maxResults' failed to satisfy "
                     + "constraint: Member must have value less than or equal to 100"));
 
         getProducts("{\"ServiceCode\":\"AmazonEC2\",\"MaxResults\":0}")
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
                     + "constraint: Member must have value greater than or equal to 1"));
     }
 
@@ -572,7 +572,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidNextTokenException"))
-            .body("message", equalTo("NextToken is invalid. "));
+            .body("Message", equalTo("NextToken is invalid. "));
     }
 
     /** The Filters list and each filter's members are held to the shapes botocore models. */
@@ -585,7 +585,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value at 'filters' failed to satisfy "
+            .body("Message", equalTo("1 validation error detected: Value at 'filters' failed to satisfy "
                     + "constraint: Member must have length less than or equal to 50"));
     }
 
@@ -599,7 +599,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value '" + field + "' at "
+            .body("Message", equalTo("1 validation error detected: Value '" + field + "' at "
                     + "'filters.2.member.field' failed to satisfy constraint: "
                     + "Member must have length less than or equal to 1024"));
     }
@@ -610,7 +610,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value null at 'filters.1.member.field' failed to "
+            .body("Message", equalTo("1 validation error detected: Value null at 'filters.1.member.field' failed to "
                     + "satisfy constraint: Member must not be null"));
     }
 
@@ -621,7 +621,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("1 validation error detected: Value '' at 'filters.1.member.value' failed to "
+            .body("Message", equalTo("1 validation error detected: Value '' at 'filters.1.member.value' failed to "
                     + "satisfy constraint: Member must have length greater than or equal to 1"));
     }
 
@@ -633,7 +633,7 @@ class PricingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", startsWith("1 validation error detected: Value 'EXACT' at 'filters.1.member.type' "
+            .body("Message", startsWith("1 validation error detected: Value 'EXACT' at 'filters.1.member.type' "
                     + "failed to satisfy constraint: Member must satisfy enum value set: ["));
     }
 

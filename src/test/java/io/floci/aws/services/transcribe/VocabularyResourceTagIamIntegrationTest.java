@@ -91,13 +91,13 @@ class VocabularyResourceTagIamIntegrationTest {
         allow(iam, user, arn + "terms" + suffix);
         for (String action : List.of("GetVocabulary", "DeleteVocabulary")) {
             transcribe(action, body, signed).statusCode(400).body("__type", containsString("AccessDenied"))
-                    .body("message", containsString("transcribe:" + action + " on resource: " + arn + name + " "));
+                    .body("Message", containsString("transcribe:" + action + " on resource: " + arn + name + " "));
         }
         allow(iam, user, arn + name);
         transcribe("GetVocabulary", body, signed).statusCode(200).body("VocabularyName", equalTo(name));
         transcribe("DeleteVocabulary", body, signed).statusCode(200);
         transcribe("GetVocabulary", body, signed).statusCode(400)
-                .body("message", containsString("failed to satisfy constraint"));
+                .body("Message", containsString("failed to satisfy constraint"));
     }
 
     private void allow(String iam, String user, String resource) {

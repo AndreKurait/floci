@@ -85,7 +85,7 @@ class SecretsManagerCrossAccountReplicaIntegrationTest {
         // The two accounts are in no organization, which the default restriction asks for.
         call(owner, "AssociateCrossAccountReplica", link()).statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", allOf(startsWith("User: arn:aws:iam::" + owner + ":root is not authorized to perform: "
+                .body("Message", allOf(startsWith("User: arn:aws:iam::" + owner + ":root is not authorized to perform: "
                         + "secretsmanager:AcceptCrossAccountReplication on resource: " + replicaArn),
                         containsString("with an explicit deny in a resource-based policy")));
         call(owner, "AssociateCrossAccountReplica", unrestricted()).statusCode(200)
@@ -116,14 +116,14 @@ class SecretsManagerCrossAccountReplicaIntegrationTest {
     void theCallerOfEachChangeNeedsTheReplicasKeyAndTheAccept() {
         // The key's policy lets nobody of the primary's account use it yet.
         call(owner, "AssociateCrossAccountReplica", unrestricted()).statusCode(400)
-                .body("__type", equalTo("AccessDeniedException")).body("message", containsString("kms:Encrypt"));
+                .body("__type", equalTo("AccessDeniedException")).body("Message", containsString("kms:Encrypt"));
         allowPrimaryAccount();
 
         String user = user("""
                 {"Effect":"Allow","Action":["secretsmanager:AssociateCrossAccountReplica",\
                 "secretsmanager:GetSecretValue","secretsmanager:PutSecretValue","kms:*"],"Resource":"*"}""");
         call(user, "AssociateCrossAccountReplica", unrestricted()).statusCode(400)
-                .body("message", containsString("secretsmanager:AcceptCrossAccountReplication"));
+                .body("Message", containsString("secretsmanager:AcceptCrossAccountReplication"));
         call(owner, "AssociateCrossAccountReplica", unrestricted()).statusCode(200);
 
         // Writing the primary succeeds, and the copy fails as this caller may not encrypt under the replica's key.
@@ -148,7 +148,7 @@ class SecretsManagerCrossAccountReplicaIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"secretsmanager:PolicyName\":\"%s\"}}}";
         for (String refused : new String[] {action, action + delete.formatted("default")}) {
             call(userOf(other, refused), "StopReplicationToReplica", named(replicaArn)).statusCode(400)
-                    .body("message", containsString("secretsmanager:DeleteResourcePolicy"));
+                    .body("Message", containsString("secretsmanager:DeleteResourcePolicy"));
         }
         call(userOf(other, action + delete.formatted("cross-account-replication")), "StopReplicationToReplica",
                 named(replicaArn)).statusCode(200);

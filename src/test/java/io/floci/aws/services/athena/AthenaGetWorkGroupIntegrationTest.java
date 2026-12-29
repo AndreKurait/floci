@@ -49,7 +49,7 @@ class AthenaGetWorkGroupIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+            .body("Message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
                     + "not be null"));
     }
 
@@ -135,7 +135,7 @@ class AthenaGetWorkGroupIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("WorkGroup athena-workgroup-missing is not found."));
+            .body("Message", equalTo("WorkGroup athena-workgroup-missing is not found."));
     }
 
     @Test

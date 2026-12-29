@@ -191,7 +191,7 @@ class DynamoDbBackupIntegrationTest {
                 ddb(action, "{\"BackupArn\": \"" + arn + "\"}")
                         .statusCode(400)
                         .body("__type", containsString("AccessDeniedException"))
-                        .body("message", equalTo("Access is denied"));
+                        .body("Message", equalTo("Access is denied"));
             }
             ddb("RestoreTableFromBackup", "{\"BackupArn\": \"" + arn + "\", \"TargetTableName\": \"a b\"}")
                     .statusCode(400)
@@ -252,7 +252,7 @@ class DynamoDbBackupIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("AccessDeniedException"))
-                .body("message", equalTo("Access is denied"));
+                .body("Message", equalTo("Access is denied"));
     }
 
     @Test

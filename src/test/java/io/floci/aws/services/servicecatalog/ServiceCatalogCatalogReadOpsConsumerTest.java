@@ -138,7 +138,7 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", equalTo("PortfolioId is required"));
+            .body("Message", equalTo("PortfolioId is required"));
     }
 
     /**
@@ -154,7 +154,7 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", startsWith("Type must be one of"));
+            .body("Message", startsWith("Type must be one of"));
     }
 
     // ---------- CreatePortfolioShare ----------
@@ -171,7 +171,7 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", startsWith("OrganizationNode.Type must be one of"));
+            .body("Message", startsWith("OrganizationNode.Type must be one of"));
     }
 
     /** botocore pins AccountId to ^[0-9]{12}$; a short id used to become a share key. */
@@ -183,7 +183,7 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", startsWith("AccountId must be a 12-digit"));
+            .body("Message", startsWith("AccountId must be a 12-digit"));
     }
 
     // ---------- ListPortfoliosForProduct ----------
@@ -265,7 +265,7 @@ class ServiceCatalogCatalogReadOpsConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParametersException"))
-            .body("message", equalTo("SourceProductArn is required"));
+            .body("Message", equalTo("SourceProductArn is required"));
     }
 
     @Test

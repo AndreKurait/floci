@@ -224,7 +224,7 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
                         """.formatted(rule, QUEUE, CLUSTER, fields))
                 .when().post("/").then().statusCode(400)
                 .body("__type", equalTo(type))
-                .body("message", equalTo(message));
+                .body("ValidationException".equals(type) ? "message" : "Message", equalTo(message));
         assertTrue(client.listTargetsByRule(request -> request.rule(rule)).targets().isEmpty());
     }
 }
