@@ -13,6 +13,9 @@ import java.util.stream.Stream;
 /** ClientToken replays, for the EC2 calls that return what an earlier call with the same token made. */
 final class Ec2ClientTokens {
 
+    /** What a call says of a token sent again with another request, where no recorded answer of AWS says it. */
+    static final String PARAMETERS_DIFFER = "Parameters differ from the previous request with this ClientToken.";
+
     private Ec2ClientTokens() {
     }
 
@@ -45,7 +48,7 @@ final class Ec2ClientTokens {
                                   Function<T, List<String>> parametersOf, Function<T, Map<String, String>> tagsOf) {
         return replay(clientToken, candidates, tokenOf,
                 first -> parameters.equals(parametersOf.apply(first)) && tags.equals(tagsOf.apply(first)),
-                "Parameters differ from the previous request with this ClientToken.");
+                PARAMETERS_DIFFER);
     }
 
     /** As above, for a create whose replay is not compared with the first request. */

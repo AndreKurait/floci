@@ -435,7 +435,7 @@ public class FlowLogService {
         return deleted;
     }
 
-    private Optional<FlowLog> flowLogOf(String region, String id) {
+    Optional<FlowLog> flowLogOf(String region, String id) {
         return flowLogs.get(id)
                 .filter(log -> region == null || log.getRegion() == null || region.equals(log.getRegion()));
     }

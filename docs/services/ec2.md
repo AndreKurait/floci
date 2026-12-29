@@ -1529,6 +1529,22 @@ DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so th
 not known to refuse it. Of the other actions that answer in pages, DescribeInstances, DescribeNetworkInterfaces and
 DescribeFleets refuse it too, and DescribeVolumes answers it.
 
+### Client tokens
+
+A request sent again with its `ClientToken` is answered with what the first one made, as it is now, and makes nothing.
+Other parameters or creation tags under the same token are refused with `IdempotentParameterMismatch`. That holds for
+AllocateHosts, AuthorizeClientVpnIngress, CopyImage, CreateClientVpnRoute, CreateLaunchTemplate,
+CreateLaunchTemplateVersion, CreateManagedPrefixList, CreateNetworkAcl, CreateNetworkInterface, CreateRouteTable,
+ModifyLaunchTemplate and RequestSpotInstances, and for the actions whose own entry says so. ModifyLaunchTemplate sent
+again names the default version the first request set and leaves a later one in place.
+
+CreateFlowLogs answers a token it has seen with the first request's flow logs whatever else the request says, as AWS
+does, and refuses a token of more than 64 characters. When a request makes only some of its flow logs, its token is not
+kept.
+
+A token counts for one action of an account in one Region, for as long as something its request made is there. After
+that it may be used again.
+
 ### Instances
 
 | Action | Description |

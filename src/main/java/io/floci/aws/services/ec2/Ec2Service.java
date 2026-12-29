@@ -31922,6 +31922,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         };
     }
 
+    // What a request with a client token made, as it is now, for Ec2CreationTokens: empty once it is gone.
+
+    Optional<NetworkAcl> networkAclById(String region, String id) {
+        return networkAcls.get(key(region, id));
+    }
+
+    Optional<RouteTable> routeTableById(String region, String id) {
+        return routeTables.get(key(region, id));
+    }
+
+    Optional<ManagedPrefixList> managedPrefixListById(String region, String id) {
+        return managedPrefixLists.get(key(region, id));
+    }
+
+    Optional<NetworkInterface> networkInterfaceById(String region, String id) {
+        return networkInterfaces.get(key(region, id));
+    }
+
+    Optional<LaunchTemplate> launchTemplateById(String region, String id) {
+        return launchTemplates.get(key(region, id));
+    }
+
+    /** The version {@code number} of the template, as the request that added it was answered. */
+    Optional<LaunchTemplate> launchTemplateVersionById(String region, String id, String number) {
+        return launchTemplateById(region, id).flatMap(template -> {
+            synchronized (template) {
+                return template.getVersions().containsKey(number)
+                        ? Optional.of(copyForVersion(template, number)) : Optional.empty();
+            }
+        });
+    }
+
+    Optional<Image> registeredImageById(String region, String id) {
+        return registeredImages.get(key(region, id)).filter(image -> !DEREGISTERED_STATE.equals(image.getState()));
+    }
+
+    Optional<SpotInstanceRequest> spotInstanceRequestById(String region, String id) {
+        return spotInstanceRequests.get(key(region, id));
+    }
+
+    Optional<Host> hostById(String region, String id) {
+        return hosts.get(key(region, id)).filter(host -> !"released".equals(host.getState()));
+    }
+
     /**
      * The store holding the records of the resource type {@code type}, as the Service Reference names the type, under
      * the Region and id of each ({@link #key}), its records being what Describe answers for it; null for a type kept
