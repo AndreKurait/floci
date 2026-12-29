@@ -39,17 +39,18 @@ final class Ec2MetadataNamespace {
      * {@code sshHostPort} of 0 or less publishes no host port for SSH.
      */
     String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6) {
-        return create(instanceId, accountId, region, sshHostPort, ipv6, null, null, null);
+        return create(instanceId, accountId, region, sshHostPort, ipv6, null, null, null, null);
     }
 
     /**
      * As above, created on {@code network}, when given, at {@code address} when given, with {@code resolver} as its
      * DNS server when given: an instance's own VPC network at its leased address, which it is then on alone from the
      * start, or the EC2 control network, at the address Docker picks, with its gateway as resolver. Otherwise on the
-     * network Floci's containers share, with Floci's resolver there.
+     * network Floci's containers share, with Floci's resolver there. {@code hostName}, when given, is the host name of
+     * the helper and of the guest that joins it.
      */
     String create(String instanceId, String accountId, String region, int sshHostPort, boolean ipv6,
-                  String network, String address, String resolver) {
+                  String network, String address, String resolver, String hostName) {
         String image = config.services().ec2().metadataHelperImage();
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder, image, DEFAULT_IMAGE,
                 "/docker/network-helper.Dockerfile");
@@ -67,7 +68,8 @@ final class Ec2MetadataNamespace {
         } else {
             builder.withDockerNetwork(Optional.empty());
         }
-        builder.withEmbeddedDns()
+        builder.withDnsName(hostName)
+                .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("exec sleep 2147483647"))

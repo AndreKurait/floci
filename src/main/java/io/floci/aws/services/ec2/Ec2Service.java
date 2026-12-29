@@ -2120,6 +2120,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (containerManager != null) {
             containerManager.setPersister(persister);
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
+            containerManager.setVpcDomainName(this::vpcDomainName);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
             containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
@@ -13435,6 +13436,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             associateDhcpOptions(region, dhcpOptionsId, vpcId);
             return true;
         }
+    }
+
+    /**
+     * The {@code domain-name} of the DHCP options of the instance's VPC, which may be another account's shared one;
+     * null for a VPC without options or for options without the name, where EC2 gives the instance none either.
+     */
+    String vpcDomainName(Instance instance) {
+        String region = instance.getRegion();
+        String owner = findVpcOwnerAccount(region, instance.getVpcId()).orElse(instance.getOwnerId());
+        return AccountAwareStorageBackend.getInAccount(vpcs, owner, key(region, instance.getVpcId()))
+                .map(Vpc::getDhcpOptionsId)
+                .flatMap(id -> AccountAwareStorageBackend.getInAccount(dhcpOptions, owner, key(region, id)))
+                .flatMap(options -> options.getConfigurations().stream()
+                        .filter(configuration -> "domain-name".equals(configuration.getKey())).findFirst())
+                .map(configuration -> String.join(" ", configuration.getValues()))
+                .orElse(null);
     }
 
     private DhcpOptions getRequiredDhcpOptions(String region, String dhcpOptionsId) {

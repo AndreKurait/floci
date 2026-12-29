@@ -109,6 +109,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
@@ -1335,6 +1336,11 @@ public class Ec2ContainerManager {
                 .map(network -> requireControlNetwork(instanceId, network));
         Optional<String> ownNetwork = control.isPresent() ? Optional.empty()
                 : prepared.filter(network -> reachesFlociOn(instanceId, network));
+        // Docker also answers a host name, even one that is no alias, on each network the helper is on, with its
+        // address there. On the instance's own VPC network that is the private address the name stands for. On the
+        // network all instances share, instances of several VPCs can have the same name, and none has its private
+        // address there, so on it, as on the control network, the guest keeps its helper's ID.
+        String hostName = ownNetwork.isPresent() ? instance.getPrivateDnsName() : null;
 
         // An sshHostPort of 0 publishes no host port: with disable-ssh-host-publishing, none is allocated.
         IntFunction<StartedContainer> start = sshHostPort -> {
@@ -1362,18 +1368,18 @@ public class Ec2ContainerManager {
                     namespace = firewallManager.createNamespace("ec2", instanceId, accountId, region, ownNetwork,
                             sshHostPort > 0 ? Map.of(22, sshHostPort) : Map.of(), Map.of(),
                             metadataNamespaces.sshHostBindAddress(), null, ipv6, List.of(), List.of(),
-                            ownNetwork.map(network -> leasedPrivateIp).orElse(null));
+                            ownNetwork.map(network -> leasedPrivateIp).orElse(null), hostName);
                     helperId = namespace.helperId();
                 } else if (control.isPresent()) {
                     // On the control network alone at first, with its gateway as resolver; the VPC network joins next.
                     helperResolver = control.get().gateway();
                     helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
-                            control.get().network(), null, helperResolver);
+                            control.get().network(), null, helperResolver, hostName);
                 } else {
                     helperResolver = ownNetwork.map(this::resolverOn).orElse(null);
                     helperId = metadataNamespaces.create(instanceId, accountId, region, sshHostPort, ipv6,
                             ownNetwork.orElse(null), ownNetwork.map(network -> leasedPrivateIp).orElse(null),
-                            helperResolver);
+                            helperResolver, hostName);
                 }
                 networkHelpers.put(instanceId, helperId);
                 Optional<String> vpcNetwork = vpcNetworkManager.attach(instance.getOwnerId(), region, instance.getVpcId(),
@@ -1422,6 +1428,7 @@ public class Ec2ContainerManager {
                 if (vpcAddress != null) {
                     // Once the helper is on all its networks: Docker writes a line for each one that it joins.
                     nameOwnAddress(helperId, instance, vpcAddress);
+                    searchVpcDomain(helperId, instance);
                 }
                 if (isLaunchCancelled(instance)) {
                     throw new IllegalStateException("EC2 launch was canceled before guest startup");
@@ -2141,6 +2148,15 @@ public class Ec2ContainerManager {
 
     /** Null outside CDI, as in tests that do not set it, where no instance is placed on a control network. */
     private volatile Ec2ControlNetwork controlNetwork;
+
+    /** The domain name an instance's VPC gives it by its DHCP options; null when it gives none. */
+    void setVpcDomainName(Function<Instance, String> vpcDomainName) {
+        this.vpcDomainName = vpcDomainName;
+    }
+
+    /** Outside the EC2 service the domain name of the default DHCP options. */
+    private volatile Function<Instance, String> vpcDomainName =
+            instance -> AwsRegions.ec2PrivateDnsDomain(instance.getRegion());
 
     void setNamespaceListener(NamespaceListener namespaceListener) {
         this.namespaceListener = namespaceListener;
@@ -5838,9 +5854,44 @@ public class Ec2ContainerManager {
                 // As text: awk reads a container id such as 41e981025755 as a number otherwise.
                 "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i \"\" == name \"\") next; print }' "
                         + "\"$3\")",
-                "printf '%s\\n%s\\t%s%s\\n' \"$hosts\" \"$1\" \"${2:+$2 ${2%%.*} }\" \"$name\" > \"$3\"");
+                "names=${2:+$2 ${2%%.*}}",
+                // The host name is the private DNS name already where the helper was created with it.
+                "[ \"$name\" = \"$2\" ] || names=\"${names:+$names }$name\"",
+                "printf '%s\\n%s\\t%s\\n' \"$hosts\" \"$1\" \"$names\" > \"$3\"");
         return new String[] {"sh", "-c", script, "own-name", privateAddress,
                 privateDnsName == null ? "" : privateDnsName, hostsFile};
+    }
+
+    /**
+     * Has the guest complete a short name with the domain name of its VPC's DHCP options, as an instance on EC2 does
+     * with the one its DHCP lease gives. The guest shares the resolver file of its network helper. Without security-group
+     * enforcement that file is read-only on an internal network, as other containers there have the same one, and the
+     * guest completes no short name.
+     */
+    private void searchVpcDomain(String helperId, Instance instance) {
+        String domain = vpcDomainName.apply(instance);
+        if (domain == null || domain.isBlank()) {
+            return;
+        }
+        ContainerExec.Result result = execInContainerForResult(helperId,
+                searchDomainCommand(domain, "/etc/resolv.conf"), 30);
+        if (result.exitCode() != 0) {
+            LOG.infov("EC2 instance {0} does not complete short names with {1}: {2}",
+                    instance.getInstanceId(), domain, result.summary());
+        }
+    }
+
+    /**
+     * Docker's {@code ndots:0} goes, as an instance's file has none: with it, some resolvers never complete a name.
+     * Written into the file, as Docker mounts it and it cannot be replaced.
+     */
+    static String[] searchDomainCommand(String domain, String resolverFile) {
+        String script = String.join("\n",
+                "set -eu",
+                "kept=$(sed -e '/^search[[:space:]]/d' -e '/^domain[[:space:]]/d' "
+                        + "-e '/^options[[:space:]]/s/[[:space:]]ndots:[0-9]*//' -e '/^options[[:space:]]*$/d' \"$2\")",
+                "printf 'search %s\\n%s\\n' \"$1\" \"$kept\" > \"$2\"");
+        return new String[] {"sh", "-c", script, "search-domain", domain.strip().replaceAll("\\s+", " "), resolverFile};
     }
 
     /** The primary interface when guest IPv6 is enabled and it holds an IPv6 address, else null. */

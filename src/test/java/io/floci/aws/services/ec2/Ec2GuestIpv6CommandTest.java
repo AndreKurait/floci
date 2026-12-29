@@ -69,6 +69,39 @@ class Ec2GuestIpv6CommandTest {
         assertEquals(3, Files.readAllLines(hosts).size());
     }
 
+    @Test
+    void aGuestWhoseHostNameIsItsPrivateDnsNameIsNamedOnce(@TempDir Path directory) throws Exception {
+        Path own = Files.writeString(directory.resolve("hostname"), "ip-10-1-2-10.ec2.internal\n");
+        Path hosts = Files.writeString(directory.resolve("hosts"),
+                "127.0.0.1\tlocalhost\n10.1.2.10\tip-10-1-2-10.ec2.internal ip-10-1-2-10\n");
+        String[] command = Ec2ContainerManager.ownNameCommand("10.1.2.10", "ip-10-1-2-10.ec2.internal",
+                hosts.toString());
+        command[2] = command[2].replace("/proc/sys/kernel/hostname", own.toString());
+
+        run(command);
+
+        assertEquals(List.of("127.0.0.1\tlocalhost", "10.1.2.10\tip-10-1-2-10.ec2.internal ip-10-1-2-10"),
+                Files.readAllLines(hosts));
+    }
+
+    /** With Docker's {@code ndots:0} some resolvers never complete a name; the file's other options stay. */
+    @Test
+    void theGuestCompletesShortNamesWithItsVpcsDomain(@TempDir Path directory) throws Exception {
+        Path resolver = Files.writeString(directory.resolve("resolv.conf"),
+                "nameserver 10.1.2.2\nsearch old.example\noptions ndots:0\n");
+
+        run(Ec2ContainerManager.searchDomainCommand("ec2.internal", resolver.toString()));
+
+        assertEquals(List.of("search ec2.internal", "nameserver 10.1.2.2"), Files.readAllLines(resolver));
+
+        Files.writeString(resolver, "nameserver 10.1.2.2\noptions edns0 ndots:0 trust-ad\n");
+
+        run(Ec2ContainerManager.searchDomainCommand("a.example\n b.example", resolver.toString()));
+
+        assertEquals(List.of("search a.example b.example", "nameserver 10.1.2.2", "options edns0 trust-ad"),
+                Files.readAllLines(resolver));
+    }
+
     /** Such container ids read as numbers, which awk may find equal to each other, or not equal to themselves. */
     @Test
     void theGuestsOwnNameIsComparedAsText(@TempDir Path directory) throws Exception {
