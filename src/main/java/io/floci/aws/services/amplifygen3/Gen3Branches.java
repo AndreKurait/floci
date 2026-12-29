@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.util.Optional;
@@ -114,7 +115,7 @@ public class Gen3Branches {
         }
         JsonNode own = environment.settings().path("Backend");
         return new Backend(name, settings.path("MigrationsDirectory").stringValue(null), member(own, "Auth"),
-                member(own, "Database"));
+                member(own, "Database"), null);
     }
 
     private static JsonNode member(JsonNode settings, String name) {
@@ -226,6 +227,11 @@ public class Gen3Branches {
                 store.put(current.withDatabase(applied));
             });
         }
+    }
+
+    /** A connection to the database of the branch as the owner of the tables of the app. */
+    Connection connect(Gen3Branch branch) throws SQLException {
+        return Gen3Databases.connect(wake(branch));
     }
 
     /** Starts the database. A branch that was deleted meanwhile leaves none behind. */
