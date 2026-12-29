@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.SAMLProviderService;
+import io.floci.aws.services.iam.SAMLProviderService.EncryptionChange;
 import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
@@ -24,7 +24,8 @@ import java.util.Set;
 /**
  * Provisions {@code AWS::IAM::SAMLProvider}, whose metadata says whose assertions a role that trusts it takes: each
  * request needs the permission it needs when it is made directly, and finds only a provider of the caller's account.
- * {@code Ref} and {@code Arn} are the provider's ARN. A property an update's template leaves out stays as it is.
+ * {@code Ref} and {@code Arn} are the provider's ARN. A property an update's template leaves out stays as it is. A
+ * change of {@code AddPrivateKey} or {@code RemovePrivateKey} replaces the provider, as its schema has it.
  */
 @ApplicationScoped
 public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
@@ -50,17 +51,18 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** What a stack decides of a provider besides its name and tags; null is what is left as it is. */
-    private record Settings(String metadata, ContextProvider context, String instanceArn) {
+    private record Settings(String metadata, ContextProvider context, String instanceArn, String encryptionMode) {
 
         static Settings of(SAMLProvider provider) {
             return new Settings(provider.getMetadataDocument(), provider.getContextProvider(),
-                    provider.getIdentityCenterInstanceArn());
+                    provider.getIdentityCenterInstanceArn(), provider.requiresEncryption() ? "Required" : "Allowed");
         }
 
         /** These settings, with those of {@code held} for what the template does not give. */
         Settings over(Settings held) {
             return new Settings(metadata == null ? held.metadata : metadata, context == null ? held.context : context,
-                    instanceArn == null ? held.instanceArn : instanceArn);
+                    instanceArn == null ? held.instanceArn : instanceArn,
+                    encryptionMode == null ? held.encryptionMode : encryptionMode);
         }
     }
 
@@ -84,10 +86,6 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         if (update && SettledValues.unchanged(r, props, digest, ctx)) {
             return;
         }
-        if ("Required".equals(ctx.resolveOptional(props, "AssertionEncryptionMode"))) {
-            throw new AwsException("UnsupportedOperation", TYPE + " with AssertionEncryptionMode Required is not"
-                    + " supported: encrypted SAML assertions can't be read.", 400);
-        }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
             // What the update leaves is not written again: it may have been changed outside the stack since.
@@ -95,7 +93,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         } else {
             String name = ctx.resolveOptional(props, "Name");
             create(r, name == null ? ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false) : name,
-                    settings(props, ctx), tags, ctx);
+                    settings(props, ctx), ctx.resolveOptional(props, "AddPrivateKey"), tags, ctx);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         SettledValues.record(r, digest);
@@ -106,18 +104,22 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
                 IamOidcProviderCfnProvisioner.isGiven(props, "ContextProvider", ctx)
                         ? IamOidcProviderCfnProvisioner.context(
                                 ctx.engine().resolvePropertyShape(props.get("ContextProvider")), ctx) : null,
-                ctx.resolveOptionalLimit(props, "IdentityCenterInstanceArn", TYPE));
+                ctx.resolveOptionalLimit(props, "IdentityCenterInstanceArn", TYPE),
+                ctx.resolveOptional(props, "AssertionEncryptionMode"));
     }
 
-    private void create(StackResource r, String name, Settings settings, Map<String, String> tags,
+    private void create(StackResource r, String name, Settings settings, String privateKey, Map<String, String> tags,
                         ProvisionContext ctx) {
+        // Without the private key: no condition reads it.
         Map<String, String> request = CfnIam.form("Name", name, "SAMLMetadataDocument", settings.metadata(),
-                "IdentityCenterInstanceArn", settings.instanceArn());
+                "IdentityCenterInstanceArn", settings.instanceArn(),
+                "AssertionEncryptionMode", settings.encryptionMode());
         CfnIam.putContextProvider(request, settings.context());
         CfnIam.putCheckedTags("CreateSAMLProvider", request, tags);
         access.requireIam("iam:CreateSAMLProvider", request);
         publish(r, providers.create(AwsRegions.partitionFor(ctx.region()), ctx.accountId(), name, settings.metadata(),
-                tags, settings.context(), settings.instanceArn()), ctx.accountId());
+                tags, settings.context(), settings.instanceArn(),
+                new EncryptionChange(settings.encryptionMode(), privateKey, null)), ctx.accountId());
     }
 
     private void update(StackResource r, Settings written, Map<String, String> tags, ProvisionContext ctx) {
@@ -139,7 +141,8 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static ObjectNode put(ObjectNode snapshot, Settings held) {
-        snapshot.put("metadata", held.metadata()).put("instanceArn", held.instanceArn());
+        snapshot.put("metadata", held.metadata()).put("instanceArn", held.instanceArn())
+                .put("encryptionMode", held.encryptionMode());
         return snapshot.set("context", MAPPER.valueToTree(held.context()));
     }
 
@@ -158,7 +161,9 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
                         context.isMissingNode() ? now.context()
                                 : context.isObject() ? MAPPER.treeToValue(context, ContextProvider.class) : null,
                         snapshot.has("instanceArn") ? CfnRollback.snapshotText(snapshot, "instanceArn")
-                                : now.instanceArn());
+                                : now.instanceArn(),
+                        snapshot.has("encryptionMode") ? CfnRollback.snapshotText(snapshot, "encryptionMode")
+                                : now.encryptionMode());
         settle(r, r.getPhysicalId(), held, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
     }
@@ -174,6 +179,12 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
             access.requireIam("iam:UpdateSAMLProvider",
                     CfnIam.form("SAMLProviderArn", arn, "SAMLMetadataDocument", desired.metadata()));
             providers.update(account, arn, desired.metadata());
+        }
+        if (!desired.encryptionMode().equals(Settings.of(held).encryptionMode())) {
+            access.requireIam("iam:UpdateSAMLProvider", CfnIam.form("SAMLProviderArn", arn,
+                    "AssertionEncryptionMode", desired.encryptionMode()));
+            providers.update(account, arn, null, null, null, false, false,
+                    new EncryptionChange(desired.encryptionMode(), null, null));
         }
         // An Identity Center instance needs the context provider, so it goes first and comes last.
         if (desired.instanceArn() == null && held.getIdentityCenterInstanceArn() != null) {
@@ -194,7 +205,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
                 "RemoveContextProvider", context == null ? "true" : null);
         CfnIam.putContextProvider(request, context);
         access.requireIam("iam:UpdateSAMLProvider", request);
-        providers.update(account, arn, null, context, null, context == null, false);
+        providers.update(account, arn, null, context, null, context == null, false, EncryptionChange.NONE);
     }
 
     /** Associates the IAM Identity Center instance, or with {@code null} ends the association there is. */
@@ -202,7 +213,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         access.requireIam("iam:UpdateSAMLProvider", CfnIam.form("SAMLProviderArn", arn,
                 "IdentityCenterInstanceArn", instanceArn,
                 "RemoveIdentityCenterInstance", instanceArn == null ? "true" : null));
-        providers.update(account, arn, null, null, instanceArn, false, instanceArn == null);
+        providers.update(account, arn, null, null, instanceArn, false, instanceArn == null, EncryptionChange.NONE);
     }
 
     private void tag(String account, String arn, Map<String, String> tags) {

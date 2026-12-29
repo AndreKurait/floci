@@ -10,6 +10,8 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPairGenerator;
+import java.util.Base64;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -141,11 +143,73 @@ class CloudFormationIamSamlProviderIntegrationTest extends CloudFormationEnforce
     }
 
     @Test
-    void encryptedAssertionsAreNotTaken() {
-        deploy("CreateStack", root, template("first").replace("\"Name\"",
-                "\"AssertionEncryptionMode\":\"Required\",\"Name\""), "ROLLBACK_COMPLETE");
-
+    void aProviderThatRequiresEncryptionNeedsItsPrivateKey() throws Exception {
+        deploy("CreateStack", root, encrypted("Required", null), "ROLLBACK_COMPLETE");
         iam("GetSAMLProvider", "SAMLProviderArn", arn).statusCode(404);
+        deleteStack(root);
+
+        String key = privateKey();
+        deploy("CreateStack", caller(STACKS_ONLY, allow("iam:CreateSAMLProvider", "iam:TagSAMLProvider")),
+                encrypted("Required", key), "CREATE_COMPLETE");
+
+        assertThat(provider(), containsString("<AssertionEncryptionMode>Required</AssertionEncryptionMode>"));
+        assertThat(provider(), containsString("<KeyId>"));
+        assertThat(provider(), not(containsString("PRIVATE KEY")));
+    }
+
+    @Test
+    void theEncryptionModeChangesInPlaceAndComesBack() throws Exception {
+        String key = privateKey();
+        deploy("CreateStack", root, encrypted("Required", key), "CREATE_COMPLETE");
+        String keyId = keyId();
+
+        deploy("UpdateStack", caller(STACKS_ONLY), encrypted("Allowed", key), "UPDATE_ROLLBACK_COMPLETE");
+        assertEncryption("Required", keyId);
+        deploy("UpdateStack", root, encrypted("Allowed", key).replace("},\"Outputs\"",
+                CfnStackWaits.failingResourceAfter("Provider") + "},\"Outputs\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEncryption("Required", keyId);
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:UpdateSAMLProvider")), encrypted("Allowed", key),
+                "UPDATE_COMPLETE");
+        assertEncryption("Allowed", keyId);
+        // Out of the template it stays as it is, as the other properties of the provider do.
+        deploy("UpdateStack", root, encrypted("Required", key), "UPDATE_COMPLETE");
+        deploy("UpdateStack", root, encrypted(null, key), "UPDATE_COMPLETE");
+        assertEncryption("Required", keyId);
+    }
+
+    /** The schema has {@code AddPrivateKey} among its createOnlyProperties, and the provider has a name of its own. */
+    @Test
+    void anotherPrivateKeyNeedsAnotherProvider() throws Exception {
+        deploy("CreateStack", root, encrypted("Required", privateKey()), "CREATE_COMPLETE");
+        String keyId = keyId();
+
+        deploy("UpdateStack", root, encrypted("Required", privateKey()), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEncryption("Required", keyId);
+    }
+
+    private void assertEncryption(String mode, String keyId) {
+        assertThat(provider(), containsString("<AssertionEncryptionMode>" + mode + "</AssertionEncryptionMode>"));
+        assertEquals(keyId, keyId());
+    }
+
+    private String keyId() {
+        return XmlPath.from(provider())
+                .getString("GetSAMLProviderResponse.GetSAMLProviderResult.PrivateKeyList.member.KeyId");
+    }
+
+    private String encrypted(String mode, String key) {
+        return template("first").replace("\"Name\"", (mode == null ? "" : "\"AssertionEncryptionMode\":\"" + mode
+                + "\",") + (key == null ? "" : "\"AddPrivateKey\":\"" + key.replace("\n", "\\n") + "\",")
+                + "\"Name\"");
+    }
+
+    private static String privateKey() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, new byte[] {'\n'})
+                .encodeToString(generator.generateKeyPair().getPrivate().getEncoded())
+                + "\n-----END PRIVATE KEY-----\n";
     }
 
     private void assertHolds(String expected, String other) {

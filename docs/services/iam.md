@@ -1163,10 +1163,16 @@ gives for signing, or without a `use`. `UpdateSAMLProvider` parses a new `SAMLMe
 leaves the document unchanged, since it is optional on the request. A provider also keeps a `ContextProvider` for
 trusted identity propagation and an `IdentityCenterInstanceArn`, set, changed and removed as those of an OIDC provider
 are. "A single request can change either the context provider or the provider metadata, but not both", so an update that
-gives a document and changes the context provider is refused with `InvalidInput`. AWS's current `UpdateSAMLProvider`
-and `GetSAMLProvider` also manage an `AssertionEncryptionMode` and a private-key list for decrypting
-encrypted assertions; Floci's assertion verifier only checks signatures against a single certificate and
-does not model encrypted assertions at all, so neither of those is modeled here either.
+gives a document and changes the context provider is refused with `InvalidInput`.
+
+A provider can have up to two private keys, given with `AddPrivateKey` when it is created or updated and taken off with
+`RemovePrivateKey`, to read encrypted assertions with, the newest first. The key is an RSA key in PEM without a
+passphrase. `GetSAMLProvider` returns the ID and the time of each, never the key. An assertion is read where its content
+is encrypted with AES-128 or AES-256 in CBC or GCM mode and its key with RSA-OAEP, the algorithms the IAM user guide
+lists, and is then checked as one in the clear is. With `AssertionEncryptionMode` set to `Required`, which needs a
+private key, `AssumeRoleWithSAML` refuses an assertion that is not encrypted with `InvalidIdentityToken`. An
+`UpdateSAMLProvider` that names nothing to change succeeds, where AWS documents an error.
+
 `DeleteSAMLProvider` does not check or update any role whose trust policy still references the provider's
 ARN, matching AWS's own documented behavior: the delete succeeds regardless, and it is a later
 `AssumeRoleWithSAML` against the now-dangling ARN that fails, not this call. `CreateSAMLProvider` and
