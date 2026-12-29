@@ -92,7 +92,8 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
 
     /** The name takes no two hyphens in a row, which a stack's name and a shortened one may have. */
     private static String generated(StackResource r, ProvisionContext ctx) {
-        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false).replaceAll("-{2,}", "-");
+        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false,
+                name -> name.replaceAll("-{2,}", "-"));
     }
 
     private static String declared(ProvisionContext ctx, JsonNode props, String name) {

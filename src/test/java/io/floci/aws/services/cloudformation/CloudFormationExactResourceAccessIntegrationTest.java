@@ -8,6 +8,9 @@ import io.floci.aws.testing.ServiceCatalogRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -77,6 +80,57 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
                 containsString("is not authorized to perform: kinesisvideo:UpdateDataRetention"));
         deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "kinesisvideo:UpdateDataRetention", stream)),
                 videoStream(2), "UPDATE_COMPLETE");
+    }
+
+    /** AWS checks the request that makes the resource under the name the stack generates for it, the end of it too. */
+    @ParameterizedTest
+    @CsvSource({"SQS::Queue, sqs, CreateQueue, DeleteQueue, FifoQueue",
+        "SNS::Topic, sns, CreateTopic, DeleteTopic, FifoTopic"})
+    void whatHasNoNameIsMadeOnlyByWhoMayMakeItUnderTheNameItGets(String type, String service, String create,
+                                                                 String delete, String fifo) {
+        String made = "arn:aws:" + service + ":us-east-1:" + account + ":" + stack + "-Resource-";
+        String action = service + ":" + create;
+        String deletes = statement("Allow", service + ":" + delete, made + "*");
+        String unnamed = resource("AWS::" + type, "");
+        String first = resource("AWS::" + type, "\"" + fifo + "\": true");
+        assertMadeOnlyOn(action, made, first);
+
+        Map<String, String> ordered = caller(STACKS_ONLY, deletes, statement("Allow", action, made + "*.fifo"));
+        deploy("CreateStack", ordered, first, "CREATE_COMPLETE");
+        deploy("UpdateStack", ordered, unnamed, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action + " on resource: " + made));
+        deploy("UpdateStack", caller(STACKS_ONLY, deletes, statement("Allow", action, made + "*")), unnamed,
+                "UPDATE_COMPLETE");
+    }
+
+    /** Elastic Load Balancing's generated names are shorter than others and are asked for the same way. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBalancerOrGroupWithoutANameIsMadeAndReplacedOnlyUnderTheNameItGets(boolean balancer) {
+        String kind = balancer ? "LoadBalancer" : "TargetGroup";
+        String properties = balancer
+                ? "\"Type\": \"network\", \"Subnets\": [\"" + subnet("a") + "\"], \"Scheme\": \"%s\""
+                : "\"Protocol\": \"TCP\", \"VpcId\": \"" + Ec2Service.defaultVpcId("us-east-1", account)
+                        + "\", \"Port\": %s";
+        String first = resource("AWS::ElasticLoadBalancingV2::" + kind,
+                properties.formatted(balancer ? "internal" : "80"));
+        String second = resource("AWS::ElasticLoadBalancingV2::" + kind,
+                properties.formatted(balancer ? "internet-facing" : "8080"));
+        String action = "elasticloadbalancing:Create" + kind;
+        String made = "arn:aws:elasticloadbalancing:us-east-1:" + account + ":"
+                + (balancer ? "loadbalancer/net/" : "targetgroup/") + stack;
+        String own = statement("Allow", action, made + "*");
+        String others = statement("Allow", action, made + "-other*");
+        assertCreateRefused(caller(STACKS_ONLY, others), first, action, made);
+        deleteStack(root);
+
+        deploy("CreateStack", caller(STACKS_ONLY, own), first, "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, others), second, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + action + " on resource: " + made));
+        deploy("UpdateStack", caller(STACKS_ONLY, own,
+                statement("Allow", "elasticloadbalancing:Delete" + kind, made + "*")), second, "UPDATE_COMPLETE");
     }
 
     private String videoStream(int retention) {

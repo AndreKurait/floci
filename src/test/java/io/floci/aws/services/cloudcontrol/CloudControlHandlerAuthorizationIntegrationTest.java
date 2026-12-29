@@ -88,6 +88,29 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
     }
 
+    /** Of a type whose handler is asked for as it makes the resource, which is when that gets its name. */
+    @Test
+    void aCreateThatGivesNoNameNeedsItsCallAllowedUnderTheGeneratedOne() {
+        String user = uniqueName("cc-user");
+        String key = EnforcementFixtures.createUser(cleanup, port(), auth(ACCOUNT, "iam"), user).accessKeyId();
+        String caller = auth(key, "cloudcontrol");
+        String applications = "arn:aws:codedeploy:us-east-1:" + ACCOUNT + ":application:";
+        ObjectNode unnamed = MAPPER.createObjectNode().put("ComputePlatform", "Server");
+        putPolicy(user, policyOf(CLOUD_CONTROL + ","
+                + statement("Allow", "codedeploy:CreateApplication", applications + "other-*")));
+
+        JsonNode denied = create("AWS::CodeDeploy::Application", unnamed, null, caller);
+
+        assertEquals("FAILED", denied.path("OperationStatus").asString(), denied::toString);
+        assertEquals("AccessDenied", denied.path("ErrorCode").asString(), denied::toString);
+        assertTrue(denied.path("StatusMessage").asString().contains("is not authorized to perform:"
+                + " codedeploy:CreateApplication on resource: " + applications + "cloudcontrol-"), denied::toString);
+        putPolicy(user, policyOf(CLOUD_CONTROL + ","
+                + statement("Allow", "codedeploy:CreateApplication", applications + "cloudcontrol-*")));
+        JsonNode created = create("AWS::CodeDeploy::Application", unnamed, null, caller);
+        assertEquals("SUCCESS", created.path("OperationStatus").asString(), created::toString);
+    }
+
     @Test
     void aConditionOnTheTagsOfACreateReadsThoseOfTheDesiredState() {
         String user = uniqueName("cc-user");
