@@ -294,6 +294,9 @@ The page that connects an account shows its URL, under `/_floci/amplifygen3/git-
 that is made again keeps both. The provider has to reach Floci at that address, which can need a tunnel and
 `FLOCI_BASE_URL`.
 
+- A GitHub organization has a webhook only when the token is of one of its owners, which GitHub tells with the permission
+  `Members` (read) of a fine-grained token or the scope `read:org` of a classic one. Another token connects it without
+  one, or not at all once it has one.
 - On GitHub choose the content type `application/json` and the events for pushes and pull requests, and on GitLab push
   events and merge request events.
 - A delivery of more than 25 MB, the most that GitHub and GitLab.com send, is refused with status 413.

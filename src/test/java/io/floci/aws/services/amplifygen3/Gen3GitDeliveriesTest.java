@@ -279,6 +279,10 @@ class Gen3GitDeliveriesTest {
 
         gitLab("Merge Request Hook", merge("open", "", 2));
         assertEquals(1, store.forksOf(REGION, "lab", "preview").size());
+        // One that does not tell where it comes from counts as of a fork.
+        gitLab("Merge Request Hook", merge("open", "", 1).replace("\"iid\":5", "\"iid\":6")
+                .replace("\"source_project_id\":1,\"target_project_id\":1,", ""));
+        assertEquals(2, store.forksOf(REGION, "lab", "preview").size());
         assertEquals(2, store.ofApp(REGION, "lab").size());
     }
 

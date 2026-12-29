@@ -35,11 +35,26 @@ final class Gen3GitHub implements Gen3GitProvider {
     }
 
     @Override
-    public String organization(String name, String token) throws GitProviderException {
+    public Account organization(String name, String token) throws GitProviderException {
         String path = "/orgs/" + Gen3GitClient.encoded(name);
         String login = get(path, token).body().path("login").stringValue("");
         get(path + "/repos?per_page=1", token);
-        return login;
+        return new Account(login, isOwner(login, token));
+    }
+
+    /** Every token can read what an organization has in public, so only its membership tells of an owner. */
+    private boolean isOwner(String organization, String token) throws GitProviderException {
+        try {
+            JsonNode membership =
+                    get("/user/memberships/orgs/" + Gen3GitClient.encoded(organization), token).body();
+            return "active".equals(membership.path("state").stringValue(""))
+                    && "admin".equals(membership.path("role").stringValue(""));
+        } catch (GitProviderException e) {
+            if (e.kind() == Kind.REFUSED) {
+                return false;
+            }
+            throw e;
+        }
     }
 
     @Override

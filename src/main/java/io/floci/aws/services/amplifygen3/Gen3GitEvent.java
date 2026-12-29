@@ -61,7 +61,8 @@ record Gen3GitEvent(Kind kind, String repository, String branch, String commit, 
             default -> null;
         };
         JsonNode commit = merge.path("last_commit");
-        boolean fork = !text(merge.path("source_project_id")).equals(text(merge.path("target_project_id")));
+        String source = text(merge.path("source_project_id"));
+        boolean fork = source.isEmpty() || !source.equals(text(merge.path("target_project_id")));
         return known(new Gen3GitEvent(kind, repository, text(merge.path("source_branch")), text(commit.path("id")),
                 JsonNodes.asText(commit.path("message"), null),
                 JsonNodes.asText(commit.path("author").path("name"), null), text(merge.path("iid")), fork));
