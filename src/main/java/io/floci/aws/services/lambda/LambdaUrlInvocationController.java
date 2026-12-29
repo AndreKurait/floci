@@ -166,9 +166,13 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
         }
-        LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, headers, uriInfo);
+        LambdaUrlAuthorizer.Decision decision = urlAuthorizer.decide(urlConfig, region, headers, uriInfo);
         if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_SERVICE) {
-            return withCors(signedForAnotherService(), cors, headers);
+            return withCors(invalidSignature("Credential should be scoped to correct service: '"
+                    + String.join("' or '", urlAuthorizer.signingNames()) + "'. "), cors, headers);
+        }
+        if (decision == LambdaUrlAuthorizer.Decision.SIGNED_FOR_ANOTHER_REGION) {
+            return withCors(invalidSignature("Credential should be scoped to a valid region. "), cors, headers);
         }
         if (decision != LambdaUrlAuthorizer.Decision.INVOKE) {
             return withCors(forbidden(), cors, headers);
@@ -281,10 +285,10 @@ public class LambdaUrlInvocationController {
     }
 
     private static void applyHeadersAndCookies(Response.ResponseBuilder builder, JsonNode response) {
-        response.path("headers").properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
+        response.path("headers").properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.documentText(e.getValue())));
         JsonNode cookies = response.path("cookies");
         if (cookies.isArray()) {
-            cookies.forEach(cookie -> builder.header("Set-Cookie", JsonNodes.asText(cookie)));
+            cookies.forEach(cookie -> builder.header("Set-Cookie", JsonNodes.documentText(cookie)));
         }
     }
 
@@ -380,7 +384,7 @@ public class LambdaUrlInvocationController {
                 Response.ResponseBuilder builder = Response.status(status);
                 applyHeadersAndCookies(builder, node);
                 if (node.has("body")) {
-                    String body = JsonNodes.asText(node.get("body"));
+                    String body = JsonNodes.documentText(node.get("body"));
                     boolean isBase64 = JsonNodes.asBoolean(node.path("isBase64Encoded"), false);
                     byte[] bytes = isBase64 ? Base64.getDecoder().decode(body) : body.getBytes(StandardCharsets.UTF_8);
                     builder.entity(bytes);
@@ -416,15 +420,14 @@ public class LambdaUrlInvocationController {
     }
 
     /**
-     * Lambda's answer to a request that is signed for another service, down to the space that ends its message. The
-     * message is the one the IAM user guide gives:
+     * Lambda's answer to a request that is signed for something else, down to the space that ends its message. The
+     * message for another service is the one the IAM user guide gives:
      * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html
      */
-    private Response signedForAnotherService() {
+    private Response invalidSignature(String message) {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "InvalidSignatureException")
-                .entity(jsonMessage("Credential should be scoped to correct service: '"
-                        + String.join("' or '", urlAuthorizer.signingNames()) + "'. "))
+                .entity(jsonMessage(message))
                 .build();
     }
 

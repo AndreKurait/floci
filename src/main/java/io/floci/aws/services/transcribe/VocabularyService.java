@@ -54,6 +54,7 @@ public class VocabularyService {
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
     private final ServiceFiles files;
+    private final VocabularyFileAccess fileAccess;
     private final Clock clock;
     private final String hostnameSuffix;
 
@@ -63,7 +64,8 @@ public class VocabularyService {
 
     @Inject
     public VocabularyService(StorageFactory storageFactory, RegionResolver regionResolver, S3Service s3Service,
-                             ServiceFiles files, Clock clock, EmulatorConfig config) {
+                             ServiceFiles files, VocabularyFileAccess fileAccess, Clock clock,
+                             EmulatorConfig config) {
         for (VocabularyKind kind : VocabularyKind.values()) {
             stores.put(kind, storageFactory.create("transcribe", kind.store() + ".json",
                     new TypeReference<Map<String, VocabularyInfo>>() {}));
@@ -71,6 +73,7 @@ public class VocabularyService {
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
         this.files = files;
+        this.fileAccess = fileAccess;
         this.clock = clock;
         this.hostnameSuffix = config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX);
     }
@@ -180,7 +183,8 @@ public class VocabularyService {
     /** Reads and checks the terms. A filter has no state to report a refused file in, so its request is refused. */
     private VocabularyInfo processed(VocabularyKind kind, String name, String languageCode, Terms terms,
                                      Map<String, String> tags) {
-        byte[] file = terms.fileUri() == null ? written(kind, terms.terms()) : read(terms.fileUri());
+        byte[] file = terms.fileUri() == null ? written(kind, terms.terms())
+                : read(terms.fileUri(), terms.dataAccessRoleArn(), kind.resourceType() + "/" + name);
         if (file.length > MAX_FILE_BYTES) {
             throw new AwsException("LimitExceededException", "A custom " + kind.noun() + " can have at most "
                     + MAX_FILE_BYTES + " bytes.", 400);
@@ -208,7 +212,7 @@ public class VocabularyService {
         return text.getBytes(StandardCharsets.UTF_8);
     }
 
-    private byte[] read(String uri) {
+    private byte[] read(String uri, String roleArn, String resource) {
         S3Uri object;
         try {
             object = uri.startsWith("s3://") ? S3Uri.parse(uri) : decoded(S3HttpUrl.parse(uri, hostnameSuffix));
@@ -225,10 +229,10 @@ public class VocabularyService {
                     + regionResolver.getRegion() + ", but is in " + bucketRegion + ".", 400);
         }
         try {
-            return s3Service.getObject(object.bucket(), object.key()).getData();
+            return fileAccess.read(object.bucket(), object.key(), roleArn, resource);
         } catch (AwsException e) {
             LOG.debugv("Could not read {0}/{1}: {2}", object.bucket(), object.key(), e.getMessage());
-            throw noObject();
+            throw e.getHttpStatus() == 403 ? notReadable() : noObject();
         }
     }
 
@@ -241,6 +245,12 @@ public class VocabularyService {
     private static AwsException noObject() {
         return new AwsException(BAD_REQUEST, "The URI that you provided doesn't point to an S3 object. Make sure that"
                 + " the object exists and try your request again.", 400);
+    }
+
+    /** The request fails, as Transcribe's guide says; no page gives its message. */
+    private static AwsException notReadable() {
+        return new AwsException(BAD_REQUEST, "The URI that you provided can't be accessed. Make sure that you have read"
+                + " permission and try your request again.", 400);
     }
 
     private void put(VocabularyKind kind, VocabularyInfo vocabulary) {

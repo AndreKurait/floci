@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PostgresWire;
@@ -19,11 +20,13 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
+import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
@@ -52,6 +55,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,7 +74,8 @@ import java.util.regex.Pattern;
  * v2 cluster with MinCapacity 0 knows when it is idle enough to pause and when to resume.
  */
 @ApplicationScoped
-public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable, ShutdownHook {
+public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointResolver, Resettable, ShutdownHook,
+        AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(RdsContainerManager.class);
     private static final Pattern SAFE_STORAGE_COMPONENT = Pattern.compile("[A-Za-z0-9._-]+");
@@ -89,6 +94,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     private static final Map<String, String> MYSQL_OPTION_NAMES = Map.of("time_zone", "default-time-zone");
     /** How long a server started with a parameter group's options gets to start listening. */
     private static final int PARAMETER_GROUP_START_SECONDS = 120;
+    /** Seconds a database is given to stop before its container is removed: the default of stopAndRemoveStrict. */
+    private static final int STOP_TIMEOUT_SECONDS = 5;
     private static final long PARAMETER_GROUP_POLL_MILLIS = 200;
     /**
      * The role RDS for PostgreSQL runs its own management tasks as ("rdsadmin – A role that's created to handle
@@ -103,6 +110,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
+
+    /** The Floci process run that created a snapshot export's container, which never outlives its export. */
+    static final String EXPORT_RUN_LABEL = FlociLabels.key("rds.export.run");
+    private static final String EXPORT_RUN_ID = UUID.randomUUID().toString();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -215,13 +226,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
+        return tryStart(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName, engine, image,
+                masterUsername, masterPassword, dbName, engineParameters, RdsServerOptions.NONE);
+    }
+
+    /** As the other {@code tryStart}, with the {@code options} of this server. */
+    public RdsContainerHandle tryStart(
+            String runtimeId, String instanceId, String containerStorageResourceId,
+            String dockerVolumeName, DatabaseEngine engine, String image,
+            String masterUsername, String masterPassword, String dbName,
+            Map<String, String> engineParameters, RdsServerOptions options) {
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank() ? instanceId : runtimeId;
         parameterGroupRefusals.remove(effectiveRuntimeId);
         try {
             retryRetainedCleanup(effectiveRuntimeId);
             RdsContainerHandle handle = start(runtimeId, instanceId, containerStorageResourceId,
                     dockerVolumeName, engine, image, masterUsername, masterPassword, dbName,
-                    engineParameters);
+                    engineParameters, options, false);
             dockerUnavailableLogged = false;
             return handle;
         } catch (ParameterGroupRefusedException e) {
@@ -295,7 +316,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, Map.of(), false);
+                engine, image, masterUsername, masterPassword, dbName, Map.of(), RdsServerOptions.NONE, false);
     }
 
     public RdsContainerHandle start(
@@ -304,7 +325,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, engineParameters, false);
+                engine, image, masterUsername, masterPassword, dbName, engineParameters, RdsServerOptions.NONE,
+                false);
     }
 
     /**
@@ -317,7 +339,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     public RdsContainerHandle startForExport(String runtimeArn, String exportTaskIdentifier, String volumeId,
                                              String image, String masterUsername, String masterPassword) {
         return start(runtimeArn, exportTaskIdentifier, volumeId, exportVolumeName(volumeId),
-                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(), true);
+                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(),
+                RdsServerOptions.NONE, true);
     }
 
     /**
@@ -326,8 +349,11 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      */
     public void discardExport(String volumeId) {
         String volumeName = exportVolumeName(volumeId);
-        lifecycleManager.removeIfExistsStrict(ContainerStorageHelper.dockerName(config, volumeName));
-        lifecycleManager.removeVolumeStrict(volumeName);
+        // Only a container this Floci created under the name goes, by its ID; anything else fails the discard and
+        // is kept, with the volume it may be using.
+        ContainerStorageHelper.removeStaleExactNameStrict(
+                config, lifecycleManager, ContainerStorageHelper.dockerName(config, volumeName), true);
+        lifecycleManager.removeOwnedVolumeStrict(volumeName);
     }
 
     private String exportVolumeName(String volumeId) {
@@ -338,7 +364,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String runtimeId, String instanceId, String containerStorageResourceId,
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
-            Map<String, String> engineParameters, boolean ephemeral) {
+            Map<String, String> engineParameters, RdsServerOptions options, boolean ephemeral) {
         LOG.infov("Starting RDS backend container for instance: {0} engine={1}", instanceId, engine);
 
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank()
@@ -347,6 +373,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 containerStorageResourceId, "container storage resource ID");
         String exactVolumeName = requireSafeStorageComponent(
                 dockerVolumeName, "Docker volume name");
+        Optional<Integer> memoryMb = config.services().rds().containerMemoryMb();
+        Optional<Integer> cpuUnits = config.services().rds().containerCpuUnits();
+        ContainerStorageHelper.requirePositiveLimits("floci.services.rds", memoryMb, cpuUnits);
         int enginePort = engine.defaultPort();
         // The volume keeps whatever name it was persisted under, including a legacy one, because
         // it holds the data. The container is disposable, so it always takes the current prefix;
@@ -372,22 +401,22 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         }
 
         String cleanupContainerId = containerName;
+        boolean cleanupByName = true;
         boolean createAttempted = false;
         RdsContainerHandle handle = null;
         try {
             // Remove any stale container with the same name only after storage ownership is
             // secured. The legacy-named twin must go too: a container left by a pre-migration
             // version still holds this volume's engine lock, and failing to clear it must abort
-            // the start rather than surface later as a corrupt-looking database.
-            lifecycleManager.removeIfExistsStrict(containerName);
-            String legacyContainerName = ContainerStorageHelper.legacyDockerName(config, exactVolumeName);
-            if (!legacyContainerName.equals(containerName)) {
-                lifecycleManager.removeIfExistsStrict(legacyContainerName);
-            }
+            // the start rather than surface later as a corrupt-looking database. Either goes only
+            // when this Floci created it, by its ID; a name held by anything else fails the start
+            // and is kept.
+            ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
             cleanupContainerId = null;
 
             // Build environment variables
             List<String> envVars = buildEnvVars(engine, masterUsername, masterPassword, dbName);
+            envVars.addAll(options.environment());
 
             RuntimeIdentity runtimeIdentity = resolveRuntimeIdentity(effectiveRuntimeId);
 
@@ -399,22 +428,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     .withEnv(envVars)
                     .withDockerNetwork(config.services().rds().dockerNetwork())
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "rds", instanceId, runtimeIdentity.accountId(), runtimeIdentity.region()));
+                    .withLabels(containerLabels(instanceId, runtimeIdentity, ephemeral));
+            ContainerStorageHelper.applyLimits(specBuilder, memoryMb, cpuUnits);
             if (!ephemeral) {
                 // Only a container whose log is attached below gets it pushed; an ephemeral one is never read.
                 specBuilder.withPushedLogs();
             }
 
             if (!containerDetector.isRunningInContainer()) {
-                specBuilder.withDynamicPort(enginePort);
+                // Only Floci's proxy and exporter dial the database: its port never leaves the host's loopback address.
+                specBuilder.withLoopbackPortBinding(enginePort, 0);
             } else {
                 specBuilder.withExposedPort(enginePort);
             }
 
         // Handle persistence mounting
             if (ephemeral) {
-                ContainerStorageHelper.applyNamedVolume(specBuilder, lifecycleManager, exactVolumeName,
+                ContainerStorageHelper.applyOwnedNamedVolume(specBuilder, lifecycleManager, exactVolumeName,
                         engineDefaultDataPath(engine, image));
             } else {
                 addPersistenceMounts(
@@ -436,11 +466,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             createAttempted = true;
             String createdContainerId = lifecycleManager.create(spec);
             cleanupContainerId = createdContainerId;
+            cleanupByName = false;
             if (needsMasterGrant(engine, masterUsername)) {
                 installMasterGrantInitScript(createdContainerId, masterUsername);
             }
-            if (engine == DatabaseEngine.POSTGRES && bootstrapsAsAdminRole(masterUsername)) {
-                installPostgresMasterInitScript(createdContainerId, masterUsername, masterPassword, dbName);
+            if (engine == DatabaseEngine.POSTGRES) {
+                installPostgresMasterInitScript(createdContainerId, postgresFirstStartSql(masterUsername,
+                        masterPassword, dbName, options.iamMasterLogin()));
             }
             ContainerInfo info = lifecycleManager.startCreated(createdContainerId, spec);
             EndpointInfo endpoint = info.getEndpoint(enginePort);
@@ -489,9 +521,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             boolean cleaned = cleanupContainerId == null;
             if (cleanupContainerId != null) {
                 try {
-                    lifecycleManager.stopAndRemoveStrict(
-                            cleanupContainerId,
-                            handle != null ? handle.getLogStream() : null);
+                    if (cleanupByName) {
+                        // No container ID yet: only a container this Floci created under the name
+                        // goes, by its ID, and anything else is kept.
+                        ContainerStorageHelper.removeStaleExactNameStrict(
+                                config, lifecycleManager, containerName, true);
+                    } else {
+                        lifecycleManager.stopAndRemoveStrict(
+                                cleanupContainerId,
+                                handle != null ? handle.getLogStream() : null,
+                                STOP_TIMEOUT_SECONDS, true);
+                    }
                     cleaned = true;
                 } catch (RuntimeException | Error cleanupFailure) {
                     e.addSuppressed(cleanupFailure);
@@ -544,6 +584,37 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
     private record RuntimeIdentity(String region, String accountId, String arnAccountId) {}
 
+    /**
+     * The identity labels plus this Floci's owner, which is what lets a later start or delete remove the container
+     * by its name; a snapshot export's container also carries the process run that created it.
+     */
+    private Map<String, String> containerLabels(String instanceId, RuntimeIdentity runtimeIdentity,
+                                                boolean ephemeral) {
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(
+                config, "rds", instanceId, runtimeIdentity.accountId(), runtimeIdentity.region()));
+        if (ephemeral) {
+            labels.put(EXPORT_RUN_LABEL, EXPORT_RUN_ID);
+        }
+        return labels;
+    }
+
+    /**
+     * Whether a handle holds its runtime's fixed container name rather than a container ID. A start that failed
+     * before Docker returned an ID, or a delete that could not clear the name, retains the name with the container
+     * key {@code container:<name>}. A record persisted from such a handle is rebuilt without that key after a
+     * restart, and still carries Floci's name prefix, which a hexadecimal Docker ID never does.
+     */
+    private static boolean holdsContainerName(RdsContainerHandle handle) {
+        String containerId = handle.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        if (handle.getContainerKey() != null) {
+            return handle.getContainerKey().equals("container:" + containerId);
+        }
+        return containerId.startsWith(ContainerStorageHelper.NAME_PREFIX + "-");
+    }
+
     public void stop(RdsContainerHandle handle) {
         if (handle == null) {
             return;
@@ -552,8 +623,16 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         RdsContainerHandle effectiveHandle = active != null ? active : handle;
         releaseAutoPause(effectiveHandle.getRuntimeId());
         try {
-            lifecycleManager.stopAndRemoveStrict(
-                    effectiveHandle.getContainerId(), effectiveHandle.getLogStream());
+            if (holdsContainerName(effectiveHandle)) {
+                // Only a container this Floci created under the name or its legacy twin goes, by its
+                // ID; anything else fails the stop, and the handle stays retained for a retry.
+                ContainerStorageHelper.removeStaleContainerStrict(
+                        config, lifecycleManager, effectiveHandle.getContainerId(), true);
+            } else {
+                lifecycleManager.stopAndRemoveStrict(
+                        effectiveHandle.getContainerId(), effectiveHandle.getLogStream(),
+                        STOP_TIMEOUT_SECONDS, true);
+            }
         } catch (RuntimeException | Error e) {
             activeContainers.putIfAbsent(effectiveHandle.getRuntimeId(), effectiveHandle);
             claimedRuntimes.add(effectiveHandle.getRuntimeId());
@@ -595,21 +674,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             throw new IllegalStateException("RDS runtime " + runtimeId + " already has an active container");
         }
         boolean cleanupPendingForRetry = false;
-        String cleanupName = currentName;
         try {
             claimStorage(currentKey, runtimeId);
             if (legacyKey != null) {
                 claimStorage(legacyKey, runtimeId);
             }
             try {
-                lifecycleManager.removeIfExistsStrict(currentName);
-                if (legacyKey != null) {
-                    cleanupName = legacyName;
-                    lifecycleManager.removeIfExistsStrict(legacyName);
-                }
+                // Only a container this Floci created under either name goes, by its ID; anything
+                // else fails the delete and is kept.
+                ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, currentName, true);
             } catch (RuntimeException | Error e) {
+                // The retained handle holds the current name under its container key, so its retry
+                // clears both names through the same check.
                 activeContainers.put(runtimeId, new RdsContainerHandle(
-                        cleanupName, runtimeId, runtimeId, null, 0, currentKey, legacyKey));
+                        currentName, runtimeId, runtimeId, null, 0, legacyKey, currentKey));
                 cleanupPending.add(runtimeId);
                 cleanupPendingForRetry = true;
                 throw e;
@@ -648,8 +726,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
-     * Moves a runtime to a new id, as a blue/green switchover does when it renames an instance and
-     * so changes its ARN. The running container, its storage claims, pending cleanup and
+     * Moves a runtime to a new id, as a rename of its instance or cluster, which changes its ARN,
+     * and a blue/green switchover do. The running container, its storage claims, pending cleanup and
      * auto-pause follow the instance, so a later stop or delete under the new ARN still finds
      * them. The container itself is not touched.
      */
@@ -670,7 +748,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             activeContainers.put(newRuntimeId, moved);
         }
         activeStorageOwners.replaceAll((key, owner) -> owner.equals(oldRuntimeId) ? newRuntimeId : owner);
-        for (Set<String> runtimes : List.of(claimedRuntimes, cleanupPending, preCreateCleanupPending)) {
+        for (Set<String> runtimes : List.of(claimedRuntimes, cleanupPending, preCreateCleanupPending,
+                parameterGroupRefusals)) {
             if (runtimes.remove(oldRuntimeId)) {
                 runtimes.add(newRuntimeId);
             }
@@ -713,14 +792,26 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         if (!handles.isEmpty()) {
             LOG.infov("Stopping {0} RDS container(s)", handles.size());
         }
-        for (RdsContainerHandle handle : handles) {
+        ContainerTeardowns.stopContainers(handles, handle -> {
             try {
                 stop(handle);
             } catch (RuntimeException | Error e) {
                 LOG.warnv(e, "Failed to stop RDS container {0}; continuing",
                         handle.getContainerId());
             }
-        }
+        }, "Could not stop every RDS container");
+    }
+
+    /** Stops the account's containers, which also ends their auto-pause. A runtime is known by its database's ARN. */
+    @Override
+    public void purgeAccount(String accountId) {
+        AccountPurgeable.purgeEach(activeContainers.entrySet().stream()
+                .filter(active -> isIn(accountId, active.getKey())).map(Map.Entry::getValue).toList(), this::stop);
+        parameterGroupRefusals.removeIf(runtimeId -> isIn(accountId, runtimeId));
+    }
+
+    private static boolean isIn(String accountId, String runtimeId) {
+        return accountId.equals(AwsArnUtils.accountOrDefault(runtimeId, null));
     }
 
     /**
@@ -885,7 +976,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             ContainerBuilder.Builder specBuilder, String storageResourceId,
             String exactVolumeName, DatabaseEngine engine, String image) {
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
-            ContainerStorageHelper.applyNamedVolume(
+            ContainerStorageHelper.applyOwnedNamedVolume(
                     specBuilder, lifecycleManager, exactVolumeName,
                     engineDefaultDataPath(engine, image));
             return;
@@ -965,6 +1056,41 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      */
     static boolean bootstrapsAsAdminRole(String masterUsername) {
         return !POSTGRES_ADMIN_ROLE.equals(effectivePostgresMaster(masterUsername));
+    }
+
+    /**
+     * What a new PostgreSQL backend runs once, while its data directory is initialized: {@link #postgresMasterInitSql}
+     * unless the master user is the bootstrap superuser, and what makes the master user sign in with IAM where it
+     * does. The auth proxy starts after it, so there is no time in which the user could sign in with a password.
+     */
+    static String postgresFirstStartSql(String masterUsername, String masterPassword, String dbName,
+                                        boolean iamMasterLogin) {
+        String sql = bootstrapsAsAdminRole(masterUsername)
+                ? postgresMasterInitSql(masterUsername, masterPassword, dbName) : "";
+        if (!iamMasterLogin) {
+            return sql;
+        }
+        return (sql.isEmpty() ? postgresIamRoleInitSql() : sql) + postgresMasterLoginSql(masterUsername, true);
+    }
+
+    /**
+     * What makes the master user a member of {@code rds_iam}, or takes away what makes it one, as a psql script.
+     * PostgreSQL 16 and later tell a membership's options and its grantors apart: a grant of ADMIN OPTION alone
+     * makes no member, so both others are named, and each grantor's grant is taken back. The master user owns the
+     * database this runs in and can give it a search path of its own, so the script sets the one it uses.
+     */
+    static String postgresMasterLoginSql(String masterUsername, boolean iam) {
+        String master = postgresLiteral(effectivePostgresMaster(masterUsername));
+        String manyGrants = "current_setting('server_version_num')::int >= 160000";
+        String statements = iam
+                ? "SELECT format('GRANT rds_iam TO %I' || CASE WHEN " + manyGrants
+                        + " THEN ' WITH INHERIT TRUE, SET TRUE' ELSE '' END, " + master + ")\n"
+                : "SELECT format('REVOKE rds_iam FROM %I' || CASE WHEN " + manyGrants
+                        + " THEN ' GRANTED BY %I' ELSE '' END, m.rolname, g.rolname)\n"
+                        + "FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid AND r.rolname = 'rds_iam'\n"
+                        + "JOIN pg_roles m ON m.oid = a.member AND m.rolname = " + master + "\n"
+                        + "LEFT JOIN pg_roles g ON g.oid = a.grantor\n";
+        return "SET search_path = pg_catalog;\n" + statements + "\\gexec\n";
     }
 
     /**
@@ -1059,11 +1185,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * it runs only against an empty data directory: a volume the backend has used before keeps the roles it
      * has, including one whose master user is still the bootstrap superuser.
      */
-    private void installPostgresMasterInitScript(String containerId, String masterUsername, String masterPassword,
-                                                 String dbName) {
-        byte[] sql = postgresMasterInitSql(masterUsername, masterPassword, dbName).getBytes(StandardCharsets.UTF_8);
+    private void installPostgresMasterInitScript(String containerId, String sql) {
+        if (sql.isEmpty()) {
+            return;
+        }
         RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId,
-                "/docker-entrypoint-initdb.d", "floci-rds-master.sql", sql, 0644,
+                "/docker-entrypoint-initdb.d", "floci-rds-master.sql", sql.getBytes(StandardCharsets.UTF_8), 0644,
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, uploadBackoffMillis);
     }
 
@@ -1151,14 +1278,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@code EXECUTE} grants, and a renamed built-in called directly still runs PostgreSQL's own check against its
      * caller.
      *
-     * <p>While other sessions change the catalog, {@code pg_create_logical_replication_slot} can return with the
-     * transaction's resource owner current instead of its caller's, and a SQL function that called it then fails
-     * with "snapshot reference is not owned by resource owner TopTransaction". So the functions reach that
-     * built-in through {@code floci_guarded_pg_create_logical_replication_slot}, a PL/pgSQL function with the
-     * built-in's {@code EXECUTE} grants that calls it inside a subtransaction, which keeps its caller's resource
-     * owner. In a database an earlier Floci wrapped without it, the functions are changed to call it.
+     * <p>Both reach the built-in through a {@code floci_call_} PL/pgSQL function with the built-in's {@code EXECUTE}
+     * grants and the caller's privileges, which calls it in a block with an exception handler that raises the error
+     * again. The one that creates a logical slot needs it: while PostgreSQL looks for the new slot's start point, it
+     * applies the invalidations of a catalog change that commits meanwhile in an internal subtransaction, and before
+     * version 19 it then leaves the resource owner of the surrounding transaction current. A SQL function's query that
+     * began under another owner fails as it ends, with "snapshot reference is not owned by resource owner
+     * TopTransaction". The block is a subtransaction itself, so the query in it begins and ends under the block's
+     * owner, and PL/pgSQL puts the one from before the block back. The functions that read or advance a slot restore
+     * the owner themselves.
      *
-     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
+     * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped this way,
+     * moves wrappers made before the {@code floci_call_} functions onto them, keeping their grants, and two runs
      * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
     public static String postgresSlotFunctionsSql() {
@@ -1170,17 +1301,22 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 DECLARE
                     builtin record;
                     arguments text;
+                    inputs text;
+                    outputs text;
+                    targets text;
+                    call text;
                     physical text;
+                    strictness text;
+                    secured text;
                     grantee oid;
                     grantable boolean;
-                    guarded text;
-                    definition text;
                 BEGIN
                     PERFORM pg_advisory_xact_lock(7380442993616419);
-                    IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
-                                AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12)
-                            AND EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'pg_catalog'::regnamespace
-                                AND proname = 'floci_guarded_pg_create_logical_replication_slot') THEN
+                    IF EXISTS (SELECT FROM pg_proc WHERE proname = 'floci_call_pg_create_logical_replication_slot'
+                            AND pronamespace = 'pg_catalog'::regnamespace)
+                            OR NOT EXISTS (SELECT FROM pg_proc WHERE proname IN ('pg_create_logical_replication_slot',
+                                'floci_pg_create_logical_replication_slot')
+                            AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
                         RETURN;
                     END IF;
                     CREATE OR REPLACE FUNCTION floci_slot_native() RETURNS boolean
@@ -1205,15 +1341,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     END
                     $check$;
                     FOR builtin IN
-                        SELECT p.proname, p.pronargs, p.provariadic, p.proisstrict,
+                        SELECT s.*, format('pg_catalog.%I(%s)', s.base, oidvectortypes(s.proargtypes)) AS wrapper,
+                               format('pg_catalog.%I(%s)', 'floci_call_' || s.base,
+                                   oidvectortypes(s.proargtypes)) AS caller
+                        FROM (SELECT p.proname, CASE WHEN p.proname LIKE 'floci\\_%' THEN substr(p.proname, 7)
+                                   ELSE p.proname END AS base,
+                               p.pronargs, p.provariadic, p.proisstrict, p.proretset, p.proargtypes,
+                               p.proallargtypes, p.proargmodes,
                                pg_get_function_arguments(p.oid) AS signature,
                                pg_get_function_identity_arguments(p.oid) AS identity,
                                pg_get_function_result(p.oid) AS result,
-                               format('pg_catalog.%I(%s)', p.proname, oidvectortypes(p.proargtypes)) AS wrapper,
-                               p.proacl AS acl
-                        FROM pg_proc p
-                        WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12
-                          AND p.proname = ANY (ARRAY['pg_create_physical_replication_slot',
+                               coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
+                            FROM pg_proc p
+                            WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12) s
+                        WHERE s.base = ANY (ARRAY['pg_create_physical_replication_slot',
                               'pg_create_logical_replication_slot', 'pg_drop_replication_slot',
                               'pg_replication_slot_advance', 'pg_copy_physical_replication_slot',
                               'pg_copy_logical_replication_slot', 'pg_logical_slot_get_changes',
@@ -1223,72 +1364,67 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         SELECT string_agg(CASE WHEN builtin.provariadic <> 0 AND n = builtin.pronargs
                                    THEN 'VARIADIC $' ELSE '$' END || n, ', ' ORDER BY n)
                             INTO arguments FROM generate_series(1, builtin.pronargs) n;
+                        SELECT string_agg(CASE WHEN builtin.provariadic <> 0 AND a.n = builtin.pronargs
+                                   THEN 'VARIADIC ' ELSE '' END || format_type(a.t, NULL), ', ' ORDER BY a.n)
+                            INTO inputs FROM unnest(builtin.proargtypes::oid[]) WITH ORDINALITY a(t, n);
+                        SELECT string_agg(format('OUT %I %s', 'floci_' || a.n, format_type(a.t, NULL)), ', '
+                                   ORDER BY a.n),
+                               string_agg(format('%I', 'floci_' || a.n), ', ' ORDER BY a.n)
+                            INTO outputs, targets
+                            FROM unnest(builtin.proallargtypes, builtin.proargmodes) WITH ORDINALITY a(t, m, n)
+                            WHERE a.m IN ('o', 't');
+                        call := format('%I(%s)', 'floci_' || builtin.base, arguments);
                         physical := CASE
-                            WHEN builtin.proname IN ('pg_create_physical_replication_slot',
+                            WHEN builtin.base IN ('pg_create_physical_replication_slot',
                                     'pg_copy_physical_replication_slot') THEN 'true'
-                            WHEN builtin.proname IN ('pg_drop_replication_slot', 'pg_replication_slot_advance')
+                            WHEN builtin.base IN ('pg_drop_replication_slot', 'pg_replication_slot_advance')
                                 THEN 'EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = $1'
                                     || ' AND slot_type = ''physical'')'
                             ELSE 'false' END;
-                        EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
-                            builtin.proname, builtin.identity, 'floci_' || builtin.proname);
+                        strictness := CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END;
+                        IF builtin.proname = builtin.base THEN
+                            EXECUTE format('ALTER FUNCTION %I(%s) RENAME TO %I',
+                                builtin.base, builtin.identity, 'floci_' || builtin.base);
+                        END IF;
+                        -- The block's exception handler is what makes PL/pgSQL restore the resource owner.
+                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE plpgsql %s'
+                                || ' SET search_path = pg_catalog, pg_temp AS %L',
+                            'floci_call_' || builtin.base, concat_ws(', ', inputs, outputs),
+                            CASE WHEN outputs IS NULL THEN builtin.result
+                                WHEN builtin.proretset THEN 'SETOF record' ELSE 'record' END,
+                            strictness,
+                            format('BEGIN %s EXCEPTION WHEN OTHERS THEN RAISE; END', CASE
+                                WHEN builtin.proretset THEN format('RETURN QUERY SELECT * FROM %s;', call)
+                                WHEN outputs IS NOT NULL THEN format('SELECT * INTO %s FROM %s;', targets, call)
+                                WHEN builtin.result = 'void' THEN format('PERFORM %s;', call)
+                                ELSE format('RETURN %s;', call) END));
                         -- PL/pgSQL rejects an input and an output parameter of the same name, as slot_name is.
-                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s SECURITY DEFINER'
-                                || ' SET search_path = pg_catalog, pg_temp AS %L',
-                            'floci_member_' || builtin.proname, builtin.signature, builtin.result,
-                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                        EXECUTE format('CREATE OR REPLACE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
+                                || ' SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS %L',
+                            'floci_member_' || builtin.base, builtin.signature, builtin.result, strictness,
                             format('SELECT floci_check_slot_permissions(%s, %L); SELECT * FROM %I(%s)',
-                                physical, builtin.wrapper, 'floci_' || builtin.proname, arguments));
-                        EXECUTE format('CREATE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
+                                physical, builtin.wrapper, 'floci_call_' || builtin.base, arguments));
+                        EXECUTE format('CREATE OR REPLACE FUNCTION pg_catalog.%I(%s) RETURNS %s LANGUAGE sql %s'
                                 || ' SET search_path = pg_catalog, pg_temp AS %L',
-                            builtin.proname, builtin.signature, builtin.result,
-                            CASE WHEN builtin.proisstrict THEN 'STRICT' ELSE 'CALLED ON NULL INPUT' END,
+                            builtin.base, builtin.signature, builtin.result, strictness,
                             format('SELECT * FROM %I(%s) WHERE floci_slot_native()'
                                     || ' UNION ALL SELECT * FROM %I(%s) WHERE NOT floci_slot_native()',
-                                'floci_' || builtin.proname, arguments,
-                                'floci_member_' || builtin.proname, arguments));
-                        IF builtin.acl IS NOT NULL THEN
-                            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', builtin.wrapper);
+                                'floci_call_' || builtin.base, arguments,
+                                'floci_member_' || builtin.base, arguments));
+                        -- A wrapper made before keeps the grants it has; a new function takes the built-in's,
+                        -- whatever ALTER DEFAULT PRIVILEGES gives new functions in this database.
+                        FOREACH secured IN ARRAY CASE WHEN builtin.proname = builtin.base
+                                THEN ARRAY[builtin.wrapper, builtin.caller] ELSE ARRAY[builtin.caller] END LOOP
+                            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', secured);
                             FOR grantee, grantable IN
                                 SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
                                 WHERE a.privilege_type = 'EXECUTE'
                             LOOP
-                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', builtin.wrapper,
+                                EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', secured,
                                     CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
                                     CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
                             END LOOP;
-                        END IF;
-                    END LOOP;
-                    SELECT p.pronargs, oidvectortypes(p.proargtypes) AS types,
-                            coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
-                        INTO STRICT builtin FROM pg_proc p
-                        WHERE p.proname = 'floci_pg_create_logical_replication_slot'
-                          AND p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12;
-                    guarded := format('pg_catalog.floci_guarded_pg_create_logical_replication_slot(%s)', builtin.types);
-                    SELECT string_agg('$' || n, ', ' ORDER BY n) INTO arguments
-                        FROM generate_series(1, builtin.pronargs) n;
-                    EXECUTE format('CREATE FUNCTION %s RETURNS TABLE (slot_name name, lsn pg_lsn) LANGUAGE plpgsql'
-                            || ' SET search_path = pg_catalog, pg_temp AS %L', guarded,
-                        format('BEGIN RETURN QUERY SELECT * FROM floci_pg_create_logical_replication_slot(%s);'
-                            -- The handler is what gives the block its subtransaction.
-                            || ' EXCEPTION WHEN OTHERS THEN RAISE; END', arguments));
-                    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', guarded);
-                    FOR grantee, grantable IN
-                        SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
-                        WHERE a.privilege_type = 'EXECUTE'
-                    LOOP
-                        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', guarded,
-                            CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
-                            CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
-                    END LOOP;
-                    -- Replacing a function keeps its grants.
-                    FOR definition IN
-                        SELECT replace(pg_get_functiondef(p.oid), ' floci_pg_create_logical_replication_slot(',
-                            ' floci_guarded_pg_create_logical_replication_slot(')
-                        FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN (
-                            'pg_create_logical_replication_slot', 'floci_member_pg_create_logical_replication_slot')
-                    LOOP
-                        EXECUTE definition;
+                        END LOOP;
                     END LOOP;
                 END
                 $floci$;
@@ -1563,8 +1699,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         String sql = postgresIamRoleInitSql() + (password == null ? ""
                 : "ALTER ROLE " + quotePostgresIdentifier(superuser) + " WITH PASSWORD " + postgresLiteral(password)
                 + ";\n");
-        execUntilSuccess(containerName, containerId, postgresScript(superuser, sql, "-h", "127.0.0.1"),
-                "PostgreSQL IAM role");
+        ExecCommand command = postgresScript(superuser, sql, "-h", "127.0.0.1");
+        PostgresIamReadiness.await(lifecycleManager.getDockerClient(), containerName, containerId, command.cmd(),
+                command.env());
+        LOG.infov("Initialized PostgreSQL IAM role in RDS container {0}", containerName);
         execUntilSuccess(containerName, containerId,
                 new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
                 "PostgreSQL database functions");
@@ -1652,6 +1790,19 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             execUntilSuccess(containerName, containerId,
                     passwordRotationCommand(engine, masterUsername, oldPassword, newPassword),
                     "master-password rotation");
+        }
+    }
+
+    /**
+     * Has a running PostgreSQL backend sign its master user in with an IAM token only, or with the password again, by
+     * the user's membership in {@code rds_iam}, which the auth proxy asks for at each sign-in. Open sessions stay.
+     */
+    public void changeMasterLogin(String containerName, String containerId, String masterUsername, boolean iam) {
+        try (Lease _ = holdContainer(containerId)) {
+            execUntilSuccess(containerName, containerId,
+                    postgresScript(postgresSuperuser(containerId, masterUsername),
+                            postgresMasterLoginSql(masterUsername, iam)),
+                    "master-user authentication change");
         }
     }
 
@@ -1986,7 +2137,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 }
             }
             byte[] archive = bos.toByteArray();
-            RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId,
+            StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId,
                     "/tmp", uploadName, out -> out.write(archive),
                     RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, uploadBackoffMillis);
 
@@ -2317,7 +2468,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                         "Refusing to remove active RDS storage " + exactVolumeName
                                 + ", owned by " + owner);
             }
-            ContainerStorageHelper.removeNamedVolumeStrict(
+            ContainerStorageHelper.removeOwnedNamedVolumeStrict(
                     config, lifecycleManager, exactVolumeName);
         }
         // host-path mode: host directories are not removed automatically

@@ -24,9 +24,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -51,17 +53,20 @@ class RdsContainerManagerPostgresTest {
     private static final int PG_PORT = 5432;
     private static final String WRAPPED = "SELECT prolang <> 12 FROM pg_proc "
             + "WHERE proname = 'pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace";
-    private static final String UNGUARD = """
+    private static final String CALL_BUILT_INS_DIRECTLY = """
             DO $$
             DECLARE
-                definition text;
+                item text;
             BEGIN
-                FOR definition IN SELECT replace(pg_get_functiondef(oid), 'floci_guarded_', 'floci_') FROM pg_proc
-                        WHERE proname IN ('pg_create_logical_replication_slot',
-                            'floci_member_pg_create_logical_replication_slot') LOOP
-                    EXECUTE definition;
+                FOR item IN SELECT replace(pg_get_functiondef(oid), 'FROM floci_call_', 'FROM floci_') FROM pg_proc
+                        WHERE pronamespace = 'pg_catalog'::regnamespace
+                          AND prosrc LIKE '%FROM floci\\_call\\_%' LOOP
+                    EXECUTE item;
                 END LOOP;
-                DROP FUNCTION floci_guarded_pg_create_logical_replication_slot(name, name, boolean, boolean);
+                FOR item IN SELECT oid::regprocedure FROM pg_proc
+                        WHERE pronamespace = 'pg_catalog'::regnamespace AND proname LIKE 'floci\\_call\\_%' LOOP
+                    EXECUTE 'DROP FUNCTION ' || item;
+                END LOOP;
                 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
             END
             $$""";
@@ -163,7 +168,7 @@ class RdsContainerManagerPostgresTest {
             assertEquals(0, result.exitCode(), result.stderr());
             if (run == 0) {
                 // As an earlier Floci left a database, one whose new functions PUBLIC may not execute.
-                execPsql(slotContainerId, MASTER_USER, DB_NAME, UNGUARD);
+                execPsql(slotContainerId, MASTER_USER, DB_NAME, CALL_BUILT_INS_DIRECTLY);
             }
         }
         for (String database : List.of("postgres", "template1", DB_NAME, oddName)) {
@@ -483,23 +488,10 @@ class RdsContainerManagerPostgresTest {
 
     private void waitForPostgresReady(String containerId, String user, String dbName, int maxSeconds) {
         String[] cmd = {"psql", "-h", "127.0.0.1", "-U", user, "-d", dbName, "-c", "SELECT 1"};
-        for (int i = 0; i < maxSeconds; i++) {
-            try {
-                ContainerExec.Result result = exec(containerId, cmd, 5);
-                if (result.exitCode() == 0) {
-                    return;
-                }
-            } catch (Exception ignored) {
-                // not ready yet
-            }
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted waiting for PostgreSQL", e);
-            }
-        }
-        throw new RuntimeException("PostgreSQL did not become ready within " + maxSeconds + "s");
+        await().alias("PostgreSQL ready within " + maxSeconds + "s")
+                .atMost(Duration.ofSeconds(maxSeconds)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
+                .ignoreExceptions()
+                .until(() -> exec(containerId, cmd, 5).exitCode() == 0);
     }
 
     private void execPsql(String containerId, String user, String db, String sql) throws Exception {

@@ -60,6 +60,19 @@ Setting `FLOCI_SERVICES_FIS_INJECT_API_ANY_SERVICE` to `true` lets the inject-ap
 
 While an `aws:kinesis:stream-provisioned-throughput-exception` action runs, Floci answers `GetRecords`, `GetShardIterator`, `PutRecord` and `PutRecords` calls to the target streams with `ProvisionedThroughputExceededException`, whatever credentials the caller uses. `PutRecords` fails as a whole request. `percentage`, `duration` and completion work as for the inject-api actions. Lambda event source mappings, pipes, Firehose and Redshift streaming views, which read streams inside Floci, are not impaired.
 
+### The experiment's role
+
+With [IAM enforcement](iam.md) on, an inject-api or Kinesis throttling action starts only if the experiment's `roleArn` may inject the fault. The role has to trust `fis.amazonaws.com`, whose request carries the experiment as `aws:SourceArn` and its account as `aws:SourceAccount`, and needs the permission of the [actions reference](https://docs.aws.amazon.com/fis/latest/userguide/fis-actions-reference.html):
+
+| Action | Permission | Resource | Condition keys |
+| --- | --- | --- | --- |
+| `aws:fis:inject-api-internal-error` | `fis:InjectApiInternalError` | the experiment | `fis:Service`, `fis:Operations`, `fis:Percentage`, `fis:Targets` and the experiment's tags as `aws:ResourceTag/<key>` |
+| `aws:fis:inject-api-throttle-error` | `fis:InjectApiThrottleError` | the experiment | the same |
+| `aws:fis:inject-api-unavailable-error` | `fis:InjectApiUnavailableError` | the experiment | the same |
+| `aws:kinesis:stream-provisioned-throughput-exception` | `kinesis:InjectApiError` | `*` | `kinesis:FisActionId`, `kinesis:FisInjectPercentage`, `kinesis:FisTargetArns` |
+
+Otherwise `StartExperiment` still answers, and the action and its experiment are `failed` with the error code `AuthorizationFailure`; the other actions are stopped or cancelled. An action that starts after another is checked when it starts, and one that runs is not checked again. In a multi-account experiment that has a target account configuration for its own account, the experiment's role has to be able to assume the role of that configuration, with the experiment's ARN as `sts:ExternalId`, and that role needs the permission. Floci injects no fault in other accounts and doesn't check their roles, nor the role for actions it only records.
+
 A template stored before these checks existed is checked again when an experiment starts from it.
 
 Explicit resource ARNs are sampled at random according to the target selection mode and recorded as locally resolved targets. Floci does not query other emulated services to resolve tag, filter, or parameter selectors, so those selectors resolve to an empty set. The template's `emptyTargetResolutionMode` then follows AWS behavior: `fail` fails the experiment, while `skip` skips actions whose selector-based targets are empty. Targets defined by unique identifiers such as ARNs cannot be skipped and fail the experiment if their selection resolves to nothing. Selector criteria are never reported as if they were resolved resources.
@@ -67,6 +80,10 @@ Explicit resource ARNs are sampled at random according to the target selection m
 The action and target-resource catalogs let clients discover and validate AWS-defined action IDs and target shapes. Floci validates the Smithy-modeled string shapes, known and required parameters, target slots and resource types, plus documented selector restrictions. It does not yet enforce every action-specific parameter range, enum, or conditional rule that AWS defines only in the FIS actions user guide. The catalogs are metadata used by the local simulation, not adapters that execute the corresponding faults, the inject-api and Kinesis throttling actions aside.
 
 Regional, account-scoped limits mirror the default AWS FIS quotas for 500 experiment templates, 5 active experiments, 20 actions per template, 10 actions that can run in parallel, 5 stop conditions, and 40 target-account configurations per template. Quota violations use the modeled `ServiceQuotaExceededException` response.
+
+## CloudFormation
+
+A stack creates `AWS::FIS::ExperimentTemplate` and `AWS::FIS::TargetAccountConfiguration` with the checks of the API and changes them in place. As the [template page](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-fis-experimenttemplate-experimenttemplateexperimentoptions.html) says, another `AccountTargeting` replaces the template. A `LogConfiguration`, an `ExperimentReportConfiguration` or an `EmptyTargetResolutionMode` that a template drops stays, as in `UpdateExperimentTemplate`. With IAM enforcement on, the stack's caller needs `iam:PassRole` for the template's `RoleArn`, and `fis:CreateExperimentTemplate` or `fis:UpdateExperimentTemplate` on each action the template names, as for the direct calls. The rollback of an update needs `fis:UpdateExperimentTemplate` on each action the template had before.
 
 ## Configuration
 
