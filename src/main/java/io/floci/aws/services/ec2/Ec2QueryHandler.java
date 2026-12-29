@@ -2429,15 +2429,26 @@ public class Ec2QueryHandler {
         return xml.end("tagSet").build();
     }
 
+    /** What ModifyVpcAttribute sets, one in a request, in the order AWS names them. */
+    private static final List<String> VPC_ATTRIBUTES =
+            List.of("EnableDnsHostnames", "EnableDnsSupport", "EnableNetworkAddressUsageMetrics");
+
+    /** The attribute as DescribeVpcAttribute names it. */
+    private static String vpcAttribute(String member) {
+        return "e" + member.substring(1);
+    }
+
     private Response handleModifyVpcAttribute(MultivaluedMap<String, String> p, String region) {
-        String vpcId = p.getFirst("VpcId");
-        if (p.containsKey("EnableDnsSupport.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", p.getFirst("EnableDnsSupport.Value"));
-        } else if (p.containsKey("EnableDnsHostnames.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", p.getFirst("EnableDnsHostnames.Value"));
-        } else if (p.containsKey("EnableNetworkAddressUsageMetrics.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableNetworkAddressUsageMetrics", p.getFirst("EnableNetworkAddressUsageMetrics.Value"));
+        List<String> given = VPC_ATTRIBUTES.stream().filter(name -> p.containsKey(name + ".Value")).toList();
+        if (given.size() != 1) {
+            // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_modify_vpc_attribute_conflicting_attrs_rejected.py
+            // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_modify_vpc_attribute_no_attributes_specified_rejected.py
+            throw new AwsException("InvalidParameterCombination", given.isEmpty() ? "No attributes specified."
+                    : "Fields for multiple attribute types specified: "
+                            + String.join(", ", given.stream().map(Ec2QueryHandler::vpcAttribute).toList()), 400);
         }
+        String value = String.valueOf(flag(p, given.getFirst() + ".Value"));
+        service.modifyVpcAttribute(region, p.getFirst("VpcId"), vpcAttribute(given.getFirst()), value);
         return booleanResponse("ModifyVpcAttribute");
     }
 
