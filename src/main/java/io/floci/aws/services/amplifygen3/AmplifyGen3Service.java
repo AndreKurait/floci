@@ -63,6 +63,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     private final AccountAwareStorageBackend<Gen3App> apps;
     private final Gen3DeploymentStore deployments;
     private final Gen3DomainStore domains;
+    private final Gen3AccessStore access;
     private final CloudWatchLogsService logs;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -70,17 +71,19 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Inject
     public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments, Gen3DomainStore domains,
-                              CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
+                              Gen3AccessStore access, CloudWatchLogsService logs, RegionResolver regionResolver,
+                              Clock clock) {
         this(storageFactory.create(SERVICE, "amplifygen3-apps.json", new TypeReference<Map<String, Gen3App>>() {}),
-                deployments, domains, logs, regionResolver, clock);
+                deployments, domains, access, logs, regionResolver, clock);
     }
 
     AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, Gen3DeploymentStore deployments,
-                       Gen3DomainStore domains, CloudWatchLogsService logs, RegionResolver regionResolver,
-                       Clock clock) {
+                       Gen3DomainStore domains, Gen3AccessStore access, CloudWatchLogsService logs,
+                       RegionResolver regionResolver, Clock clock) {
         this.apps = apps;
         this.deployments = deployments;
         this.domains = domains;
+        this.access = access;
         this.logs = logs;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -228,7 +231,10 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    /** Deletes the app with its environments, deployments and domains. Their log groups stay, as on AWS. */
+    /**
+     * Deletes the app with its environments, deployments, domains and access control. Their log groups stay, as on
+     * AWS.
+     */
     public void deleteApp(String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteApp", named(name));
         synchronized (lock) {
@@ -236,6 +242,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             apps.delete(key(region, name));
             deployments.deleteOfApp(region, name);
             domains.deleteOfApp(region, name);
+            access.deleteOfApp(region, name);
         }
     }
 
@@ -299,6 +306,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             }
             apps.put(key(region, appName), app.withoutEnvironment(name));
             deployments.deleteOfEnvironment(region, appName, name);
+            access.deleteControl(region, appName, name);
         }
     }
 
@@ -609,5 +617,6 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     public void clear() {
         apps.clear();
         domains.clear();
+        access.clear();
     }
 }
