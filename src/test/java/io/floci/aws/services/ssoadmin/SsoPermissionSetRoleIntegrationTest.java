@@ -43,6 +43,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
@@ -515,6 +516,29 @@ class SsoPermissionSetRoleIntegrationTest {
                 .map(AttachedPolicy::policyArn).collect(Collectors.toSet());
     }
 
+    /** A role stored before IAM marked the ones Identity Center makes stays its permission set's, and is marked. */
+    @Test
+    void aRoleStoredWithoutTheMarkStaysItsPermissionSets() {
+        String name = "StoredRole" + suffix();
+        String permissionSet = permissionSet(name);
+        IamClient target = iam(TARGET);
+        trackRoles(target, name);
+        sso("CreateAccountAssignment", assignment(permissionSet, UUID.randomUUID().toString())).then().statusCode(200)
+                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
+        Role stored = provisionedRole(target, name);
+        iamService.findRole(TARGET, stored.roleName()).orElseThrow().setIdentityCenterRole(false);
+        assertFalse(iamService.findRole(TARGET, stored.roleName()).orElseThrow().isIdentityCenterRole());
+
+        managedPolicy("AttachManagedPolicyToPermissionSet", permissionSet, AWS_POLICY);
+        provision(permissionSet, TARGET);
+
+        assertEquals(stored.roleId(), provisionedRole(target, name).roleId());
+        assertEquals(Set.of(AWS_POLICY), attachedPolicies(target, stored));
+        IamException refused = assertThrows(IamException.class,
+                () -> target.detachRolePolicy(r -> r.roleName(stored.roleName()).policyArn(AWS_POLICY)));
+        assertEquals("UnmodifiableEntity", refused.awsErrorDetails().errorCode());
+    }
+
     /**
      * Removes the roles a test's permission set left in the target account as Identity Center removes them: IAM refuses
      * the account's own calls on such a role.
@@ -543,9 +567,5 @@ class SsoPermissionSetRoleIntegrationTest {
         return oidc.createToken(mapper.createObjectNode().put("clientId", client.clientId())
                 .put("clientSecret", client.clientSecret()).put("grantType", "urn:ietf:params:oauth:grant-type:device_code")
                 .put("deviceCode", authorization.deviceCode())).accessToken();
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

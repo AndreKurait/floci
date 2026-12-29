@@ -3,9 +3,11 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -19,6 +21,18 @@ public final class IamInlinePolicyMock {
     private IamInlinePolicyMock() {}
 
     public static void configure(IamService iam) {
+        lenient().when(iam.detachUserPolicyWithRollback(anyString(), anyString())).thenAnswer(call -> {
+            String principal = call.getArgument(0);
+            String arn = call.getArgument(1);
+            iam.detachUserPolicy(principal, arn);
+            return (Runnable) () -> iam.attachUserPolicy(principal, arn);
+        });
+        lenient().when(iam.detachRolePolicyWithRollback(anyString(), anyString())).thenAnswer(call -> {
+            String principal = call.getArgument(0);
+            String arn = call.getArgument(1);
+            iam.detachRolePolicy(principal, arn);
+            return (Runnable) () -> iam.attachRolePolicy(principal, arn);
+        });
         lenient().when(iam.putUserPolicyWithRollback(anyString(), anyString(), anyString())).thenAnswer(call -> {
             String principal = call.getArgument(0);
             String name = call.getArgument(1);
@@ -70,6 +84,27 @@ public final class IamInlinePolicyMock {
             return change(previous, () -> iam.deleteRolePolicy(principal, name),
                     restored -> iam.putRolePolicy(principal, name, restored));
         });
+        lenient().doAnswer(call -> {
+            undo(iam, call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3));
+            return null;
+        }).when(iam).undoInlinePolicyChange(anyString(), anyString(), anyString(), any());
+    }
+
+    private static void undo(IamService iam, String kind, String principal, String name,
+                             StoredInlinePolicyChange change) {
+        String before = change.before();
+        if (Objects.equals(before, change.after())) {
+            return;
+        }
+        switch (kind) {
+            case "Role" -> change(before, () -> iam.deleteRolePolicy(principal, name),
+                    document -> iam.restoreRolePolicy(principal, name, document)).rollback().run();
+            case "User" -> change(before, () -> iam.deleteUserPolicy(principal, name),
+                    document -> iam.restoreUserPolicy(principal, name, document)).rollback().run();
+            case "Group" -> change(before, () -> iam.deleteGroupPolicy(principal, name),
+                    document -> iam.restoreGroupPolicy(principal, name, document)).rollback().run();
+            default -> throw new IllegalArgumentException(kind);
+        }
     }
 
     /** Runs the changes a provisioner makes to a role as one step, which a plain mock would skip. */

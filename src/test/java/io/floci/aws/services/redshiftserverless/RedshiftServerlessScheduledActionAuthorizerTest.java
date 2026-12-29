@@ -1,15 +1,12 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import jakarta.enterprise.inject.Instance;
+import io.floci.aws.testing.ServiceRoleAuthorizers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,7 +34,6 @@ class RedshiftServerlessScheduledActionAuthorizerTest {
 
     private EmulatorConfig config;
     private IamService iamService;
-    private Instance<ScpProvider> scpProvider;
     private ScpProvider scps;
     private RedshiftServerlessScheduledActionAuthorizer authorizer;
 
@@ -46,13 +43,9 @@ class RedshiftServerlessScheduledActionAuthorizerTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         iamService = mock(IamService.class);
-        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        scpProvider = mock(Instance.class);
         scps = mock(ScpProvider.class);
-        when(scpProvider.isResolvable()).thenReturn(true);
-        when(scpProvider.get()).thenReturn(scps);
-        ServiceRoleAuthorizer serviceRoleAuthorizer = new ServiceRoleAuthorizer(config, iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), scpProvider);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(inv -> scps.effectiveScpLevels(inv.getArgument(0)));
+        ServiceRoleAuthorizer serviceRoleAuthorizer = ServiceRoleAuthorizers.over(config, iamService);
         authorizer = new RedshiftServerlessScheduledActionAuthorizer(serviceRoleAuthorizer);
     }
 
@@ -158,11 +151,10 @@ class RedshiftServerlessScheduledActionAuthorizerTest {
     }
 
     @Test
-    void roleOfAnotherAccountIsLookedUpThere() {
+    void roleOfAnotherAccountIsRefusedWithoutLookingItUp() {
         Optional<String> refusal = authorizer.refusal("arn:aws:iam::210987654321:role/scheduler", ACCOUNT_ID, TARGET);
-        assertTrue(refusal.orElseThrow().contains("does not exist"));
-        verify(iamService).findRole("210987654321", "scheduler");
-        verify(iamService, never()).findRole(ACCOUNT_ID, "scheduler");
+        assertTrue(refusal.isPresent());
+        verify(iamService, never()).findRole(anyString(), anyString());
     }
 
     @Test
