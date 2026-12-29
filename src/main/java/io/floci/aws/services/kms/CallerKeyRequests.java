@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.kms.KmsService.KeyRefusal;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -17,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
 
 /**
@@ -72,6 +74,31 @@ public class CallerKeyRequests {
             case Decision.NoSuchKey missing -> throw unusable.apply(new AwsException("NotFoundException",
                     "Key '" + missing.name() + "' does not exist", 400));
         }
+    }
+
+    /**
+     * Has {@code caller} use the key {@code key} names for {@code holderArn}, encrypting with a data key: checks each
+     * of {@code uses} as {@link #authorize(List, Caller, String, String, Map, UnaryOperator)} does, and refuses a key
+     * AWS KMS generates no data key under. A key of another Region is one the endpoint of the holder's does not serve.
+     *
+     * @param key the key's ID or ARN, or an alias or its ARN
+     * @return the ARN of the key itself
+     * @throws AwsException what AWS KMS answers the service with
+     */
+    public String requireDataKey(List<Forwarded> uses, Caller caller, String key, String holderArn) {
+        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
+        String keyRegion = AwsArnUtils.isArnFor(key, "kms") ? AwsArnUtils.parse(key).region() : holder.region();
+        if (!holder.region().equals(keyRegion)) {
+            throw new AwsException("NotFoundException", "Invalid arn " + keyRegion, 400);
+        }
+        Optional<AwsException> refused = kms.dataKeyRefusal(key, holder.accountId(), holder.region())
+                .map(KeyRefusal::error);
+        authorize(uses, caller, key, holderArn, Map.of(), refused::orElse);
+        if (refused.isPresent()) {
+            throw refused.get();
+        }
+        return kms.findKeyArnOfAccount(key, holder.accountId(), holder.region()).orElseThrow(() ->
+                new IllegalStateException("AWS KMS accepts the key " + key + " and holds none under it"));
     }
 
     /**

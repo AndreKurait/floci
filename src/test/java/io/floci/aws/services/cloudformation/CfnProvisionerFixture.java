@@ -859,7 +859,7 @@ final class CfnProvisionerFixture {
                         CfnResourceAccesses.unchecked()));
             }
             if (ecrService != null) {
-                discovered.add(new EcrCfnProvisioner(ecrService));
+                discovered.add(new EcrCfnProvisioner(ecrService, mock(CfnOperationCaller.class)));
                 discovered.add(new EcrRegistryCfnProvisioner(new EcrJsonHandler(ecrService, objectMapper),
                         ecrService));
             }

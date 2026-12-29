@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
@@ -385,7 +386,7 @@ class LeafCfnProvisionerTest {
     class Ecr {
 
         private final EcrService ecr = mock(EcrService.class);
-        private final EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        private final EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr, mock(CfnOperationCaller.class));
 
         private static Map<String, String> getAttAttributes(StackResource r) {
             return r.getAttributes().entrySet().stream()
@@ -417,7 +418,8 @@ class LeafCfnProvisionerTest {
 
         @Test
         void refIsTheRepositoryNameAndGetAttExposesArnAndUri() {
-            when(ecr.createRepository(eq("app"), any(), any(), eq(List.of()), any(), any(), any(), any(), eq(REGION)))
+            when(ecr.createRepository(eq("app"), any(), any(), eq(List.of()), any(), any(), any(), any(), eq(REGION),
+                    isNull()))
                     .thenReturn(repo("arn:aws:ecr:us-east-1:000000000000:repository/app", "localhost/app"));
 
             StackResource r = resource("Repo", "AWS::ECR::Repository");
@@ -433,7 +435,8 @@ class LeafCfnProvisionerTest {
 
         @Test
         void repositoryNamesAreLowerCasedForCdkBootstrap() {
-            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(), anyString()))
+            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(),
+                    anyString(), isNull()))
                     .thenReturn(repo("arn", "uri"));
 
             StackResource r = resource("Repo", "AWS::ECR::Repository");
@@ -446,7 +449,8 @@ class LeafCfnProvisionerTest {
 
         @Test
         void aCollidingRepositoryNameFailsTheCreate() {
-            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(), anyString()))
+            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(),
+                    anyString(), isNull()))
                     .thenThrow(new AwsException("RepositoryAlreadyExistsException", "exists", 400));
 
             // A first create has no prior physical id, so the existing repository is not this
@@ -473,12 +477,14 @@ class LeafCfnProvisionerTest {
                     """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
 
             assertEquals("arn:existing", r.getAttributes().get("Arn"));
-            verify(ecr, never()).createRepository(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString());
+            verify(ecr, never()).createRepository(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                    anyString(), isNull());
         }
 
         @Test
         void inlinePoliciesAreApplied() {
-            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(), anyString()))
+            when(ecr.createRepository(anyString(), any(), any(), eq(List.of()), any(), any(), any(), any(),
+                    anyString(), isNull()))
                     .thenReturn(repo("arn", "uri"));
 
             String lifecyclePolicy = """
@@ -506,7 +512,8 @@ class LeafCfnProvisionerTest {
             assertThrows(AwsException.class, () -> provisioner.provision(
                     resource("Repo", "AWS::ECR::Repository"), invalid,
                     new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app")));
-            verify(ecr, never()).createRepository(anyString(), any(), any(), any(), any(), any(), any(), any(), anyString());
+            verify(ecr, never()).createRepository(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                    anyString(), isNull());
             verify(ecr, never()).putImageTagMutability(anyString(), any(), any(), any(), anyString());
             verify(ecr, never()).putLifecyclePolicy(anyString(), any(), any(), anyString());
             verify(ecr, never()).deleteLifecyclePolicy(anyString(), any(), anyString());
@@ -515,7 +522,7 @@ class LeafCfnProvisionerTest {
         @Test
         void imageScanningConfigurationReachesCreateRepository() {
             when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(Boolean.TRUE),
-                    eq(null), eq(null), any(), eq(REGION)))
+                    eq(null), eq(null), any(), eq(REGION), isNull()))
                     .thenReturn(repo("arn:app", "uri:app"));
 
             provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
@@ -523,13 +530,13 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(Boolean.TRUE),
-                    eq(null), eq(null), any(), eq(REGION));
+                    eq(null), eq(null), any(), eq(REGION), isNull());
         }
 
         @Test
         void imageScanningConfigurationStringTrueFromRefReachesCreateRepository() {
             when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(Boolean.TRUE),
-                    eq(null), eq(null), any(), eq(REGION)))
+                    eq(null), eq(null), any(), eq(REGION), isNull()))
                     .thenReturn(repo("arn:app", "uri:app"));
 
             provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
@@ -537,13 +544,13 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(Boolean.TRUE),
-                    eq(null), eq(null), any(), eq(REGION));
+                    eq(null), eq(null), any(), eq(REGION), isNull());
         }
 
         @Test
         void omittedImageScanningConfigurationPassesNullToCreateRepository() {
             when(ecr.createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(null),
-                    eq(null), eq(null), any(), eq(REGION)))
+                    eq(null), eq(null), any(), eq(REGION), isNull()))
                     .thenReturn(repo("arn:app", "uri:app"));
 
             provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
@@ -551,7 +558,7 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             verify(ecr).createRepository(eq("app"), eq(null), eq(null), eq(List.of()), eq(null),
-                    eq(null), eq(null), any(), eq(REGION));
+                    eq(null), eq(null), any(), eq(REGION), isNull());
         }
 
         @Test
@@ -647,13 +654,13 @@ class LeafCfnProvisionerTest {
         @Test
         void imageTagMutabilityExclusionFiltersReachCreateRepository() {
             when(ecr.createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
-                    any(), any(), any(), eq(REGION))).thenReturn(repo("arn:app", "uri:app"));
+                    any(), any(), any(), eq(REGION), isNull())).thenReturn(repo("arn:app", "uri:app"));
 
             StackResource r = resource("Repo", "AWS::ECR::Repository");
             provisioner.provision(r, props(EXCLUSION_PROPS), ctx);
 
             verify(ecr).createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
-                    any(), any(), any(), eq(REGION));
+                    any(), any(), any(), eq(REGION), isNull());
             assertEquals("arn:app", r.getAttributes().get("Arn"));
         }
 
@@ -713,15 +720,16 @@ class LeafCfnProvisionerTest {
                     ", \"EmptyOnDelete\": false"}) {
                 boolean empty = declared.contains("true");
                 EcrService service = mock(EcrService.class);
-                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
-                when(service.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service, mock(CfnOperationCaller.class));
+                when(service.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), any(), eq(REGION),
+                        isNull()))
                         .thenReturn(repo("arn:app", "uri:app"));
                 StackResource r = resource("Repo", "AWS::ECR::Repository");
                 each.provision(r, props("{\"RepositoryName\": \"app\"" + declared + "}"), ctx);
 
                 each.delete(r, REGION);
 
-                verify(service).deleteRepository("app", null, empty, REGION);
+                verify(service).deleteRepository("app", null, empty, REGION, null);
             }
         }
 
@@ -729,8 +737,9 @@ class LeafCfnProvisionerTest {
         void aReplacedRepositoryIsCleanedUpWithItsImagesOnlyWhenEmptyOnDeleteSaysSo() {
             for (boolean emptyOnDelete : new boolean[] {true, false}) {
                 EcrService service = mock(EcrService.class);
-                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
-                when(service.createRepository(eq("new"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service, mock(CfnOperationCaller.class));
+                when(service.createRepository(eq("new"), any(), any(), any(), any(), any(), any(), any(), eq(REGION),
+                        isNull()))
                         .thenReturn(repo("arn:new", "uri:new"));
                 StackResource r = resource("Repo", "AWS::ECR::Repository");
                 r.setPhysicalId("old");
@@ -742,7 +751,7 @@ class LeafCfnProvisionerTest {
 
                 each.completeUpdate(r);
 
-                verify(service).deleteRepository("old", null, emptyOnDelete, REGION);
+                verify(service).deleteRepository("old", null, emptyOnDelete, REGION, null);
             }
         }
 
@@ -750,7 +759,7 @@ class LeafCfnProvisionerTest {
         void aStackDeleteOfARepositoryHoldingImagesFailsAsEcrDoesAndIgnoresAMissingOne() {
             StackResource r = resource("Repo", "AWS::ECR::Repository");
             r.setPhysicalId("app");
-            when(ecr.deleteRepository("app", null, false, REGION)).thenThrow(new AwsException(
+            when(ecr.deleteRepository("app", null, false, REGION, null)).thenThrow(new AwsException(
                     "RepositoryNotEmptyException", "The repository with name 'app' in registry with id "
                             + "'000000000000' cannot be deleted because it still contains images", 400));
 
@@ -759,14 +768,14 @@ class LeafCfnProvisionerTest {
 
             // doThrow: stubbing with when(...) would call the mock, which still throws the first exception
             doThrow(new AwsException("RepositoryNotFoundException", "gone", 400))
-                    .when(ecr).deleteRepository("app", null, false, REGION);
+                    .when(ecr).deleteRepository("app", null, false, REGION, null);
             provisioner.delete(r, REGION);
         }
 
         @Test
         void deleteForcesRemovalSoANonEmptyRepositoryStillGoes() {
             provisioner.delete("AWS::ECR::Repository", "app", REGION);
-            verify(ecr).deleteRepository("app", null, true, REGION);
+            verify(ecr).deleteRepository("app", null, true, REGION, null);
         }
 
         @Test
@@ -780,13 +789,14 @@ class LeafCfnProvisionerTest {
             provisioner.delete(declared, REGION);
             provisioner.delete(undeclared, REGION);
 
-            verify(ecr).deleteRepository("app", null, true, REGION);
-            verify(ecr).deleteRepository("plain", null, false, REGION);
+            verify(ecr).deleteRepository("app", null, true, REGION, null);
+            verify(ecr).deleteRepository("plain", null, false, REGION, null);
         }
 
         @Test
         void provisionKeepsEmptyOnDeleteForTheStackDelete() {
-            when(ecr.createRepository(eq("app"), any(), any(), eq(List.of()), any(), any(), any(), any(), eq(REGION)))
+            when(ecr.createRepository(eq("app"), any(), any(), eq(List.of()), any(), any(), any(), any(), eq(REGION),
+                    isNull()))
                     .thenReturn(repo("arn", "uri"));
             StackResource r = resource("Repo", "AWS::ECR::Repository");
 
@@ -795,7 +805,7 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             provisioner.delete(r, REGION);
-            verify(ecr).deleteRepository("app", null, true, REGION);
+            verify(ecr).deleteRepository("app", null, true, REGION, null);
         }
     }
 

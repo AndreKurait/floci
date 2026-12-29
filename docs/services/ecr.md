@@ -10,7 +10,7 @@
 | --- | --- |
 | `RegisterPullTimeUpdateExclusion` / `DeregisterPullTimeUpdateExclusion` | Store or remove an IAM principal excluded from pull time updates (stored, not applied) |
 | `ListPullTimeUpdateExclusions` | List the registry's excluded principal ARNs with pagination |
-| `CreateRepository` | Create a new repository (lazy-starts the backing registry on first call) |
+| `CreateRepository` | Create a new repository, optionally encrypted with an [AWS KMS key](#kms-keys) (lazy-starts the backing registry on first call) |
 | `CreatePullThroughCacheRule` | Create and persist pull-through cache rule configuration |
 | `DescribePullThroughCacheRules` | List or filter pull-through cache rules with pagination |
 | `UpdatePullThroughCacheRule` | Update a rule's credential or custom role |
@@ -225,6 +225,36 @@ A deletion removes the repository's image metadata before the repository itself,
 fails between the two leaves the repository and its preview without that metadata. A push through the
 registry endpoint picks its repository before it waits for the repository's write lock, so Floci does
 not promise to refuse every push that was waiting during the re-creation.
+
+## AWS KMS keys {#kms-keys}
+
+A repository whose `encryptionType` is `KMS` or `KMS_DSSE` is encrypted with the key `kmsKey` names by its ID, its ARN,
+an alias or an alias ARN, or with the AWS managed key `aws/ecr` without one. The repository returns the key's own ARN,
+and stays with that key when the alias moves. ECR creates two grants on a customer managed key for the repository, for
+its own principal in the Region and limited to the encryption context `aws:ecr:arn` with the repository's ARN, and
+retires them when the repository is deleted.
+
+A `kmsKey` with `AES256` is an `InvalidParameterException`. A key that is not an enabled symmetric encryption key of the
+repository's Region is refused with a `KmsException`: `The Amazon ECR action failed due to a KMS exception: ` and what
+AWS KMS answers, whose error code is also the exception's `kmsError`. No repository is stored then.
+
+With IAM enforcement on, who creates the repository needs `kms:DescribeKey` and `kms:CreateGrant` on the key, and who
+deletes it `kms:RetireGrant`, as the
+[user guide](https://docs.aws.amazon.com/AmazonECR/latest/userguide/encryption-at-rest.html) says. A stack's repository
+needs them of whoever the stack acts as. Each request carries `kms:ViaService` as `ecr.<region>.amazonaws.com`, and the
+ones for the grants carry `kms:GrantIsForAWSResource`, the grant's principals and operations and its encryption context.
+A refusal is a `KmsException` too, with the answer of AWS KMS. The key policy of `aws/ecr` lets every principal of the
+account create a repository, so only the deletion needs a permission there.
+
+- The guide lists `kms:RetireGrant` among the creator's permissions too. ECR retires nothing at the create, so Floci
+  asks for it at the deletion alone.
+- AWS lists condition keys on the retired grant for `kms:RetireGrant`, such as `kms:GrantConstraintType`, and no page
+  gives their values on ECR's request. A condition on one is undecided: an `Allow` with it does not hold and a `Deny`
+  does.
+- ECR's grants on `aws/ecr` are not listed. AWS KMS in Floci takes none on an AWS managed key.
+- Floci does not encrypt the images it stores, so a key disabled after the create stops no push or pull.
+- A repository stored by an earlier Floci version keeps the key as it was given, without grants. Deleting it needs
+  `kms:RetireGrant` where the key exists.
 
 ## Configuration
 

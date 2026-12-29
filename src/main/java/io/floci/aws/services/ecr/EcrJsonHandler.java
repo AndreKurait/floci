@@ -16,6 +16,7 @@ import io.floci.aws.services.ecr.model.PullThroughCacheRule;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -68,7 +69,13 @@ public class EcrJsonHandler {
             "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
             "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload");
 
+    /** As {@link #handle(String, JsonNode, String, Caller)}, for a request that names no caller. */
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, null);
+    }
+
+    /** @param caller who made the request, asked for the AWS KMS key of a repository the request creates or deletes */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         if (MODEL_CHECKED.contains(action)) {
             if ("CreateRepository".equals(action) || "PutImageTagMutability".equals(action)) {
                 // ECR words these its own way (its modes in its own order, filters numbered from 1), so they
@@ -83,7 +90,7 @@ public class EcrJsonHandler {
         return switch (action) {
             case "GetAccountSetting" -> handleAccountSetting(request, region, false);
             case "PutAccountSetting" -> handleAccountSetting(request, region, true);
-            case "CreateRepository" -> handleCreateRepository(request, region);
+            case "CreateRepository" -> handleCreateRepository(request, region, caller);
             case "CreatePullThroughCacheRule" -> handleCreatePullThroughCacheRule(request, region);
             case "DescribePullThroughCacheRules" -> handleDescribePullThroughCacheRules(request, region);
             case "UpdatePullThroughCacheRule" -> handleUpdatePullThroughCacheRule(request, region);
@@ -97,7 +104,7 @@ public class EcrJsonHandler {
             case "PutImageScanningConfiguration" -> handlePutImageScanningConfiguration(request, region);
             case "BatchGetRepositoryScanningConfiguration" ->
                     handleBatchGetRepositoryScanningConfiguration(request, region);
-            case "DeleteRepository" -> handleDeleteRepository(request, region);
+            case "DeleteRepository" -> handleDeleteRepository(request, region, caller);
             case "GetAuthorizationToken" -> handleGetAuthorizationToken(request);
             case "ListImages" -> handleListImages(request, region);
             case "DescribeImages" -> handleDescribeImages(request, region);
@@ -150,7 +157,7 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleCreateRepository(JsonNode request, String region) {
+    private Response handleCreateRepository(JsonNode request, String region, Caller caller) {
         EcrRequestShapes.checkCreateTagMutability(request);
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
@@ -164,7 +171,7 @@ public class EcrJsonHandler {
         Map<String, String> tags = parseTags(request.path("tags"));
 
         Repository repo = service.createRepository(repositoryName, registryId, tagMutability,
-                exclusionFilters, scanOnPush, encType, kmsKey, tags, region);
+                exclusionFilters, scanOnPush, encType, kmsKey, tags, region, caller);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));
@@ -337,12 +344,12 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleDeleteRepository(JsonNode request, String region) {
+    private Response handleDeleteRepository(JsonNode request, String region, Caller caller) {
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         boolean force = JsonNodes.asBoolean(request.path("force"), false);
 
-        Repository repo = service.deleteRepository(repositoryName, registryId, force, region);
+        Repository repo = service.deleteRepository(repositoryName, registryId, force, region, caller);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));

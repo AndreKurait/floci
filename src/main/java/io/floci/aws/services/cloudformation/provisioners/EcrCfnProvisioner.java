@@ -3,12 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeType;
@@ -41,9 +43,12 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     private static final String DEFAULT_IMAGE_TAG_MUTABILITY = "MUTABLE";
 
     private final EcrService ecrService;
+    private final CfnOperationCaller operationCaller;
 
-    public EcrCfnProvisioner(EcrService ecrService) {
+    @Inject
+    public EcrCfnProvisioner(EcrService ecrService, CfnOperationCaller operationCaller) {
         this.ecrService = ecrService;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -86,7 +91,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         boolean empty = Boolean.parseBoolean(resource.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR));
         return ReplacementCleanup.complete(resource, (type, id, region) ->
                 CfnDeletes.safeDelete("ECR repository", id,
-                        () -> ecrService.deleteRepository(id, null, empty, region),
+                        () -> ecrService.deleteRepository(id, null, empty, region, operationCaller.caller(region)),
                         "RepositoryNotFoundException"));
     }
 
@@ -204,14 +209,15 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
                 ? reconcileExisting(r, props, repoName, mutability, filters, scanOnPushToApply, tags, ctx)
                 : ecrService.createRepository(repoName, null, mutability, filters, scanOnPush,
                         ctx.resolveOptional(encryption, "EncryptionType"), ctx.resolveOptional(encryption, "KmsKey"),
-                        tags, region);
+                        tags, region, operationCaller.caller(region));
         if (!reusing) {
             r.setPhysicalId(repoName);
         }
 
         // A repository this provision created and could not finish setting up is removed, or left
         // to the create rollback or the next cleanup when that fails too.
-        CfnRollback.guarded(r, ctx, !reusing, () -> ecrService.deleteRepository(repoName, null, true, region),
+        CfnRollback.guarded(r, ctx, !reusing,
+                () -> ecrService.deleteRepository(repoName, null, true, region, operationCaller.caller(region)),
                 () -> { }, () -> {
             // Both policies are updatable: a template that declares one sets it, and on the update
             // path a template that no longer declares one deletes it, tolerating "none set". One the update
@@ -279,7 +285,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteRepository(String repositoryName, boolean force, String region) {
         CfnDeletes.safeDelete("ECR repository", repositoryName,
-                () -> ecrService.deleteRepository(repositoryName, null, force, region),
+                () -> ecrService.deleteRepository(repositoryName, null, force, region, operationCaller.caller(region)),
                 "RepositoryNotFoundException");
     }
 

@@ -656,8 +656,9 @@ public final class IamAuthorizedActions {
      * unknown: a grant always has its operations. {@code unknown} names the members of a grant that AWS may send but
      * documents no value of, such as the grantee where the pages don't say who it is for, or every one where they say
      * only that a grant is created. The body leaves them out, and a condition on a key read from one is undecided
-     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}). It names a condition key itself, {@code kms:ViaService}, for a service
-     * whose value of it no page gives, and {@code viaService} is null then.
+     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}). It names a condition key itself where no page gives the value it has
+     * on the request: {@code kms:ViaService} for a service, {@code viaService} being null then, or the keys on the
+     * grant a {@code kms:RetireGrant} retires.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -4182,8 +4183,10 @@ public final class IamAuthorizedActions {
         Set<String> lists = new HashSet<>();
         Set<String> unknown = new HashSet<>();
         use.path("undocumented").forEach(key -> unknown.add(JsonNodes.asText(key, "")));
-        boolean undocumentedHolds = !use.has("undocumented") || viaService == null
-                && unknown.equals(Set.of(action.substring(0, Math.max(0, action.indexOf(':'))) + ":ViaService"));
+        String prefix = action.substring(0, action.indexOf(':') + 1);
+        boolean undocumentedHolds = !use.has("undocumented")
+                || (viaService == null) == unknown.contains(prefix + "ViaService") && !unknown.isEmpty()
+                && unknown.stream().allMatch(key -> key.startsWith(prefix) && key.length() > prefix.length());
         use.path("request").properties().forEach(member -> {
             if (CREATE_GRANT.equals(action) && member.getValue().isNull()) {
                 unknown.add(member.getKey());

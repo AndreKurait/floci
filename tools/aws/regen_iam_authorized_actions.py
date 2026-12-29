@@ -582,6 +582,9 @@ APPCONFIG_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/appconfig-kms-permiss
 # What the caller creating a CodeArtifact domain needs of its customer managed key, and the grant CodeArtifact makes on
 # it: the user guide's pages and AWS's recorded check, as tools/aws/fetch_codeartifact_kms_permissions.py copies them.
 CODEARTIFACT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-kms-permissions.json"
+# What the callers creating and deleting an ECR repository need of its KMS key, and the grants ECR makes on it: the user
+# guide's pages, as tools/aws/fetch_ecr_kms_permissions.py copies them.
+ECR_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ecr-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2559,6 +2562,13 @@ def load_codeartifact_kms_permissions(source: Path = CODEARTIFACT_KMS_PERMISSION
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_ecr_kms_permissions(source: Path = ECR_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon ECR user guide's sentences on the AWS KMS requests a repository encrypted with a KMS key
+    has ECR make, and its AWS CloudTrail event of a grant. The file is required: without it a caller could have ECR
+    granted a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3097,6 +3107,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **scheduler_forwarded(documents, load_scheduler_kms_permissions()),
             **appconfig_forwarded(documents, load_appconfig_kms_permissions(), via_services),
             **codeartifact_forwarded(documents, load_codeartifact_kms_permissions(), via_services),
+            **ecr_forwarded(documents, load_ecr_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8548,6 +8559,93 @@ def codeartifact_forwarded(documents: list[dict], source: dict, via_services: di
     return {"codeartifact": {name: uses}}
 
 
+ECR_VIA_SERVICE_NAME = "Amazon Elastic Container Registry (Amazon ECR)"
+# How many requests the ECR user guide's sentences say it sends.
+ECR_REQUEST_COUNTS = {"one": 1, "two": 2}
+# The condition key every AWS KMS request holds, whatever its members: the caller's account.
+CALLER_ACCOUNT_KEY = "kms:CallerAccount"
+
+
+def ecr_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests creating and deleting an ECR repository encrypted with a KMS key has ECR make as the caller,
+    from the user guide (`source`, `load_ecr_kms_permissions`): "When creating a repository, Amazon ECR sends a
+    DescribeKey call to AWS KMS", then "two CreateGrant requests", and "When a repository is deleted, Amazon ECR sends
+    two RetireGrant requests". The operation is the one the Service Reference lists for the sentence's verb and the
+    resource its grants are for. The guide gives who creates a repository the same three permissions on a customer
+    managed key, kms:RetireGrant among them, which no request of the creation needs: it is the deletion's.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for ECR names (`via_services`, `load_via_services`), which the guide's sentence
+    on the key names too. Each grant is the one of the guide's AWS CloudTrail event: ECR's principal in the Region as
+    grantee and retiring principal, its operations, and an encryption context holding the repository's ARN. The
+    reference gives RetireGrant condition keys on the grant it retires, whose values no page says: `undocumented` names
+    them, which leaves a condition on one undecided. None carries `calledVia`: the event names no service principal.
+
+    A guide giving other permissions or another endpoint, a grant for another principal or on what is no resource of
+    ECR's, a verb naming no one operation, or an action the reference does not give a key alone, fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    ecr = by_name.get("ecr")
+    if ecr is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(ECR_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {ECR_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(ECR_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint, grant = via.group("endpoint"), source["grant"]
+    described, granted, retired = (source[each] for each in ("described", "granted", "retired"))
+    permitted = {f"kms:{each['action']}" for each in (described, granted, retired)}
+    if set(source["customerManagedKey"]["actions"]) != permitted \
+            or source["awsManagedKey"]["actions"] != [f"kms:{retired['action']}"] \
+            or f"kms:{granted['action']}" != CREATE_GRANT \
+            or source["viaService"]["value"] != f"{endpoint}.<region>.amazonaws.com":
+        raise ValueError(f"the Amazon ECR user guide gives who creates a repository "
+                         f"{source['customerManagedKey']['actions']}, who deletes one "
+                         f"{source['awsManagedKey']['actions']}, through {source['viaService']['value']}, not its own "
+                         f"requests {sorted(permitted)} through {endpoint}")
+    principal, context = f"{endpoint}.<Region>.amazonaws.com", grant["encryptionContextSubset"]
+    types = {resource.get("Name") for resource in ecr.get("Resources") or []}
+    if {grant["granteePrincipal"], grant["retiringPrincipal"]} != {principal} or context["service"] != "ecr" \
+            or context["resource"] not in types:
+        raise ValueError(f"the grant of an ECR repository is for {grant['granteePrincipal']}, retired by "
+                         f"{grant['retiringPrincipal']} and on a {context['service']} {context['resource']}, not ECR's "
+                         f"on a resource of its own")
+
+    def operation(verb: str) -> str:
+        stem = re.sub(r"(ing|ed)$", "", verb)
+        named = [each.get("Name") for each in ecr.get("Operations") or []
+                 if re.fullmatch(rf"{stem}e?{context['resource']}", each.get("Name") or "", re.IGNORECASE)]
+        if len(named) != 1:
+            raise ValueError(f"the Amazon ECR user guide says what {verb} a {context['resource']} sends to AWS KMS, "
+                             f"which the Service Reference lists {named} for, not one operation")
+        return named[0]
+
+    def made(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"ECR makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        return {**_forwarded_use(action, listed, kinds[0], endpoint), "listed": listed}
+
+    counts = [ECR_REQUEST_COUNTS.get(each["count"]) for each in (granted, retired)]
+    if None in counts:
+        raise ValueError(f"the Amazon ECR user guide says ECR sends {granted['count']} {granted['action']} and "
+                         f"{retired['count']} {retired['action']} requests, not a number of {ECR_REQUEST_COUNTS}")
+    describes, grants, retires = (made(f"kms:{each['action']}") for each in (described, granted, retired))
+    of_the_grant = [re.sub(r"\$\{\w+}", "*", key) for key in retires["listed"].get("ActionConditionKeys") or []
+                    if key not in (retires.get("viaService"), CALLER_ACCOUNT_KEY)]
+    for each in (describes, grants, retires):
+        del each["listed"]
+    grants |= {"context": {"member": "Constraints.EncryptionContextSubset", "key": context["key"], "arn": "resource"},
+               "request": {GRANTEE: grant["granteePrincipal"], "RetiringPrincipal": grant["retiringPrincipal"],
+                           "Operations": grant["operations"]}}
+    if of_the_grant:
+        retires["undocumented"] = sorted(of_the_grant)
+    return {"ecr": {operation(described["verb"]): [describes] + [grants] * counts[0],
+                    operation(retired["verb"]): [retires] * counts[1]}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -11361,6 +11459,15 @@ def _forwarded_context_holds(context) -> bool:
         and context.get("provided", True) is True
 
 
+def _forwarded_undocumented_holds(use: dict) -> bool:
+    """Whether the keys no page gives the value of are the action's namespace's, its ViaService key among them where the
+    request has no value for that, and only then."""
+    keys, namespace = use["undocumented"], str(use["action"]).split(":", 1)[0]
+    return isinstance(keys, list) and all(isinstance(key, str) for key in keys) and bool(keys) \
+        and keys == sorted(set(keys)) and ("viaService" in use) != (f"{namespace}:ViaService" in keys) \
+        and all(UNDOCUMENTED_KEY_RE.match(key) and key.startswith(f"{namespace}:") for key in keys)
+
+
 def _forwarded_unnamed_holds(unnamed) -> bool:
     """Whether what a forwarded request naming no resource takes is the path of the boolean member taking it and the
     alias it is found under."""
@@ -11412,6 +11519,8 @@ def _companion_forwarded_holds(action: str, use) -> bool:
 # A member of a grant is None where AWS's pages say that a service creates the grant but not what it sends there.
 CREATE_GRANT = "kms:CreateGrant"
 GRANTEE = "GranteePrincipal"
+# A condition key, or every key of a map's pairs: kms:EncryptionContext:*.
+UNDOCUMENTED_KEY_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z]+(?::\*)?$")
 
 
 def _forwarded_request_holds(action: str, request) -> bool:
@@ -11662,9 +11771,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or not HEADER_NAME_RE.match(str(use.get("endpoint"))) \
                         or "viaService" in use \
                         and use["viaService"] != str(use["action"]).split(":", 1)[0] + ":ViaService" \
-                        or "undocumented" in use \
-                        and ("viaService" in use
-                             or use["undocumented"] != [str(use["action"]).split(":", 1)[0] + ":ViaService"]) \
+                        or "undocumented" in use and not _forwarded_undocumented_holds(use) \
                         or use.get("source", True) is not True:
                     problems.append(f"{section} {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, with the value it has or as one "
@@ -12970,6 +13077,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_codeartifact_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
+                import fetch_ecr_kms_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_object_lambda
@@ -13015,6 +13123,8 @@ def main(argv: list[str] | None = None) -> int:
                     (CODEARTIFACT_KMS_PERMISSIONS, load_codeartifact_kms_permissions(),
                      fetch_codeartifact_kms_permissions, fetch_codeartifact_kms_permissions.fetch_all,
                      "CodeArtifact user guide and the AWS evaluation suite"),
+                    (ECR_KMS_PERMISSIONS, load_ecr_kms_permissions(), fetch_ecr_kms_permissions,
+                     fetch_ecr_kms_permissions.fetch_all, "Amazon ECR user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),

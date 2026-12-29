@@ -9808,7 +9808,7 @@ def test_configuration_data_under_a_customer_managed_key_has_appconfig_make_the_
 
 @pytest.mark.parametrize("changed", [{"undocumented": []}, {"undocumented": ["kms:CallerAccount"]},
                                      {"undocumented": "kms:ViaService"}, {"viaService": "kms:ViaService"}])
-def test_only_the_via_service_key_of_the_action_is_undocumented_and_not_beside_its_value(changed):
+def test_the_via_service_key_of_the_action_is_undocumented_where_it_has_no_value_and_only_then(changed):
     document = anchored()
     document["forwarded"] = appconfig_forwarded()
     document["forwarded"]["appconfig"]["GetLatestConfiguration"][0].update(changed)
@@ -9909,6 +9909,87 @@ def test_the_vendored_codeartifact_key_source_is_required(tmp_path):
 def test_a_codeartifact_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         codeartifact_forwarded(**changed)
+
+
+# The Amazon ECR user guide on a repository's KMS key, as tools/aws/fetch_ecr_kms_permissions.py copies it.
+ECR_KMS = {
+    "described": {"verb": "creating", "action": "DescribeKey"}, "granted": {"count": "two", "action": "CreateGrant"},
+    "retired": {"verb": "deleted", "count": "two", "action": "RetireGrant"},
+    "customerManagedKey": {"actions": ["kms:CreateGrant", "kms:RetireGrant", "kms:DescribeKey"]},
+    "awsManagedKey": {"actions": ["kms:RetireGrant"]}, "viaService": {"value": "ecr.<region>.amazonaws.com"},
+    "grant": {"granteePrincipal": "ecr.<Region>.amazonaws.com", "retiringPrincipal": "ecr.<Region>.amazonaws.com",
+              "operations": ["Decrypt", "GenerateDataKey"],
+              "encryptionContextSubset": {"key": "aws:ecr:arn", "service": "ecr", "resource": "repository"}}}
+ECR_VIA = {"Amazon Elastic Container Registry (Amazon ECR)": "ecr.AWS_region.amazonaws.com"}
+RETIRE_KEYS = ["kms:CallerAccount", "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys",
+               "kms:GrantConstraintType", "kms:ViaService"]
+ECR_KEY_REFERENCE = [
+    {**service("ecr", {name: [f"ecr:{name}"] for name in ("CreateRepository", "CreateRepositoryCreationTemplate",
+                                                          "DeleteRepository", "DeleteRepositoryPolicy")}),
+     "Resources": [{"Name": "repository"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": keys}
+                                for name, keys in (("DescribeKey", ["kms:ViaService"]),
+                                                   ("CreateGrant", ["kms:ViaService"]), ("RetireGrant", RETIRE_KEYS))]}]
+
+
+def ecr_forwarded(documents=ECR_KEY_REFERENCE, via=None, **changed):
+    return r.ecr_forwarded(documents, {**ECR_KMS, **changed}, ECR_VIA if via is None else via)
+
+
+def test_a_repository_under_a_kms_key_has_ecr_grant_it_and_retire_the_grants_as_the_caller():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "ecr"}
+    grant = {"action": "kms:CreateGrant", **use,
+             "context": {"member": "Constraints.EncryptionContextSubset", "key": "aws:ecr:arn", "arn": "resource"},
+             "request": {"GranteePrincipal": "ecr.<Region>.amazonaws.com",
+                         "RetiringPrincipal": "ecr.<Region>.amazonaws.com",
+                         "Operations": ["Decrypt", "GenerateDataKey"]}}
+    retire = {"action": "kms:RetireGrant", **use,
+              "undocumented": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys", "kms:GrantConstraintType"]}
+    found = ecr_forwarded()
+    assert found == {"ecr": {"CreateRepository": [{"action": "kms:DescribeKey", **use}, grant, grant],
+                             "DeleteRepository": [retire, retire]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert ecr_forwarded(ECR_KEY_REFERENCE[1:]) == {}
+
+
+@pytest.mark.parametrize("keys", [
+    [], ["kms:GrantConstraintType", "kms:ViaService"], ["kms:GrantConstraintType", "kms:EncryptionContextKeys"],
+    ["s3:x-amz-acl"], ["kms:EncryptionContext:${EncryptionContextKey}"], [1]])
+def test_a_retirements_undocumented_keys_are_sorted_ones_of_kms_beside_its_via_service(keys):
+    document = anchored()
+    document["forwarded"] = ecr_forwarded()
+    document["forwarded"]["ecr"]["DeleteRepository"][0] = {
+        **document["forwarded"]["ecr"]["DeleteRepository"][0], "undocumented": keys}
+    assert any("forwarded ecr:DeleteRepository" in problem for problem in r.validate(document, []))
+
+
+def test_the_vendored_source_of_ecr_gives_the_vendored_requests():
+    assert r.ecr_forwarded(ECR_KEY_REFERENCE, r.load_ecr_kms_permissions(), r.load_via_services())["ecr"] \
+        == json.loads(r.OUTPUT.read_text())["forwarded"]["ecr"]
+
+
+def test_the_vendored_ecr_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_ecr_kms_permissions(tmp_path / "ecr-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"viaService": {"value": "s3.<region>.amazonaws.com"}}, "not its own requests"),
+    ({"customerManagedKey": {"actions": ["kms:CreateGrant", "kms:DescribeKey"]}}, "not its own requests"),
+    ({"awsManagedKey": {"actions": ["kms:CreateGrant"]}}, "not its own requests"),
+    ({"grant": {**ECR_KMS["grant"], "granteePrincipal": "s3.<Region>.amazonaws.com"}}, "on a resource of its own"),
+    ({"grant": {**ECR_KMS["grant"], "encryptionContextSubset": {"key": "a", "service": "ecr", "resource": "image"}}},
+     "on a resource of its own"),
+    ({"granted": {"count": "several", "action": "CreateGrant"}}, "not a number"),
+    ({"retired": {**ECR_KMS["retired"], "verb": "emptied"}}, "not one operation"),
+    ({"documents": [ECR_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_an_ecr_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        ecr_forwarded(**changed)
 
 
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
