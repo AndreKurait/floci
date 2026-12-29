@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
@@ -8,6 +9,7 @@ import io.floci.aws.services.docdb.model.DocDbClusterSettings;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -33,11 +35,14 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
 
     private final DocDbService docDb;
     private final RdsFamilyIdentifiers familyIdentifiers;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public DocDbCfnProvisioner(DocDbService docDb, RdsFamilyIdentifiers familyIdentifiers) {
+    public DocDbCfnProvisioner(DocDbService docDb, RdsFamilyIdentifiers familyIdentifiers,
+                               CfnOperationCaller operationCaller) {
         this.docDb = docDb;
         this.familyIdentifiers = familyIdentifiers;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -72,7 +77,7 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
             }
             create(DB_CLUSTER, name, "DBClusterAlreadyExistsFault", () -> {
                 familyIdentifiers.requireFreeCluster(name, ctx.region());
-                createCluster(name, values, tags);
+                createCluster(name, values, tags, operationCaller.caller(ctx.region()));
             });
             r.setPhysicalId(name);
         } else {
@@ -157,12 +162,13 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
-    private void createCluster(String name, JsonNode values, Map<String, String> tags) {
+    private void createCluster(String name, JsonNode values, Map<String, String> tags, Caller caller) {
         DocDbClusterSettings settings = clusterSettings(values, true);
         String snapshot = text(values, "SnapshotIdentifier");
         String source = text(values, "SourceDBClusterIdentifier");
         if (snapshot != null) {
-            docDb.restoreDbClusterFromSnapshot(name, snapshot, text(values, "EngineVersion"), settings, tags);
+            docDb.restoreDbClusterFromSnapshot(name, snapshot, text(values, "EngineVersion"), settings, tags,
+                    caller);
             return;
         }
         if (source != null) {
@@ -171,7 +177,7 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
                 throw invalid("Floci restores DocumentDB clusters to the latest restorable time only;"
                         + " use UseLatestRestorableTime.");
             }
-            docDb.restoreDbClusterToPointInTime(name, source, settings, tags);
+            docDb.restoreDbClusterToPointInTime(name, source, settings, tags, caller);
             return;
         }
         String username = text(values, "MasterUsername");
@@ -186,7 +192,7 @@ public class DocDbCfnProvisioner extends InPlaceCfnLifecycle {
         if (password == null || password.isBlank()) {
             throw invalid("The parameter MasterUserPassword must be provided and must not be blank.");
         }
-        docDb.createDbCluster(name, text(values, "EngineVersion"), username, password, false, settings, tags);
+        docDb.createDbCluster(name, text(values, "EngineVersion"), username, password, false, settings, tags, caller);
     }
 
     private static AwsException invalid(String message) {

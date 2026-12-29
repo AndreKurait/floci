@@ -2517,7 +2517,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
                 String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
                 // checked before the cluster exists: neither a key nor a zone it can't have leaves one behind
-                String kmsKeyArn = rdsService.newClusterKeyArn(id, kmsKeyId, region, operationCaller.caller(region));
+                String kmsKeyArn = rdsService.newClusterKeyArn("CreateDBCluster", id, kmsKeyId, region,
+                        operationCaller.caller(region));
                 List<String> zones = gateway ? List.of()
                         : rdsService.requireClusterAvailabilityZones(region, subnetGroup, null, availabilityZones);
                 if (gateway) {

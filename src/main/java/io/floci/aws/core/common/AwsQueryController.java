@@ -337,7 +337,7 @@ public class AwsQueryController {
                                && docDbService.hasClusterSnapshot(formParams.getFirst("DBClusterSnapshotIdentifier"), region))
                        || docDbService.hasClusterSnapshot(formParams.getFirst("SnapshotIdentifier"), region)
                        || namesDocDbResource(formParams.getFirst("ResourceName"), region)) {
-                        yield docDbQueryHandler.handle(action, formParams);
+                        yield docDbQueryHandler.handle(action, formParams, authorization);
                 }
                 yield rdsQueryHandler.handle(action, formParams, region, authorization);
             }
@@ -356,7 +356,7 @@ public class AwsQueryController {
                 if (isFamilyListing(action, formParams)) {
                     yield rdsQueryHandler.handle(action, formParams, region, authorization);
                 }
-                yield docDbQueryHandler.handle(action, formParams);
+                yield docDbQueryHandler.handle(action, formParams, authorization);
             }
             case "email" -> sesQueryHandler.handle(action, formParams, region);
             case "monitoring" -> cloudWatchMetricsQueryHandler.handle(action, formParams, region);

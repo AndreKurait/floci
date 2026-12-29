@@ -37,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * With IAM enforcement on, a request that makes a database, a snapshot or a backup under a customer managed key, one
- * it names or that of its source, needs the permissions on the key the RDS user guide gives, and one refused for them
- * makes nothing.
+ * it names or that of its source, needs the permissions on the key the RDS user guide gives, for a DocumentDB cluster
+ * too, and one refused for them makes nothing.
  */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
@@ -128,6 +128,29 @@ class RdsStorageKeyIamIntegrationTest {
                         .targetDBSnapshotIdentifier("made").kmsKeyId(key)).dbSnapshot().kmsKeyId();
             }
         },
+        CREATE_DOCUMENT_CLUSTER("The specified") {
+            @Override
+            String send(RdsClient rds, String key) {
+                return rds.createDBCluster(request -> request.dbClusterIdentifier("made").engine("docdb")
+                        .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true)
+                        .kmsKeyId(key)).dbCluster().kmsKeyId();
+            }
+        },
+        RESTORE_DOCUMENT_SNAPSHOT("The specified") {
+            @Override
+            String send(RdsClient rds, String key) {
+                return rds.restoreDBClusterFromSnapshot(request -> request.dbClusterIdentifier("made")
+                        .snapshotIdentifier("documents").engine("docdb").kmsKeyId(key)).dbCluster().kmsKeyId();
+            }
+        },
+        RESTORE_DOCUMENTS_TO_TIME("The specified") {
+            @Override
+            String send(RdsClient rds, String key) {
+                return rds.restoreDBClusterToPointInTime(request -> request.dbClusterIdentifier("made")
+                        .sourceDBClusterIdentifier("documents").useLatestRestorableTime(true).kmsKeyId(key))
+                        .dbCluster().kmsKeyId();
+            }
+        },
         REPLICATE_BACKUPS("The specified") {
             @Override
             String send(RdsClient rds, String key) {
@@ -191,6 +214,11 @@ class RdsStorageKeyIamIntegrationTest {
                 .kmsKeyId(sourcesKey));
         root.createDBClusterSnapshot(request -> request.dbClusterIdentifier("source")
                 .dbClusterSnapshotIdentifier("source"));
+        root.createDBCluster(request -> request.dbClusterIdentifier("documents").engine("docdb")
+                .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true)
+                .kmsKeyId(sourcesKey));
+        root.createDBClusterSnapshot(request -> request.dbClusterIdentifier("documents")
+                .dbClusterSnapshotIdentifier("documents"));
         root.createDBInstance(request -> request.dbInstanceIdentifier("source").engine("postgres")
                 .engineVersion("16.3").dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
                 .masterUserPassword("password123").backupRetentionPeriod(7).storageEncrypted(true)
@@ -233,7 +261,8 @@ class RdsStorageKeyIamIntegrationTest {
     // Catches: a copy, a restore or a replica that keeps the key of its source, as it names none, and does not ask for
     // the permissions on that one.
     @ParameterizedTest
-    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = {"CREATE_CLUSTER", "CREATE_INSTANCE", "REPLICATE_BACKUPS"})
+    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = {"CREATE_CLUSTER", "CREATE_INSTANCE",
+            "CREATE_DOCUMENT_CLUSTER", "REPLICATE_BACKUPS"})
     void whatKeepsTheKeyOfItsSourceNeedsBothOnThatKey(Request request) {
         allow(statement("Allow", "kms:*", key));
         refusedUnderTheSourcesKey(request);
@@ -328,6 +357,8 @@ class RdsStorageKeyIamIntegrationTest {
         allow();
         String managed = kms.describeKey(request -> request.keyId("alias/aws/rds")).keyMetadata().arn();
         assertEquals(managed, Request.CREATE_CLUSTER.send(caller, "alias/aws/rds"));
+        root.deleteDBCluster(request -> request.dbClusterIdentifier("made").skipFinalSnapshot(true));
+        assertEquals(managed, Request.CREATE_DOCUMENT_CLUSTER.send(caller, "alias/aws/rds"));
         assertEquals(managed, caller.createDBInstance(request -> request.dbInstanceIdentifier("made").engine("postgres")
                 .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
                 .masterUserPassword("password123").storageEncrypted(true)).dbInstance().kmsKeyId());
@@ -349,11 +380,11 @@ class RdsStorageKeyIamIntegrationTest {
                         + ", is not enabled or you do not have permissions to access it."),
                 List.of(refused.awsErrorDetails().errorCode(), refused.statusCode(),
                         refused.awsErrorDetails().errorMessage()));
-        assertEquals(List.of("source"), root.describeDBClusters().dbClusters().stream()
-                .map(DBCluster::dbClusterIdentifier).toList());
+        assertEquals(List.of("documents", "source"), root.describeDBClusters().dbClusters().stream()
+                .map(DBCluster::dbClusterIdentifier).sorted().toList());
         assertEquals(List.of("source"), root.describeDBInstances().dbInstances().stream()
                 .map(DBInstance::dbInstanceIdentifier).toList());
-        assertEquals(1, root.describeDBClusterSnapshots(all -> all.snapshotType("manual")).dbClusterSnapshots().size());
+        assertEquals(2, root.describeDBClusterSnapshots(all -> all.snapshotType("manual")).dbClusterSnapshots().size());
         assertEquals(1, root.describeDBSnapshots(all -> all.snapshotType("manual")).dbSnapshots().size());
         assertEquals(List.of("us-east-1"), root.describeDBInstanceAutomatedBackups().dbInstanceAutomatedBackups()
                 .stream().map(DBInstanceAutomatedBackup::region).toList());

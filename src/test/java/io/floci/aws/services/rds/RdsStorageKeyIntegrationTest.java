@@ -110,6 +110,8 @@ class RdsStorageKeyIntegrationTest {
         rds.createDBSnapshot(request -> request.dbInstanceIdentifier("source").dbSnapshotIdentifier("source"));
 
         refused("The specified", key, () -> rds.createDBCluster(cluster("made", key)));
+        refused("The specified", key, () -> rds.createDBCluster(cluster("made", key).toBuilder().engine("docdb")
+                .build()));
         refused("The specified", key, () -> rds.createDBInstance(instance("made", key)));
         refused("The target", key, () -> rds.copyDBSnapshot(request -> request.sourceDBSnapshotIdentifier("source")
                 .targetDBSnapshotIdentifier("made").kmsKeyId(key)));

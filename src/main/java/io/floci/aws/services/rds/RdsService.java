@@ -6393,13 +6393,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The ARN of the key {@code CreateDBCluster} names for the new cluster {@code clusterId}, null where it names none:
-     * to ask for before anything is made of the request.
+     * The ARN of the key {@code operation}, {@code CreateDBCluster} or a restore, names for the new cluster
+     * {@code clusterId}, null where it names none: to ask for before anything is made of the request.
      *
      * @throws AwsException {@code KMSKeyNotAccessibleFault} for a key {@code caller} may not use, or RDS cannot
      */
-    public String newClusterKeyArn(String clusterId, String kmsKeyId, String region, Caller caller) {
-        return storageKeyArn("CreateDBCluster", caller, kmsKeyId, clusterArn(effectiveRegion(region), clusterId));
+    public String newClusterKeyArn(String operation, String clusterId, String kmsKeyId, String region, Caller caller) {
+        return storageKeyArn(operation, caller, kmsKeyId, clusterArn(effectiveRegion(region), clusterId));
     }
 
     private String clusterArn(String region, String clusterId) {

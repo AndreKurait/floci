@@ -49,7 +49,8 @@ is another resource.
 `Port`, `DeletionProtection`, `CopyTagsToSnapshot` and `Tags`, and `DescribeDBClusters` returns them;
 `ModifyDBCluster` changes the ones AWS lets change. A snapshot of a cluster with `CopyTagsToSnapshot` takes
 the cluster's tags, the tags the snapshot request names added to them. References are checked as on AWS (the subnet group and cluster
-parameter group are the RDS records, security groups are EC2's, the key must exist and be enabled),
+parameter group are the RDS records, security groups are EC2's, the key must exist, be enabled and be a
+[symmetric encryption key](https://docs.aws.amazon.com/documentdb/latest/developerguide/encryption-at-rest.html)),
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with
 deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks random ones.
@@ -65,6 +66,12 @@ names are only checked: one outside the region or the subnet group is refused wi
 `CopyTagsToSnapshot`, `PromotionTier` and `Tags`. `EngineVersion` must be one a live account lists
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
 is refused with `Cannot find version X for docdb`, on create and on modify.
+
+With IAM enforcement on, a create or a restore under a customer managed key, the one it names or its source's, needs
+`kms:DescribeKey` and `kms:CreateGrant` on that key, as a DB cluster of RDS does: see
+[Customer managed keys](rds.md#kms-keys). DocumentDB's guide doesn't name the permissions. Its requests are operations
+of `rds`, as it [shares the technology of RDS](https://docs.aws.amazon.com/documentdb/latest/developerguide/UsingWithRDS.IAM.AccessControl.IdentityBased.html)
+for them.
 
 These settings are kept and reported, and change nothing about the MongoDB container:
 
