@@ -63,6 +63,7 @@ public class Instance {
     private boolean enaSupport = true;
     private String iamInstanceProfileArn;
     private String iamInstanceProfileId;
+    private String iamInstanceProfileAssociationId;
     private Instant iamInstanceProfileAssociationTime;
     private String stateReasonCode;
     private String stateReasonMessage;
@@ -322,6 +323,12 @@ public class Instance {
     public void setIamInstanceProfileArn(String iamInstanceProfileArn) { this.iamInstanceProfileArn = iamInstanceProfileArn; }
     public String getIamInstanceProfileId() { return iamInstanceProfileId; }
     public void setIamInstanceProfileId(String iamInstanceProfileId) { this.iamInstanceProfileId = iamInstanceProfileId; }
+    /** The id of the association with the profile; null on an instance stored before associations had their own. */
+    public String getIamInstanceProfileAssociationId() { return iamInstanceProfileAssociationId; }
+    public void setIamInstanceProfileAssociationId(String iamInstanceProfileAssociationId) {
+        this.iamInstanceProfileAssociationId = iamInstanceProfileAssociationId;
+    }
+
     public Instant getIamInstanceProfileAssociationTime() { return iamInstanceProfileAssociationTime; }
     public void setIamInstanceProfileAssociationTime(Instant iamInstanceProfileAssociationTime) { this.iamInstanceProfileAssociationTime = iamInstanceProfileAssociationTime; }
 

@@ -8189,6 +8189,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setIamInstanceProfileArn(iamInstanceProfileArn);
                             if (launchProfile != null) {
                                 inst.setIamInstanceProfileId(launchProfile.getInstanceProfileId());
+                                inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
                                 inst.setIamInstanceProfileAssociationTime(inst.getLaunchTime());
                             }
                             inst.setMetadataOptions(LaunchTemplateData.MetadataOptions.merge(launchMetadataOptions, null));
@@ -12121,10 +12122,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Deterministic association id derived from the instance id so repeated describes are stable.
+     * The id of the association of {@code instance} with its profile. One that was stored without an id has one derived
+     * from the instance's, which is the same in every describe.
      */
-    public static String iamInstanceProfileAssociationId(String instanceId) {
-        return "iip-assoc-" + stableSuffix(instanceId, 17);
+    public static String iamInstanceProfileAssociationId(Instance instance) {
+        String own = instance.getIamInstanceProfileAssociationId();
+        return own != null ? own : "iip-assoc-" + stableSuffix(instance.getInstanceId(), 17);
+    }
+
+    private static String newIamInstanceProfileAssociationId() {
+        return "iip-assoc-" + randomHex(17);
     }
 
     private static String stableSuffix(String seed, int length) {
@@ -12161,12 +12168,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
+        inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
         inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
     }
 
-    /** ReplaceIamInstanceProfileAssociation: swaps the profile behind an existing association. */
+    /**
+     * ReplaceIamInstanceProfileAssociation: gives the instance another profile through an association with an id of its
+     * own, and the one it had is gone with its id, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_replace_iam_instance_profile_association_dead_id_rejected.py">
+     * recorded</a>.
+     */
     public IamInstanceProfileAssociation replaceIamInstanceProfileAssociation(String region, String associationId,
                                                                               String profileArn) {
         return operationAdmission.call(() -> replaceIamInstanceProfileAssociationAdmitted(region, associationId, profileArn));
@@ -12179,6 +12192,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
+        inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
         inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
@@ -12197,6 +12211,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Instant associatedAt = inst.getIamInstanceProfileAssociationTime();
         inst.setIamInstanceProfileArn(null);
         inst.setIamInstanceProfileId(null);
+        inst.setIamInstanceProfileAssociationId(null);
         inst.setIamInstanceProfileAssociationTime(null);
         storeInstance(region, inst);
         return new IamInstanceProfileAssociation(associationId, inst.getInstanceId(), detached,
@@ -12346,11 +12361,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Whether {@code inst}, of {@code region}, holds a profile through the association {@code associationId}. */
     private static boolean associatedBy(Instance inst, String region, String associationId) {
         return region.equals(inst.getRegion()) && inst.getIamInstanceProfileArn() != null
-                && associationId.equals(iamInstanceProfileAssociationId(inst.getInstanceId()));
+                && associationId.equals(iamInstanceProfileAssociationId(inst));
     }
 
     private IamInstanceProfileAssociation association(Instance inst, String profileArn, String state) {
-        return new IamInstanceProfileAssociation(iamInstanceProfileAssociationId(inst.getInstanceId()),
+        return new IamInstanceProfileAssociation(iamInstanceProfileAssociationId(inst),
                 inst.getInstanceId(), profileArn, inst.getIamInstanceProfileId(), state,
                 inst.getIamInstanceProfileAssociationTime());
     }
@@ -13130,6 +13145,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setEnaSupport(source.isEnaSupport());
         copy.setIamInstanceProfileArn(source.getIamInstanceProfileArn());
         copy.setIamInstanceProfileId(source.getIamInstanceProfileId());
+        copy.setIamInstanceProfileAssociationId(source.getIamInstanceProfileAssociationId());
         copy.setIamInstanceProfileAssociationTime(source.getIamInstanceProfileAssociationTime());
         copy.setStateReasonCode(source.getStateReasonCode());
         copy.setStateReasonMessage(source.getStateReasonMessage());

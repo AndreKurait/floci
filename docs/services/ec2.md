@@ -3115,7 +3115,7 @@ Members the service model declares that are accepted and ignored rather than sto
 |--------|-------------|
 | DescribeIamInstanceProfileAssociations | Lists IAM instance profile associations known to the local EC2 service, by `AssociationId.N` and the `instance-id` and `state` filters (wildcards allowed; a listed association is `associated`). Any other filter name is refused with `InvalidParameterValue`, and a filter without values matches nothing. |
 | AssociateIamInstanceProfile | Attaches a profile, named by `IamInstanceProfile.Arn` or `IamInstanceProfile.Name`, to an instance that has none; a second association answers `IncorrectState`. |
-| ReplaceIamInstanceProfileAssociation | Swaps the profile behind an existing association id; an unknown id answers `InvalidAssociationID.NotFound`. |
+| ReplaceIamInstanceProfileAssociation | Gives the instance of an association another profile. As on AWS the answer names a new association, and the id of the one before is gone; an id that is not there answers `InvalidAssociationID.NotFound`. |
 | DisassociateIamInstanceProfile | Detaches the profile behind an association id. |
 
 Launches and association changes resolve both names and ARNs against IAM in the

@@ -161,14 +161,14 @@ class Ec2InstanceProfileIdentityIntegrationTest {
                 .formParam("IamInstanceProfile.Name", name).post("/").then().statusCode(200)
                 .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
         try {
-            String association = Ec2Service.iamInstanceProfileAssociationId(id);
+            String association = associationOf(id);
             request(ACCOUNT, "ec2", "ReplaceIamInstanceProfileAssociation")
                     .formParam("AssociationId", association).formParam("IamInstanceProfile.Name", name)
                     .formParam("IamInstanceProfile.Arn", second.arn()).post("/").then().statusCode(200)
                     .body("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation"
                             + ".iamInstanceProfile.id", equalTo(second.id()));
             assertProfile(id, second);
-            request(ACCOUNT, "ec2", "DisassociateIamInstanceProfile").formParam("AssociationId", association)
+            request(ACCOUNT, "ec2", "DisassociateIamInstanceProfile").formParam("AssociationId", associationOf(id))
                     .post("/").then().statusCode(200)
                     .body("DisassociateIamInstanceProfileResponse.iamInstanceProfileAssociation"
                             + ".iamInstanceProfile.id", equalTo(second.id()));
@@ -260,6 +260,14 @@ class Ec2InstanceProfileIdentityIntegrationTest {
     private static void terminate(String instanceId) {
         request(ACCOUNT, "ec2", "TerminateInstances").formParam("InstanceId.1", instanceId)
                 .post("/").then().statusCode(200);
+    }
+
+    private static String associationOf(String instanceId) {
+        return request(ACCOUNT, "ec2", "DescribeIamInstanceProfileAssociations")
+                .formParam("Filter.1.Name", "instance-id").formParam("Filter.1.Value.1", instanceId)
+                .post("/").then().statusCode(200)
+                .extract().path("DescribeIamInstanceProfileAssociationsResponse.iamInstanceProfileAssociationSet"
+                        + ".item.associationId");
     }
 
     private static RequestSpecification request(String account, String service, String action) {

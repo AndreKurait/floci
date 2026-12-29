@@ -372,6 +372,35 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertProfileUndone("ec2:AssociateIamInstanceProfile", "ec2:DisassociateIamInstanceProfile", null, "first");
     }
 
+    /** Putting a replaced profile back names the profile from before, on the association that the update made. */
+    @Test
+    void aReplacedProfileIsPutBackOnlyByWhoMayGiveItAgain() {
+        Stream.of("first", "second").forEach(this::instanceProfile);
+        deploy("CreateStack", root, instanceWith("first"), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String replace = statement("Allow", "ec2:ReplaceIamInstanceProfileAssociation", arn("instance/" + id));
+        String second = replace.substring(0, replace.length() - 1)
+                + ",\"Condition\":{\"ArnLike\":{\"ec2:NewInstanceProfile\":"
+                + "\"arn:aws:iam::*:instance-profile/second-*\"}}}";
+
+        deploy("UpdateStack", deployer(second, allow("iam:PassRole")), thenFailing(instanceWith("second")),
+                "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: "
+                + "ec2:ReplaceIamInstanceProfileAssociation on resource: " + arn("instance/" + id)));
+        assertEquals("second-" + suffix, profile(id));
+
+        cfn("ContinueUpdateRollback", deployer(replace, allow("iam:PassRole"))).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals("first-" + suffix, profile(id));
+    }
+
+    /** The template with a topic that nobody may make here, once its resource is there. */
+    private static String thenFailing(String template) {
+        return template.replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
+                + "\"Type\":\"AWS::SNS::Topic\",\"DependsOn\":\"Resource\"},");
+    }
+
     /** The rollback of the update that {@code change} makes needs {@code undo} on the instance. */
     private void assertProfileUndone(String change, String undo, String from, String to) {
         instanceProfile("first");
@@ -379,10 +408,8 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
         String on = arn("instance/" + id);
 
-        String failing = instanceWith(to).replace("\"Resources\":{", "\"Resources\":{\"Later\":{"
-                + "\"Type\":\"AWS::SNS::Topic\",\"DependsOn\":\"Resource\"},");
         deploy("UpdateStack", deployer(statement("Allow", change, on), allow(undo, "iam:PassRole"),
-                statement("Deny", undo, on)), failing, "UPDATE_ROLLBACK_FAILED");
+                statement("Deny", undo, on)), thenFailing(instanceWith(to)), "UPDATE_ROLLBACK_FAILED");
         assertThat(stackEvents(), containsString("is not authorized to perform: " + undo + " on resource: " + on));
         assertEquals(to == null ? null : to + "-" + suffix, profile(id));
 

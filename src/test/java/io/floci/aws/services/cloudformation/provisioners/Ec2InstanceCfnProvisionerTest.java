@@ -1715,10 +1715,16 @@ class Ec2InstanceCfnProvisionerTest {
         return props;
     }
 
+    private static String profileAssociation() {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        return Ec2Service.iamInstanceProfileAssociationId(instance);
+    }
+
     /** The profile of instance i-1 was replaced with {@code profileArn} through its association. */
     private void verifyProfileReplacedWith(String profileArn) {
         verify(ec2).replaceIamInstanceProfileAssociation("us-east-1",
-                Ec2Service.iamInstanceProfileAssociationId("i-1"), profileArn);
+                profileAssociation(), profileArn);
     }
 
     /** Makes an update's tagging of i-1 fail. */
@@ -1734,7 +1740,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     /** The profile of instance i-1 was disassociated. */
     private void verifyProfileDisassociated() {
-        verify(ec2).disassociateIamInstanceProfile("us-east-1", Ec2Service.iamInstanceProfileAssociationId("i-1"));
+        verify(ec2).disassociateIamInstanceProfile("us-east-1", profileAssociation());
     }
 
     /** The one launch was given {@code profileArn}, and the resource records it as declared. */

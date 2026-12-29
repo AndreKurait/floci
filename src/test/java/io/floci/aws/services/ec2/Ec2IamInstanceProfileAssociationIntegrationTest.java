@@ -7,9 +7,10 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
- * The IAM instance profile association actions: associate by name or ARN, replace behind the
+ * The IAM instance profile association actions: associate by name or ARN, replace under a new
  * association id, disassociate, and the errors AWS answers for a second association and an unknown
  * association id. The profile a request names by {@code Name} must exist in IAM, as on AWS.
  */
@@ -57,19 +58,31 @@ class Ec2IamInstanceProfileAssociationIntegrationTest {
                     .body("Response.Errors.Error.Code", equalTo("IncorrectState"));
             assertAssociated(instanceId, associationId, firstArn);
 
-            given().header("Authorization", EC2_AUTH).formParam("Action", "ReplaceIamInstanceProfileAssociation")
+            String replacedId = given().header("Authorization", EC2_AUTH)
+                    .formParam("Action", "ReplaceIamInstanceProfileAssociation")
                     .formParam("AssociationId", associationId).formParam("IamInstanceProfile.Arn", secondArn)
                     .post("/").then().statusCode(200)
                     .body("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation.associationId",
-                            equalTo(associationId))
+                            matchesPattern("iip-assoc-[0-9a-f]{17}"))
                     .body("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation.iamInstanceProfile.arn",
                             equalTo(secondArn))
                     .body("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation.state",
-                            equalTo("associating"));
-            assertAssociated(instanceId, associationId, secondArn);
+                            equalTo("associating"))
+                    .extract().path("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation"
+                            + ".associationId");
+            assertNotEquals(associationId, replacedId);
+            assertAssociated(instanceId, replacedId, secondArn);
+            // The id from before the replacement is gone, so it changes nothing.
+            given().header("Authorization", EC2_AUTH).formParam("Action", "ReplaceIamInstanceProfileAssociation")
+                    .formParam("AssociationId", associationId).formParam("IamInstanceProfile.Arn", firstArn)
+                    .post("/").then().statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidAssociationID.NotFound"))
+                    .body("Response.Errors.Error.Message",
+                            equalTo("An invalid association-id of '" + associationId + "' was given"));
+            assertAssociated(instanceId, replacedId, secondArn);
 
             given().header("Authorization", EC2_AUTH).formParam("Action", "DisassociateIamInstanceProfile")
-                    .formParam("AssociationId", associationId)
+                    .formParam("AssociationId", replacedId)
                     .post("/").then().statusCode(200)
                     .body("DisassociateIamInstanceProfileResponse.iamInstanceProfileAssociation.iamInstanceProfile.arn",
                             equalTo(secondArn))
@@ -80,7 +93,7 @@ class Ec2IamInstanceProfileAssociationIntegrationTest {
                     .post("/").then().statusCode(200)
                     .body(ASSOCIATIONS + ".item.size()", equalTo(0));
             given().header("Authorization", EC2_AUTH).formParam("Action", "DisassociateIamInstanceProfile")
-                    .formParam("AssociationId", associationId)
+                    .formParam("AssociationId", replacedId)
                     .post("/").then().statusCode(400)
                     .body("Response.Errors.Error.Code", equalTo("InvalidAssociationID.NotFound"));
         } finally {
