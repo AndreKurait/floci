@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.iam.IamRequestShapes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
 import io.floci.aws.services.iam.IamService.StoredInlinePolicyChange;
@@ -15,6 +16,8 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.LoginProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -61,16 +64,26 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     /** {@code document} is what the change left, null when it removed the policy. */
     private record InlinePolicyUndo(String name, String document, InlinePolicyChange change) {}
 
-    /** The template's {@code LoginProfile}: the console password and whether the user must change it. */
-    private record LoginProfileSetting(String password, boolean passwordResetRequired) {}
+    /**
+     * The template's {@code LoginProfile}: the console password, whether the user must change it and, where the
+     * template gives one, how long a sign-in session with it lasts at most.
+     */
+    private record LoginProfileSetting(String password, boolean passwordResetRequired, Integer signinLimit) {}
 
     /**
      * What an update did to the console password: made a profile, deleted the one the template dropped, or
      * wrote a new password at {@code passwordDate}, and the reset flag the profile had when the update changed it.
+     * {@code signinLimitChanged} says that it changed the limit of the sign-in session, from
+     * {@code previousSigninLimit}, null for none.
      */
     private record LoginProfileChange(boolean created, boolean deleted, String passwordDate,
-                                      Boolean previousResetRequired) {
-        static final LoginProfileChange NONE = new LoginProfileChange(false, false, null, null);
+                                      Boolean previousResetRequired, boolean signinLimitChanged,
+                                      Integer previousSigninLimit) {
+        static final LoginProfileChange NONE = new LoginProfileChange(false, false);
+
+        LoginProfileChange(boolean created, boolean deleted) {
+            this(created, deleted, null, null, false, null);
+        }
     }
 
     @Override
@@ -478,6 +491,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         if (change.previousResetRequired() != null) {
             profile.put("previousResetRequired", change.previousResetRequired());
         }
+        if (change.signinLimitChanged()) {
+            profile.put("previousSigninLimit", change.previousSigninLimit());
+        }
     }
 
     /** Null when the template has no {@code LoginProfile}; a profile without a {@code Password} is refused. */
@@ -491,7 +507,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "Property Password cannot be empty in LoginProfile.", 400);
         }
         Boolean resetRequired = ctx.resolveOptionalBoolean(declared, "PasswordResetRequired");
-        return new LoginProfileSetting(password, Boolean.TRUE.equals(resetRequired));
+        Integer signinLimit = ctx.resolveOptionalInt(declared, "MaxSigninSessionDuration");
+        if (signinLimit != null) {
+            MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+            request.putSingle("MaxSigninSessionDuration", Integer.toString(signinLimit));
+            IamRequestShapes.check("UpdateLoginProfile", request);
+        }
+        return new LoginProfileSetting(password, Boolean.TRUE.equals(resetRequired), signinLimit);
     }
 
     /**
@@ -508,24 +530,28 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             boolean existed = currentLoginProfile(userName) != null;
             CfnDeletes.safeDelete("login profile on user", userName,
                     () -> iam.deleteLoginProfile(userName), "NoSuchEntity");
-            return new LoginProfileChange(false, existed, null, null);
+            return new LoginProfileChange(false, existed);
         }
         LoginProfile current = currentLoginProfile(userName);
         if (current == null) {
-            iam.createLoginProfile(userName, setting.password(), setting.passwordResetRequired());
-            return new LoginProfileChange(true, false, null, null);
+            iam.createLoginProfile(userName, setting.password(), setting.passwordResetRequired(),
+                    setting.signinLimit());
+            return new LoginProfileChange(true, false);
         }
         String password = setting.password().equals(current.getPassword()) ? null : setting.password();
         // Read before the update, which changes this very profile.
         boolean resetWasRequired = current.isPasswordResetRequired();
         Boolean resetRequired = setting.passwordResetRequired() == resetWasRequired
                 ? null : setting.passwordResetRequired();
-        if (password != null || resetRequired != null) {
-            iam.updateLoginProfile(userName, password, resetRequired);
+        Integer previousLimit = current.getMaxSigninSessionDuration();
+        boolean limitChanges = !Objects.equals(setting.signinLimit(), previousLimit);
+        if (password != null || resetRequired != null || limitChanges) {
+            iam.updateLoginProfile(userName, password, resetRequired, limitChanges ? setting.signinLimit() : null,
+                    limitChanges && setting.signinLimit() == null);
         }
         return new LoginProfileChange(false, false,
                 password == null ? null : passwordDate(currentLoginProfile(userName)),
-                resetRequired == null ? null : resetWasRequired);
+                resetRequired == null ? null : resetWasRequired, limitChanges, previousLimit);
     }
 
     /** When the profile got its password, which tells it from one that was set since. Null for no profile. */
@@ -756,9 +782,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     + " cannot be restored: it was changed after the update.", 409);
         }
         if (live == null) {
-            iam.createLoginProfile(userName, before.password(), before.passwordResetRequired());
+            iam.createLoginProfile(userName, before.password(), before.passwordResetRequired(), before.signinLimit());
         } else {
-            iam.updateLoginProfile(userName, before.password(), before.passwordResetRequired());
+            Integer limit = live.getMaxSigninSessionDuration();
+            boolean limitChanges = !Objects.equals(before.signinLimit(), limit);
+            iam.updateLoginProfile(userName, before.password(), before.passwordResetRequired(),
+                    limitChanges ? before.signinLimit() : null, limitChanges && before.signinLimit() == null);
         }
     }
 
@@ -879,17 +908,25 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** A profile the update created is deleted, and a reset flag it changed is put back. */
+    /** A profile the update created is deleted, and a reset flag or a sign-in limit it changed is put back. */
     private void restoreLoginProfile(IamUpdateUndo undo, JsonNode profile, String userName) {
         if (JsonNodes.asBoolean(profile.path("created"), false)) {
             undo.attempt("delete the login profile", () -> CfnDeletes.safeDelete("login profile on user", userName,
                     () -> iam.deleteLoginProfile(userName), "NoSuchEntity"));
         }
-        // A password that the update wrote keeps its own flag until it goes.
-        if (profile.hasNonNull("previousResetRequired") && !replacedPassword(profile)) {
+        // A password that the update wrote keeps its own flag and limit until it goes.
+        if (replacedPassword(profile)) {
+            return;
+        }
+        if (profile.hasNonNull("previousResetRequired")) {
             boolean previous = JsonNodes.asBoolean(profile.path("previousResetRequired"), false);
             undo.attempt("restore the password reset flag",
                     () -> iam.updateLoginProfile(userName, null, previous));
+        }
+        if (profile.has("previousSigninLimit")) {
+            JsonNode previous = profile.path("previousSigninLimit");
+            undo.attempt("restore the limit of the sign-in session", () -> iam.updateLoginProfile(userName, null, null,
+                    previous.isNull() ? null : (Integer) previous.intValue(), previous.isNull()));
         }
     }
 

@@ -373,6 +373,26 @@ class CfnIamTest {
         verify(iam).deleteLoginProfile("ann");
     }
 
+    @Test
+    void aLoginProfileWriteAsksWithTheLimitOfTheSigninSessionItSetsOrTakesOff() {
+        checked.createLoginProfile("ann", "Sup3r$ecret!", true, 7200);
+        checked.updateLoginProfile("ann", null, null, 3600, false);
+        checked.updateLoginProfile("ann", null, null, null, true);
+        checked.updateLoginProfile("ann", null, false, null, false);
+
+        verify(access).requireIam("iam:CreateLoginProfile",
+                Map.of("UserName", "ann", "MaxSigninSessionDuration", "7200"));
+        verify(access).requireIam("iam:UpdateLoginProfile",
+                Map.of("UserName", "ann", "MaxSigninSessionDuration", "3600"));
+        verify(access).requireIam("iam:UpdateLoginProfile",
+                Map.of("UserName", "ann", "ResetMaxSigninSessionDuration", "true"));
+        verify(access).requireIam("iam:UpdateLoginProfile", Map.of("UserName", "ann"));
+        verify(iam).createLoginProfile("ann", "Sup3r$ecret!", true, 7200);
+        verify(iam).updateLoginProfile("ann", null, null, 3600, false);
+        verify(iam).updateLoginProfile("ann", null, null, null, true);
+        verify(iam).updateLoginProfile("ann", null, false);
+    }
+
     /** A provisioner that holds IAM itself writes unasked. */
     @Test
     void noOtherProvisionerHoldsIam() throws IOException {

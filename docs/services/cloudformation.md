@@ -114,7 +114,8 @@ changing credentials already issued.
 returned by `GetRole` and `ListRoles`. An update changes it, a template that
 stops declaring it takes it off the role, and a failed update restores the
 previous value. Floci does not apply it to a console sign-in, which it does not
-have.
+have. The `MaxSigninSessionDuration` of an `AWS::IAM::User`'s `LoginProfile` is
+handled the same way.
 
 ## Load balancer target registrations
 

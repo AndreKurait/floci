@@ -114,6 +114,31 @@ class CloudFormationNamedRequestKeysIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    @Test
+    void aUserIsGivenOnlyTheSignInSessionThePolicyLetsItsPasswordHave() {
+        String create = "iam:CreateLoginProfile";
+        String update = "iam:UpdateLoginProfile";
+        Map<String, String> caller = caller("{\"Effect\":\"Allow\",\"Resource\":\"*\",\"NotAction\":[\"" + create
+                        + "\",\"" + update + "\"]}",
+                on("Allow", create, condition("NumericLessThanEquals", SIGN_IN, "7200")),
+                on("Allow", update, condition("NumericLessThanEquals", SIGN_IN, "7200")));
+
+        assertCreateRefused(caller, user("14400"), create, ":" + account + ":");
+        deleteStack(root);
+        deploy("CreateStack", caller, user("7200"), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller, user("14400"), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + update));
+        deploy("UpdateStack", caller, user("3600"), "UPDATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, statement("Deny", "sns:CreateTopic", "*"),
+                on("Deny", update, condition("NumericEquals", SIGN_IN, "3600"))), user("7200"), update);
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        iam("GetLoginProfile", "UserName", "sign-in-" + suffix).statusCode(200)
+                .body(containsString("<MaxSigninSessionDuration>3600<"));
+        deleteStack(root);
+    }
+
     private String webAcl() {
         return given().contentType("application/x-amz-json-1.1").header("X-Amz-Target", "AWSWAF_20190729.CreateWebACL")
                 .header("Authorization", auth(account, "wafv2")).body("""
@@ -130,6 +155,11 @@ class CloudFormationNamedRequestKeysIamIntegrationTest extends CloudFormationEnf
     private String role(String signIn) {
         return resource("AWS::IAM::Role", "\"RoleName\": \"sign-in-" + suffix + "\", \"AssumeRolePolicyDocument\": "
                 + TRUST_EC2 + ", \"MaxSigninSessionDuration\": " + signIn);
+    }
+
+    private String user(String signIn) {
+        return resource("AWS::IAM::User", "\"UserName\": \"sign-in-" + suffix + "\", \"LoginProfile\": "
+                + "{\"Password\": \"Sup3r$ecret!\", \"MaxSigninSessionDuration\": " + signIn + "}");
     }
 
     /** Everything else a stack does. */
