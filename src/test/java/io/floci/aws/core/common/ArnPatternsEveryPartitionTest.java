@@ -41,7 +41,7 @@ class ArnPatternsEveryPartitionTest {
             Row.of("io.floci.aws.services.emr.EmrSessions", "ROLE_ARN_PATTERN", (p, r) -> iam(p, "role/app")),
             Row.of("io.floci.aws.services.emrserverless.EmrServerlessJobRunService", "ROLE_ARN_PATTERN",
                     (p, r) -> iam(p, "role/app")),
-            Row.of("io.floci.aws.services.firehose.FirehoseService", "SSE_KEY_ARN_PATTERN",
+            Row.of("io.floci.aws.services.firehose.StreamEncryption", "KEY_ARN_PATTERN",
                     (p, r) -> "arn:" + p + ":kms:" + r + ":" + ACCOUNT + ":key/abc"),
             Row.of("io.floci.aws.services.firehose.RedshiftDestinationValidator", "ROLE_ARN_REGEX",
                     (p, r) -> iam(p, "role/app")),

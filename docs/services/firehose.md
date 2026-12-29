@@ -163,6 +163,18 @@ with Amazon Data Firehose](https://docs.aws.amazon.com/firehose/latest/dev/contr
 first decrypts the data and then sends it to Firehose. `kms:Decrypt` as the source role is inferred from the Kinesis
 developer guide, which says to add the `kms:Decrypt` permission to the roles that a stream's consumers use.
 
+## Server-side encryption
+
+`CreateDeliveryStream` takes a `DeliveryStreamEncryptionConfigurationInput` as `StartDeliveryStreamEncryption` does, and
+so does a stack's delivery stream. `DescribeDeliveryStream` shows it as `DeliveryStreamEncryptionConfiguration`, and
+`Encrypted` in the answer of `PutRecord` and `PutRecordBatch` says whether encryption was on. A `KeyType` of
+`CUSTOMER_MANAGED_CMK` needs the `KeyARN` of a KMS key.
+
+Deviations from AWS: the buffered records are not encrypted; the status is `ENABLED` or `DISABLED` at once, without
+`ENABLING` and `DISABLING`; and Floci takes an encryption for a stream with a Kinesis source too, where [on
+AWS](https://docs.aws.amazon.com/firehose/latest/APIReference/API_StartDeliveryStreamEncryption.html) only a stream that
+uses `DirectPut` can have one.
+
 ## Compression
 
 `CompressionFormat` is applied to the delivered object, adding the key extension and `Content-Encoding` AWS pairs with each format:

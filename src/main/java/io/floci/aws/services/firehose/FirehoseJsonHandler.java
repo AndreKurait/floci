@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
@@ -94,11 +95,13 @@ public class FirehoseJsonHandler {
                 if (source != null) {
                     KinesisSourceValidator.validateConfiguration(source);
                 }
+                DeliveryStreamEncryptionConfiguration encryption = StreamEncryption.requested(
+                        request.get(StreamEncryption.INPUT)).orElse(null);
                 String arn = httpEndpoint != null
                         ? firehoseService.createHttpEndpointDeliveryStream(
-                                region, name, httpEndpoint, tags, deliveryStreamType, source)
+                                region, name, httpEndpoint, tags, deliveryStreamType, source, encryption)
                         : firehoseService.createDeliveryStream(
-                                region, name, s3, redshift, tags, deliveryStreamType, source);
+                                region, name, s3, redshift, tags, deliveryStreamType, source, encryption);
                 yield Response.ok(Map.of("DeliveryStreamARN", arn)).build();
             }
             case "UpdateDestination" -> {
@@ -136,23 +139,13 @@ public class FirehoseJsonHandler {
             }
             case "StartDeliveryStreamEncryption" -> {
                 String name = getDeliveryStreamName(request);
-                JsonNode input = request.get("DeliveryStreamEncryptionConfigurationInput");
                 // DeliveryStreamEncryptionConfigurationInput is optional (Required: No):
                 // omitting it is the documented way to enable SSE with the service-owned
                 // key (KeyType defaults to AWS_OWNED_CMK). KeyType is only required when
                 // the input object itself is present.
-                String keyType = null;
-                String keyArn = null;
-                if (input != null && !input.isNull()) {
-                    keyType = input.has("KeyType") && !input.get("KeyType").isNull()
-                            ? JsonNodes.asText(input.get("KeyType")) : null;
-                    keyArn = input.has("KeyARN") && !input.get("KeyARN").isNull()
-                            ? JsonNodes.asText(input.get("KeyARN")) : null;
-                    if (keyType == null || keyType.isBlank()) {
-                        throw new AwsException("InvalidArgumentException", "KeyType is required.", 400);
-                    }
-                }
-                firehoseService.startDeliveryStreamEncryption(name, keyType, keyArn);
+                firehoseService.describeDeliveryStream(name);
+                firehoseService.startDeliveryStreamEncryption(name, StreamEncryption.requested(
+                        request.get(StreamEncryption.INPUT)).orElseGet(StreamEncryption::byDefault));
                 yield Response.ok(Map.of()).build();
             }
             case "StopDeliveryStreamEncryption" -> {
@@ -196,7 +189,8 @@ public class FirehoseJsonHandler {
                 String name = getDeliveryStreamName(request);
                 Record record = mapper.treeToValue(request.get("Record"), Record.class);
                 firehoseService.putRecord(name, record);
-                yield Response.ok(Map.of("RecordId", UUID.randomUUID().toString())).build();
+                yield Response.ok(Map.of("RecordId", UUID.randomUUID().toString(), "Encrypted", encrypts(name)))
+                        .build();
             }
             case "PutRecordBatch" -> {
                 String name = getDeliveryStreamName(request);
@@ -209,7 +203,8 @@ public class FirehoseJsonHandler {
                 List<Map<String, String>> responses = records.stream()
                         .map(r -> Map.of("RecordId", UUID.randomUUID().toString()))
                         .toList();
-                yield Response.ok(Map.of("FailedPutCount", 0, "RequestResponses", responses)).build();
+                yield Response.ok(Map.of("FailedPutCount", 0, "RequestResponses", responses,
+                        "Encrypted", encrypts(name))).build();
             }
             case "TagDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
@@ -259,6 +254,10 @@ public class FirehoseJsonHandler {
             }
             default -> throw new AwsException("InvalidAction", "Action " + action + " is not supported", 400);
         };
+    }
+
+    private boolean encrypts(String name) {
+        return StreamEncryption.encrypts(firehoseService.describeDeliveryStream(name));
     }
 
     /**

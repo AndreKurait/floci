@@ -917,7 +917,7 @@ class FirehoseServiceTest {
         HttpEndpointDestination http = new HttpEndpointDestination();
         http.setEndpointConfiguration(new HttpEndpointDestination.EndpointConfiguration());
         http.setS3(backup);
-        firehoseService.createHttpEndpointDeliveryStream("us-east-1", "changed", http, List.of(), null, null);
+        firehoseService.createHttpEndpointDeliveryStream("us-east-1", "changed", http, List.of(), null, null, null);
         putRecords("changed", 5);
         S3Destination s3 = destination("arn:aws:s3:::custom-bucket", null);
         s3.setRoleArn("arn:aws:iam::000000000000:role/delivery");
@@ -1580,7 +1580,7 @@ class FirehoseServiceTest {
         destination.setS3(backup);
         Instant beforeCreate = clock.instant();
         firehoseService.createHttpEndpointDeliveryStream("us-east-1", "dated-endpoint", destination, List.of(),
-                "DirectPut", null);
+                "DirectPut", null, null);
         Instant afterCreate = clock.instant();
 
         Instant created = firehoseService.describeDeliveryStream("dated-endpoint").getCreateTimestamp();
