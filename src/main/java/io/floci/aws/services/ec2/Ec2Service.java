@@ -8383,6 +8383,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if ("running".equals(instance.getState().getName())) {
                     completeManagedContainerStart(region, instance);
                     plugGuestVmVolumes(region, instance);
+                } else if ("stopping".equals(instance.getState().getName())) {
+                    // Stopped while pending: the launch may have assigned an address after the stop gave it back.
+                    synchronized (privateIpAllocationLock) {
+                        writePublicAddress(instance, () -> releaseAutomaticAddress(region, instance));
+                    }
                 }
             } finally {
                 // The worker updates the live model after the API saved its pending record.

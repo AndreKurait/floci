@@ -16862,6 +16862,29 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void anInstanceStoppedWhilePendingKeepsNoAddressItsLaunchAssigned() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(mockConfig(false), manager, mock(Ec2PortForwardManager.class),
+                images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance host = service.runInstances(region, "ami-test", "t3.micro", 1, 1, null, List.of(),
+                publicSubnet(service, region, "10.252.0.0/24"), null, List.of(), null, null).getInstances().getFirst();
+        ArgumentCaptor<Runnable> callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(manager).launch(eq(host), any(), any(), eq(region), any(Ec2PortForwardManager.DesiredPorts.class),
+                anyList(), anyMap(), any(), any(), callback.capture());
+        host.setState(InstanceState.stopping());
+        host.setPublicIpAddress("192.0.2.10");
+        host.setPublicDnsName("ec2-192-0-2-10.compute-1.amazonaws.com");
+
+        callback.getValue().run();
+
+        assertNull(host.getPublicIpAddress());
+        assertNull(host.getPublicDnsName());
+    }
+
+    @Test
     void lateRuntimeAddressCallbackDoesNotRewriteAReusedInterface() {
         EmulatorConfig config = mockConfig(true);
         Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
