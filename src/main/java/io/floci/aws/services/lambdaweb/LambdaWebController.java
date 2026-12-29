@@ -109,11 +109,12 @@ public class LambdaWebController {
 
     @GET
     @Path("/web-functions/{functionName}/revisions/{revisionId}")
-    public Response getWebFunctionRevision(@Context HttpHeaders headers,
+    public Response getWebFunctionRevision(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                            @PathParam("functionName") String functionName,
                                            @PathParam("revisionId") String revisionId) {
         String region = regionResolver.resolveRegion(headers);
-        WebFunctionRevision revision = service.getRevision(region, functionName, revisionId);
+        WebFunctionRevision revision = service.readRevision(region, functionName, revisionId,
+                caller(headers, uriInfo));
         return Response.ok(LambdaWebResponses.revision(revision, View.STORED)).build();
     }
 

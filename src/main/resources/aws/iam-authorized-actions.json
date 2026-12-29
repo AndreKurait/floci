@@ -10137,6 +10137,27 @@
           }
         }
       ],
+      "GetWebFunctionRevision": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "lambda",
+          "calledVia": "lambda.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:lambda:WebFunctionRevisionArn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
       "ListFunctions": [
         {
           "action": "kms:Decrypt",

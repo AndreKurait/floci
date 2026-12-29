@@ -85,7 +85,13 @@ answer is `403 AccessDeniedException` with the message of AWS KMS. The guide doe
 text are Floci's choice. It comes before the key's state is told. A stack needs the permissions of whoever it acts as,
 and only for a revision it creates.
 
-Floci checks a key when the revision is created, and not again: a key that is disabled later, or whose policy no longer
+`GetWebFunctionRevision` leaves `environmentVariables` out where the key is disabled, pending deletion or gone, and with
+IAM enforcement on also for a caller without `kms:Decrypt` on it: "Principals that read a revision with
+GetWebFunctionRevision also need kms:Decrypt on the key to see its environment variables." The request carries
+`kms:ViaService` and the encryption context, as above. The guide doesn't say what the answer looks like without the
+variables. That the rest of the revision is still answered is Floci's choice.
+
+Otherwise Floci checks a key only when the revision is created: a key that is disabled later, or whose policy no longer
 lets Lambda decrypt, doesn't stop new environments. It doesn't look for the replica keys the regions of a `MultiRegion`
 or `PerRegion` endpoint need. The code and the variables are not encrypted in Floci's storage.
 

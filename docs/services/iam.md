@@ -3952,8 +3952,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
   that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
   undecided: see [KMS keys](firehose.md#kms-keys).
-  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one, with the
-  encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
+  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one and the one
+  that reads its environment variables, with the encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
   [KMS keys](lambda-web-functions.md#kms-keys).
   Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
   actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the

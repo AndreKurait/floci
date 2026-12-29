@@ -37,10 +37,12 @@ SOURCES = (PAGE,)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permissions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("required", "creator")
+FIELDS = ("required", "reader", "creator")
 
 REQUIRED_RE = re.compile(r"^To create a revision with a customer managed key, you need the following permissions on the "
                          r"AWS KMS key:$")
+READER_RE = re.compile(r"^Principals that read a revision with (?P<operation>[A-Z]\w+) also need "
+                       r"(?P<action>kms:[A-Z]\w+) on the key to see its environment variables\.$")
 ITEM_RE = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
 ACTION_RE = re.compile(r"^(?P<action>kms:[A-Z]\w+) – ")
 VIA_SERVICE = "kms:ViaService"
@@ -54,6 +56,12 @@ def required(fragment: str) -> dict:
     if not items or not all(items):
         raise ValueError(f"{PAGE} gives no list of AWS KMS actions a revision's creator needs: its layout changed")
     return {"sentence": sentence, "actions": [item.group("action") for item in items]}
+
+
+def reader(fragment: str) -> dict:
+    """The sentence on who sees a revision's environment variables, with the operation and the action it names."""
+    match, sentence = one(fragment, READER_RE, "who sees a revision's environment variables", PAGE)
+    return {"sentence": sentence, **match.groupdict()}
 
 
 def creator(fragment: str) -> list[dict]:
@@ -91,10 +99,11 @@ def build(fetch) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The AWS Lambda developer guide's sentence on the AWS KMS permissions a web function revision with a "
-                    "customer managed key needs, with the actions listed, and the statements of its example key policy "
-                    "for the principal who creates one.",
+                    "customer managed key needs, with the actions listed, its sentence on who sees the environment "
+                    "variables of one, and the statements of its example key policy for the principal who creates one.",
         },
         "required": required(section(page, PERMISSIONS_SECTION, PAGE)),
+        "reader": reader(section(page, PERMISSIONS_SECTION, PAGE)),
         "creator": creator(section(page, POLICY_SECTION, PAGE)),
     }
 

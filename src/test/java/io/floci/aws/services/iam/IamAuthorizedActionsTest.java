@@ -290,13 +290,14 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("es:UpgradeDomain"));
     }
 
-    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for.
+    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for, or not its reader.
     @Test
     void theCreatorOfAWebFunctionRevisionAndLambdaItselfAreAskedForItsKey() {
         for (String operation : List.of("CreateWebFunction", "CreateWebFunctionRevision")) {
             assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
                     keyActions("lambda:" + operation));
         }
+        assertEquals(List.of("kms:Decrypt"), keyActions("lambda:GetWebFunctionRevision"));
         assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("lambda", "kms"));
     }
 

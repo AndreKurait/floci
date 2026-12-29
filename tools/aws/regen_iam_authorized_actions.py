@@ -7455,6 +7455,8 @@ def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = N
 # key a request names for one.
 LAMBDA_WEB_REVISION = "webFunctionRevision"
 LAMBDA_WEB_KEY_MEMBER = "kmsKeyArn"
+# botocore's name of a revision's environment variables.
+LAMBDA_WEB_VARIABLES = "environmentVariables"
 
 
 def lambda_web_forwarded(documents: list[dict], source: dict, model: dict | None = None,
@@ -7470,6 +7472,9 @@ def lambda_web_forwarded(documents: list[dict], source: dict, model: dict | None
     `aws:CalledVia` names Lambda by (`calledVia`), and, where botocore's model of AWS KMS (`kms_model`) has it take an
     encryption context, the policy's: the ARN of the revision under its key. `undocumented` names the other condition
     keys the reference gives an action.
+
+    "Principals that read a revision with GetWebFunctionRevision also need kms:Decrypt on the key to see its environment
+    variables": the operation that sentence names, which has to answer them, has Lambda make that one request.
 
     A policy of other actions, for another endpoint or with a context on other requests than those that take one, a
     context of no web function revision, no such operation, or an action the reference doesn't give a key alone, fails
@@ -7512,7 +7517,15 @@ def lambda_web_forwarded(documents: list[dict], source: dict, model: dict | None
              if name in listed_operations and LAMBDA_WEB_KEY_MEMBER in _members_at_any_depth(model, name)]
     if not uses or not names:
         raise ValueError(f"no operation of Lambda names a {LAMBDA_WEB_KEY_MEMBER} for a web function any more")
-    return {"lambda": {name: [dict(use) for use in uses] for name in sorted(names)}}
+    reader = source["reader"]
+    read = [use for use in uses if use["action"] == reader["action"]]
+    if reader["operation"] not in listed_operations or not read \
+            or LAMBDA_WEB_VARIABLES not in _members_at_any_depth(model, reader["operation"], "output"):
+        raise ValueError(f"the Lambda guide has a reader of a revision's environment variables need {reader['action']} "
+                         f"for {reader['operation']}, no operation of Lambda that answers them or no action of the "
+                         f"revision's creator")
+    return {"lambda": {name: [dict(use) for use in made] for name, made in
+                       sorted({**dict.fromkeys(names, uses), reader["operation"]: read}.items())}}
 
 
 def _of_one_namespace(*found: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
@@ -9490,10 +9503,11 @@ def _require_dsql_policy(policies: dict, action: str, endpoint: str, context_key
                      f"{context_key}: its condition changed")
 
 
-def _members_at_any_depth(model: dict, operation: str) -> set[str]:
-    """The members of `operation`'s request in botocore's `model`, those its structures, lists and maps hold too."""
+def _members_at_any_depth(model: dict, operation: str, side: str = "input") -> set[str]:
+    """The members of `operation`'s request in botocore's `model`, or of its answer where `side` is `output`, those its
+    structures, lists and maps hold too."""
     names, seen = set(), set()
-    left = [((model["operations"].get(operation) or {}).get("input") or {}).get("shape")]
+    left = [((model["operations"].get(operation) or {}).get(side) or {}).get("shape")]
     while left:
         shape = left.pop()
         if shape in seen or shape is None:

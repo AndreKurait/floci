@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.util.List;
 
@@ -25,6 +26,7 @@ import java.util.List;
 @ApplicationScoped
 public class LambdaWebRevisionKeys {
 
+    private static final Logger LOG = Logger.getLogger(LambdaWebRevisionKeys.class);
     private static final String LAMBDA = "lambda";
 
     private final CallerKeyRequests requests;
@@ -55,6 +57,21 @@ public class LambdaWebRevisionKeys {
         Caller lambda = Caller.service(LAMBDA, revisionArn, AwsArnUtils.parse(revisionArn).accountId());
         if (forwarded.decide(lambda, launching(operation), key, revisionArn) instanceof Decision.Refused refused) {
             throw new LambdaWebAccessDeniedException(refused.message());
+        }
+    }
+
+    /**
+     * Whether {@code caller} sees what {@code key} encrypts of the revision {@code revisionArn}: "For
+     * GetWebFunctionRevision, Lambda calls Decrypt with the caller's credentials", which AWS KMS refuses a caller
+     * without the permission, and everyone where the key is gone or not enabled.
+     */
+    boolean decrypts(Caller caller, String key, String revisionArn) {
+        try {
+            requests.requireDataKey(LAMBDA + ":GetWebFunctionRevision", caller, key, revisionArn);
+            return true;
+        } catch (AwsException refusal) {
+            LOG.debugv("The environment variables of {0} stay encrypted: {1}", revisionArn, refusal.getMessage());
+            return false;
         }
     }
 
