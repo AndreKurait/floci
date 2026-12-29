@@ -200,29 +200,43 @@ class AthenaForwardAccessSidecarIntegrationTest {
 
     /**
      * The files of a table in a table bucket, and the catalog the engine finds them through, need the caller's
-     * permissions of S3 Tables (Athena user guide, "Register S3 table bucket catalogs and query Tables from Athena").
+     * permissions of S3 Tables and of Glue (Athena user guide, "Register S3 table bucket catalogs and query Tables from
+     * Athena"). Glue's to read are those of the Glue Developer Guide's minimum policy ("Prerequisites" of the S3 Tables
+     * integration).
      */
     @Test
     @Timeout(180)
-    void aTableOfAnS3TablesCatalogIsReadAndWrittenWithTheCallersPermissionsOfS3Tables() {
-        String queries = ATHENA_AND_GLUE + "," + writesResults() + """
+    void aTableOfAnS3TablesCatalogIsReadAndWrittenWithTheCallersPermissionsOfS3TablesAndGlue() {
+        String queries = """
+                {"Effect":"Allow","Action":"athena:*","Resource":"*"},""" + writesResults() + """
                 ,{"Effect":"Allow","Action":["s3:*","s3tables:GetTableBucket","s3tables:GetNamespace",
                   "s3tables:GetTable"],"Resource":"*"}""";
         String reads = """
                 ,{"Effect":"Allow","Action":"s3tables:GetTableData","Resource":"*"}""";
+        String readsGlue = """
+                ,{"Effect":"Allow","Action":["glue:GetCatalog","glue:GetDatabase","glue:GetTable"],"Resource":[
+                  "arn:aws:glue:us-east-1:000000000000:catalog/s3tablescatalog",
+                  "arn:aws:glue:us-east-1:000000000000:database/s3tablescatalog/*/*",
+                  "arn:aws:glue:us-east-1:000000000000:table/s3tablescatalog/*/*/*"]}""";
         String writes = """
                 ,{"Effect":"Allow","Action":["s3tables:PutTableData","s3tables:UpdateTableMetadataLocation"],
                   "Resource":"*"}""";
+        String writesGlue = """
+                ,{"Effect":"Allow","Action":"glue:UpdateTable","Resource":"*"}""";
         TableBucket bucket = federatedTableBucket();
-        AccessKey key = withPolicy(queries);
+        AccessKey key = withPolicy(queries + readsGlue);
         try (AthenaClient athena = athena(key)) {
             assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "SELECT count(*) FROM orders").state());
-
             withPolicy(queries + reads);
+            assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "SELECT count(*) FROM orders").state());
+
+            withPolicy(queries + reads + readsGlue);
             assertSucceeded(runIn(bucket, athena, "SELECT count(*) FROM orders"));
             assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "INSERT INTO orders VALUES (1)").state());
+            withPolicy(queries + reads + readsGlue + writes);
+            assertEquals(QueryExecutionState.FAILED, runIn(bucket, athena, "INSERT INTO orders VALUES (1)").state());
 
-            withPolicy(queries + reads + writes);
+            withPolicy(queries + reads + readsGlue + writes + writesGlue);
             assertSucceeded(runIn(bucket, athena, "INSERT INTO orders VALUES (1)"));
             assertSucceeded(runIn(bucket, athena, "SELECT count(*) FROM orders"));
         } finally {

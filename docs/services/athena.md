@@ -476,7 +476,7 @@ A DDL statement also needs `s3:PutObject` on its result object when the query or
 
 With IAM enforcement on, an output location the query or its workgroup names has to be an S3 path (`s3://bucket/prefix/`), for a query as for a statement. One that is not, such as `s3a://bucket/`, `s3:///prefix/` or `s3://`, fails the query with `The query results location must be an S3 path such as s3://path/to/query/bucket/` before the permission is checked.
 
-The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue. Neither are statements in an [S3 Tables catalog](#s3-tables-catalogs), which need the caller's [permissions of S3 Tables](#s3-tables-permissions-under-iam-enforcement). The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
+The statements checked against Glue are `CREATE DATABASE`, `CREATE [EXTERNAL] TABLE`, `DROP TABLE` and `MSCK REPAIR TABLE`, the ones the guide lists that Floci runs. The guide gives no permissions for `ALTER TABLE ... ADD PARTITION`, `ALTER TABLE ... DROP PARTITION`, `SHOW PARTITIONS`, `VACUUM`, `CREATE TABLE AS`, `SELECT` or other DML, so those are not checked against Glue. Neither are statements in an [S3 Tables catalog](#s3-tables-catalogs), which need the caller's [permissions of S3 Tables and Glue](#s3-tables-permissions-under-iam-enforcement) for each request to the catalog. The table of permissions is vendored from the guide's page by `tools/aws/fetch_athena_glue_ddl_permissions.py` and read into the IAM request table by `tools/aws/regen_iam_request_resources.py`.
 
 ## Iceberg tables
 
@@ -508,19 +508,21 @@ As on Athena, `OPTIMIZE` and `VACUUM` are refused (S3 manages compaction and sna
 
 #### S3 Tables permissions under IAM enforcement
 
-With IAM enforcement on, a statement in an S3 Tables catalog needs the caller's permissions of S3 Tables, which the Athena user guide lists in [Register S3 table bucket catalogs and query Tables from Athena](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html). Floci asks for each where the statement, or the query engine for it, makes the request the S3 user guide gives [that permission](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html):
+With IAM enforcement on, a statement in an S3 Tables catalog needs the caller's permissions "on both AWS Glue Data Catalog resources and Amazon S3 Tables resources", as the Athena user guide says in [Register S3 table bucket catalogs and query Tables from Athena](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html), which lists those of S3 Tables. Floci asks for each where the statement, or the query engine for it, makes the request the S3 user guide gives [that permission of S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html) and the Glue Developer Guide [that one of Glue](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html):
 
-| Statement | Permissions |
-|---|---|
-| `CREATE DATABASE` | `s3tables:CreateNamespace` on the table bucket |
-| `CREATE TABLE` | `s3tables:CreateTable` on the table bucket and `s3tables:PutTableData` on the table |
-| `DROP TABLE` | `s3tables:DeleteTable` on the table |
-| `SELECT` | `s3tables:GetTableBucket` and `s3tables:GetNamespace` on the table bucket, `s3tables:GetTable` and `s3tables:GetTableData` on the table |
-| `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` | those of `SELECT`, and `s3tables:PutTableData` and `s3tables:UpdateTableMetadataLocation` on the table |
+| Statement | Permissions of S3 Tables | Permissions of Glue |
+|---|---|---|
+| `CREATE DATABASE` | `s3tables:CreateNamespace` on the table bucket | `glue:CreateDatabase` on the database |
+| `CREATE TABLE` | `s3tables:CreateTable` on the table bucket and `s3tables:PutTableData` on the table | `glue:CreateTable` on the database and the table |
+| `DROP TABLE` | `s3tables:DeleteTable` on the table | `glue:DeleteTable` on the database and the table |
+| `SELECT` | `s3tables:GetTableBucket` and `s3tables:GetNamespace` on the table bucket, `s3tables:GetTable` and `s3tables:GetTableData` on the table | `glue:GetDatabase` on the database, `glue:GetTable` on the database and the table |
+| `INSERT INTO`, `UPDATE`, `DELETE FROM`, `MERGE INTO` | those of `SELECT`, and `s3tables:PutTableData` and `s3tables:UpdateTableMetadataLocation` on the table | those of `SELECT`, and `glue:UpdateTable` on the database and the table |
 
-A query that lists namespaces or tables, as one of `information_schema` does, also needs `s3tables:ListNamespaces` and `s3tables:ListTables` on the table bucket. A table that does not exist yet has no ID, so a policy that names tables has to hold for `<table-bucket-arn>/table/*`. The table bucket's and the table's own policies count too, and so do the condition keys `aws:ViaAWSService` and `aws:CalledVia` and, for the actions the Service Authorization Reference gives them to, `s3tables:namespace` and `s3tables:tableName`. A statement without one of the permissions fails with the refusal as its `StateChangeReason`, `IF EXISTS` and `IF NOT EXISTS` included.
+In Glue the database is `database/s3tablescatalog/<bucket>/<namespace>` and the table `table/s3tablescatalog/<bucket>/<namespace>/<table>`. AWS's pages name different ARNs for the catalog itself (`catalog/s3tablescatalog` alone in the [minimum policy of the Glue guide](https://docs.aws.amazon.com/glue/latest/dg/s3tables-catalog-prerequisites.html), `catalog` and `catalog/s3tablescatalog/<bucket>` beside it in the S3 guide), so Floci asks for no permission on it.
 
-A table under a KMS key also needs the caller's permissions on [the key](s3tables.md#kms-keys). The guide asks for the caller's permissions of the Glue Data Catalog too, which Floci does not check for an S3 Tables catalog yet. The guide's list is vendored by `tools/aws/fetch_athena_s3tables_permissions.py`.
+A query that lists namespaces or tables, as one of `information_schema` does, also needs `s3tables:ListNamespaces` and `s3tables:ListTables` on the table bucket, and `glue:GetTables` on the database. A table that does not exist yet has no ID, so a policy that names tables has to hold for `<table-bucket-arn>/table/*`. The table bucket's and the table's own policies count too, and so do the condition keys `aws:ViaAWSService` and `aws:CalledVia` and, for the actions the Service Authorization Reference gives them to, `s3tables:namespace` and `s3tables:tableName`. A statement without one of the permissions fails with the refusal as its `StateChangeReason`, `IF EXISTS` and `IF NOT EXISTS` included.
+
+A table under a KMS key also needs the caller's permissions on [the key](s3tables.md#kms-keys). The Athena guide's list is vendored by `tools/aws/fetch_athena_s3tables_permissions.py`.
 
 ## Configuration
 

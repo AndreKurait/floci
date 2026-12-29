@@ -36,6 +36,7 @@ import software.amazon.awssdk.services.s3tables.model.TableSummary;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -61,7 +62,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * (<a href="https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html">user guide</a>). The S3
  * user guide says which of them each operation of the catalog needs
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html">user
- * guide</a>). What the query engine asks of the catalog and of the tables' files is asked here as the engine does.
+ * guide</a>), and the Glue Developer Guide which of Glue
+ * (<a href="https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html">developer guide</a>). What the query
+ * engine asks of the catalog and of the tables' files is asked here as the engine does.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -256,6 +259,63 @@ class AthenaS3TablesIamIntegrationTest {
         assertEquals(List.of("orders", "returns"), tables());
     }
 
+    // Catches: a statement run for a caller without Glue's permissions, or held to another catalog's database or table.
+    @Test
+    void aStatementNeedsTheRightsOfGlueOnTheCatalogsDatabaseAndTable() {
+        String create = "CREATE TABLE orders (id bigint) TBLPROPERTIES ('table_type'='ICEBERG')";
+        userMayInGlue(statement("Allow", "glue:Create*", "arn:aws:glue:" + REGION + ":" + account + ":database/ops"),
+                statement("Allow", "s3tables:*", "*"));
+        assertRefused("glue:CreateDatabase", glue("database/ops").getFirst(), run("CREATE DATABASE ops"));
+        userMayOnlyInGlue("glue:CreateDatabase", "database/ops");
+        assertSucceeded(run("CREATE DATABASE ops"));
+
+        userMayOnlyInGlue("glue:CreateTable", "table/sales/orders");
+        assertRefused("glue:CreateTable", glue("database/sales").getFirst(), run(create));
+        userMayOnlyInGlue("glue:CreateTable", "database/sales", "table/sales/returns");
+        assertRefused("glue:CreateTable", glue("table/sales/orders").getFirst(), run(create));
+        assertEquals(List.of(), tables());
+        userMayOnlyInGlue("glue:CreateTable", "database/sales", "table/sales/orders");
+        assertSucceeded(run(create));
+
+        userMayOnlyInGlue("glue:DeleteTable", "database/sales", "table/sales/returns");
+        assertRefused("glue:DeleteTable", glue("table/sales/orders").getFirst(), run("DROP TABLE orders"));
+        assertRefused("glue:DeleteTable", glue("table/sales/missing").getFirst(),
+                run("DROP TABLE IF EXISTS missing"));
+        assertEquals(List.of("orders"), tables());
+        userMayOnlyInGlue("glue:DeleteTable", "database/sales", "table/sales/orders");
+        assertSucceeded(run("DROP TABLE orders"));
+        assertEquals(List.of(), tables());
+    }
+
+    // Catches: a table shown to the engine, or changed by it, for a caller without Glue's permissions, and AWS's
+    // minimum policy, which names no catalog but s3tablescatalog, refused.
+    @Test
+    void theEngineIsServedOnlyWhatTheCallerMayDoInGlue() {
+        table("orders");
+        String warehouse = "config?warehouse=" + account + "%3As3tablescatalog%2F" + bucket;
+        String tables = prefix() + "/namespaces/sales/tables";
+        userMayOnlyInGlue("glue:GetTables", "database/ops");
+        assertForbidden("glue:GetDatabase", get(prefix() + "/namespaces/sales"));
+        assertForbidden("glue:GetTables", get(tables));
+        assertForbidden("glue:GetTable", get(tables + "/orders"));
+        assertForbidden("glue:UpdateTable", post(tables + "/orders", SET_PROPERTY));
+
+        String glue = "arn:aws:glue:" + REGION + ":" + account + ":";
+        userMayInGlue(allowed(List.of("glue:GetCatalog", "glue:GetDatabase", "glue:GetTable"), List.of(
+                glue + "catalog/s3tablescatalog", glue + "database/s3tablescatalog/*/*",
+                glue + "table/s3tablescatalog/*/*/*")), statement("Allow", "s3tables:*", "*"));
+        get(warehouse).statusCode(200);
+        get(prefix() + "/namespaces").statusCode(200);
+        get(prefix() + "/namespaces/sales").statusCode(200);
+        get(tables + "/orders").statusCode(200);
+        assertForbidden("glue:UpdateTable", post(tables + "/orders", SET_PROPERTY));
+
+        userMayOnlyInGlue("glue:UpdateTable", "database/sales", "table/sales/orders");
+        post(tables + "/orders", SET_PROPERTY).statusCode(200);
+        userMayOnlyInGlue("glue:GetTables", "database/sales");
+        get(tables).statusCode(200).body("identifiers[0].name", equalTo("orders"));
+    }
+
     // Catches: a table's files read or written by the engine with a session of a caller who may not.
     @Test
     void theEngineReadsAndWritesATablesFilesAsTheCallerMay() {
@@ -313,8 +373,28 @@ class AthenaS3TablesIamIntegrationTest {
     }
 
     private void userMay(String... statements) {
+        userMayInGlue(statement("Allow", "glue:*", "*"), statements);
+    }
+
+    /** Lets the user query with Athena, and in Glue and S3 Tables what the statements say. */
+    private void userMayInGlue(String glue, String... statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "tables",
-                policyOf(statement("Allow", "athena:*", "*") + "," + String.join(",", statements)));
+                policyOf(statement("Allow", "athena:*", "*") + "," + glue + "," + String.join(",", statements)));
+    }
+
+    /** Lets the user query with Athena, take every action of S3 Tables and {@code action} of Glue on {@code names}. */
+    private void userMayOnlyInGlue(String action, String... names) {
+        userMayInGlue(allowed(List.of(action), glue(names)), statement("Allow", "s3tables:*", "*"));
+    }
+
+    private static String allowed(List<String> actions, List<String> resources) {
+        return String.join(",", resources.stream().map(resource -> statement("Allow", actions, resource)).toList());
+    }
+
+    /** The ARNs of Glue's {@code names} ({@code database/ops}), the catalog's path before each as AWS's guide has it. */
+    private List<String> glue(String... names) {
+        return Arrays.stream(names).map(name -> "arn:aws:glue:" + REGION + ":" + account + ":"
+                + name.replaceFirst("/", "/s3tablescatalog/" + bucket + "/")).toList();
     }
 
     private static String denied(String action, String key, String value) {

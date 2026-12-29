@@ -15,7 +15,7 @@ import jakarta.inject.Inject;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Whether the caller of Glue's Iceberg REST catalog may read or write a metadata file in Amazon S3. A table of the
@@ -26,14 +26,13 @@ import java.util.function.Supplier;
  * request a CloudFormation stack makes is the identity the stack acts as. Nothing is checked with IAM enforcement off.
  *
  * <p>A table bucket of the federated S3 Tables catalog keeps its own tables' files, so what its caller needs there is
- * S3 Tables' to say ({@link #requireS3Tables}).
+ * S3 Tables' and Glue's to say ({@link #requireS3Tables}).
  */
 @ApplicationScoped
 public class IcebergMetadataAccess {
 
     private static final String NAMESPACE_KEY = "s3tables:namespace";
     private static final String TABLE_NAME_KEY = "s3tables:tableName";
-    private static final String TABLE_BUCKET = "TableBucket";
 
     private final IamEnforcementFilter enforcement;
     private final RequestContext requestContext;
@@ -76,15 +75,14 @@ public class IcebergMetadataAccess {
     }
 
     /**
-     * Refuses {@code operation}, S3 Tables' name of what a request asks of the catalog of the table bucket
-     * {@code bucketArn}, where a service asks it for a caller who may not have S3 Tables do it. Athena runs a statement
-     * as its caller, who needs the actions of S3 Tables its user guide lists
-     * ({@link IamAuthorizedActions#catalogActions}): each on the table bucket or on the table {@code tableArn} gives,
+     * Refuses {@code operation}, S3 Tables' name of what a request asks of the catalog of a table bucket, where a
+     * service asks it for a caller who may not have S3 Tables or Glue do it. Athena runs a statement as its caller, who
+     * needs the actions of S3 Tables its user guide lists and those of Glue for the same request
+     * ({@link IamAuthorizedActions#catalogActions}): each on the ARN {@code resources} gives for the action's type,
      * with the condition keys {@code namespace} and {@code name} give it, null for an operation that names none. A
      * request signed for AWS Glue is none a service asks: it is decided on Glue's actions before it gets here.
      */
-    void requireS3Tables(String operation, String bucketArn, String namespace, String name,
-                         Supplier<String> tableArn) {
+    void requireS3Tables(String operation, String namespace, String name, UnaryOperator<String> resources) {
         String service = requestContext.getForwardedVia();
         if (!enforcement.enforces() || service == null) {
             return;
@@ -104,8 +102,7 @@ public class IcebergMetadataAccess {
                 keys.put(TABLE_NAME_KEY, List.of(name));
             }
             try {
-                enforcement.authorizeDelegatedResource(use.action(),
-                        TABLE_BUCKET.equals(use.type()) ? bucketArn : tableArn.get(),
+                enforcement.authorizeDelegatedResource(use.action(), resources.apply(use.type()),
                         IamEnforcementFilter.withForwardedCall(keys, service));
             } catch (AwsException e) {
                 throw IcebergRestException.refused(e);

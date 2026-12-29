@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueCatalogService;
+import io.floci.aws.services.glue.GlueResourceType;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
@@ -164,7 +165,9 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode createNamespace(String catalog, JsonNode request) {
-        return createNamespace(store(catalog, "CreateNamespace", null, null), SINGLE_LEVEL_NAMESPACES, request);
+        requireBody(request);
+        return createNamespace(store(catalog, "CreateNamespace", JsonNodes.asText(request.path("namespace").path(0)),
+                null), SINGLE_LEVEL_NAMESPACES, request);
     }
 
     ObjectNode createNamespace(IcebergCatalogStore store, String singleLevelOnly, JsonNode request) {
@@ -489,14 +492,34 @@ public class GlueIcebergCatalog {
     }
 
     /**
-     * Refuses {@code operation} on {@code bucket} to a caller Athena asks it for who may not have S3 Tables do it. A
-     * table the bucket doesn't hold is any of its tables, as S3 Tables has not given it an ID yet.
+     * Refuses {@code operation} on {@code bucket} to a caller Athena asks it for who may not have S3 Tables and Glue do
+     * it.
      */
     private void requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
                                  String name) {
-        metadataAccess.requireS3Tables(operation, bucket.bucketArn(), namespace, name,
-                () -> s3Tables.tableArn(bucket.bucketArn(), namespace, name, regionResolver.getRegion())
-                        .orElse(bucket.bucketArn() + S3TablesResourceType.TABLE.prefix() + "*"));
+        metadataAccess.requireS3Tables(operation, namespace, name,
+                type -> resourceArn(bucket, type, namespace, name));
+    }
+
+    /**
+     * The ARN of what a request on {@code bucket} names, as {@code type}: S3 Tables' table bucket or table, or Glue's
+     * database or table, whose names the catalog's path is a part of
+     * ({@code table/s3tablescatalog/<bucket>/<namespace>/<table>}). A table the bucket doesn't hold is any of its
+     * tables, as S3 Tables has not given it an ID yet.
+     */
+    private String resourceArn(GlueCatalogService.FederatedBucket bucket, String type, String namespace, String name) {
+        String region = regionResolver.getRegion();
+        String catalogPath = bucket.catalogId().split(":", 2)[1] + "/";
+        return switch (type) {
+            case "TableBucket" -> bucket.bucketArn();
+            case "Table" -> s3Tables.tableArn(bucket.bucketArn(), namespace, name, region)
+                    .orElse(bucket.bucketArn() + S3TablesResourceType.TABLE.prefix() + "*");
+            case "database" -> regionResolver.buildArn("glue", region,
+                    GlueResourceType.DATABASE.resource(catalogPath + GlueService.normalizeName(namespace)));
+            case "table" -> regionResolver.buildArn("glue", region, GlueResourceType.TABLE.resource(catalogPath
+                    + GlueService.normalizeName(namespace) + "/" + GlueService.normalizeName(name)));
+            default -> throw new IllegalStateException("A request to an S3 Tables catalog names no " + type);
+        };
     }
 
     private GlueCatalogService.FederatedBucket requireFederatedBucket(String catalog) {

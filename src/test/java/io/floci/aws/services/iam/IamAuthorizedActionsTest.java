@@ -493,17 +493,25 @@ class IamAuthorizedActionsTest {
     /**
      * The Amazon S3 user guide gives each operation of S3 Tables' Iceberg REST endpoint its actions, and the Amazon
      * Athena user guide lists those a statement's caller needs. Its list has s3tables:GetTable, not
-     * s3tables:GetTableMetadataLocation, and nothing that renames a table.
+     * s3tables:GetTableMetadataLocation, and nothing that renames a table. The caller needs the actions the Glue
+     * Developer Guide gives the same requests to Glue's own endpoint too, on the database and the table they name.
      */
     @Test
-    void whatAthenaAsksOfAnS3TablesCatalogNeedsTheActionsOfTheTwoGuides() {
-        assertEquals(List.of("s3tables:GetTable", "s3tables:GetTableData"), catalogActions("GetTableMetadataLocation"));
-        assertEquals(List.of("s3tables:CreateTable", "s3tables:PutTableData"), catalogActions("CreateTable"));
-        assertEquals(List.of("s3tables:UpdateTableMetadataLocation", "s3tables:PutTableData", "s3tables:GetTableData"),
-                catalogActions("UpdateTableMetadataLocation"));
-        assertEquals(List.of("s3tables:DeleteTable"), catalogActions("DeleteTable"));
-        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:CreateNamespace", "TableBucket")),
+    void whatAthenaAsksOfAnS3TablesCatalogNeedsTheActionsOfTheGuides() {
+        assertEquals(List.of("s3tables:GetTable", "s3tables:GetTableData", "glue:GetTable", "glue:GetTable"),
+                catalogActions("GetTableMetadataLocation"));
+        assertEquals(List.of("s3tables:CreateTable", "s3tables:PutTableData", "glue:CreateTable", "glue:CreateTable"),
+                catalogActions("CreateTable"));
+        assertEquals(List.of("s3tables:UpdateTableMetadataLocation", "s3tables:PutTableData", "s3tables:GetTableData",
+                "glue:UpdateTable", "glue:UpdateTable"), catalogActions("UpdateTableMetadataLocation"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:DeleteTable", "Table"),
+                        new IamAuthorizedActions.CatalogAction("glue:DeleteTable", "database"),
+                        new IamAuthorizedActions.CatalogAction("glue:DeleteTable", "table")),
+                IamAuthorizedActions.catalogActions("athena", "DeleteTable"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:CreateNamespace", "TableBucket"),
+                        new IamAuthorizedActions.CatalogAction("glue:CreateDatabase", "database")),
                 IamAuthorizedActions.catalogActions("athena", "CreateNamespace"));
+        assertEquals(List.of("s3tables:ListNamespaces"), catalogActions("ListNamespaces"));
         assertEquals(List.of(), catalogActions("RenameTable"));
         assertEquals(List.of(), IamAuthorizedActions.catalogActions("glue", "DeleteTable"));
     }

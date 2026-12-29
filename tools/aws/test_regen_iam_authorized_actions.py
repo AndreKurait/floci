@@ -10873,22 +10873,42 @@ TABLES_CATALOG_TYPES = {"CreateTable": "TableBucket", "GetTable": "Table", "GetT
                         "GetTableMetadataLocation": "Table", "ListTables": "TableBucket", "PutTableData": "Table",
                         "RenameTable": "Table", "RevealTable": "Table"}
 TABLES_CATALOG_LIST = ("CreateTable", "GetTable", "GetTableData", "ListTables", "PutTableData")
+GLUE_CATALOG_TYPES = {name: ("catalog", "database", "rootcatalog", "table")
+                      for name in ("CreateTable", "GetTable", "GetTables")}
+# Where a request of Glue's Iceberg REST endpoint names its database and its table, by the Glue operation it is.
+GLUE_DATABASE = {"CatalogId": "{catalog}", "DatabaseName": "{namespace}"}
+GLUE_TABLE = {**GLUE_DATABASE, "Name": "{table}"}
 
 
 def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None, routes=True, model=None,
-                    companions=("s3tables:GetTableData",)):
-    """`r.catalog_actions` on a list of the Athena guide and the S3 guide's operations of the Iceberg REST endpoint."""
-    documents = [{"Name": "s3tables", "Actions": [
-        {"Name": name, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
-        for name, kind in {**TABLES_CATALOG_TYPES, **(types or {})}.items()]}]
-    operations = {"GetTableMetadataLocation": {"companions": [{"action": action} for action in companions]},
-                  "CreateTable": {"companions": [{"action": "s3tables:PutTableData"}]}, "ListTables": {},
-                  "RenameTable": {}}
+                    companions=("s3tables:GetTableData",), glue_types=None, glue_routes=None):
+    """`r.catalog_actions` on a list of the Athena guide and the operations of both Iceberg REST endpoints: the S3
+    guide's of S3 Tables and the Glue guide's of Glue."""
+    documents = [{"Name": name, "Actions": [
+        {"Name": action, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
+        for action, kind in kinds.items()]}
+        for name, kinds in (("s3tables", {**TABLES_CATALOG_TYPES, **(types or {})}),
+                            ("glue", {**GLUE_CATALOG_TYPES, **(glue_types or {})}))]
+    below = "/iceberg/v1/{prefix}/namespaces/{namespace}/tables"
+    operations = {"GetTableMetadataLocation": {"method": "GET", "requestUri": below + "/{table}",
+                                               "companions": [{"action": action} for action in companions]},
+                  "CreateTable": {"method": "POST", "requestUri": below,
+                                  "companions": [{"action": "s3tables:PutTableData"}]},
+                  "GetTable": {"method": "HEAD", "requestUri": below + "/{table}"},
+                  "ListTables": {"method": "GET", "requestUri": below},
+                  "RenameTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename"}}
+    below = "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables"
+    glue = {"CreateTable": {"method": "POST", "requestUri": below,
+                            "located": {**GLUE_DATABASE, "TableInput.Name": "body.name"}},
+            "GetTable": {"method": "GET", "requestUri": below + "/{table}", "located": GLUE_TABLE, "alternatives": [
+                {"method": "HEAD", "requestUri": below + "/{table}", "located": GLUE_TABLE}]},
+            "GetTables": {"method": "GET", "requestUri": below, "located": GLUE_DATABASE}, **(glue_routes or {})}
     answers = {"GetTable": ("metadataLocation", "versionToken", "name"), "ListTables": ("tables",),
                "GetTableMetadataLocation": ("metadataLocation", "versionToken"),
                "RevealTable": ("metadataLocation", "versionToken"), "CreateTable": ("versionToken",)}
     return r.catalog_actions(
-        documents, {"s3tables-iceberg-rest": {"operations": operations}} if routes else {},
+        documents, {"s3tables-iceberg-rest": {"operations": operations},
+                    "glue-iceberg-rest": {"operations": glue}} if routes else {},
         {"namespace": namespace, "actions": [f"s3tables:{name}" for name in listed]},
         model or {"operations": {**{name: {"output": {"shape": name}} for name in answers}, "RenameTable": {}},
                   "shapes": {name: {"members": dict.fromkeys(members)} for name, members in answers.items()}})
@@ -10897,21 +10917,30 @@ def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None
 def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guides():
     found = catalog_actions()
     # The Athena guide lists no action for a table's metadata location, which GetTable answers too, and no rename.
+    in_glue = [{"action": "glue:GetTable", "type": "database"}, {"action": "glue:GetTable", "type": "table"}]
     assert found == {"athena": {
         "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
-                        {"action": "s3tables:PutTableData", "type": "Table"}],
+                        {"action": "s3tables:PutTableData", "type": "Table"},
+                        {"action": "glue:CreateTable", "type": "database"},
+                        {"action": "glue:CreateTable", "type": "table"}],
+        "GetTable": [{"action": "s3tables:GetTable", "type": "Table"}, *in_glue],
         "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
-                                     {"action": "s3tables:GetTableData", "type": "Table"}],
-        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}}
+                                     {"action": "s3tables:GetTableData", "type": "Table"}, *in_glue],
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"},
+                       {"action": "glue:GetTables", "type": "database"}]}}
     assert r._section_problems({"catalogActions": found}, {}) == r._section_problems({}, {})
     assert catalog_actions((*TABLES_CATALOG_LIST, "GetTableMetadataLocation"))["athena"]["GetTableMetadataLocation"][0] \
         == {"action": "s3tables:GetTableMetadataLocation", "type": "Table"}
     assert catalog_actions(routes=False) == {}
-    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}}}, {}) == {}
+    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}},
+                                  "glue-iceberg-rest": {"operations": {}}}, {}) == {}
     vendored = json.loads(r.OUTPUT.read_text())["catalogActions"]
     assert list(vendored) == ["athena"]
-    assert {each["action"] for needed in vendored["athena"].values() for each in needed} == set(
-        r.load_athena_s3tables_permissions()["actions"])
+    assert {each["action"] for needed in vendored["athena"].values() for each in needed
+            if each["action"].startswith("s3tables:")} == set(r.load_athena_s3tables_permissions()["actions"])
+    # A request that names the catalog alone needs nothing of Glue: the guides don't agree on the catalog's ARN.
+    assert {operation for operation, needed in vendored["athena"].items()
+            if not any(each["action"].startswith("glue:") for each in needed)} == {"GetTableBucket", "ListNamespaces"}
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -10920,6 +10949,12 @@ def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guid
     ({"types": {"CreateTable": []}}, "not one"),
     ({"listed": (*TABLES_CATALOG_LIST, "RevealTable")}, "lacks s3tables:GetTableMetadataLocation, and"),
     ({"companions": ("s3tables:GetTableData", "s3tables:RenameTable")}, "list doesn't hold them all"),
+    ({"glue_routes": {"GetTables": {"method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/tables"}}},
+     "no route for ListTables of S3 Tables"),
+    ({"glue_types": {"GetTables": ["catalog", "table"]}}, r"glue:GetTables names \['database'\]"),
+    ({"glue_routes": {"GetTables": {
+        "method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables",
+        "located": {**GLUE_DATABASE, "Expression": "?pattern"}}}}, r"names \['\?pattern', 'database'\]"),
 ])
 def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):

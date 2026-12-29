@@ -15748,6 +15748,10 @@
         {
           "action": "s3tables:CreateNamespace",
           "type": "TableBucket"
+        },
+        {
+          "action": "glue:CreateDatabase",
+          "type": "database"
         }
       ],
       "CreateTable": [
@@ -15758,30 +15762,62 @@
         {
           "action": "s3tables:PutTableData",
           "type": "Table"
+        },
+        {
+          "action": "glue:CreateTable",
+          "type": "database"
+        },
+        {
+          "action": "glue:CreateTable",
+          "type": "table"
         }
       ],
       "DeleteNamespace": [
         {
           "action": "s3tables:DeleteNamespace",
           "type": "TableBucket"
+        },
+        {
+          "action": "glue:DeleteDatabase",
+          "type": "database"
         }
       ],
       "DeleteTable": [
         {
           "action": "s3tables:DeleteTable",
           "type": "Table"
+        },
+        {
+          "action": "glue:DeleteTable",
+          "type": "database"
+        },
+        {
+          "action": "glue:DeleteTable",
+          "type": "table"
         }
       ],
       "GetNamespace": [
         {
           "action": "s3tables:GetNamespace",
           "type": "TableBucket"
+        },
+        {
+          "action": "glue:GetDatabase",
+          "type": "database"
         }
       ],
       "GetTable": [
         {
           "action": "s3tables:GetTable",
           "type": "Table"
+        },
+        {
+          "action": "glue:GetTable",
+          "type": "database"
+        },
+        {
+          "action": "glue:GetTable",
+          "type": "table"
         }
       ],
       "GetTableBucket": [
@@ -15798,6 +15834,14 @@
         {
           "action": "s3tables:GetTableData",
           "type": "Table"
+        },
+        {
+          "action": "glue:GetTable",
+          "type": "database"
+        },
+        {
+          "action": "glue:GetTable",
+          "type": "table"
         }
       ],
       "ListNamespaces": [
@@ -15810,6 +15854,10 @@
         {
           "action": "s3tables:ListTables",
           "type": "TableBucket"
+        },
+        {
+          "action": "glue:GetTables",
+          "type": "database"
         }
       ],
       "UpdateTableMetadataLocation": [
@@ -15824,6 +15872,14 @@
         {
           "action": "s3tables:GetTableData",
           "type": "Table"
+        },
+        {
+          "action": "glue:UpdateTable",
+          "type": "database"
+        },
+        {
+          "action": "glue:UpdateTable",
+          "type": "table"
         }
       ]
     }

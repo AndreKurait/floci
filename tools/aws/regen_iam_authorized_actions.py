@@ -10217,6 +10217,12 @@ S3TABLES_KEY_MEMBER = "encryptionConfiguration"
 S3TABLES_CONTEXT = "<table-or-table-bucket-arn>/*"
 # The vendored routes of S3 Tables' Iceberg REST endpoint, whose page gives each operation its actions.
 S3TABLES_ICEBERG_ROUTES = "s3tables-iceberg-rest"
+# The vendored routes of AWS Glue's Iceberg REST endpoint, each by the Glue operation its page gives it as its action.
+GLUE_ICEBERG_ROUTES = "glue-iceberg-rest"
+# What the paths of both start with: Glue's name the catalog in one more segment than S3 Tables' the table bucket.
+ICEBERG_CATALOG_RE = re.compile(r"^/iceberg/v1/(?:catalogs/\{catalog\}/|\{prefix\}/)?")
+# The resource type of AWS Glue that each part of a request to its Iceberg REST endpoint names.
+GLUE_ICEBERG_TYPES = {"{namespace}": "database", "body.namespace": "database", "{table}": "table", "body.name": "table"}
 
 
 def s3tables_forwarded(documents: list[dict], model: dict | None = None, kms_model: dict | None = None,
@@ -10329,8 +10335,8 @@ def held_data_actions(documents: list[dict], source: dict, authorized: dict,
 def catalog_actions(documents: list[dict], models: dict | None, source: dict,
                     model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """What a request to an Iceberg REST catalog of S3 Tables that Athena makes for its caller needs the caller to be
-    allowed of S3 Tables, by `athena` and the operation of S3 Tables the request is: each action with the one resource
-    type the Service Reference gives it.
+    allowed of S3 Tables and of AWS Glue, by `athena` and the operation of S3 Tables the request is: each action with a
+    resource type the Service Reference gives it.
 
     The Amazon S3 user guide's table of the catalog's operations, vendored with their routes (`models`), gives each its
     action and those it needs beside it: loadTable is s3tables:GetTableMetadataLocation with s3tables:GetTableData. The
@@ -10339,10 +10345,17 @@ def catalog_actions(documents: list[dict], models: dict | None, source: dict,
     needs the one of the list whose operation answers everything the lacking one's does (botocore's `model`), as
     GetTable answers a table's metadata location. An operation with none is one Athena doesn't make, and has no entry.
 
-    A list of another service, an action without one resource type, two operations answering what a lacking one does, or
-    an action the list lacks beside an operation's own fails rather than dropping a check."""
+    The same guide has the caller need "permissions on both AWS Glue Data Catalog resources and Amazon S3 Tables
+    resources", without a list of Glue's. The AWS Glue Developer Guide gives them for the same requests to its own
+    Iceberg REST endpoint, whose vendored routes are Glue's operations: loadTable is glue:GetTable. Each is needed on
+    the database and the table its route names. The guides don't agree on the catalog's own ARN, which is left out, so a
+    request that names neither needs nothing of Glue.
+
+    A list of another service, an action of S3 Tables without one resource type, two operations answering what a lacking
+    one does, an action the list lacks beside an operation's own, a request Glue's endpoint has no route for, or a part
+    of one that is no resource of its action fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
-    if S3TABLES not in by_name or S3TABLES_ICEBERG_ROUTES not in (models or {}):
+    if S3TABLES not in by_name or not {S3TABLES_ICEBERG_ROUTES, GLUE_ICEBERG_ROUTES} <= set(models or {}):
         return {}
     listed = source["actions"]
     if source["namespace"] != S3TABLES:
@@ -10359,6 +10372,25 @@ def catalog_actions(documents: list[dict], models: dict | None, source: dict,
             raise ValueError(f"the Service Reference gives {action} the resource types {kinds}, not one")
         return {"action": action, "type": kinds[0]}
 
+    glue_routes = {asked: (operation, located)
+                   for operation, route in models[GLUE_ICEBERG_ROUTES]["operations"].items()
+                   for asked, located in _iceberg_requests(route)}
+
+    def glue_uses(operation: str, route: dict) -> list[dict]:
+        made = [glue_routes[asked] for asked, _ in _iceberg_requests(route) if asked in glue_routes]
+        if not made:
+            raise ValueError(f"the Iceberg REST endpoint of AWS Glue has no route for {operation} of S3 Tables")
+        uses = []
+        for name, located in made:
+            action = f"glue:{name}"
+            named = {GLUE_ICEBERG_TYPES.get(part, part) for part in located.values()} - {"{catalog}"}
+            kinds = _action_and_types(by_name, action)[1]
+            if not named <= set(kinds):
+                raise ValueError(f"a request for {action} names {sorted(named)}, and the Service Reference gives it "
+                                 f"the resource types {kinds}")
+            uses += [each for kind in sorted(named) if (each := {"action": action, "type": kind}) not in uses]
+        return uses
+
     found: dict[str, list[dict]] = {}
     for operation, route in models[S3TABLES_ICEBERG_ROUTES]["operations"].items():
         action = f"{S3TABLES}:{operation}"
@@ -10374,8 +10406,17 @@ def catalog_actions(documents: list[dict], models: dict | None, source: dict,
         if not set(beside) <= set(listed):
             raise ValueError(f"the S3 guide has {operation} need {beside} beside its own action, and the Athena guide's "
                              f"list doesn't hold them all")
-        found[operation] = [use(each) for each in (action, *beside)]
+        found[operation] = [use(each) for each in (action, *beside)] + glue_uses(operation, route)
     return {"athena": dict(sorted(found.items()))}
+
+
+def _iceberg_requests(route: dict) -> list[tuple[tuple[str, str], dict]]:
+    """The requests a vendored `route` of an Iceberg REST endpoint answers: each by its method and its path below the
+    catalog, with where it names what it is on."""
+    requests = [route, *({"method": route["method"], "requestUri": route["requestUri"], **other}
+                         for other in route.get("alternatives") or [])]
+    return [((each["method"], ICEBERG_CATALOG_RE.sub("", each["requestUri"])), each.get("located") or {})
+            for each in requests]
 
 
 def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
