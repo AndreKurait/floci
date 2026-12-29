@@ -58,7 +58,9 @@ class ManagedSecretImmediateRotationServiceTest {
         String alias = "alias/managed";
         String first = "arn:aws:kms:us-east-1:000000000000:key/first";
         KmsService kms = Mockito.mock(KmsService.class);
-        Mockito.when(kms.describeKey(alias, REGION)).thenReturn(new KmsKey());
+        KmsKey key = new KmsKey();
+        key.setArn(first);
+        Mockito.when(kms.describeKey(alias, REGION)).thenReturn(key);
         Mockito.when(kms.findKeyArnOfAccount(alias, "000000000000", REGION)).thenReturn(Optional.of(first));
         FailingStore store = new FailingStore();
         SecretsManagerService service = service(store, kms);

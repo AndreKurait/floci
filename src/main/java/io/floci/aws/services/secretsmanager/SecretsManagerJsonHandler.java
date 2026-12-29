@@ -35,7 +35,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
@@ -58,6 +60,9 @@ public class SecretsManagerJsonHandler {
     private static final List<String> NOT_ON_REPLICA =
             List.of("SecretString", "SecretBinary", "Description", "AddReplicaRegions", "Type");
     private static final int MAX_FILTER_VALUE_LENGTH = 512;
+    private static final int ROTATION_TOKEN_LENGTH = 36;
+    /** "Allowed characters: letters, spaces, and numbers representable in UTF-8" and those named (CreateSecret's Tags). */
+    private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     private static final String SORT_BY_CREATED_DATE = "created-date";
     /** The Valid Values of Filter.Key in the AWS Filter reference, which both filtered actions share. */
     private static final List<String> FILTER_KEYS =
@@ -159,7 +164,8 @@ public class SecretsManagerJsonHandler {
                 "secretsmanager:BatchGetSecretValue");
         if (!request.hasNonNull("SecretIdList") && !request.hasNonNull("Filters")) {
             return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException", "You must specify either SecretIdList or Filters."))
+                    .entity(new AwsErrorResponse("InvalidParameterException",
+                            "You must specify a list of Secret IDs or a filter value."))
                     .build();
         }
 
@@ -185,19 +191,7 @@ public class SecretsManagerJsonHandler {
             // Validate paging inputs before the service scans and filters the whole store.
             int maxResults = maxResults(request, 20, 20);
 
-            int startIndex = 0;
-            if (request.hasNonNull("NextToken")) {
-                try {
-                    startIndex = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
-                    if (startIndex < 0) {
-                        throw new NumberFormatException("negative NextToken");
-                    }
-                } catch (NumberFormatException e) {
-                    return Response.status(400)
-                            .entity(new AwsErrorResponse("InvalidNextTokenException", "The NextToken value is invalid."))
-                            .build();
-                }
-            }
+            int startIndex = pageOffset(request);
 
             List<SecretsManagerService.Filter> filters = parseFilters(request);
             if (filters.size() > MAX_FILTERS) {
@@ -352,6 +346,15 @@ public class SecretsManagerJsonHandler {
         String secretBinary = request.hasNonNull("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
         String clientRequestToken = request.hasNonNull("ClientRequestToken") ? JsonNodes.asText(request.path("ClientRequestToken")) : null;
 
+        // Refused before the secret is looked for, unlike the values: the API model takes up to 256 characters, but the
+        // token a rotation function is given has the length of a UUID.
+        if (request.hasNonNull("RotationToken")
+                && JsonNodes.asText(request.path("RotationToken")).length() != ROTATION_TOKEN_LENGTH) {
+            throw new AwsException("InvalidParameterException", "Invalid rotation token value format.", 400);
+        }
+        Secret secret = service.describeSecret(secretId, region);
+        SecretsManagerService.throwIfPendingDeletion(secret);
+
         // AWS: "You must include SecretBinary or SecretString, but not both." The service allows
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
         // internally, so the wire API is where a valueless request has to be refused.
@@ -364,7 +367,6 @@ public class SecretsManagerJsonHandler {
                 ? StreamSupport.stream(request.path("VersionStages").spliterator(), false).map(JsonNodes::asText).toList()
                 : null;
 
-        Secret secret = service.describeSecret(secretId, region);
         SecretVersion version = service.putSecretValue(secretId, secretString, secretBinary, clientRequestToken, region,
                 versionStages, keys.access(caller, "PutSecretValue"));
 
@@ -383,10 +385,6 @@ public class SecretsManagerJsonHandler {
         String type = request.hasNonNull("Type") ? JsonNodes.asText(request.path("Type")) : null;
         String secretString = request.hasNonNull("SecretString") ? JsonNodes.asText(request.path("SecretString")) : null;
         String secretBinary = request.hasNonNull("SecretBinary") ? JsonNodes.asText(request.path("SecretBinary")) : null;
-        if (secretString != null && secretBinary != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You can't specify both SecretString and SecretBinary in the same request.", 400);
-        }
 
         SecretsManagerService.throwIfServiceManaged(service.describeSecret(secretId, region));
         String clientRequestToken = request.hasNonNull("ClientRequestToken")
@@ -615,21 +613,7 @@ public class SecretsManagerJsonHandler {
         // MaxResults is constrained to 1-100; when absent the full result set is returned.
         int maxResults = maxResults(request, 100, secrets.size());
 
-        // NextToken is an opaque offset into the sorted secret list.
-        int offset = 0;
-        if (request.hasNonNull("NextToken")) {
-            try {
-                offset = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
-                if (offset < 0) {
-                    throw new NumberFormatException();
-                }
-            } catch (NumberFormatException e) {
-                return Response.status(400)
-                        .entity(new AwsErrorResponse("InvalidNextTokenException", "Invalid NextToken"))
-                        .build();
-            }
-        }
-        offset = Math.min(offset, secrets.size());
+        int offset = Math.min(pageOffset(request), secrets.size());
         int end = Math.min(secrets.size(), offset + maxResults);
         List<Secret> page = secrets.subList(offset, end);
 
@@ -827,6 +811,12 @@ public class SecretsManagerJsonHandler {
                     .build();
         }
         List<Secret.Tag> tags = parseTags(request);
+        SecretsManagerService.throwIfPendingDeletion(service.describeSecret(secretId, region));
+        requireNoSystemTag(tags.stream().map(Secret.Tag::key));
+        if (tags.stream().anyMatch(tag -> !TAG_CHARACTERS.matcher(tag.key() + tag.value()).matches())) {
+            throw new AwsException("InvalidRequestException", "Request rejected by the downstream tagging service. "
+                    + "Please check that you're only using allowed characters.", 400);
+        }
         service.tagResource(secretId, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -835,8 +825,18 @@ public class SecretsManagerJsonHandler {
         String secretId = JsonNodes.asText(request.path("SecretId"));
         List<String> tagKeys = new ArrayList<>();
         request.path("TagKeys").forEach(k -> tagKeys.add(JsonNodes.asText(k)));
+        SecretsManagerService.throwIfPendingDeletion(service.describeSecret(secretId, region));
+        requireNoSystemTag(tagKeys.stream());
         service.untagResource(secretId, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** Refuses the keys AWS reserves, in any case: "You can't edit or delete tag key names with this prefix". */
+    private static void requireNoSystemTag(Stream<String> tagKeys) {
+        tagKeys.filter(key -> key.regionMatches(true, 0, "aws:", 0, 4)).findFirst().ifPresent(key -> {
+            throw new AwsException("InvalidParameterException",
+                    "You can't modify system tags. Tag key: '" + key + "'.", 400);
+        });
     }
 
     private Response handleListSecretVersionIds(JsonNode request, String region) {
@@ -845,17 +845,7 @@ public class SecretsManagerJsonHandler {
         boolean includeDeprecated = JsonBooleanCoercion.checked(request.path("IncludeDeprecated"));
 
         int maxResults = maxResults(request, 100, 100);
-        int offset = 0;
-        if (request.hasNonNull("NextToken")) {
-            try {
-                offset = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
-                if (offset < 0) {
-                    throw new NumberFormatException();
-                }
-            } catch (NumberFormatException e) {
-                throw invalidNextToken();
-            }
-        }
+        int offset = pageOffset(request);
 
         Secret secret = service.describeSecret(secretId, region);
         Map<String, List<String>> versionMap = service.listSecretVersionIds(secretId, region);
@@ -927,8 +917,25 @@ public class SecretsManagerJsonHandler {
         return maxResults;
     }
 
+    /** The offset into the sorted list {@code NextToken} stands for, 0 when the request has none. */
+    private static int pageOffset(JsonNode request) {
+        if (!request.hasNonNull("NextToken")) {
+            return 0;
+        }
+        int offset;
+        try {
+            offset = Integer.parseInt(JsonNodes.asText(request.path("NextToken")));
+        } catch (NumberFormatException e) {
+            throw invalidNextToken();
+        }
+        if (offset < 0) {
+            throw invalidNextToken();
+        }
+        return offset;
+    }
+
     private static AwsException invalidNextToken() {
-        return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+        return new AwsException("InvalidNextTokenException", "The pagination token is no longer valid.", 400);
     }
 
     /**
@@ -1201,16 +1208,9 @@ public class SecretsManagerJsonHandler {
      * @see <a href="https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetRandomPassword.html">AWS Secrets Manager – GetRandomPassword</a>
      */
     private Response handleGetRandomPassword(JsonNode request, String region) {
-        try {
-            String password = RandomPasswordGenerator.generate(request);
-            ObjectNode response = objectMapper.createObjectNode();
-            response.put("RandomPassword", password);
-            return Response.ok(response).build();
-        } catch (IllegalArgumentException e) {
-            return Response.status(400)
-                    .entity(new AwsErrorResponse("InvalidParameterException", e.getMessage()))
-                    .build();
-        }
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("RandomPassword", RandomPasswordGenerator.generate(request));
+        return Response.ok(response).build();
     }
 
     private Response handleUpdateSecretVersionStage(JsonNode request, String region) {

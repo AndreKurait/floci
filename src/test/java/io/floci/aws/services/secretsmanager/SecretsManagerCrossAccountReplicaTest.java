@@ -57,6 +57,7 @@ class SecretsManagerCrossAccountReplicaTest {
         when(kms.isEnabledKey(anyString())).thenReturn(true);
         KmsKey enabled = new KmsKey();
         enabled.setEnabled(true);
+        enabled.setArn("arn:aws:kms:us-east-1:000000000000:key/primary");
         when(kms.describeKey(anyString(), anyString())).thenReturn(enabled);
         when(access.keyRefusal(any(), any(), any(), any())).thenReturn(Optional.empty());
         service = new SecretsManagerService(store, 30, new RegionResolver(REGION, PRIMARY_ACCOUNT), null,

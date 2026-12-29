@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -40,33 +41,52 @@ class RandomPasswordGeneratorTest {
         assertThat(RandomPasswordGenerator.generate(node), hasLength(1));
     }
 
+    /** Four types are required of a password by default, the space not being one of them. */
     @Test
-    void lengthOfOne_withRequireEachEnabled_returnsMinimum4() {
-        // RequireEachIncludedType defaults to true, forcing minimum 4 (one per char type)
+    void aLengthBelowTheRequiredTypesThrows() {
         ObjectNode node = MAPPER.createObjectNode();
-        node.put("PasswordLength", 1);
+        node.put("IncludeSpace", true);
+        node.put("PasswordLength", 4);
         assertThat(RandomPasswordGenerator.generate(node), hasLength(4));
+        node.put("PasswordLength", 3);
+        assertRefused("InvalidParameterException", "Password length is too short based on the required types.", node);
+    }
+
+    @Test
+    void aRequiredTypeWithoutACharacterThrows() {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("ExcludeCharacters", "0123456789");
+        node.put("PasswordLength", 2);
+        assertRefused("InvalidParameterException", "All characters of the desired type have been excluded.", node);
+        node.put("RequireEachIncludedType", false);
+        assertThat(RandomPasswordGenerator.generate(node), hasLength(2));
+    }
+
+    private static void assertRefused(String code, String message, ObjectNode node) {
+        AwsException refused = assertThrows(AwsException.class, () -> RandomPasswordGenerator.generate(node));
+        assertThat(refused.getErrorCode(), is(code));
+        assertThat(refused.getMessage(), is(message));
     }
 
     @Test
     void lengthAbove4096Throws() {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("PasswordLength", 4097);
-        assertThrows(IllegalArgumentException.class, () -> RandomPasswordGenerator.generate(node));
+        assertThrows(AwsException.class, () -> RandomPasswordGenerator.generate(node));
     }
 
     @Test
     void lengthZeroThrows() {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("PasswordLength", 0);
-        assertThrows(IllegalArgumentException.class, () -> RandomPasswordGenerator.generate(node));
+        assertThrows(AwsException.class, () -> RandomPasswordGenerator.generate(node));
     }
 
     @Test
     void negativeLengthThrows() {
         ObjectNode node = MAPPER.createObjectNode();
         node.put("PasswordLength", -5);
-        assertThrows(IllegalArgumentException.class, () -> RandomPasswordGenerator.generate(node));
+        assertThrows(AwsException.class, () -> RandomPasswordGenerator.generate(node));
     }
 
     @Test
@@ -109,9 +129,20 @@ class RandomPasswordGeneratorTest {
         node.put("ExcludeLowercase", true);
         node.put("ExcludeUppercase", true);
         node.put("ExcludeNumbers", true);
+        node.put("ExcludeCharacters", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}");
+        node.put("PasswordLength", 100);
+        assertThat(RandomPasswordGenerator.generate(node), matchesPattern("[~ ]*~[~ ]*"));
+    }
+
+    @Test
+    void theSpaceAloneIsNoSelection() {
+        ObjectNode node = MAPPER.createObjectNode();
+        node.put("IncludeSpace", true);
+        node.put("ExcludeLowercase", true);
+        node.put("ExcludeUppercase", true);
+        node.put("ExcludeNumbers", true);
         node.put("ExcludePunctuation", true);
-        node.put("PasswordLength", 10);
-        assertThat(RandomPasswordGenerator.generate(node), is("          ")); // 10 spaces
+        assertRefused("InvalidRequestException", "All characters have been excluded from selection.", node);
     }
 
     @Test
@@ -151,7 +182,7 @@ class RandomPasswordGeneratorTest {
         node.put("ExcludeUppercase", true);
         node.put("ExcludeNumbers", true);
         node.put("ExcludePunctuation", true);
-        assertThrows(IllegalArgumentException.class, () -> RandomPasswordGenerator.generate(node));
+        assertRefused("InvalidRequestException", "All characters have been excluded from selection.", node);
     }
 
     @Test

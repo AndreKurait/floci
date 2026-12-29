@@ -21,6 +21,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -29,9 +30,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -489,18 +492,26 @@ class SecretsManagerServiceTest {
         
         Secret.RotationRules rules = new Secret.RotationRules(30, null, null);
         
-        Secret rotated = svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        Secret rotated = svc.rotateSecret("my-secret", "a1b2c3d4-e5f6-7890-abcd-ef1234567890-longer",
                 "arn:aws:lambda:us-east-1:000000000000:function:rotate",
                 rules, true, REGION);
 
         assertTrue(rotated.isRotationEnabled());
         
         // Verify lambda invoked 4 times
+        ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
         Mockito.verify(mockLambda, Mockito.timeout(5000).times(4))
                 .invoke(Mockito.eq(REGION),
                         Mockito.eq("arn:aws:lambda:us-east-1:000000000000:function:rotate"),
-                        Mockito.any(byte[].class),
+                        payloads.capture(),
                         Mockito.eq(InvocationType.RequestResponse));
+        // One rotation token for its four steps, of the length PutSecretValue takes.
+        Set<String> tokens = new HashSet<>();
+        for (byte[] payload : payloads.getAllValues()) {
+            tokens.add(JacksonConfig.jsonMapper().readTree(payload).get("RotationToken").asString());
+        }
+        assertEquals(1, tokens.size(), tokens.toString());
+        assertEquals(36, tokens.iterator().next().length());
     }
 
     @Test
@@ -1541,9 +1552,22 @@ class SecretsManagerServiceTest {
                 new RegionResolver(REGION, "000000000000"), null, JacksonConfig.jsonMapper(), kms));
     }
 
+    private static final String KEY_ARN =
+            "arn:aws:kms:us-east-1:000000000000:key/abcd1234-ef56-7890-abcd-ef1234567890";
+
+    /** A KMS whose one key is in {@code state}, for which it refuses every use with {@code code}. */
+    private static KmsService kmsRefusing(KmsKey key, String code, String message) {
+        KmsService kms = Mockito.mock(KmsService.class);
+        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(), ArgumentMatchers.anyString())).thenReturn(key);
+        Mockito.when(kms.dataKeyRefusal(KEY_ARN, "000000000000", REGION)).thenReturn(Optional.of(
+                new KmsService.KeyRefusal(key.getKeyState(), new AwsException(code, message, 400))));
+        return kms;
+    }
+
     private static KmsKey kmsKey(boolean enabled, String state) {
         KmsKey key = new KmsKey();
         key.setKeyId("abcd1234-ef56-7890-abcd-ef1234567890");
+        key.setArn(KEY_ARN);
         key.setEnabled(enabled);
         key.setKeyState(state);
         return key;
@@ -1563,23 +1587,23 @@ class SecretsManagerServiceTest {
 
     @Test
     void createSecretRejectsADisabledKmsKey() {
-        KmsService kms = Mockito.mock(KmsService.class);
-        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(),
-                        ArgumentMatchers.anyString()))
-                .thenReturn(kmsKey(false, "Disabled"));
+        KmsService kms = kmsRefusing(kmsKey(false, "Disabled"), "DisabledException", KEY_ARN + " is disabled.");
 
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "disabled-key", null, REGION));
         assertEquals("EncryptionFailure", ex.getErrorCode());
+        // KMS's refusal, as an SDK words it.
+        String message = "Secrets Manager can't encrypt the secret value: " + KEY_ARN + " is disabled. (Service: "
+                + "AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: ";
+        assertTrue(ex.getMessage().startsWith(message) && ex.getMessage().endsWith("; Proxy: null)"),
+                ex.getMessage());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"PendingDeletion", "PendingReplicaDeletion"})
     void createSecretRejectsAKmsKeyPendingDeletion(String keyState) {
-        KmsService kms = Mockito.mock(KmsService.class);
-        Mockito.when(kms.describeKey(ArgumentMatchers.anyString(),
-                        ArgumentMatchers.anyString()))
-                .thenReturn(kmsKey(true, keyState));
+        KmsService kms = kmsRefusing(kmsKey(true, keyState), "KMSInvalidStateException",
+                KEY_ARN + " is pending deletion.");
 
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "doomed-key", null, REGION));

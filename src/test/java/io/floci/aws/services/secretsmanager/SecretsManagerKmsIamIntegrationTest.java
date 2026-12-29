@@ -12,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -188,6 +189,10 @@ class SecretsManagerKmsIamIntegrationTest {
                     .clientRequestToken(token)));
             assertDenied(() -> user.putSecretValue(r -> r.secretId(secret).secretString("a guess")
                     .clientRequestToken(token)));
+            for (String value : List.of("next", "a guess")) {
+                assertDenied(() -> user.updateSecret(r -> r.secretId(secret).secretString(value)
+                        .clientRequestToken(token)));
+            }
             user.putSecretValue(r -> r.secretId(secret).secretString("another"));
         });
     }
@@ -427,8 +432,8 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /**
      * A key KMS no longer uses, disabled or pending deletion, refuses reading and storing the secret's value whatever
-     * the policies allow, as Secrets Manager answers it: GetSecretValue's "DecryptionFailure: Secrets Manager can't
-     * decrypt the protected secret text using the provided KMS key", PutSecretValue's "EncryptionFailure".
+     * the policies allow, as Secrets Manager answers it: GetSecretValue with a DecryptionFailure, PutSecretValue with
+     * an EncryptionFailure, each with KMS's own refusal.
      */
     @Test
     void aKeyKmsNoLongerUsesRefusesReadingAndStoringTheValue() throws Exception {
@@ -441,8 +446,12 @@ class SecretsManagerKmsIamIntegrationTest {
             kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
         }
         asUser(ALLOWED, user -> {
-            assertEquals("DecryptionFailure", assertThrows(SecretsManagerException.class,
-                    () -> user.getSecretValue(r -> r.secretId(secret))).awsErrorDetails().errorCode());
+            AwsErrorDetails read = assertThrows(SecretsManagerException.class,
+                    () -> user.getSecretValue(r -> r.secretId(secret))).awsErrorDetails();
+            assertEquals("DecryptionFailure", read.errorCode());
+            assertTrue(read.errorMessage().startsWith("Secrets Manager can't decrypt the secret value: " + disabled
+                    + " is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: "),
+                    read.errorMessage());
             assertEquals("EncryptionFailure", assertThrows(SecretsManagerException.class,
                     () -> user.putSecretValue(r -> r.secretId(secret).secretString("next"))).awsErrorDetails()
                     .errorCode());

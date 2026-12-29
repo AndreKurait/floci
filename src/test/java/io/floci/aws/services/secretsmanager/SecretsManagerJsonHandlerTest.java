@@ -45,6 +45,9 @@ class SecretsManagerJsonHandlerTest {
     private static final String INVALID_NAME = "Invalid name. Must be a valid name containing alphanumeric characters, "
             + "or any of the following: -/_+=.@!";
 
+    private static final String BOTH_VALUES =
+            "You can't specify both a binary secret value and a string secret value in the same secret.";
+
     private SecretsManagerService service;
     private Requests handler;
     private SecretKeyAuthorizer keys;
@@ -147,17 +150,15 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void includeSpace() {
-        // Only spaces are possible, so every char must be a space
+    void aSelectionWithoutATypeIsRefused() {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("IncludeSpace", true);
         request.put("ExcludeLowercase", true);
         request.put("ExcludeUppercase", true);
         request.put("ExcludeNumbers", true);
         request.put("ExcludePunctuation", true);
-        request.put("RequireEachIncludedType", true);
-        request.put("PasswordLength", 5);
-        assertThat(getRandomPassword(request), is("     "));
+        assertRefusal("InvalidRequestException", "All characters have been excluded from selection.",
+                "GetRandomPassword", request);
     }
 
     @Test
@@ -484,7 +485,7 @@ class SecretsManagerJsonHandlerTest {
     void listSecretsRejectsInvalidNextToken() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("NextToken", "not-a-number");
-        assertThat(handler.handle("ListSecrets", req, REGION).getStatus(), is(400));
+        assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.", "ListSecrets", req);
     }
 
     /**
@@ -581,7 +582,8 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode batchReq = MAPPER.createObjectNode();
         Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
         assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You must specify either SecretIdList or Filters"));
+        assertThat(((AwsErrorResponse) response.getEntity()).message(),
+                is("You must specify a list of Secret IDs or a filter value."));
     }
 
     @Test
@@ -768,9 +770,8 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode filterReq = MAPPER.createObjectNode();
         filterReq.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
         filterReq.put("NextToken", "-1");
-        Response response = handler.handle("BatchGetSecretValue", filterReq, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), containsString("InvalidNextTokenException"));
+        assertRefusal("InvalidNextTokenException", "The pagination token is no longer valid.", "BatchGetSecretValue",
+                filterReq);
     }
 
     @Test
@@ -1020,6 +1021,16 @@ class SecretsManagerJsonHandlerTest {
 
     private ObjectNode answer(String action, ObjectNode request) {
         return (ObjectNode) handler.handle(action, request, REGION).getEntity();
+    }
+
+    private void assertRefusal(String code, String message, String action, ObjectNode request) {
+        AwsException refused = expectAwsException(action, request);
+        assertThat(refused.getErrorCode(), is(code));
+        assertThat(refused.getMessage(), is(message));
+    }
+
+    private static ObjectNode request(String json) {
+        return (ObjectNode) MAPPER.readTree(json.replace('\'', '"'));
     }
 
     private void assertRefused(String code, String action, ObjectNode request) {
@@ -1549,7 +1560,21 @@ class SecretsManagerJsonHandlerTest {
         req.put("Name", "both-values");
         req.put("SecretString", "value");
         req.put("SecretBinary", "dmFsdWU=");
-        assertThat(expectAwsException("CreateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "CreateSecret", req);
+    }
+
+    /** The name is looked at before the values. */
+    @Test
+    void createSecretRefusesATakenNameFirst() {
+        createSecret("taken-first");
+        createSecret("going");
+        service.deleteSecret("going", 7, false, REGION);
+
+        assertRefusal("ResourceExistsException", "The operation failed because the secret taken-first already exists.",
+                "CreateSecret", request("{'Name':'taken-first','SecretString':'s','SecretBinary':'c2Vj'}"));
+        assertRefusal("InvalidRequestException", "You can't create this secret because a secret with this name is "
+                        + "already scheduled for deletion.",
+                "CreateSecret", request("{'Name':'going','SecretString':'s','SecretBinary':'c2Vj'}"));
     }
 
     @Test
@@ -1609,7 +1634,113 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "update-both");
         req.put("SecretString", "value");
         req.put("SecretBinary", "dmFsdWU=");
-        assertThat(expectAwsException("UpdateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "UpdateSecret", req);
+    }
+
+    /** The API model counts a value's characters, the quota its bytes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateSecret", "UpdateSecret", "PutSecretValue"})
+    void aValueHasNoMoreThan65536Bytes(String operation) {
+        String most = "\u00e9".repeat(32_768);
+        ObjectNode req = request("{'SecretId':'sized','Name':'sized','SecretString':'" + most + "\u00e9'}");
+        if (!"CreateSecret".equals(operation)) {
+            createSecret("sized");
+        }
+        assertRefusal("LimitExceededException", "The secure secret must be between 1 and 65536 bytes in size.",
+                operation, req);
+        assertThat(handler.handle(operation, req.put("SecretString", most), REGION).getStatus(), is(200));
+    }
+
+    /** The one length a rotation token has, whatever its characters; the API model takes 36 to 256 of them. */
+    @Test
+    void putSecretValueTakesARotationTokenOfTheLengthOfAUuid() {
+        createSecret("rotated");
+        ObjectNode req = request("{'SecretId':'rotated','SecretString':'v'}");
+        for (String token : List.of(UUID.randomUUID().toString(), "-".repeat(36))) {
+            assertThat(handler.handle("PutSecretValue", req.put("RotationToken", token), REGION).getStatus(), is(200));
+        }
+        for (String token : List.of("a".repeat(37), "a".repeat(64), "a".repeat(256))) {
+            assertRefusal("InvalidParameterException", "Invalid rotation token value format.", "PutSecretValue",
+                    req.put("RotationToken", token));
+        }
+        assertRefusal("InvalidParameterException", "Invalid rotation token value format.", "PutSecretValue",
+                req.put("SecretId", "missing"));
+    }
+
+    /** The secret is looked for, and its deletion looked at, before the value is. */
+    @Test
+    void putSecretValueRefusesTheSecretFirst() {
+        createSecret("leaving");
+        service.deleteSecret("leaving", 7, false, REGION);
+        for (String values : List.of("", ",'SecretString':'s','SecretBinary':'c2Vj'")) {
+            assertRefusal("ResourceNotFoundException", "Secrets Manager can't find the specified secret.",
+                    "PutSecretValue", request("{'SecretId':'missing'" + values + "}"));
+            assertRefusal("InvalidRequestException", SecretsManagerService.SCHEDULED_DELETION_ERROR_MESSAGE,
+                    "PutSecretValue", request("{'SecretId':'leaving'" + values + "}"));
+        }
+    }
+
+    @Test
+    void getSecretValueNamesTheVersionItCannotFind() {
+        createSecret("versioned");
+        String missing = UUID.randomUUID().toString();
+        assertRefusal("ResourceNotFoundException",
+                "Secrets Manager can't find the specified secret value for VersionId: " + missing,
+                "GetSecretValue", request("{'SecretId':'versioned','VersionId':'" + missing + "'}"));
+    }
+
+    @Test
+    void updateSecretVersionStageRefusesToTakeALabelFromAVersionThatHasNone() {
+        createSecret("labelled");
+        String version = service.getSecretValue("labelled", null, null, REGION).getVersionId();
+        ObjectNode req = request("{'SecretId':'labelled','VersionStage':'AWSPENDING'}")
+                .put("RemoveFromVersionId", version);
+        String message = "Staging label AWSPENDING isn't currently attached to version " + version + ".";
+        assertRefusal("InvalidParameterException", message, "UpdateSecretVersionStage", req);
+        assertRefusal("InvalidParameterException", message, "UpdateSecretVersionStage",
+                req.put("MoveToVersionId", version));
+    }
+
+    /** Twenty labels of one's own over all versions; those Secrets Manager moves itself don't count. */
+    @Test
+    void aSecretHasUpToTwentyLabelsOfItsOwn() {
+        createSecret("many-labels");
+        String first = service.getSecretValue("many-labels", null, null, REGION).getVersionId();
+        service.putSecretValue("many-labels", "two", null, UUID.randomUUID().toString(), REGION, List.of("l00"));
+        for (int label = 1; label < 20; label++) {
+            service.updateSecretVersionStage("many-labels", first, null, "l" + label, REGION);
+        }
+        ObjectNode req = request("{'SecretId':'many-labels'}").put("MoveToVersionId", first);
+        assertRefusal("LimitExceededException", "You exceeded the maximum number of staging labels allowed on a secret.",
+                "UpdateSecretVersionStage", req.put("VersionStage", "l20"));
+        assertThat(handler.handle("UpdateSecretVersionStage", req.put("VersionStage", "AWSPENDING"), REGION).getStatus(),
+                is(200));
+        assertThat(handler.handle("UpdateSecretVersionStage", req.put("VersionStage", "l1")
+                .put("RemoveFromVersionId", first), REGION).getStatus(), is(200));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "TagResource   | 'Tags':[{'Key':'AWS:x','Value':'v'}]        | AWS:x",
+            "TagResource   | 'Tags':[{'Key':'Aws:mixed','Value':'v'}]    | Aws:mixed",
+            "UntagResource | 'TagKeys':['aws:reserved']                  | aws:reserved",
+            "UntagResource | 'TagKeys':['keep','AWS:Foo']                | AWS:Foo"})
+    void aSystemTagIsNotAUsersToChange(String action, String member, String key) {
+        createSecret("tagged");
+        assertRefusal("InvalidParameterException", "You can't modify system tags. Tag key: '" + key + "'.", action,
+                request("{'SecretId':'tagged'," + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"bad#key,v", "pct%key,v", "okkey,bad#value", "okkey,star*value"})
+    void tagResourceRefusesACharacterTagsDoNotTake(String key, String value) {
+        createSecret("tagged");
+        ObjectNode req = request("{'SecretId':'tagged'}");
+        req.putArray("Tags").addObject().put("Key", "a+b=c.d_e:f/g@h -i").put("Value", "\u00e9 1");
+        assertThat(handler.handle("TagResource", req, REGION).getStatus(), is(200));
+        ((ArrayNode) req.get("Tags")).addObject().put("Key", key).put("Value", value);
+        assertRefusal("InvalidRequestException", "Request rejected by the downstream tagging service. Please check "
+                + "that you're only using allowed characters.", "TagResource", req);
     }
 
     @Test
@@ -2113,15 +2244,15 @@ class SecretsManagerJsonHandlerTest {
         req.put("SecretId", "not-both");
         req.put("SecretString", "text");
         req.put("SecretBinary", "YmluYXJ5");
-        assertThat(expectAwsException("PutSecretValue", req).getErrorCode(),
-                is("InvalidParameterException"));
+        assertRefusal("InvalidParameterException", BOTH_VALUES, "PutSecretValue", req);
     }
 
+    /**
+     * An UpdateSecret sent again with its token and value is answered as the first one was, as Secrets Manager was
+     * recorded to; with another value "the operation results in an error", as the API reference says of any.
+     */
     @Test
-    void updateSecretRejectsAClientRequestTokenThatAlreadyNamesAVersion() {
-        // Unlike PutSecretValue and CreateSecret, UpdateSecret is NOT idempotent. AWS: "If you
-        // call this operation with a ClientRequestToken that matches an existing version's
-        // VersionId, the operation results in an error."
+    void updateSecretTakesTheTokenOfAVersionWithItsValueAlone() {
         String token = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
         ObjectNode create = MAPPER.createObjectNode();
         create.put("Name", "update-token");
@@ -2133,8 +2264,23 @@ class SecretsManagerJsonHandlerTest {
         update.put("SecretId", "update-token");
         update.put("SecretString", "v1");
         update.put("ClientRequestToken", token);
-        assertThat(expectAwsException("UpdateSecret", update).getErrorCode(),
-                is("ResourceExistsException"));
+        update.put("Description", "sent again");
+        assertThat(answer("UpdateSecret", update).get("VersionId").asString(), is(token));
+        assertThat(describe("update-token").get("Description").asString(), is("sent again"));
+        assertThat(describe("update-token").get("VersionIdsToStages").size(), is(1));
+
+        String inUse = "You can't use ClientRequestToken " + token + " because that value is already in use for a "
+                + "version of secret " + describe("update-token").get("ARN").asString() + ".";
+        update.put("Description", "refused");
+        for (String action : List.of("UpdateSecret", "PutSecretValue")) {
+            ObjectNode other = update.deepCopy().put("SecretString", "v2");
+            if ("PutSecretValue".equals(action)) {
+                other.remove("Description");
+            }
+            assertRefusal("ResourceExistsException", inUse, action, other);
+        }
+        assertThat(service.getSecretValue("update-token", null, null, REGION).getSecretString(), is("v1"));
+        assertThat(describe("update-token").get("Description").asString(), is("sent again"));
     }
 
     @Test

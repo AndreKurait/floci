@@ -103,7 +103,7 @@ where it gives none (`PutSecretValue`):
 | `GetSecretValue`, `BatchGetSecretValue` | `kms:Decrypt` | each version read is encrypted with |
 | `CreateSecret`, `UpdateSecret` with a `KmsKeyId` | `kms:GenerateDataKey`, `kms:Decrypt` | the request names |
 | `CreateSecret`, `PutSecretValue`, `UpdateSecret` with a secret value | `kms:GenerateDataKey` | the secret names |
-| `CreateSecret`, `PutSecretValue` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
+| `CreateSecret`, `PutSecretValue`, `UpdateSecret` repeating a version's token | also `kms:Decrypt` | that version is encrypted with |
 | `ReplicateSecretToRegions`, `CreateSecret` with `AddReplicaRegions` | `kms:Decrypt` | each version is encrypted with |
 | | `kms:GenerateDataKey`, `kms:Encrypt` | the replica names, in its Region |
 
@@ -383,7 +383,8 @@ aws secretsmanager validate-resource-policy \
 - **Secret values are stored in the clear.** `KmsKeyId` is validated — a missing key is rejected,
   and a disabled or pending-deletion key raises `EncryptionFailure` — but values are not actually
   encrypted, since encrypting with the emulator's own KMS would protect nothing. Reading a value stored under a key
-  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`.
+  since disabled, scheduled for deletion or deleted raises `DecryptionFailure`. Both repeat KMS's own refusal in their
+  message.
 - **A secret's `Type` is kept, not acted on.** `CreateSecret`, `UpdateSecret` and `AWS::SecretsManager::Secret` take
   the partner that holds a managed external secret, and `DescribeSecret` and `ListSecrets` return it, for a replica
   too. Floci neither checks that it is one of AWS's partners nor asks a partner for a new secret, so such a secret has
@@ -396,6 +397,13 @@ aws secretsmanager validate-resource-policy \
   or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
   on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the `Filters` of `BatchGetSecretValue` have
   refusals of their own. A secret that an earlier version stored under a name outside the rules is still found by it.
+- **A request can be sent again with its `ClientRequestToken`.** `CreateSecret`, `PutSecretValue` and `UpdateSecret`
+  answer it as they did the first time when it carries the value of the version the token names, and refuse it with
+  `ResourceExistsException` when it carries another.
+- **Staging labels** of your own are limited to 20 over all versions of a secret in `UpdateSecretVersionStage`;
+  `AWSCURRENT`, `AWSPENDING` and `AWSPREVIOUS` don't count.
+- **`GetRandomPassword` needs one of the four character types.** The space `IncludeSpace` adds is no type: it is
+  not required of a password, and the space alone is refused.
 - **A deletion can be asked for again.** `DeleteSecret` on a secret already scheduled starts a new recovery window,
   `RestoreSecret` succeeds on a secret that is not scheduled, and `ForceDeleteWithoutRecovery` succeeds for a secret
   that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the

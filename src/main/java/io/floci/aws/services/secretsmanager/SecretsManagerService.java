@@ -81,8 +81,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private static final String UNASSIGNED_SUFFIX = "-" + "?".repeat(RANDOM_SUFFIX_LENGTH);
     /** The most characters the {@code Type} of CreateSecret and UpdateSecret takes. */
     private static final int MAX_TYPE_LENGTH = 256;
-    /** The labels whose versions a change of the secret's key encrypts again ({@link #changeKey}). */
-    private static final Set<String> REENCRYPTED_STAGES = Set.of(AWSCURRENT, "AWSPENDING", AWSPREVIOUS);
+    /**
+     * The labels Secrets Manager moves itself. A change of the secret's key encrypts their versions again ({@link
+     * #changeKey}), and they don't count towards the labels a secret may have.
+     */
+    private static final Set<String> AWS_STAGES = Set.of(AWSCURRENT, "AWSPENDING", AWSPREVIOUS);
+    /** Secrets Manager's quota "Staging labels attached across all versions of a secret". */
+    private static final int MAX_CUSTOM_STAGES = 20;
+    /** Secrets Manager's quota for a secret value. */
+    private static final int MAX_VALUE_BYTES = 65_536;
     private static final String AWS_MANAGED_KEY = "aws/secretsmanager";
     private static final String AWS_MANAGED_KEY_ALIAS = KmsResourceType.ALIAS.prefix() + AWS_MANAGED_KEY;
     /** KMS's error code for a key it holds nothing under. */
@@ -349,7 +356,6 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                                 String region, SecretKeyAccess access) {
         requireTokenLength(clientRequestToken);
         requireTypeLength(type);
-        throwIfBothSecretValues(secretString, secretBinary);
         validateKmsKey(kmsKeyId, null, region);
 
         synchronized (nameLockFor(currentAccountId(), region, name)) {
@@ -392,8 +398,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
 
             throw new AwsException("ResourceExistsException",
-                    "A secret with the name " + name + " already exists.", 400);
+                    "The operation failed because the secret " + name + " already exists.", 400);
         }
+        throwIfBothSecretValues(secretString, secretBinary);
+        requireValueSize(secretString);
 
         String arn = buildSecretArn(region, name);
         String key = encryptionKey(kmsKeyId, arn);
@@ -476,7 +484,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             version = secret.getVersions().get(versionId);
             if (version == null) {
                 throw new AwsException("ResourceNotFoundException",
-                        "Secrets Manager can't find the specified secret version.", 400);
+                        "Secrets Manager can't find the specified secret value for VersionId: " + versionId, 400);
             }
             // When both selectors are supplied they must name the same version.
             if (versionStage != null && !versionStage.isEmpty()
@@ -523,6 +531,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         throwIfPendingDeletion(secret);
         throwIfReplica(secret);
         throwIfBothSecretValues(secretString, secretBinary);
+        requireValueSize(secretString);
 
         requireTokenLength(clientRequestToken);
 
@@ -538,15 +547,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                         && existingVersion.getVersionStages() != null
                         && existingVersion.getVersionStages().contains("AWSPENDING");
                 if (!isPendingPlaceholder) {
-                    if (holdsValue(existingVersion)) {
-                        access.decrypt(encrypted(secret, existingVersion));
-                    }
-                    if (!Objects.equals(existingVersion.getSecretString(), secretString) ||
-                        !Objects.equals(existingVersion.getSecretBinary(), secretBinary)) {
-                        throw new AwsException("ResourceExistsException",
-                            "You can't use ClientRequestToken " + clientRequestToken
-                                + " because that value is already in use for a version of secret " + secret.getArn(), 400);
-                    }
+                    requireSameValue(secret, existingVersion, secretString, secretBinary, access);
                     return existingVersion;
                 }
             }
@@ -637,6 +638,24 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
+    /**
+     * Refuses a request that names {@code version} by its token and gives it another value; {@code access} is asked for
+     * the one it has first, as either answer tells the caller whether it holds that value.
+     */
+    private void requireSameValue(Secret secret, SecretVersion version, String secretString, String secretBinary,
+                                  SecretKeyAccess access) {
+        if (holdsValue(version)) {
+            access.decrypt(encrypted(secret, version));
+        }
+        if (!Objects.equals(version.getSecretString(), secretString)
+                || !Objects.equals(version.getSecretBinary(), secretBinary)) {
+            throw new AwsException("ResourceExistsException",
+                    "You can't use ClientRequestToken " + version.getVersionId()
+                            + " because that value is already in use for a version of secret " + secret.getArn() + ".",
+                    400);
+        }
+    }
+
     private static void requireTokenLength(String clientRequestToken) {
         if (clientRequestToken != null && (clientRequestToken.length() < 32 || clientRequestToken.length() > 64)) {
             throw new AwsException("InvalidParameterException",
@@ -669,6 +688,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * UpdateSecret as a request makes it, its value stored in the same step. {@code access} is asked first for the key
      * the request names and the one its value is stored under, which is then the key used, whatever an alias names by
      * then; the existing versions it does not permit to be encrypted again are left on their keys ({@link #changeKey}).
+     * A token that names a version of that very value changes no version, as with PutSecretValue; one that names a
+     * version of another is refused, as an existing version can never be modified.
      */
     UpdatedSecret updateSecret(String secretId, String description, String kmsKeyId, String type,
                                String secretString, String secretBinary, String clientRequestToken, String region,
@@ -681,6 +702,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             Secret secret = rewriteSecret(arn, kmsKeyId, region, stored -> {
                 requireTokenLength(clientRequestToken);
                 requireTypeLength(type);
+                throwIfBothSecretValues(secretString, secretBinary);
+                requireValueSize(secretString);
                 key.set(kmsKeyId == null ? encryptionKey(stored) : encryptionKey(kmsKeyId, arn));
                 if (kmsKeyId != null) {
                     access.establish(key.get(), arn);
@@ -688,14 +711,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 if (storesValue) {
                     access.encrypt(key.get(), arn, versionId);
                 }
-                // UpdateSecret, unlike PutSecretValue and CreateSecret, is NOT idempotent: AWS errors when the token
-                // names a version that already exists, because an existing version can never be modified.
                 if (clientRequestToken != null && stored.getVersions() != null
                         && stored.getVersions().containsKey(clientRequestToken)) {
-                    throw new AwsException("ResourceExistsException",
-                            "The ClientRequestToken " + clientRequestToken
-                                    + " already names a version of this secret. You can't modify an existing "
-                                    + "version, only create a new one.", 400);
+                    requireSameValue(stored, stored.getVersions().get(clientRequestToken), secretString, secretBinary,
+                            access);
                 }
                 if (description != null) {
                     stored.setDescription(description);
@@ -729,7 +748,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 }
                 List<String> from = encryptionKeys(secret, version);
                 boolean labelled = version.getVersionStages() != null
-                        && version.getVersionStages().stream().anyMatch(REENCRYPTED_STAGES::contains);
+                        && version.getVersionStages().stream().anyMatch(AWS_STAGES::contains);
                 version.setKmsKey(from.getFirst());
                 if (!from.getFirst().equals(to) && labelled && decryptable(secret, version)
                         && access.reencrypts(encrypted(secret, version), to, secret.getArn())) {
@@ -2630,7 +2649,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             payload.put("Step", step);
             payload.put("SecretId", secretArn);
             payload.put("ClientRequestToken", clientRequestToken);
-            payload.put("RotationToken", clientRequestToken);
+            // The same in every step, and of the one length PutSecretValue takes, which the request's token need not have.
+            payload.put("RotationToken", UUID.nameUUIDFromBytes(
+                    (secretArn + clientRequestToken).getBytes(StandardCharsets.UTF_8)).toString());
 
             String payloadStr = objectMapper.writeValueAsString(payload);
 
@@ -2834,6 +2855,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                                 + "version that currently has the staging label %s.")
                             .formatted(versionStage, currentVersionId), 400);
                 }
+            } else if (removeFromVersionId != null) {
+                throw new AwsException("InvalidParameterException",
+                        "Staging label %s isn't currently attached to version %s."
+                                .formatted(versionStage, removeFromVersionId), 400);
+            } else if (!AWS_STAGES.contains(versionStage) && customStages(secret) >= MAX_CUSTOM_STAGES) {
+                throw new AwsException("LimitExceededException",
+                        "You exceeded the maximum number of staging labels allowed on a secret.", 400);
             }
 
             // Validate the destination before any staging label is changed.
@@ -2995,9 +3023,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throw new AwsException("InvalidParameterException",
                     "You can't access the KMS key " + kmsKeyId + " in this Region.", 400);
         }
-        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
-            throw encryptionFailure();
-        }
+        keyRefusal(key.getArn(), key.getArn()).ifPresent(refusal -> {
+            throw encryptionFailure(refusal);
+        });
     }
 
     /** Whether {@code kmsKeyId}, a secret's, names the AWS managed key, as none does. */
@@ -3061,14 +3089,14 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     /**
      * Refuses reading a value encrypted with {@code key} once KMS no longer decrypts with it (disabled, pending
-     * deletion, or deleted), as AWS answers it: "DecryptionFailure: Secrets Manager can't decrypt the protected secret
-     * text using the provided KMS key". Applied at the wire layer, as {@link #validateSecretName} is: another service
-     * reading its own secret through this API is answered as before.
+     * deletion, or deleted), as AWS answers it: with KMS's own words. Applied at the wire layer, as
+     * {@link #validateSecretName} is: another service reading its own secret through this API is answered as before.
      */
     void requireDecryptable(String key, String secretArn) {
-        if (unusable(key, secretArn)) {
-            throw decryptionFailure();
-        }
+        keyRefusal(key, secretArn).ifPresent(refusal -> {
+            throw new AwsException("DecryptionFailure",
+                    "Secrets Manager can't decrypt the secret value: " + inSdkWords(refusal), 400);
+        });
     }
 
     /**
@@ -3077,24 +3105,40 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * {@link #requireDecryptable} is.
      */
     void requireEncryptable(String key, String secretArn) {
-        if (unusable(key, secretArn)) {
-            throw encryptionFailure();
-        }
+        keyRefusal(key, secretArn).ifPresent(refusal -> {
+            throw encryptionFailure(refusal);
+        });
+    }
+
+    /** Whether KMS refuses to use {@code key} ({@link #keyRefusal}). */
+    boolean unusable(String key, String secretArn) {
+        return keyRefusal(key, secretArn).isPresent();
     }
 
     /**
-     * Whether KMS refuses to use {@code key}, as {@link #encryptionKey} gives it, for its state, or holds no such key:
-     * one deleted since, or an alias deleted from it.
+     * What KMS refuses to use {@code key} with, as {@link #encryptionKey} gives it, for its state, or as it holds no
+     * such key: one deleted since, or an alias deleted from it. Empty when it uses it.
      */
-    boolean unusable(String key, String secretArn) {
+    private Optional<AwsException> keyRefusal(String key, String secretArn) {
         if (kmsService == null || AWS_MANAGED_KEY_ALIAS.equals(key)) {
-            return false;
+            return Optional.empty();
         }
         AwsArnUtils.Arn secret = AwsArnUtils.parse(secretArn);
         return kmsService.dataKeyRefusal(key, secret.accountId(), secret.region())
                 .filter(refusal -> refusal.keyState() != null
                         || KEY_NOT_FOUND.equals(refusal.error().getErrorCode()))
-                .isPresent();
+                .map(KmsService.KeyRefusal::error);
+    }
+
+    /** {@code refusal}, KMS's, as Secrets Manager repeats it in its own: the text of an AWS SDK's exception. */
+    private static String inSdkWords(AwsException refusal) {
+        return "%s (Service: AWSKMS; Status Code: %d; Error Code: %s; Request ID: %s; Proxy: null)".formatted(
+                refusal.getMessage(), refusal.getHttpStatus(), refusal.getErrorCode(), UUID.randomUUID());
+    }
+
+    private static AwsException encryptionFailure(AwsException refusal) {
+        return new AwsException("EncryptionFailure",
+                "Secrets Manager can't encrypt the secret value: " + inSdkWords(refusal), 400);
     }
 
     static AwsException decryptionFailure() {
@@ -3111,8 +3155,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /** AWS: "Either SecretString or SecretBinary must have a value, but not both." */
     private static void throwIfBothSecretValues(String secretString, String secretBinary) {
         if (secretString != null && secretBinary != null) {
-            throw new AwsException("InvalidParameterException",
-                    "You can't specify both SecretString and SecretBinary in the same request.", 400);
+            throw new AwsException("InvalidParameterException", "You can't specify both a binary secret value and a "
+                    + "string secret value in the same secret.", 400);
+        }
+    }
+
+    /** Refuses a value of more than the 65,536 bytes a secret holds, whose characters may be fewer. */
+    private static void requireValueSize(String secretString) {
+        if (secretString != null && secretString.getBytes(StandardCharsets.UTF_8).length > MAX_VALUE_BYTES) {
+            throw new AwsException("LimitExceededException",
+                    "The secure secret must be between 1 and " + MAX_VALUE_BYTES + " bytes in size.", 400);
         }
     }
 
@@ -3132,7 +3184,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
-    private void throwIfPendingDeletion(Secret secret) {
+    static void throwIfPendingDeletion(Secret secret) {
         if (secret.getDeletedDate() != null) {
             throw new AwsException("InvalidRequestException",
                     SCHEDULED_DELETION_ERROR_MESSAGE, 400);
@@ -3183,6 +3235,14 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return store.get(storageKey)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Secrets Manager can't find the specified secret.", 400));
+    }
+
+    /** How many staging labels {@code secret} has of its own, over all its versions. */
+    private static long customStages(Secret secret) {
+        return secret.getVersions() == null ? 0 : secret.getVersions().values().stream()
+                .filter(version -> version.getVersionStages() != null)
+                .flatMap(version -> version.getVersionStages().stream())
+                .filter(stage -> !AWS_STAGES.contains(stage)).count();
     }
 
     private SecretVersion findVersionByStage(Secret secret, String stage) {
