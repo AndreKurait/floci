@@ -109,6 +109,19 @@ def tables(page: str) -> list[list[list[str]]]:
             for table in re.findall(r"<table.*?</table>", page, re.S)]
 
 
+def table(page: str, url: str, header: list[str]) -> list[list[str]]:
+    """The rows of the one table of the page whose header row is `header`, as the markup of their cells; refused when
+    the page has none, or more than one, or a row has another number of cells."""
+    found = [rows[1:] for rows in tables(page) if rows and [text(cell) for cell in rows[0]] == header]
+    if len(found) != 1:
+        raise ValueError(f"{url} has {len(found)} tables with the columns {header}, not one: its layout changed")
+    for row in found[0]:
+        if len(row) != len(header):
+            raise ValueError(f"{url} gives a row of its table with the columns {header} as "
+                             f"{[text(cell) for cell in row]}: its layout changed")
+    return found[0]
+
+
 def read_arns(page: str) -> list[dict]:
     """The rows of the Data Catalog section's table whose ARN is a catalog's, a database's or a table's, each with its
     format and example."""

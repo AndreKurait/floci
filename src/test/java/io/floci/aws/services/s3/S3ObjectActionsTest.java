@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,6 +15,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -127,14 +129,64 @@ class S3ObjectActionsTest {
         IamAuthorizedActions.Companion acl = IamAuthorizedActions.companions("s3:PutObject").stream()
                 .filter(companion -> "s3:PutObjectAcl".equals(companion.action()) && "ACL".equals(companion.member()))
                 .findFirst().orElseThrow();
-        assertTrue(S3ObjectActions.isDefaultPrivateAcl(acl, Map.of("x-amz-acl", "private")::get));
-        assertFalse(S3ObjectActions.isDefaultPrivateAcl(acl, Map.of("x-amz-acl", "public-read")::get));
-        assertFalse(S3ObjectActions.isDefaultPrivateAcl(acl, Map.<String, String>of()::get));
+        assertTrue(isDefaultAcl(acl, Map.of("x-amz-acl", "private"), Optional.empty()));
+        assertFalse(isDefaultAcl(acl, Map.of("x-amz-acl", "public-read"), Optional.empty()));
+        assertFalse(isDefaultAcl(acl, Map.of(), Optional.empty()));
         for (String header : GRANT_HEADERS) {
-            assertFalse(S3ObjectActions.isDefaultPrivateAcl(acl,
-                    Map.of("x-amz-acl", "private", header, GRANTEE)::get), header);
-            assertTrue(S3ObjectActions.isDefaultPrivateAcl(acl, Map.of("x-amz-acl", "private", header, " ")::get),
-                    header);
+            assertFalse(isDefaultAcl(acl, Map.of("x-amz-acl", "private", header, GRANTEE), Optional.empty()), header);
+            assertTrue(isDefaultAcl(acl, Map.of("x-amz-acl", "private", header, " "), Optional.empty()), header);
         }
+    }
+
+    /** The ACL an object has whatever a request names is a default one too, for that object alone. */
+    @Test
+    void theAclAnObjectAlwaysHasIsADefaultOne() {
+        Optional<String> fixed = Optional.of("bucket-owner-full-control");
+        Map<String, String> named = Map.of("x-amz-acl", "bucket-owner-full-control");
+        for (String operation : List.of("s3:PutObject", "s3:CreateMultipartUpload", "s3:CopyObject")) {
+            assertEquals(List.of(), S3ObjectActions.settingActions(operation, named::get, () -> fixed), operation);
+            assertEquals(List.of("s3:PutObjectAcl"),
+                    S3ObjectActions.settingActions(operation, named::get, Optional::empty), operation);
+            assertEquals(List.of("s3:PutObjectAcl"), S3ObjectActions.settingActions(operation,
+                    Map.of("x-amz-acl", "public-read")::get, () -> fixed), operation);
+            for (String header : List.of("x-amz-grant-read", "x-amz-grant-full-control")) {
+                assertEquals(List.of("s3:PutObjectAcl"), S3ObjectActions.settingActions(operation,
+                        Map.of("x-amz-acl", "bucket-owner-full-control", header, GRANTEE)::get, () -> fixed), header);
+            }
+        }
+    }
+
+    /** Objects have a fixed ACL together only where each has it: a copy's source gives its destination none. */
+    @Test
+    void objectsHaveAFixedAclOnlyWhereEachHasIt() {
+        StoredResourceArns s3 = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> fixedAcl(String arn) {
+                return arn.contains("table") ? Optional.of("bucket-owner-full-control") : Optional.empty();
+            }
+        };
+        assertEquals(Optional.of("bucket-owner-full-control"),
+                S3ObjectActions.fixedAcl(s3, List.of("arn:aws:s3:::table/a", "arn:aws:s3:::table/b")));
+        assertEquals(Optional.empty(),
+                S3ObjectActions.fixedAcl(s3, List.of("arn:aws:s3:::table/a", "arn:aws:s3:::mine/a")));
+        assertEquals(Optional.empty(),
+                S3ObjectActions.fixedAcl(s3, List.of("arn:aws:s3:::mine/a", "arn:aws:s3:::table/a")));
+        assertEquals(Optional.empty(), S3ObjectActions.fixedAcl(s3, List.of()));
+        assertEquals(Optional.empty(), S3ObjectActions.fixedAcl(null, List.of("arn:aws:s3:::table/a")));
+    }
+
+    private static boolean isDefaultAcl(IamAuthorizedActions.Companion acl, Map<String, String> headers,
+                                        Optional<String> fixed) {
+        return S3ObjectActions.isDefaultAcl(acl, headers::get, () -> fixed);
     }
 }

@@ -141,9 +141,16 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
      *                       it such a request's group is open
      * @param events         the secret an HTTP task's connection stores its credentials in; without it the secret's
      *                       permissions are not asked for
+     * @param s3             the ACL an object has whatever a PutObject names; without it an object has none such
      */
     record ControlServices(StoredResourceArns cloudFormation, StoredResourceArns secrets,
-                           StoredResourceArns states, StoredResourceArns scheduler, StoredResourceArns events) {
+                           StoredResourceArns states, StoredResourceArns scheduler, StoredResourceArns events,
+                           StoredResourceArns s3) {
+
+        ControlServices(StoredResourceArns cloudFormation, StoredResourceArns secrets, StoredResourceArns states,
+                        StoredResourceArns scheduler, StoredResourceArns events) {
+            this(cloudFormation, secrets, states, scheduler, events, null);
+        }
     }
 
     /**
@@ -347,7 +354,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
             return Optional.of(dynamoDbSdk(AslExecutor.capitalizeFirst(integration.api()), input, machine, lookups));
         }
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return Optional.of(s3PutObject(input, machine, lookups));
+            return Optional.of(s3PutObject(input, machine, control.s3(), lookups));
         }
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             return Optional.of(redshiftData(AslExecutor.capitalizeFirst(integration.api()), input, machine,
@@ -549,13 +556,14 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
      * {@code Tagging}, each with the condition keys its headers would carry. A request naming no bucket or key is
      * answered by the integration.
      */
-    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine, RequestLookups lookups) {
+    private static TaskPermissions s3PutObject(JsonNode input, StateMachine machine, StoredResourceArns s3,
+                                               RequestLookups lookups) {
         String bucket = JsonNodes.asText(input.path("Bucket"), "");
         String key = JsonNodes.asText(input.path("Key"), null);
         if (bucket.isBlank() || key == null) {
             return accessDenied("S3.", List.of());
         }
-        return accessDenied("S3.", requestChecks("s3:PutObject", input, machine, null, lookups));
+        return accessDenied("S3.", requestChecks("s3:PutObject", input, machine, s3, lookups));
     }
 
     /**

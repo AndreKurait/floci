@@ -471,7 +471,8 @@ public final class RedshiftRoleAccess {
      * bucket owner's account the bucket policy grants on its own, as the identity policies do, so it joins
      * them; across accounts the principal's own policies have to allow the call, and S3 checks the bucket
      * policy and ACLs itself afterwards. {@code context} is the one S3 evaluates the request against
-     * ({@link S3Service#principalRequestContext}), with the principal's keys.
+     * ({@link S3Service#principalRequestContext}), with the principal's keys. An object that is data another service
+     * keeps in the bucket is decided as that service's own resource ({@link S3Service#permitsHeldData}).
      */
     private static boolean allowedUnderOrganizationPolicies(S3Service s3, IamService iamService, CallerContext caller,
                                                             RequestPrincipal principal, String accountId,
@@ -479,6 +480,10 @@ public final class RedshiftRoleAccess {
                                                             Map<String, List<String>> context) {
         List<List<String>> scpLevels = accountId == null ? null : iamService.effectiveScpLevels(accountId);
         CallerContext capped = scpLevels == null ? caller : caller.withScpLevels(scpLevels);
+        Optional<Boolean> held = s3.permitsHeldData(capped, principal, accountId, action, resourceArn, context);
+        if (held.isPresent()) {
+            return held.get();
+        }
         ResourcePolicyDecision bucketDecision = accountId == null ? ResourcePolicyDecision.NEUTRAL
                 : s3.policyDecisionOfBucketOwnedBy(accountId, principal, action, resourceArn, context)
                         .orElse(ResourcePolicyDecision.NEUTRAL);

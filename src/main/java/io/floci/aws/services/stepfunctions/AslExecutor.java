@@ -57,6 +57,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.JsonPutObject;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3StoredResourceArns;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.scheduler.EcsTargetShape;
@@ -1703,7 +1704,8 @@ public class AslExecutor {
                         sdkManagementTaskInvoker == null ? null : sdkManagementTaskInvoker.secretsStoredResourceArns(),
                         sfnService == null || !sfnService.isResolvable() ? null : sfnService.get(),
                         schedulerService,
-                        eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns()),
+                        eventBridgeInvoker == null ? null : eventBridgeInvoker.storedResourceArns(),
+                        s3Service == null ? null : new S3StoredResourceArns(s3Service)),
                 new TaskPermissions.RequestLookups(passedRoleLookups, dynamoDbTables(sm),
                         lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::requestConditionSpellingFor,
                         lambdaTaskAuthorizer == null ? null : lambdaTaskAuthorizer::checkContexts));

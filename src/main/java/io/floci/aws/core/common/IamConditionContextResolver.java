@@ -1051,6 +1051,51 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * What a request is decided as where the object it names is data another service keeps there: {@code action}, that
+     * service's own, on {@code holder}, its resource, whose {@code keys} the request has. A null {@code action} says
+     * that none of that service's permits the request, so nothing does.
+     */
+    public record HeldData(String action, String holder, Map<String, String> keys) {
+    }
+
+    /**
+     * What a request taking {@code action} on {@code arn} is decided as where {@code arn} is an object another service
+     * keeps its data in ({@link StoredResourceArns#dataHolder}, {@link IamAuthorizedActions#heldDataActions}):
+     * {@code s3tables:GetTableData} on the table for {@code s3:GetObject} on an object of its warehouse. Empty for any
+     * other resource, whose own service's action decides.
+     */
+    public Optional<HeldData> heldData(String action, String arn) {
+        if (!AwsArnUtils.isArn(arn)) {
+            return Optional.empty();
+        }
+        for (Map.Entry<String, Map<String, String>> service : IamAuthorizedActions.heldDataActions().entrySet()) {
+            StoredResourceArns stored = storedResourceFinder(service.getKey());
+            Optional<StoredResourceArns.DataHolder> holder = stored == null ? Optional.empty()
+                    : stored.dataHolder(arn);
+            if (holder.isPresent()) {
+                return Optional.of(new HeldData(service.getValue().get(action), holder.get().arn(),
+                        holder.get().keys()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * {@code context}, the keys of a request taking {@code action} on an object that is data another service keeps
+     * there, for the check {@code held} gives in its place ({@link #heldData}): with the keys of that service's
+     * resource, and without those of {@code action}'s own service and the tags of the object's bucket, which say
+     * nothing of it.
+     */
+    public Map<String, List<String>> withDataHolder(Map<String, List<String>> context, String action, HeldData held) {
+        Map<String, List<String>> kept = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
+        String own = action.substring(0, action.indexOf(':') + 1);
+        kept.keySet().removeIf(key -> key.regionMatches(true, 0, own, 0, own.length())
+                || key.regionMatches(true, 0, RESOURCE_TAG_PREFIX, 0, RESOURCE_TAG_PREFIX.length()));
+        held.keys().forEach((key, value) -> kept.put(key, List.of(value)));
+        return withResourceContext(kept, held.action(), held.holder());
+    }
+
+    /**
      * The value of each key the request resources table gives the type of the resource {@code resource} names as the
      * ARN of the resource of another type it lies in ({@link RequestResourceMembers.Table#containerKeysOf}), by key:
      * that type's format filled with the values the ARN gives its variables, settled where a variable that may hold a

@@ -10665,9 +10665,57 @@ def test_the_vendored_sources_of_s3_tables_give_the_vendored_requests():
         "maintenance.s3tables": {"CreateTable": r.load_s3tables_kms_permissions()["maintenance"]["actions"]}}
 
 
-def test_the_vendored_s3_tables_key_source_is_required(tmp_path):
+def test_the_vendored_s3_tables_sources_are_required(tmp_path):
     with pytest.raises(FileNotFoundError):
         r.load_s3tables_kms_permissions(tmp_path / "s3tables-kms-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_s3tables_data_actions(tmp_path / "s3tables-data-actions.json")
+
+
+TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
+               "s3tables:PutTableData": ["PutObject", "UploadPart"]}
+TABLES_DATA_REFERENCE = [
+    {"Name": "s3tables", "Actions": [{"Name": name} for name in ("GetTableData", "PutTableData")]},
+    {"Name": "s3", "Actions": [{"Name": name} for name in ("GetObject", "GetObjectVersion", "PutObject",
+                                                          "ListMultipartUploadParts", "DeleteObject")]}]
+
+
+def held_data_actions(actions=None, documents=TABLES_DATA_REFERENCE, authorized=None):
+    return r.held_data_actions(
+        documents, {"actions": actions or TABLES_DATA},
+        {"s3": authorized or {"ListParts": "s3:ListMultipartUploadParts", "UploadPart": "s3:PutObject"}},
+        {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject", "with": "s3:GetObjectVersion"}}})
+
+
+def test_a_tables_data_needs_the_action_of_s3_tables_the_guide_gives_the_s3_api():
+    found = held_data_actions()
+    assert found == {"s3tables": {
+        "s3:GetObject": "s3tables:GetTableData", "s3:GetObjectVersion": "s3tables:GetTableData",
+        "s3:ListMultipartUploadParts": "s3tables:GetTableData", "s3:PutObject": "s3tables:PutTableData"}}
+    assert r._section_problems({"heldDataActions": found}, {}) == r._section_problems({}, {})
+    assert held_data_actions(documents=TABLES_DATA_REFERENCE[:1]) == {}
+    assert held_data_actions(documents=TABLES_DATA_REFERENCE[1:]) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["heldDataActions"]
+    assert list(vendored) == ["s3tables"]
+    assert set(vendored["s3tables"].values()) == set(r.load_s3tables_data_actions()["actions"])
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"actions": {"s3tables:GetTableRows": ["GetObject"]}}, "does not list them all"),
+    ({"actions": {"s3tables:GetTableData": ["ReadObject"]}}, "does not list them all"),
+    ({"actions": {"s3tables:GetTableData": ["UploadPart"], "s3tables:PutTableData": ["PutObject"]}},
+     "need both s3tables:GetTableData and s3tables:PutTableData"),
+])
+def test_an_api_of_a_tables_data_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        held_data_actions(**changed)
+
+
+@pytest.mark.parametrize("held", [{"s3tables:GetObject": "s3tables:GetTableData"}, {"s3:GetObject": "s3:GetObject"},
+                                  {"GetObject": "s3tables:GetTableData"}])
+def test_a_held_data_action_of_the_wrong_service_is_a_problem(held):
+    assert [each for each in r._section_problems({"heldDataActions": {"s3tables": held}}, {})
+            if each.startswith("heldDataActions")] != []
 
 
 @pytest.mark.parametrize("changed, message", [

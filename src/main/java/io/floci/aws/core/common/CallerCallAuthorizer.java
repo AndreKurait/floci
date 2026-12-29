@@ -291,9 +291,21 @@ public class CallerCallAuthorizer {
         context.put("aws:EpochTime", List.of(Long.toString(now.getEpochSecond())));
     }
 
+    /**
+     * Whether the caller may take {@code action} on {@code resourceArn}, an object that is data another service keeps
+     * there being decided as that service's own resource ({@link IamConditionContextResolver#heldData}).
+     */
     private Decision authorizeCaller(String accessKey, String callerArn, String action, String resourceArn,
                                      AwsArnUtils.Arn resource, String region, boolean localRoot,
                                      Map<String, List<String>> requestContext) {
+        IamConditionContextResolver.HeldData held = conditions == null ? null
+                : conditions.heldData(action, resourceArn).orElse(null);
+        if (held != null) {
+            return held.action() == null ? Decision.DENY
+                    : authorizeCaller(accessKey, callerArn, held.action(), held.holder(),
+                            AwsArnUtils.parse(held.holder()), region, localRoot,
+                            conditions.withDataHolder(requestContext, action, held));
+        }
         Instant now = clock.instant();
         if (iam.isInactiveAccessKey(accessKey) || iam.isExpiredSession(accessKey, now)) {
             return Decision.DENY;

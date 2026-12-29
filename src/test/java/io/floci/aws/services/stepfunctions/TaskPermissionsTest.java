@@ -550,6 +550,32 @@ class TaskPermissionsTest {
                 permissions.stream().map(Permission::resourceArn).toList());
     }
 
+    /** A put naming the ACL its object has whatever a request names sets none, so it needs the object alone. */
+    @Test
+    void anS3PutNamingTheAclItsObjectAlwaysHasNeedsTheObjectAlone() throws Exception {
+        StoredResourceArns s3 = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "s3";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> fixedAcl(String arn) {
+                return Optional.of("bucket-owner-full-control");
+            }
+        };
+        List<Permission> permissions = TaskPermissions.of(integration("s3:putObject"), json(
+                "{\"Bucket\":\"orders\",\"Key\":\"a.txt\",\"ACL\":\"bucket-owner-full-control\"}"), machine("aws"),
+                null, null, false, new TaskPermissions.ControlServices(null, null, null, null, null, s3)).orElseThrow()
+                .permissions();
+        assertEquals(List.of("s3:PutObject"), permissions.stream().map(Permission::action).toList());
+    }
+
     /**
      * Each check of an S3 put is made with the keys the same request made directly gives it
      * ({@link TaskPermissions.CheckKeys}), as every other integration's is: the request's own, with the checks the

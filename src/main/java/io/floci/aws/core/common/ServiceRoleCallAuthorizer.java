@@ -516,9 +516,21 @@ public class ServiceRoleCallAuthorizer {
         }
     }
 
+    /**
+     * Whether the role's session may take {@code action} on {@code resourceArn}, an object that is data another
+     * service keeps there being decided as that service's own resource
+     * ({@link IamConditionContextResolver#heldData}).
+     */
     private Decision evaluateSession(String action, String resourceArn, IamRole role,
                                       IamService.CallerArns principal, CallerContext caller, Instant now,
                                       String region, Map<String, List<String>> resourceContext) {
+        IamConditionContextResolver.HeldData held = conditions == null ? null
+                : conditions.heldData(action, resourceArn).orElse(null);
+        if (held != null) {
+            return held.action() == null ? Decision.DENY
+                    : evaluateSession(held.action(), held.holder(), role, principal, caller, now, region,
+                            conditions.withDataHolder(resourceContext, action, held));
+        }
         AwsArnUtils.Arn roleId = AwsArnUtils.parse(role.getArn());
         AwsArnUtils.Arn resource = "*".equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         List<ResourcePolicy> policies = resource == null ? List.of()

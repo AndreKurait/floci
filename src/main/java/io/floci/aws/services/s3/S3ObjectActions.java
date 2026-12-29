@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 
@@ -11,8 +12,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The IAM actions AWS checks for an S3 request in place of, or besides, the one its operation names, and the
@@ -121,18 +124,22 @@ public final class S3ObjectActions {
     /**
      * The actions {@code operation}, as {@code s3:<Operation>}, needs besides its own for what its headers set on what
      * it creates: each companion the generated table gives it that the request sets
-     * ({@link IamAuthorizedActions.Companion#setIn}), except the default private ACL, a CreateBucket's {@code x-amz-object-ownership} needing
+     * ({@link IamAuthorizedActions.Companion#setIn}), except the default ACL ({@link #isDefaultAcl}), a CreateBucket's
+     * {@code x-amz-object-ownership} needing
      * s3:PutBucketOwnershipControls, and those of {@link #settingActionsNamingNoMember}. The s3:PutObjectTagging the
      * tags it sets need is the tag-on-create table's. A companion needed on a copy's source, or for what a copy
      * carries over from it ({@link IamAuthorizedActions.Companion#copied}), is not among them.
      *
-     * @param header reads one request header, null when it is absent
+     * @param header   reads one request header, null when it is absent
+     * @param fixedAcl gives the canned ACL what is created has whatever the request names
+     *                 ({@link StoredResourceArns#fixedAcl}), empty for none
      */
-    public static List<String> settingActions(String operation, Function<String, String> header) {
+    public static List<String> settingActions(String operation, Function<String, String> header,
+                                              Supplier<Optional<String>> fixedAcl) {
         List<String> actions = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
             if (!companion.source() && !companion.copied() && companion.setIn(header)
-                    && !isDefaultPrivateAcl(companion, header)
+                    && !isDefaultAcl(companion, header, fixedAcl)
                     && !actions.contains(companion.action())) {
                 actions.add(companion.action());
             }
@@ -152,13 +159,31 @@ public final class S3ObjectActions {
             "x-amz-grant-read", "x-amz-grant-write", "x-amz-grant-read-acp", "x-amz-grant-write-acp",
             "x-amz-grant-full-control");
 
-    /** A creation's explicit private ACL changes no ACL unless a grant header sets one too. */
-    public static boolean isDefaultPrivateAcl(IamAuthorizedActions.Companion companion,
-                                              Function<String, String> header) {
-        return ("s3:PutObjectAcl".equals(companion.action()) || "s3:PutBucketAcl".equals(companion.action()))
-                && ACL_MEMBER.equals(companion.member()) && "x-amz-acl".equals(companion.header())
-                && "private".equals(header.apply("x-amz-acl"))
-                && GRANT_HEADERS.stream().noneMatch(name -> !isBlank(header.apply(name)));
+    /**
+     * Whether a creation names the ACL what it creates has anyway, {@code private} or the one {@code fixedAcl} gives
+     * ({@link StoredResourceArns#fixedAcl}), which changes no ACL unless a grant header sets one too.
+     */
+    public static boolean isDefaultAcl(IamAuthorizedActions.Companion companion, Function<String, String> header,
+                                       Supplier<Optional<String>> fixedAcl) {
+        if (!"s3:PutObjectAcl".equals(companion.action()) && !"s3:PutBucketAcl".equals(companion.action())
+                || !ACL_MEMBER.equals(companion.member()) || !"x-amz-acl".equals(companion.header())) {
+            return false;
+        }
+        String acl = header.apply("x-amz-acl");
+        return acl != null && GRANT_HEADERS.stream().allMatch(name -> isBlank(header.apply(name)))
+                && ("private".equals(acl) || fixedAcl.get().filter(acl::equals).isPresent());
+    }
+
+    /**
+     * The canned ACL each of {@code objects} has whatever a request names, as {@code s3} finds it
+     * ({@link StoredResourceArns#fixedAcl}); empty where one has none, or without {@code s3}.
+     */
+    public static Optional<String> fixedAcl(StoredResourceArns s3, List<String> objects) {
+        if (s3 == null || objects.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<String> fixed = s3.fixedAcl(objects.getFirst());
+        return objects.stream().map(s3::fixedAcl).allMatch(fixed::equals) ? fixed : Optional.empty();
     }
 
     /**
