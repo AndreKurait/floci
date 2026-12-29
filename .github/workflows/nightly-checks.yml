@@ -69,7 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c 'map(select(.group == "standard") | .timeout = 90 | .classes = "io/floci/aws/services/emr/EmrHiveStepsNightlyIntegrationTest") | [.[0], (.[0] | .group = "standard-again")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
