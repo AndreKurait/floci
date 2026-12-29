@@ -1,7 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -17,7 +16,6 @@ import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
-import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
@@ -119,7 +117,7 @@ class AutoScalingServiceTest {
         verifyNoInteractions(elb);
         assertEquals("InService", owned.getLifecycleState());
         assertEquals(1, group.getDesiredCapacity());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(selected, selected.ec2Service, elb);
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(selected, selected.ec2Service, elb);
         try {
             ScalingActivity entering = selected.changeStandby(REGION, "test-asg",
                     List.of("i-owned"), true, true).getFirst();
@@ -1076,7 +1074,7 @@ class AutoScalingServiceTest {
                     .thenThrow(failure).thenReturn(List.of("i-attached"));
         }
         AutoScalingReconciler reconciler = new AutoScalingReconciler(
-                service, service.ec2Service, targets, classic, null);
+                service, service.ec2Service, targets, classic, null, mock(AutoScalingNotifications.class));
 
         service.attachInstances(REGION, "test-asg", List.of("i-attached"));
         assertEquals(1, group.getDesiredCapacity());
@@ -2340,127 +2338,6 @@ class AutoScalingServiceTest {
     @Test
     void deleteLifecycleHookByNameIsIdempotentOnNullPhysicalId() {
         assertDoesNotThrow(() -> service.deleteLifecycleHookByName(REGION, null));
-    }
-
-    private static final String LAUNCH = "autoscaling:EC2_INSTANCE_LAUNCH";
-    private static final String TERMINATE = "autoscaling:EC2_INSTANCE_TERMINATE";
-    private static final String TERMINATE_ERROR = "autoscaling:EC2_INSTANCE_TERMINATE_ERROR";
-
-    private List<String> notificationEntries(String region, String group) {
-        return service.describeNotificationConfigurations(region, List.of(group), null, null).items().stream()
-                .map(c -> c.getTopicArn() + " " + c.getNotificationType()).toList();
-    }
-
-    @Test
-    void notificationConfigurationsListOneEntryPerTopicAndEventType() {
-        service.putNotificationConfiguration(REGION, "test-asg", "arn:aws:sns:us-east-1:000000000000:one",
-                List.of(LAUNCH, TERMINATE));
-        service.putNotificationConfiguration(REGION, "test-asg", "arn:aws:sns:us-east-1:000000000000:two",
-                List.of(TERMINATE));
-
-        assertEquals(List.of(
-                "arn:aws:sns:us-east-1:000000000000:one " + LAUNCH,
-                "arn:aws:sns:us-east-1:000000000000:one " + TERMINATE,
-                "arn:aws:sns:us-east-1:000000000000:two " + TERMINATE), notificationEntries(REGION, "test-asg"));
-    }
-
-    @Test
-    void putNotificationConfigurationReplacesWhatTheTopicHad() {
-        String topic = "arn:aws:sns:us-east-1:000000000000:one";
-        service.putNotificationConfiguration(REGION, "test-asg", topic, List.of(LAUNCH, TERMINATE));
-        service.putNotificationConfiguration(REGION, "test-asg", topic, List.of(TERMINATE_ERROR, TERMINATE_ERROR));
-
-        assertEquals(List.of(topic + " " + TERMINATE_ERROR), notificationEntries(REGION, "test-asg"));
-    }
-
-    @Test
-    void aGroupSendsToTenTopicsAtMost() {
-        for (int i = 0; i < 10; i++) {
-            service.putNotificationConfiguration(REGION, "test-asg", "arn:aws:sns:us-east-1:000000000000:t" + i,
-                    List.of(LAUNCH));
-        }
-
-        AwsException error = assertThrows(AwsException.class, () -> service.putNotificationConfiguration(REGION,
-                "test-asg", "arn:aws:sns:us-east-1:000000000000:eleven", List.of(LAUNCH)));
-        assertEquals("LimitExceeded", error.getErrorCode());
-        assertEquals(10, notificationEntries(REGION, "test-asg").size());
-        service.putNotificationConfiguration(REGION, "test-asg", "arn:aws:sns:us-east-1:000000000000:t3",
-                List.of(TERMINATE));
-        assertEquals(10, notificationEntries(REGION, "test-asg").size());
-    }
-
-    @Test
-    void putNotificationConfigurationRejectsWhatItCannotStore() {
-        String topic = "arn:aws:sns:us-east-1:000000000000:one";
-
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service
-                .putNotificationConfiguration(REGION, "test-asg", topic, List.of("autoscaling:NO_SUCH"))).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service
-                .putNotificationConfiguration(REGION, "test-asg", topic, List.of())).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service
-                .putNotificationConfiguration(REGION, "test-asg", null, List.of(LAUNCH))).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service
-                .putNotificationConfiguration(REGION, "no-such-asg", topic, List.of(LAUNCH))).getErrorCode());
-        assertTrue(notificationEntries(REGION, "test-asg").isEmpty());
-    }
-
-    @Test
-    void deleteNotificationConfigurationStopsOneTopicAndRefusesAnUnknownOne() {
-        String one = "arn:aws:sns:us-east-1:000000000000:one";
-        String two = "arn:aws:sns:us-east-1:000000000000:two";
-        service.putNotificationConfiguration(REGION, "test-asg", one, List.of(LAUNCH));
-        service.putNotificationConfiguration(REGION, "test-asg", two, List.of(LAUNCH, TERMINATE));
-
-        service.deleteNotificationConfiguration(REGION, "test-asg", one);
-        String never = "arn:aws:sns:us-east-1:000000000000:never";
-        AwsException unknown = assertThrows(AwsException.class,
-                () -> service.deleteNotificationConfiguration(REGION, "test-asg", never));
-
-        assertEquals("ValidationError", unknown.getErrorCode());
-        assertEquals("Notification Topic '" + never + "' doesn't exist for '000000000000'", unknown.getMessage());
-        assertEquals(List.of(two + " " + LAUNCH, two + " " + TERMINATE), notificationEntries(REGION, "test-asg"));
-    }
-
-    @Test
-    void describeNotificationConfigurationsPagesAndNamesGroups() {
-        createGroup(REGION, "other-asg");
-        String topic = "arn:aws:sns:us-east-1:000000000000:one";
-        service.putNotificationConfiguration(REGION, "test-asg", topic, List.of(LAUNCH, TERMINATE));
-        service.putNotificationConfiguration(REGION, "other-asg", topic, List.of(LAUNCH));
-
-        PaginatedResult<NotificationConfiguration> first = service
-                .describeNotificationConfigurations(REGION, null, 2, null);
-        PaginatedResult<NotificationConfiguration> second = service
-                .describeNotificationConfigurations(REGION, null, 2, first.nextToken());
-
-        assertEquals(2, first.items().size());
-        assertNotNull(first.nextToken());
-        assertEquals(1, second.items().size());
-        assertNull(second.nextToken());
-        assertEquals("other-asg", first.items().get(0).getAutoScalingGroupName());
-        assertEquals(1, service.describeNotificationConfigurations(REGION, List.of("other-asg"), null, null)
-                .items().size());
-        assertTrue(service.describeNotificationConfigurations(REGION, List.of("no-such-asg"), null, null)
-                .items().isEmpty());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service
-                .describeNotificationConfigurations(REGION, null, 101, null)).getErrorCode());
-    }
-
-    @Test
-    void deletingAGroupRemovesItsNotificationConfigurationsAndNoOthers() {
-        String topic = "arn:aws:sns:us-east-1:000000000000:one";
-        createGroup("us-west-2", "test-asg");
-        createGroup(REGION, "test-asg::other");
-        for (String region : List.of(REGION, "us-west-2")) {
-            service.putNotificationConfiguration(region, "test-asg", topic, List.of(LAUNCH));
-        }
-        service.putNotificationConfiguration(REGION, "test-asg::other", topic, List.of(LAUNCH));
-
-        service.deleteAutoScalingGroup(REGION, "test-asg", false);
-
-        assertEquals(List.of(topic + " " + LAUNCH), notificationEntries("us-west-2", "test-asg"));
-        assertEquals(List.of(topic + " " + LAUNCH), notificationEntries(REGION, "test-asg::other"));
-        assertTrue(notificationEntries(REGION, "test-asg").isEmpty());
     }
 
     @Test

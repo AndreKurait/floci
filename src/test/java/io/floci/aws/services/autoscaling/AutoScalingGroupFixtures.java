@@ -1,5 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
@@ -15,6 +16,7 @@ import io.floci.aws.services.elbv2.ElbV2Service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -22,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -47,7 +50,20 @@ public final class AutoScalingGroupFixtures {
 
     /** A service in {@link #REGION} on the given load balancer services, with EC2 mocked. */
     static AutoScalingService service(ElbV2Service targets, ElbClassicService classic) {
-        AutoScalingService service = new AutoScalingService(targets, classic);
+        return mocked(new AutoScalingService(targets, classic));
+    }
+
+    /** As above, telling {@code events} of its instances. */
+    static AutoScalingService service(ElbV2Service targets, ElbClassicService classic,
+                                      AutoScalingEventPublisher events) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().autoscaling().multipleCapacityReservationScopes()).thenReturn(Optional.empty());
+        when(config.services().autoscaling().additionalScalingProcesses()).thenReturn(Optional.empty());
+        when(config.services().autoscaling().maxCapacityReservationIds()).thenReturn(1);
+        return mocked(new AutoScalingService(null, targets, config, classic, events));
+    }
+
+    private static AutoScalingService mocked(AutoScalingService service) {
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.ec2Service = mock(Ec2Service.class);
         return service;
@@ -78,7 +94,7 @@ public final class AutoScalingGroupFixtures {
             group.getInstances().add(member(instanceId, "Pending"));
         }
         service.groups.put(REGION + "::" + GROUP, group);
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         return () -> {
             reconciler.reconcile(group);
             return group.getInstances().stream()

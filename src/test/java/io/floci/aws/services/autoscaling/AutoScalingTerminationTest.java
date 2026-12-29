@@ -52,7 +52,7 @@ class AutoScalingTerminationTest {
         service.saveAutoScalingGroupIfPresent(group);
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        reconciler = new AutoScalingReconciler(service, ec2, elb, classic, null);
+        reconciler = new AutoScalingReconciler(service, ec2, elb, classic, null, mock(AutoScalingNotifications.class));
         when(ec2.instanceContainerLiveness(INSTANCE)).thenReturn(ContainerLiveness.RUNNING);
         Instance instance = new Instance();
         instance.setInstanceId(INSTANCE);

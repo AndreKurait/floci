@@ -2,9 +2,11 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -72,7 +76,7 @@ class AutoScalingRefreshStorageTest {
         group.setDesiredCapacity(0);
         service.saveAutoScalingGroupIfPresent(group);
         when(classic.deregisteringInstances(REGION, "classic")).thenReturn(Set.of("i-original"));
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null);
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null, mock(AutoScalingNotifications.class));
         reconciler.reconcile(group);
         assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
         assertTrue(group.getInstances().getFirst().isScaleInTermination());
@@ -82,7 +86,7 @@ class AutoScalingRefreshStorageTest {
         assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
         assertTrue(group.getInstances().getFirst().isScaleInTermination());
         when(classic.deregisteringInstances(REGION, "classic")).thenReturn(Set.of());
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null);
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null, mock(AutoScalingNotifications.class));
         reconciler.reconcile(group);
 
         assertTrue(group.getInstances().isEmpty());
@@ -108,7 +112,7 @@ class AutoScalingRefreshStorageTest {
         service.saveAutoScalingGroupIfPresent(group);
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));
@@ -126,6 +130,14 @@ class AutoScalingRefreshStorageTest {
     }
 
     private AutoScalingService storedService(String mode) {
+        AutoScalingService created = new AutoScalingService();
+        created.regionResolver = new RegionResolver(REGION, "000000000000");
+        created.storageFactory = factory(mode);
+        created.initializeStorage();
+        return created;
+    }
+
+    private StorageFactory factory(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
         CoreStorageConfig.Wal wal = mock(CoreStorageConfig.Wal.class);
@@ -139,11 +151,64 @@ class AutoScalingRefreshStorageTest {
         when(access.storageFlushInterval("autoscaling")).thenReturn(60000L);
         StorageFactory factory = new StorageFactory(config, access);
         factories.add(factory);
-        AutoScalingService created = new AutoScalingService();
-        created.regionResolver = new RegionResolver(REGION, "000000000000");
-        created.storageFactory = factory;
-        created.initializeStorage();
-        return created;
+        return factory;
+    }
+
+    /** An earlier Floci kept the topics of a group in a file of their own, an entry for each type a topic takes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void topicsStoredBesideTheGroupsMoveOntoThemOnce(String mode) {
+        String other = "111122223333";
+        AccountAwareStorageBackend<AutoScalingGroup> groups = groups(factory(mode));
+        AccountAwareStorageBackend<JsonNode> topics = topicsBesideTheGroups(factories.getFirst());
+        for (String account : List.of("000000000000", other)) {
+            AutoScalingGroup stored = new AutoScalingGroup();
+            stored.setAutoScalingGroupName("web");
+            stored.setRegion(REGION);
+            groups.putForAccount(account, REGION + "::web", stored);
+        }
+        store(topics, "000000000000", "web", "one", "autoscaling:EC2_INSTANCE_LAUNCH");
+        store(topics, "000000000000", "web", "one", "autoscaling:EC2_INSTANCE_TERMINATE");
+        store(topics, "000000000000", "web", "two", "autoscaling:EC2_INSTANCE_LAUNCH");
+        store(topics, "000000000000", "deleted", "one", "autoscaling:EC2_INSTANCE_LAUNCH");
+        store(topics, other, "web", "two", "autoscaling:EC2_INSTANCE_TERMINATE");
+        factories.removeFirst().shutdownAll();
+
+        AutoScalingService first = storedService(mode);
+        AutoScalingGroup moved = first.describeAutoScalingGroups(REGION, List.of("web")).getFirst();
+        assertEquals(Set.of("one", "two"), moved.getNotificationTypesByTopic().keySet());
+        assertEquals(Set.of("autoscaling:EC2_INSTANCE_LAUNCH", "autoscaling:EC2_INSTANCE_TERMINATE"),
+                Set.copyOf(moved.getNotificationTypesByTopic().get("one")));
+        assertEquals(List.of("autoscaling:EC2_INSTANCE_LAUNCH"), moved.getNotificationTypesByTopic().get("two"));
+        Map<String, List<String>> later = Map.of("three", List.of("autoscaling:EC2_INSTANCE_LAUNCH"));
+        moved.setNotificationTypesByTopic(later);
+        first.saveAutoScalingGroupIfPresent(moved);
+        factories.removeFirst().shutdownAll();
+
+        assertEquals(later, storedService(mode).describeAutoScalingGroups(REGION, List.of("web")).getFirst()
+                .getNotificationTypesByTopic());
+        factories.removeFirst().shutdownAll();
+
+        assertEquals(Map.of("two", List.of("autoscaling:EC2_INSTANCE_TERMINATE")), groups(factory(mode))
+                .getForAccount(other, REGION + "::web").orElseThrow().getNotificationTypesByTopic());
+        assertEquals(List.of(), topicsBesideTheGroups(factories.getFirst()).scanAllAccountEntries(key -> true));
+    }
+
+    private static AccountAwareStorageBackend<AutoScalingGroup> groups(StorageFactory factory) {
+        return factory.create("autoscaling", "autoscaling-groups.json",
+                new TypeReference<Map<String, AutoScalingGroup>>() {});
+    }
+
+    private static AccountAwareStorageBackend<JsonNode> topicsBesideTheGroups(StorageFactory factory) {
+        return factory.create("autoscaling", "autoscaling-notification-configurations.json",
+                new TypeReference<Map<String, JsonNode>>() {});
+    }
+
+    private static void store(AccountAwareStorageBackend<JsonNode> topics, String account, String group,
+                              String topic, String type) {
+        topics.putForAccount(account, REGION + "::" + group + "::" + topic + "::" + type,
+                JacksonConfig.jsonMapper().createObjectNode().put("autoScalingGroupName", group)
+                        .put("topicArn", topic).put("notificationType", type));
     }
 
     private void restart(String mode) throws IOException {
@@ -157,7 +222,7 @@ class AutoScalingRefreshStorageTest {
         service.ec2Service = ec2;
         group = service.describeAutoScalingGroups(REGION, List.of("suspended-group")).getFirst();
         assertNotSame(previous, group, "Restart reused the in-memory group");
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
     }
 
     @ParameterizedTest
@@ -447,7 +512,7 @@ class AutoScalingRefreshStorageTest {
         doReturn(false).when(intercepted).saveAutoScalingGroupIfPresent(group);
         IllegalStateException cleanupFailure = new IllegalStateException("cleanup refused");
         when(ec2.terminateInstances(REGION, List.of("i-replacement"))).thenThrow(cleanupFailure);
-        AutoScalingReconciler worker = new AutoScalingReconciler(intercepted, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler worker = AutoScalingReconcilers.create(intercepted, ec2, mock(ElbV2Service.class));
         assertSame(cleanupFailure, assertThrows(IllegalStateException.class, () -> worker.reconcile(group)));
         assertEquals(token, refresh.getReplacements().getFirst().getLaunchClientToken());
         assertEquals("InProgress", refresh.getStatus());
@@ -626,7 +691,7 @@ class AutoScalingRefreshStorageTest {
         health.setTarget(target);
         health.setState("healthy");
         when(elb.describeTargetHealth(REGION, "test-target-group", List.of())).thenReturn(List.of(health));
-        reconciler = new AutoScalingReconciler(service, ec2, elb);
+        reconciler = AutoScalingReconcilers.create(service, ec2, elb);
         reconciler.reconcile(group);
         verify(elb, never()).deregisterTargets(anyString(), anyString(), anyList());
         verify(ec2, never()).terminateInstances(anyString(), anyList());
@@ -1000,7 +1065,7 @@ class AutoScalingRefreshStorageTest {
         setUp(mode);
         InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
         service = spy(service);
-        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
         CountDownLatch launched = new CountDownLatch(1);
         CountDownLatch publish = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -1299,13 +1364,13 @@ class AutoScalingRefreshStorageTest {
         ElbV2Service targets = mock(ElbV2Service.class);
         doThrow(new AwsException("InternalFailure", "retry registration", 500))
                 .when(targets).registerTargets(eq(REGION), eq("attached-targets"), anyList());
-        reconciler = new AutoScalingReconciler(service, ec2, targets);
+        reconciler = AutoScalingReconcilers.create(service, ec2, targets);
         reconciler.reconcile(group);
 
         restart(mode);
         assertEquals("Pending", group.getInstances().getFirst().getLifecycleState());
         targets = mock(ElbV2Service.class);
-        reconciler = new AutoScalingReconciler(service, ec2, targets);
+        reconciler = AutoScalingReconcilers.create(service, ec2, targets);
         reconciler.reconcile(group);
 
         assertEquals("InService", group.getInstances().getFirst().getLifecycleState());

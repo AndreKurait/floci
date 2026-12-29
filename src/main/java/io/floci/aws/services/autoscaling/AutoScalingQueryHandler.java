@@ -25,7 +25,6 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMap
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
-import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingPolicyOptions;
@@ -63,10 +62,12 @@ public class AutoScalingQueryHandler {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final AutoScalingService service;
+    private final AutoScalingNotifications notifications;
 
     @Inject
-    AutoScalingQueryHandler(AutoScalingService service) {
+    AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications) {
         this.service = service;
+        this.notifications = notifications;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -1241,8 +1242,6 @@ public class AutoScalingQueryHandler {
         return ok(xml.build());
     }
 
-    // ── Notification configurations ────────────────────────────────────────────
-
     private Response handleCompleteLifecycleAction(MultivaluedMap<String, String> p, String region) {
         service.completeLifecycleAction(region,
                 p.getFirst("AutoScalingGroupName"), p.getFirst("LifecycleHookName"),
@@ -1808,55 +1807,51 @@ public class AutoScalingQueryHandler {
 
     private static String notificationTypes() {
         XmlBuilder xml = new XmlBuilder();
-        for (String type : AutoScalingService.NOTIFICATION_TYPES) {
-            xml.elem("member", type);
+        for (AutoScalingNotifications.Type type : AutoScalingNotifications.Type.values()) {
+            xml.elem("member", type.event());
         }
         return xml.build();
     }
 
     private Response handlePutNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
         AutoScalingRequestShapes.check("PutNotificationConfiguration", p);
-        service.putNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
-                p.getFirst("TopicARN"), memberList(p, "NotificationTypes"));
-        return ok(new XmlBuilder()
-                .start("PutNotificationConfigurationResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("PutNotificationConfigurationResponse").build());
+        notifications.put(region, p.getFirst("AutoScalingGroupName"), p.getFirst("TopicARN"),
+                memberList(p, "NotificationTypes"));
+        return emptyResponse("PutNotificationConfigurationResponse");
     }
 
     private Response handleDeleteNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
         AutoScalingRequestShapes.check("DeleteNotificationConfiguration", p);
-        service.deleteNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
-                p.getFirst("TopicARN"));
-        return ok(new XmlBuilder()
-                .start("DeleteNotificationConfigurationResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DeleteNotificationConfigurationResponse").build());
+        notifications.delete(region, p.getFirst("AutoScalingGroupName"), p.getFirst("TopicARN"));
+        return emptyResponse("DeleteNotificationConfigurationResponse");
+    }
+
+    private Response emptyResponse(String name) {
+        return ok(new XmlBuilder().start(name, NS).raw(AwsQueryResponse.responseMetadata()).end(name).build());
     }
 
     private Response handleDescribeNotificationConfigurations(MultivaluedMap<String, String> p, String region) {
         AutoScalingRequestShapes.check("DescribeNotificationConfigurations", p);
-        PaginatedResult<NotificationConfiguration> page = service.describeNotificationConfigurations(region,
+        PaginatedResult<AutoScalingNotifications.Configuration> page = notifications.describe(region,
                 memberList(p, "AutoScalingGroupNames"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNotificationConfigurationsResponse", NS)
                   .start("DescribeNotificationConfigurationsResult")
                     .start("NotificationConfigurations");
-        for (NotificationConfiguration configuration : page.items()) {
+        for (AutoScalingNotifications.Configuration configuration : page.items()) {
             xml.start("member")
-               .elem("AutoScalingGroupName", configuration.getAutoScalingGroupName())
-               .elem("TopicARN", configuration.getTopicArn())
-               .elem("NotificationType", configuration.getNotificationType())
+               .elem("AutoScalingGroupName", configuration.group())
+               .elem("TopicARN", configuration.topicArn())
+               .elem("NotificationType", configuration.type())
                .end("member");
         }
         xml.end("NotificationConfigurations");
         if (page.nextToken() != null) {
             xml.elem("NextToken", page.nextToken());
         }
-        xml.end("DescribeNotificationConfigurationsResult")
-           .raw(AwsQueryResponse.responseMetadata())
-           .end("DescribeNotificationConfigurationsResponse");
-        return ok(xml.build());
+        return ok(xml.end("DescribeNotificationConfigurationsResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeNotificationConfigurationsResponse").build());
     }
 
     private Response handleDescribeScalingProcessTypes() {

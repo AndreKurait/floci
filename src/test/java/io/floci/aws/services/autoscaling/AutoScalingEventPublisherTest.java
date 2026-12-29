@@ -50,7 +50,7 @@ class AutoScalingEventPublisherTest {
         publisher.start();
         Instance instance = instance();
         ScalingActivity activity = activity();
-        publisher.launched(group(), instance, activity, null);
+        publisher.launched(group(), instance, activity);
 
         Map<String, Object> event = take();
         assertEquals("aws.autoscaling", event.get("Source"));
@@ -169,7 +169,7 @@ class AutoScalingEventPublisherTest {
             activity.setStartTime(NOW.plusNanos(123456789));
             Instance instance = instance();
             if ("launch".equals(transition)) {
-                fractional.launched(group(), instance, activity, null);
+                fractional.launched(group(), instance, activity);
             } else {
                 instance.setState(InstanceState.terminated());
                 AutoScalingEventPublisher.Termination termination = fractional.termination(group(), List.of("i-owned"), null);
@@ -193,7 +193,7 @@ class AutoScalingEventPublisherTest {
         publisher.start();
         Instance instance = instance();
         instance.setState(InstanceState.pending());
-        publisher.launched(group(), instance, activity(), null);
+        publisher.launched(group(), instance, activity());
         instance.setState(InstanceState.shuttingDown());
         AutoScalingEventPublisher.Termination termination = publisher.termination(group(), List.of("i-owned"), null);
         termination.activity(List.of("i-owned"), activity());
@@ -209,10 +209,10 @@ class AutoScalingEventPublisherTest {
         publisher.start();
         Instance instance = instance();
         instance.setOwnerId("999999999999");
-        publisher.launched(group(), instance, activity(), null);
+        publisher.launched(group(), instance, activity());
         instance.setOwnerId(ACCOUNT);
         instance.setRegion("us-east-1");
-        publisher.launched(group(), instance, activity(), null);
+        publisher.launched(group(), instance, activity());
         AutoScalingGroup invalid = group();
         invalid.setAutoScalingGroupArn("invalid");
         instance.setState(InstanceState.terminated());
@@ -232,8 +232,8 @@ class AutoScalingEventPublisherTest {
                 });
         publisher.start();
 
-        assertDoesNotThrow(() -> publisher.launched(group(), instance(), activity(), null));
-        assertDoesNotThrow(() -> publisher.launched(group(), instance(), activity(), null));
+        assertDoesNotThrow(() -> publisher.launched(group(), instance(), activity()));
+        assertDoesNotThrow(() -> publisher.launched(group(), instance(), activity()));
 
         assertNotNull(take());
         verify(bus, times(2)).putEvents(anyList(), eq(REGION));
@@ -266,7 +266,7 @@ class AutoScalingEventPublisherTest {
         activity.setStartTime(started);
         Instance instance = instance();
         if ("launch".equals(transition)) {
-            publisher.launched(group(), instance, activity, null);
+            publisher.launched(group(), instance, activity);
         } else {
             instance.setState(InstanceState.terminated());
             AutoScalingEventPublisher.Termination termination =
@@ -290,32 +290,15 @@ class AutoScalingEventPublisherTest {
     }
 
     @Test
-    void aLaunchTellsTheListenerWhatItsNotificationNeeds() {
-        List<AutoScalingLifecycleNotifier.Scaling> told = new ArrayList<>();
-
-        publisher.launched(group(), instance(), activity(), told::add);
-
-        assertEquals(1, told.size());
-        AutoScalingLifecycleNotifier.Scaling scaling = told.getFirst();
-        assertEquals("autoscaling:EC2_INSTANCE_LAUNCH", scaling.event());
-        assertEquals("activity-owned", scaling.activityId());
-        assertEquals("Launching a new EC2 instance: i-owned", scaling.description());
-        assertEquals("desired capacity change", scaling.cause());
-        assertEquals(NOW, scaling.started());
-        assertEquals(NOW, scaling.ended());
-        assertEquals("InProgress", scaling.statusCode());
-        assertEquals("", scaling.statusMessage());
-        assertEquals(50, scaling.progress());
-        assertEquals("i-owned", scaling.instanceId());
-        assertEquals("subnet-owned", scaling.subnetId());
-        assertEquals("cn-north-1a", scaling.zone());
-    }
-
-    @Test
-    void aTerminationTellsTheListenerOnlyOnceTheInstanceIsGone() {
-        List<AutoScalingLifecycleNotifier.Scaling> told = new ArrayList<>();
+    void aTerminationTellsTheListenerOnceTheInstanceIsGoneAndItsFailureDoesNotHoldBackTheEvent() throws Exception {
+        capture();
+        publisher.start();
+        List<String> told = new ArrayList<>();
         AutoScalingEventPublisher.Termination termination = publisher.termination(group(), List.of("i-owned"),
-                told::add);
+                (gone, activity) -> {
+                    told.add(gone.getInstanceId() + " " + activity.getActivityId());
+                    throw new IllegalStateException("The notifications are gone.");
+                });
         termination.activity(List.of("i-owned"), activity());
         Instance instance = instance();
         instance.setState(InstanceState.shuttingDown());
@@ -323,49 +306,10 @@ class AutoScalingEventPublisherTest {
         assertTrue(told.isEmpty());
 
         instance.setState(InstanceState.terminated());
-        termination.accept(instance);
+        assertDoesNotThrow(() -> termination.accept(instance));
 
-        assertEquals(1, told.size());
-        assertEquals("autoscaling:EC2_INSTANCE_TERMINATE", told.getFirst().event());
-        assertEquals("Terminating EC2 instance: i-owned", told.getFirst().description());
-        assertEquals("i-owned", told.getFirst().instanceId());
-        assertEquals("subnet-owned", told.getFirst().subnetId());
-    }
-
-    @Test
-    void aLaunchThatIsStillPendingTellsNoOne() {
-        List<AutoScalingLifecycleNotifier.Scaling> told = new ArrayList<>();
-        Instance instance = instance();
-        instance.setState(InstanceState.pending());
-
-        publisher.launched(group(), instance, activity(), told::add);
-
-        assertTrue(told.isEmpty());
-    }
-
-    @Test
-    void theListenerIsToldTheTimeToTheMillisecondAndItsFailureDoesNotHoldBackTheEvent() throws Exception {
-        capture();
-        AutoScalingEventPublisher fractional = new AutoScalingEventPublisher(bus, mapper,
-                Clock.fixed(NOW.plusSeconds(1).plusNanos(987654321), ZoneOffset.UTC));
-        fractional.start();
-        try {
-            List<AutoScalingLifecycleNotifier.Scaling> told = new ArrayList<>();
-            ScalingActivity activity = activity();
-            activity.setStartTime(NOW.plusNanos(123456789));
-
-            fractional.launched(group(), instance(), activity, told::add);
-            fractional.launched(group(), instance(), activity, scaling -> {
-                throw new IllegalStateException("The notifier is gone.");
-            });
-
-            assertEquals(NOW.plusSeconds(1).plusNanos(987654321), told.getFirst().ended());
-            assertEquals(NOW.plusNanos(123456789), told.getFirst().started());
-            take();
-            take();
-        } finally {
-            fractional.stop();
-        }
+        assertEquals(List.of("i-owned activity-owned"), told);
+        take();
     }
 
     private void capture() {

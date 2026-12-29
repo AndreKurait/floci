@@ -67,7 +67,7 @@ class AutoScalingRepairInventoryTest {
             repaired.add(call.getArgument(0) + "/" + names.getFirst());
             return List.of();
         });
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         try {
             reconciler.requestAll();
@@ -111,7 +111,7 @@ class AutoScalingRepairInventoryTest {
         when(service.repairInventoryPage(null, 4096)).thenReturn(page);
         when(service.autoScalingGroupAccountIds()).thenReturn(Set.of("222222222222"));
         when(service.describeAutoScalingGroups(null, null)).thenReturn(List.of(group("us-west-2", "tail")));
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         try {
             for (int index = 0; index < 4096; index++) {
@@ -144,7 +144,7 @@ class AutoScalingRepairInventoryTest {
                     new AccountAwareStorageBackend.AccountEntry<>("000000000001", "key-" + index, inventory.get(index)));
         }
         when(service.repairInventoryPage(null, 4096)).thenReturn(page);
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(
                 service, mock(Ec2Service.class), mock(ElbV2Service.class));
         try {
             reconciler.requestAll();
