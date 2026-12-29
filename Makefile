@@ -1878,7 +1878,7 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_batch_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
-	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py tools/aws/test_fetch_ram_conditions.py \
+	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
 	tools/aws/test_fetch_memorydb_conditions.py \
@@ -1955,6 +1955,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ec2_request_samples.py \
 	tools/aws/sources/ec2-condition-keys.json tools/aws/fetch_ec2_conditions.py \
 	tools/aws/test_fetch_ec2_conditions.py \
+	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py \
+	tools/aws/test_fetch_ram_conditions.py \
 	tools/aws/sources/ssm-session-permissions.json tools/aws/fetch_ssm_session_permissions.py \
 	tools/aws/test_fetch_ssm_session_permissions.py \
 	tools/aws/sources/rds-condition-keys.json tools/aws/fetch_rds_conditions.py \

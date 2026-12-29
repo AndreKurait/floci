@@ -5716,21 +5716,23 @@ floci populates:
   its `VpcId` ("The ID of the VPC") and `SubnetId`, a subnet's `ec2:Vpc` its `VpcId` ("The ID of the VPC the subnet is
   in"). EC2 answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no
   record of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
-  field of a structure it holds, by the field's name, or after the structure's or the type's: an instance's
-  `ec2:AvailabilityZone` and `ec2:Tenancy` are its `Placement.AvailabilityZone` and `Placement.Tenancy`, and its
-  `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A key one of the shape's own members ends as, or one two
-  structures hold, names none. Floci's instances hold no CPU, maintenance or network performance options yet, so their
-  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` stay absent, and Floci
-  makes no interruptible Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId`
-  and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A batch is evaluated once per resource, each
-  with its own keys. An EC2 request a service makes as a role has these keys of the resource it names as well. An
-  image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the
-  resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one and its `OwnerId`
-  where it has none (the key's `alias`, generated from that row, which `tools/aws/fetch_ec2_conditions.py` vendors, and
-  the member botocore documents as holding those aliases; the `OwnerId` the one member documented as an account's ID,
-  "The ID of the Amazon Web Services account that owns the image", as the row gives the key as the owner of the
-  resource), so the EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's
-  Amazon images through and refuses one of an image the account registers.
+  field of a structure it holds, by the field's name: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
+  `Placement.AvailabilityZone` and `Placement.Tenancy`. A key one of the shape's own members ends as, or one two
+  structures hold, names none. A key whose Service Authorization Reference row says what it holds of the type is the one
+  member botocore documents as that, and one whose row gives a few values is the one member whose enum holds them all,
+  from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's `ec2:VolumeSize` ("the size of the volume, in
+  GiB") is its `Size` ("The size of the volume, in GiBs"), its `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a
+  security group's `ec2:SecurityGroupID` its `GroupId`, a placement group's `ec2:PlacementGroupStrategy` ("cluster,
+  spread, or partition") its `Strategy`, and a VPC's `ec2:Tenancy` its `InstanceTenancy`. Floci makes no interruptible
+  Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A
+  batch is evaluated once per resource, each with its own keys. An EC2 request a service makes as a role has these keys
+  of the resource it names as well. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
+  `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
+  which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases; the
+  `OwnerId` the one member documented as an account's ID, "The ID of the Amazon Web Services account that owns the
+  image", as the row gives the key as the owner of the resource), so the EC2 User Guide's policy that "tests whether
+  ec2:Owner is amazon" lets a launch of the catalog's Amazon images through and refuses one of an image the account
+  registers.
 - EC2 keys whose name gives no member of the resource they are on (`members` in
   `tools/aws/sources/ec2-condition-keys.json`, which `tools/aws/fetch_ec2_conditions.py` vendors with the Service
   Authorization Reference's row of each key and botocore's sentence on the member): an instance's
@@ -5748,9 +5750,14 @@ floci populates:
   guide's policy on the hop limit, which it says also refuses such a launch, lets it through; the Spot Instances of an
   Auto Scaling group's mixed instances policy are checked as its launch template's market; and `CreateFleet` has no
   `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances.
-  Read in the same way: a key pair's `ec2:KeyPairName` and `ec2:KeyPairType`, a new one's type the `KeyType` its
-  `CreateKeyPair` gives, else `rsa`; a security group's `ec2:SecurityGroupID`, absent for the group a
-  `CreateSecurityGroup` makes, which has no ID yet; an Elastic IP address's `ec2:AllocationId`, `ec2:Domain` and
+  Read in the same way: an instance's `ec2:CpuOptionsAmdSevSnp`, "the state of AMD SEV-SNP CPU Options", its
+  `CpuOptions.AmdSevSnp`; its `ec2:InstanceAutoRecovery`, its `MaintenanceOptions.AutoRecovery`, `default` for a launch
+  that gives none; and its `ec2:InstanceBandwidthWeighting`, its `NetworkPerformanceOptions.BandwidthWeighting`, which
+  Floci's instances don't hold yet, so it is absent. AWS's row of `ec2:InstanceAutoRecovery` says "whether the instance
+  type supports auto recovery" and gives no values, so a policy on it may be decided otherwise there. And a key pair's
+  `ec2:KeyPairName` and `ec2:KeyPairType`, a new one's type the `KeyType` its `CreateKeyPair` gives, else `rsa`; a
+  security group's `ec2:SecurityGroupID`, absent for the group a `CreateSecurityGroup` makes, which has no ID yet; an
+  Elastic IP address's `ec2:AllocationId`, `ec2:Domain` and
   `ec2:PublicIpAddress`, the address it was allocated with also while it is associated; and a placement group's
   `ec2:PlacementGroupName`. `ec2:NewInstanceProfile`, "the ARN of the instance profile being attached", is the profile
   an `AssociateIamInstanceProfile` or a `ReplaceIamInstanceProfileAssociation` names, by its ARN or by its name
@@ -5758,24 +5765,25 @@ floci populates:
   `ec2:ManagedResourceOperator`, and a VPN connection's keys. A stack's instance, volume, key pair, VPC peering
   connection and placement group is checked on the whole request that makes it, right before it is made, so a policy
   that asks for `ec2:Encrypted` holds for a stack's volume too.
-- The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
-  a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
-  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
-  Reference types as an ARN that no member names, naming a resource type of its service, is the one member botocore
-  documents as the ARN of that type, which holds that ARN: an ECS service deployment's or service revision's
-  `ecs:cluster` and `ecs:service`, its `clusterArn` ("The ARN of the cluster that hosts the service") and `serviceArn`
-  ("The ARN of the service for this service deployment"), the Service Authorization Reference's "the ARN of an Amazon
-  ECS cluster" and "the ARN of an Amazon ECS service", and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its
-  `PlacementGroupArn` ("The Amazon Resource Name (ARN) of the cluster placement group in which the Capacity
-  Reservation was created"). An ECS daemon deployment's `ecs:daemon` is not read: botocore's `DaemonDeployment` holds
-  its daemon revisions' ARNs, not the daemon's. Nor is an ECS gateway route's `ecs:gateway`: botocore's `GatewayRoute`
-  holds no gateway's ARN, and no source says the key is the ARN of the gateway holding the route. Each is read from the
-  record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
-  caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
-  and the request's Region. A key whose member the record does not hold stays
-  absent: Floci's resource shares hold no `resourceShareConfiguration`, so their
-  `ram:RetainSharingOnAccountLeaveOrganization` is absent, and its ElastiCache snapshots no `KmsKeyId`, so their
-  `elasticache:KmsKeyId` is absent.
+- The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them: a
+  resource share invitation's `ram:ResourceShareName`, its `resourceShareName`; an IAM Identity Center application's
+  `sso:ApplicationAccount`, its `ApplicationAccount`. A resource share's `ram:ResourceShareName`, which the Service
+  Authorization Reference's row gives as "a resource share with the specified name" (vendored by
+  `tools/aws/fetch_ram_conditions.py`), is its `name`, the one member botocore documents as "The name of the resource
+  share". A key the Service Reference types as an ARN that no member names, naming a resource type of its service, is
+  the one member botocore documents as the ARN of that type, which holds that ARN: an ECS service deployment's or
+  service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` ("The ARN of the cluster that hosts the service")
+  and `serviceArn` ("The ARN of the service for this service deployment"), the Service Authorization Reference's "the
+  ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS service", and an EC2 Capacity Reservation's
+  `ec2:PlacementGroup`, its `PlacementGroupArn` ("The Amazon Resource Name (ARN) of the cluster placement group in which
+  the Capacity Reservation was created"). An ECS daemon deployment's `ecs:daemon` is not read: botocore's
+  `DaemonDeployment` holds its daemon revisions' ARNs, not the daemon's. Nor is an ECS gateway route's `ecs:gateway`:
+  botocore's `GatewayRoute` holds no gateway's ARN, and no source says the key is the ARN of the gateway holding the
+  route. Each is read from the record the service answers the caller with (`StoredResourceArns.heldRecord`), without
+  changing it: a share the caller may see, an invitation sent to it, an application of its account, a deployment or
+  revision of its account and the request's Region. A key whose member the record does not hold stays absent: Floci's
+  resource shares hold no `resourceShareConfiguration`, so their `ram:RetainSharingOnAccountLeaveOrganization` is
+  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and
@@ -7106,7 +7114,7 @@ floci populates:
   `CreateResourceShare`, `AssociateResourceShare` or `DisassociateResourceShare`, for `ForAnyValue` and `ForAllValues`,
   and `ram:RequestedPermissionArns` the `permissionArns` of a `CreateResourceShare`; AWS adds to that one the default
   permission of each resource type the request names no permission for, which Floci does not. A vendored source,
-  `tools/aws/sources/ram-condition-keys.json`, written by `tools/aws/fetch_ram_conditions.py` from the
+  `tools/aws/sources/ram-request-condition-keys.json`, written by `tools/aws/fetch_ram_request_conditions.py` from the
   [RAM User Guide](https://docs.aws.amazon.com/ram/latest/userguide/security-iam-policies.html) and the RAM API
   reference, gives them. The keys of a resource's type (`ram:RequestedResourceTypes`, `ram:RequestedResourceType`,
   `ram:RequestedPermissionResourceTypes`) and the keys of one value AWS recommends these over (`ram:Principal`,
