@@ -4105,6 +4105,24 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return publicKeyStore.get(keyPairId).map(PublicKey::getEncodedKey).orElse(null);
     }
 
+    /** The accounts that the cache behaviors of {@code config} trust as signers, each once. */
+    static List<String> activeTrustedSigners(DistributionConfig config) {
+        LinkedHashSet<String> accounts = new LinkedHashSet<>();
+        if (config != null) {
+            DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+            if (dflt != null && dflt.isTrustedSignersEnabled() && dflt.getTrustedSigners() != null) {
+                accounts.addAll(dflt.getTrustedSigners());
+            }
+            List<CacheBehavior> behaviors = config.getCacheBehaviors();
+            for (CacheBehavior behavior : behaviors == null ? List.<CacheBehavior>of() : behaviors) {
+                if (behavior.isTrustedSignersEnabled() && behavior.getTrustedSigners() != null) {
+                    accounts.addAll(behavior.getTrustedSigners());
+                }
+            }
+        }
+        return List.copyOf(accounts);
+    }
+
     public List<KeyGroup> activeTrustedKeyGroups(DistributionConfig config) {
         LinkedHashSet<String> ids = new LinkedHashSet<>();
         if (config != null) {

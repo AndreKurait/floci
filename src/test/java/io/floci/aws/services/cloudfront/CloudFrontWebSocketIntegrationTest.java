@@ -189,6 +189,21 @@ class CloudFrontWebSocketIntegrationTest {
     }
 
     @Test
+    void anUnsignedHandshakeIsRefusedWhereAnAccountIsTheSigner() {
+        DefaultCacheBehavior behavior = policyBehavior(ALL_VIEWER);
+        behavior.setTrustedSigners(List.of("self"));
+        Distribution distribution = createDistribution(behavior);
+        int before = originUpgrades.get();
+
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> connect(distribution, "/socket.io/?transport=websocket"));
+
+        UpgradeRejectedException rejected = assertInstanceOf(UpgradeRejectedException.class, failure.getCause());
+        assertEquals(403, rejected.getStatus());
+        assertEquals(before, originUpgrades.get());
+    }
+
+    @Test
     void relaysOriginRefusalOfUpgrade() {
         Distribution distribution = createDistribution(policyBehavior(ALL_VIEWER));
 

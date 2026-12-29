@@ -48,6 +48,10 @@ public interface CacheBehaviorSettings {
 
     void setTrustedKeyGroups(List<String> trustedKeyGroups);
 
+    void setTrustedSignersEnabled(boolean trustedSignersEnabled);
+
+    void setTrustedSigners(List<String> trustedSigners);
+
     default void setPathPattern(String pathPattern) {
         // DefaultCacheBehavior has no PathPattern; only CacheBehavior overrides this.
     }

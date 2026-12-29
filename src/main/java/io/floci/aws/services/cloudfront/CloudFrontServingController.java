@@ -387,7 +387,7 @@ public class CloudFrontServingController {
 
         List<String> trustedKeyGroups =
                 CloudFrontRequestRouter.trustedKeyGroupsFor(config, normalized);
-        if (!trustedKeyGroups.isEmpty()) {
+        if (!trustedKeyGroups.isEmpty() || CloudFrontRequestRouter.trustsAccounts(config, normalized)) {
             CloudFrontSignatureVerifier.Result verdict = verifySignedRequest(
                     dist, currentVertxRequest.getCurrent().request(), rawViewerPath, trustedKeyGroups);
             if (!verdict.allowed()) {
@@ -1315,7 +1315,7 @@ public class CloudFrontServingController {
                 return null;
             }
             List<String> trustedKeyGroups = CloudFrontRequestRouter.trustedKeyGroupsFor(config, normalized);
-            if (!trustedKeyGroups.isEmpty()
+            if ((!trustedKeyGroups.isEmpty() || CloudFrontRequestRouter.trustsAccounts(config, normalized))
                     && !verifySignedRequest(dist, request, rawViewerPath, trustedKeyGroups).allowed()) {
                 return null;
             }

@@ -1065,6 +1065,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (!trustedKeyGroups.isEmpty()) {
             target.setTrustedKeyGroups(trustedKeyGroups);
         }
+        List<String> trustedSigners = cfnStringList(node.path("TrustedSigners"), engine);
+        if (!trustedSigners.isEmpty()) {
+            target.setTrustedSigners(trustedSigners);
+        }
         List<Map<String, String>> functionAssociations = cfnFunctionAssociations(node, engine);
         if (!functionAssociations.isEmpty()) {
             target.setFunctionAssociations(functionAssociations);

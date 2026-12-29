@@ -140,7 +140,8 @@ public final class CloudFrontRequestRouter {
     /**
      * Returns the trusted key group IDs of the cache behavior that matches {@code normalizedPath} (the
      * same ordered-first, default-last resolution as {@link #matchTargetOriginId}). An empty list means
-     * the matched behavior serves public content — no request signature is required.
+     * the matched behavior serves public content — no request signature is required — unless it
+     * {@link #trustsAccounts trusts accounts}.
      */
     public static List<String> trustedKeyGroupsFor(DistributionConfig config, String normalizedPath) {
         List<CacheBehavior> behaviors = config.getCacheBehaviors();
@@ -161,6 +162,25 @@ public final class CloudFrontRequestRouter {
             return dflt.getTrustedKeyGroups();
         }
         return List.of();
+    }
+
+    /**
+     * Whether the cache behavior that matches {@code normalizedPath} has AWS accounts as signers. "As soon as you add
+     * the signer to your distribution, CloudFront starts to require that viewers use signed URLs or signed cookies"
+     * (Developer Guide, Specify signers), so a request needs a signature though it can only be verified with a key of
+     * the behavior's key groups: Floci's accounts have no CloudFront key pairs of their own.
+     */
+    static boolean trustsAccounts(DistributionConfig config, String normalizedPath) {
+        List<CacheBehavior> behaviors = config.getCacheBehaviors();
+        if (behaviors != null) {
+            for (CacheBehavior behavior : behaviors) {
+                if (pathPatternMatches(behavior.getPathPattern(), normalizedPath)) {
+                    return behavior.isTrustedSignersEnabled();
+                }
+            }
+        }
+        DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+        return dflt != null && dflt.isTrustedSignersEnabled();
     }
 
     /**
