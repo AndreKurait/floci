@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.TableClass;
 import software.amazon.awssdk.services.dynamodb.model.TimeToLiveStatus;
 import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.UpdateTimeToLiveRequest;
@@ -133,7 +134,8 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
              DynamoDbClient removingHalf = half.client();
              DynamoDbClient removing = both.client()) {
             create(admin, table);
-            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2")));
             assertDenied(local, "dynamodb:DeleteTableReplica", tableArn("eu-west-1", table),
                     () -> removingHere.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"))));
             assertDenied(half, "dynamodb:DeleteTable", tableArn("eu-west-1", table),
@@ -162,7 +164,8 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
              DynamoDbClient asCalled = called.client()) {
             create(admin, table);
             asLocal.updateTimeToLive(timeToLive(table, true));
-            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2")));
             assertDenied(local, action, tableArn("eu-west-1", table),
                     () -> asLocal.updateTimeToLive(timeToLive(table, false)));
             assertDenied(half, action, tableArn("us-west-2", table),
@@ -323,7 +326,8 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     }
 
     private static ReplicationGroupUpdate updated(String region) {
-        return ReplicationGroupUpdate.builder().update(u -> u.regionName(region)).build();
+        return ReplicationGroupUpdate.builder().update(u -> u.regionName(region).tableClassOverride(TableClass.STANDARD))
+                .build();
     }
 
     private static ReplicationGroupUpdate deleted(String region) {

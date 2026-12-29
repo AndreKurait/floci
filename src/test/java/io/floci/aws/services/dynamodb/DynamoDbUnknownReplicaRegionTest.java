@@ -5,11 +5,14 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,27 +30,30 @@ class DynamoDbUnknownReplicaRegionTest {
                 null, null);
     }
 
-    @Test
-    void updateTableRefusesAnUnknownReplicaRegionWithTheSupportedList() {
-        AwsException refused = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                "regiontable", List.of("local-1"), List.of(), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
+    @ParameterizedTest
+    @CsvSource({"Create, local-1", "Create, eu-fake-9", "Delete, local-1"})
+    void updateTableRefusesAnUnknownReplicaRegionWithTheSupportedList(String action, String replica) {
+        AwsException refused = assertThrows(AwsException.class, () -> updateTable(action, replica, false));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
-        String expectedStart = "Region local-1 is not supported. The latest version of global tables are only supported"
-                + " in the following regions: [ap-south-2, ap-south-1, eu-south-1, ";
+        String expectedStart = "Region " + replica + " is not supported. The latest version of global tables are only"
+                + " supported in the following regions: [ap-south-2, ap-south-1, eu-south-1, ";
         assertTrue(refused.getMessage().startsWith(expectedStart), refused.getMessage());
         assertTrue(refused.getMessage().endsWith("us-east-2, ap-southeast-7]."), refused.getMessage());
         assertEquals(36, refused.getMessage().substring(refused.getMessage().indexOf('[') + 1).split(", ").length);
     }
 
     @Test
-    void updateTableDoesNotRefuseAPublishedOrPatternAdmittedRegion() {
-        for (String replica : List.of("eu-west-1", "eu-fake-9")) {
-            AwsException error = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                    "regiontable", List.of(replica), List.of(), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
-            assertFalse(error.getMessage().contains("is not supported"), error.getMessage());
-        }
+    void updateTableTakesAPublishedRegionAndAnyOtherWhereUnknownOnesAreAllowed() {
+        assertDoesNotThrow(() -> updateTable("Create", "eu-west-1", false));
+        assertDoesNotThrow(() -> updateTable("Create", "local-1", true));
+    }
+
+    private static void updateTable(String action, String replica, boolean unknownRegionsAllowed) throws Exception {
+        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(new ObjectMapper().readTree(
+                "{\"ReplicaUpdates\":[{\"" + action + "\":{\"RegionName\":\"" + replica + "\"}}]}"),
+                "us-east-1", unknownRegionsAllowed);
     }
 
     @Test
@@ -66,16 +72,6 @@ class DynamoDbUnknownReplicaRegionTest {
                 + 1).split(", ").length);
         assertTrue(second.getMessage().contains("Value 'foo' at 'replicationGroup.2.member.regionName'"),
                 second.getMessage());
-    }
-
-    @Test
-    void updateTableRefusesAnUnknownReplicaToDeleteWithTheSameWords() {
-        AwsException refused = assertThrows(AwsException.class, () -> service.validateReplicaUpdates(
-                "regiontable", List.of(), List.of("local-1"), List.of(), DynamoDbConsistencyChange.NONE, "us-east-1"));
-
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().startsWith("Region local-1 is not supported. The latest version of global tables"
-                + " are only supported in the following regions: ["), refused.getMessage());
     }
 
     @Test
