@@ -202,13 +202,13 @@ Environment variables: `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD`, `FLOCI_DOCKER_B
 
 ### Concurrent container launches
 
-Floci sends at most `max-concurrent-launches` container creates and starts to the daemon at once, so a burst of container work (a pipeline stage starting a dozen containers, a fan-out of Lambda cold starts) reaches it a few at a time instead of all at once. The rest wait up to `launch-slot-timeout-seconds` for one to finish, and a launch that waits longer fails. If that is not set, they wait as long as `connection-request-timeout-seconds`; set it higher where a slow disk holds up the creates, for example while it writes images that were pulled just before. The default of `max-concurrent-launches`, 0, means twice the CPUs Floci sees and at least 4. Image pulls, stops, removes and every other Docker call are not limited by it:
+Floci sends at most `max-concurrent-launches` container creates and starts to the daemon at once, so a burst of container work (a pipeline stage starting a dozen containers, a fan-out of Lambda cold starts) reaches it a few at a time instead of all at once. The remaining launches wait up to `launch-slot-timeout-seconds` for a slot. A launch that exceeds this timeout fails. When unset, the wait defaults to `connection-request-timeout-seconds`. Set a longer launch timeout to absorb bursts while keeping the existing timeout for acquiring an HTTP connection. The default, 0, means twice the CPUs Floci sees and at least 4. Image pulls, stops, removes and every other Docker call are not limited by it:
 
 ```yaml
 floci:
   docker:
     max-concurrent-launches: 0
-    launch-slot-timeout-seconds: 300
+    launch-slot-timeout-seconds: 120
 ```
 
 Environment variables: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`, `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS`
