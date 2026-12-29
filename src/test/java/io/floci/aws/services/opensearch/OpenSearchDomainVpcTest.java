@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.OpenSearchVpcEndpoint;
 import io.floci.aws.services.opensearch.model.VpcOptions;
@@ -36,11 +37,12 @@ class OpenSearchDomainVpcTest {
         service.vpcResources = new NamedVpcs();
     }
 
-    // Catches: an endpoint of another account refused, or an endpoint to another domain or Region admitted.
+    // Catches: an endpoint of an authorized account refused, or an endpoint to another domain or Region admitted.
     @Test
     void aVpcDomainIsReachedInItsOwnVpcAndEachOfItsEndpoints() {
         Domain domain = new Domain();
         domain.setVpcOptions(options("vpc-1", "subnet-1"));
+        domain.setAuthorizedPrincipals(List.of(new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT, OTHER, null)));
         when(domains.findDomainForAccount(ACCOUNT, ARN)).thenReturn(Optional.of(domain));
         VpcResource own = NamedVpcs.named(ACCOUNT, REGION, "vpc-1", "subnet-1")
                 .behind(new VpcResource.Ingress(ARN, ACCOUNT, List.of("sg-vpc-1"), 443));
@@ -52,6 +54,26 @@ class OpenSearchDomainVpcTest {
 
         assertEquals(own.and(NamedVpcs.named(OTHER, REGION, "vpc-2", "subnet-2").behind(new VpcResource.Ingress(
                 "VPC endpoint aos-of-vpc-2 to " + ARN, OTHER, List.of("sg-vpc-2"), 443))), service.vpcOf(ARN));
+    }
+
+    // Catches: the VPCs of an account whose access was revoked, or that a domain created again under the same name
+    // never authorized, still admitted; or the owner's own endpoint asked for an authorization.
+    @Test
+    void anEndpointOfAnAccountThatIsNotAuthorizedLeadsNowhere() {
+        Domain domain = new Domain();
+        domain.setVpcOptions(options("vpc-1", "subnet-1"));
+        domain.setAuthorizedPrincipals(List.of(
+                new AuthorizedPrincipal(AuthorizedPrincipal.SERVICE, OTHER, null),
+                new AuthorizedPrincipal(AuthorizedPrincipal.ACCOUNT, "333333333333", null)));
+        when(domains.findDomainForAccount(ACCOUNT, ARN)).thenReturn(Optional.of(domain));
+        endpoints.putForAccount(OTHER, REGION + "::aos-1", endpoint(ARN, "vpc-2", "subnet-2"));
+        endpoints.putForAccount(ACCOUNT, REGION + "::aos-2", endpoint(ARN, "vpc-3", "subnet-3"));
+
+        assertEquals(NamedVpcs.named(ACCOUNT, REGION, "vpc-1", "subnet-1")
+                .behind(new VpcResource.Ingress(ARN, ACCOUNT, List.of("sg-vpc-1"), 443))
+                .and(NamedVpcs.named(ACCOUNT, REGION, "vpc-3", "subnet-3").behind(new VpcResource.Ingress(
+                        "VPC endpoint aos-of-vpc-3 to " + ARN, ACCOUNT, List.of("sg-vpc-3"), 443))),
+                service.vpcOf(ARN));
     }
 
     // Catches: a domain looked up in the default account, which a connection without a request falls back to, and so

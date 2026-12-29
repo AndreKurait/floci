@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -56,6 +57,10 @@ public class Domain {
 
     @JsonProperty("VPCOptions")
     private VpcOptions vpcOptions;
+
+    /** The principals that can create VPC endpoints for the domain, besides its own account. */
+    @JsonProperty("AuthorizedPrincipals")
+    private List<AuthorizedPrincipal> authorizedPrincipals;
 
     @JsonProperty("AdvancedSecurityOptions")
     private AdvancedSecurityOptions advancedSecurityOptions;
@@ -454,6 +459,14 @@ public class Domain {
 
     public void setSecurityFrontPort(Integer securityFrontPort) {
         this.securityFrontPort = securityFrontPort;
+    }
+
+    public List<AuthorizedPrincipal> getAuthorizedPrincipals() {
+        return authorizedPrincipals == null ? List.of() : authorizedPrincipals;
+    }
+
+    public void setAuthorizedPrincipals(List<AuthorizedPrincipal> authorizedPrincipals) {
+        this.authorizedPrincipals = authorizedPrincipals;
     }
 
     public Instant getCreatedAt() {
