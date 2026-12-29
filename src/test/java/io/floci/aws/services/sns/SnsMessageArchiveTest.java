@@ -202,7 +202,8 @@ class SnsMessageArchiveTest {
     }
 
     private static ArchivedMessage message(String topicArn, String text, Instant publishedAt, String key) {
-        return new ArchivedMessage(topicArn, "id-" + text, publishedAt, text, null, null, Map.of(), "group", text, key);
+        return new ArchivedMessage(topicArn, "id-" + text, publishedAt, text, null, null, Map.of(), "group", text, key,
+                null);
     }
 
     private static Topic topic(String arn, String archivePolicy) {

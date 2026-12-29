@@ -351,10 +351,13 @@ public class SnsJsonHandler {
         Map<String, MessageAttributeValue> attributes = SnsMessageAttributes.parse(request.path("MessageAttributes"));
 
         requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
-        String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
-                messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
+        SnsService.PublishedMessage published = snsService.publishMessage(topicArn, targetArn, phoneNumber, message,
+                subject, messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("MessageId", messageId);
+        response.put("MessageId", published.messageId());
+        if (published.sequenceNumber() != null) {
+            response.put("SequenceNumber", published.sequenceNumber());
+        }
         return Response.ok(response).build();
     }
 
@@ -427,6 +430,9 @@ public class SnsJsonHandler {
             ObjectNode item = objectMapper.createObjectNode();
             item.put("Id", s[0]);
             item.put("MessageId", s[1]);
+            if (s[2] != null) {
+                item.put("SequenceNumber", s[2]);
+            }
             successful.add(item);
         }
         ArrayNode failed = response.putArray("Failed");

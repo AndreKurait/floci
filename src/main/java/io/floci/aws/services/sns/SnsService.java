@@ -221,6 +221,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final SnsMessageSigner messageSigner;
     private final SnsMessageArchive archive;
     private final Clock clock;
+    private final SnsSequenceNumbers sequenceNumbers;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -325,6 +326,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
                Clock clock) {
         this.clock = clock;
+        this.sequenceNumbers = new SnsSequenceNumbers(clock);
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -439,6 +441,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
                Clock clock, SSLContext sslContext, RetryScheduler retryScheduler) {
         this.clock = clock;
+        this.sequenceNumbers = new SnsSequenceNumbers(clock);
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -1847,6 +1850,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                           String subject, String messageStructure,
                           Map<String, MessageAttributeValue> messageAttributes,
                           String messageGroupId, String messageDeduplicationId, String region) {
+        return publishMessage(topicArn, targetArn, phoneNumber, message, subject, messageStructure, messageAttributes,
+                messageGroupId, messageDeduplicationId, region).messageId();
+    }
+
+    /** What Publish answers; {@code sequenceNumber} is null for anything but a FIFO topic. */
+    public record PublishedMessage(String messageId, String sequenceNumber) {
+    }
+
+    public PublishedMessage publishMessage(String topicArn, String targetArn, String phoneNumber, String message,
+                                           String subject, String messageStructure,
+                                           Map<String, MessageAttributeValue> messageAttributes,
+                                           String messageGroupId, String messageDeduplicationId, String region) {
         if (topicArn == null && targetArn == null && phoneNumber == null) {
             throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
         }
@@ -1860,13 +1875,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (phoneNumber != null) {
             checkContent(message, subject, messageAttributes);
             requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
-            return recordSms(phoneNumber, message, subject, region);
+            return new PublishedMessage(recordSms(phoneNumber, message, subject, region), null);
         }
 
         String effectiveArn = topicArn != null ? topicArn : targetArn;
         if (isEndpointArn(effectiveArn)) {
-            return publishToEndpoint(effectiveArn, message, subject, messageStructure,
-                    messageAttributes, payloadSize, region);
+            return new PublishedMessage(publishToEndpoint(effectiveArn, message, subject, messageStructure,
+                    messageAttributes, payloadSize, region), null);
         }
         if (isPlatformApplicationArn(effectiveArn)) {
             throw new AwsException("InvalidParameter",
@@ -1918,10 +1933,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         });
     }
 
-    private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
-                                  String subject, String messageStructure,
-                                  Map<String, MessageAttributeValue> messageAttributes,
-                                  String messageGroupId, String messageDeduplicationId, String region) {
+    private PublishedMessage publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
+                                            String subject, String messageStructure,
+                                            Map<String, MessageAttributeValue> messageAttributes,
+                                            String messageGroupId, String messageDeduplicationId, String region) {
         checkContent(message, subject, messageAttributes);
         validateTopicMessageStructure(message, messageStructure);
 
@@ -1933,15 +1948,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String dedupId = deduplicationId(message, messageDeduplicationId, isFifo && contentBased);
         if (isFifo && isDuplicate(effectiveArn, messageGroupId, dedupId, isGroupScopedDeduplication(topic))) {
             LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
-            return UUID.randomUUID().toString();
+            return new PublishedMessage(UUID.randomUUID().toString(), sequenceNumbers.next());
         }
 
         String messageId = UUID.randomUUID().toString();
+        String sequenceNumber = isFifo ? sequenceNumbers.next() : null;
         fanOut(topic, new ArchivedMessage(effectiveArn, messageId, now(), message, subject, messageStructure,
-                messageAttributes, messageGroupId, dedupId, encryptionKey(topic)), signatureVersion(topic),
-                () -> subscriptionsByTopic(effectiveArn, region));
+                messageAttributes, messageGroupId, dedupId, encryptionKey(topic), sequenceNumber),
+                signatureVersion(topic), () -> subscriptionsByTopic(effectiveArn, region));
         LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
-        return messageId;
+        return new PublishedMessage(messageId, sequenceNumber);
     }
 
     /** The time now, in milliseconds as a notification shows it. */
@@ -1973,7 +1989,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void deliverToAll(ArchivedMessage message, String signatureVersion, List<Subscription> subscriptions) {
         Notification notification = new Notification(message.messageId(),
-                MESSAGE_TIMESTAMP.format(message.publishedAt()), signatureVersion, new HashMap<>(), false);
+                MESSAGE_TIMESTAMP.format(message.publishedAt()), message.sequenceNumber(), signatureVersion,
+                new HashMap<>(), false);
         JsonNode parsedBody = null;
         boolean bodyParseAttempted = false;
         for (Subscription sub : subscriptions) {
@@ -2034,7 +2051,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             for (ArchivedMessage message : archive.replayed(topic, replay.get(), clock.instant())) {
                 deliverMatching(sub, message, isMessageBodyScope(sub) ? tryParseBody(message.message()) : null,
                         new Notification(message.messageId(), MESSAGE_TIMESTAMP.format(message.publishedAt()),
-                                signatureVersion(topic), new HashMap<>(), true));
+                                message.sequenceNumber(), signatureVersion(topic), new HashMap<>(), true));
             }
         } catch (AwsException refused) {
             LOG.warnv("SNS cannot replay the archive of {0} to {1}: {2}", topicArn, sub.getEndpoint(),
@@ -2545,6 +2562,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The entries SNS took, each an ID, a message ID and a sequence number or null, and those it refused. */
     public record BatchPublishResult(List<String[]> successful, List<String[]> failed) {
     }
 
@@ -2617,16 +2635,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             String messageDeduplicationId = deduplicationId(message, (String) entry.get("MessageDeduplicationId"),
                     isFifo && contentBased);
             if (isFifo && isDuplicate(topicArn, messageGroupId, messageDeduplicationId, groupScopedDedup)) {
-                successful.add(new String[]{id, UUID.randomUUID().toString()});
+                successful.add(new String[]{id, UUID.randomUUID().toString(), sequenceNumbers.next()});
                 continue;
             }
 
             String messageId = UUID.randomUUID().toString();
+            String sequenceNumber = isFifo ? sequenceNumbers.next() : null;
             fanOut(topic, new ArchivedMessage(topicArn, messageId, publishedAt, message, subject, messageStructure,
                     SnsPublishChecks.attributesOf(entry), messageGroupId, messageDeduplicationId,
-                    encryptionKey(topic)), version, subscriptions);
+                    encryptionKey(topic), sequenceNumber), version, subscriptions);
             LOG.debugv("Batch published message {0} (id={1}) to {2}", messageId, id, topicArn);
-            successful.add(new String[]{id, messageId});
+            successful.add(new String[]{id, messageId, sequenceNumber});
         }
         return new BatchPublishResult(successful, failed);
     }
@@ -3748,10 +3767,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * What every subscriber of one published message shares. AWS stamps and signs a publish once. A replayed message
      * "retains the same content, MessageId, and Timestamp as the original" and is marked as replayed.
      */
-    private record Notification(String messageId, String timestamp, String signatureVersion,
+    private record Notification(String messageId, String timestamp, String sequenceNumber, String signatureVersion,
                                 Map<String, String> signatures, boolean replayed) {
 
         void mark(ObjectNode notification) {
+            if (sequenceNumber != null) {
+                notification.put("SequenceNumber", sequenceNumber);
+            }
             if (replayed) {
                 notification.put("Replayed", true);
             }

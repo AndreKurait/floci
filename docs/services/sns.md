@@ -489,6 +489,10 @@ A FIFO topic can deliver to both FIFO and standard SQS queues. SNS passes the de
 For a standard queue, SNS omits it from both raw and wrapped deliveries. A standard subscription dead-letter
 queue also receives the message without a `MessageDeduplicationId`. Topic deduplication still applies.
 
+`Publish` and `PublishBatch` answer a `SequenceNumber` for each message of a FIFO topic, 20 digits that rise with every
+message, and its notification carries the number too. A raw delivery is the message alone, so it has none. The messages
+of a standard topic have no number.
+
 `CreateTopic` needs `FifoTopic=true` for a name ending in `.fifo`, and refuses it for any other name. A name and
 `FifoTopic` that do not match fail with `InvalidParameter` (`Invalid parameter: Topic Name`), also when a topic of
 that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:
@@ -558,7 +562,7 @@ aws sns subscribe --topic-arn $TOPIC_ARN --protocol sqs --notification-endpoint 
   `SetSubscriptionAttributes` stores it, and nothing is replayed.
 - After a replay with an `EndingPoint` the subscription is paused: it gets no message published at that time or later
   until its replay policy is changed, or removed with `{}`.
-- A replayed message keeps its `MessageId`, `Timestamp` and deduplication ID, and its notification has
+- A replayed message keeps its `MessageId`, `SequenceNumber`, `Timestamp` and deduplication ID, and its notification has
   `"Replayed": true`. A raw delivery is not marked. An SQS FIFO queue drops one it got in the last five minutes.
 - `GetSubscriptionAttributes` returns `ReplayStatus`: `Completed`, `Failed`, or `Pending` before the confirmation.
   Floci replays within the request, so it never returns `In progress`.

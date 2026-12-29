@@ -89,7 +89,8 @@ class SnsMessageArchiveIntegrationTest {
         assertEquals(List.of("first", "second", "third", "fourth", "fifth"), texts(replayed));
         for (int i = 0; i < original.size(); i++) {
             assertTrue(replayed.get(i).path("Replayed").asBoolean());
-            for (String kept : List.of("MessageId", "Timestamp", "TopicArn")) {
+            for (String kept : List.of("MessageId", "SequenceNumber", "Timestamp", "TopicArn")) {
+                assertTrue(original.get(i).has(kept), kept);
                 assertEquals(original.get(i).path(kept), replayed.get(i).path(kept), kept);
             }
         }

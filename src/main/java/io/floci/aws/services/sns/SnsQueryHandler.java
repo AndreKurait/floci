@@ -445,10 +445,11 @@ public class SnsQueryHandler {
 
         try {
             requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
-            String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
-                    messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
+            SnsService.PublishedMessage published = snsService.publishMessage(topicArn, targetArn, phoneNumber,
+                    message, subject, messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
 
-            String result = new XmlBuilder().elem("MessageId", messageId).build();
+            String result = new XmlBuilder().elem("MessageId", published.messageId())
+                    .elem("SequenceNumber", published.sequenceNumber()).build();
             return Response.ok(AwsQueryResponse.envelope("Publish", AwsNamespaces.SNS, result)).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -611,7 +612,7 @@ public class SnsQueryHandler {
 
             XmlBuilder xml = new XmlBuilder().start("Successful");
             for (String[] s : result.successful()) {
-                xml.start("member").elem("Id", s[0]).elem("MessageId", s[1]).end("member");
+                xml.start("member").elem("Id", s[0]).elem("MessageId", s[1]).elem("SequenceNumber", s[2]).end("member");
             }
             xml.end("Successful").start("Failed");
             for (String[] f : result.failed()) {
