@@ -19,22 +19,27 @@ import java.util.regex.Pattern;
  * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_security_group_ingress_permission_without_a_protocol_rejected.py">
  * none</a>; for TCP and UDP ports that are
  * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_egress_tcp_rule_without_a_port_range_rejected.py">
- * missing</a> or
+ * missing</a>,
  * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_ec2mr_inv2_authorize_ingress_rejects_an_inverted_port_range.py">
- * in reverse</a>; for
+ * in reverse</a>,
+ * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/ec2/security-group-ingress-port-bounds-by-protocol.json">
+ * below 0</a> or
+ * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/ec2/sshp-traj-ssh-ingress-rule-authoring-mistakes.json">
+ * above 65535</a>; for ICMP and ICMPv6 types and codes that are
+ * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/ec2/security-group-ingress-icmp-type-and-code-validation.json">
+ * missing or above 255</a>, for
  * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_security_group_icmp_all_types_with_one_code_rejected.py">
  * one code of every ICMP type</a> and for
  * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_authorize_ingress_icmpv6_without_ports_stored_as_all_types_and_codes.py">
- * ICMPv6 without a type</a>. ICMP needs a type and a code too, by the page of
- * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_IpPermission.html">IpPermission</a>, but what AWS
- * answers without them is not recorded. Neither is its answer to a port, type or code that cannot exist: such a rule is
- * kept and matches nothing.
+ * ICMPv6 without a type</a>. A type or code below -1 is not recorded and is refused like one above 255.
  */
 final class SecurityGroupRuleTraffic {
 
     private static final String INVALID = "InvalidParameterValue";
     /** Every ICMP type, or every code. */
     private static final int ALL = -1;
+    private static final int LAST_PORT = 65535;
+    private static final int LAST_ICMP = 255;
     private static final Pattern NUMBER = Pattern.compile("0|[1-9][0-9]{0,2}");
 
     private SecurityGroupRuleTraffic() {
@@ -47,8 +52,13 @@ final class SecurityGroupRuleTraffic {
         Integer to = SecurityGroupPolicy.keptPort(protocol, permission.getToPort());
         switch (protocol) {
             case "tcp", "udp" -> requirePortRange(from, to);
-            case "icmp" -> requireTypeAndCode(permission.getFromPort(), permission.getToPort());
-            case "icmpv6" -> requireEveryTypeFromIpv4(permission, from, to);
+            case "icmp" -> requireTypeAndCode("ICMP", permission.getFromPort(), permission.getToPort());
+            case "icmpv6" -> {
+                requireEveryTypeFromIpv4(permission, from, to);
+                if (permission.getFromPort() != null || permission.getToPort() != null) {
+                    requireTypeAndCode("ICMPv6", permission.getFromPort(), permission.getToPort());
+                }
+            }
             default -> { }
         }
         permission.setIpProtocol(protocol);
@@ -61,18 +71,29 @@ final class SecurityGroupRuleTraffic {
             throw new AwsException(INVALID, "Invalid value for portRange. Must specify both from and to ports with"
                     + " TCP/UDP.", 400);
         }
+        requireInRange("TCP/UDP (from) port", from, 0, LAST_PORT);
+        requireInRange("TCP/UDP (to) port", to, 0, LAST_PORT);
         if (from > to) {
             throw new AwsException(INVALID, "Invalid TCP/UDP port range(" + from + ":" + to + ")", 400);
         }
     }
 
-    private static void requireTypeAndCode(Integer type, Integer code) {
+    private static void requireTypeAndCode(String protocol, Integer type, Integer code) {
         if (type == null || code == null) {
-            throw new AwsException(INVALID, "Invalid value for portRange. Must specify both from and to ports with"
-                    + " ICMP.", 400);
+            throw new AwsException(INVALID, "Invalid value for portRange. Must specify both from and to ports with "
+                    + protocol + ".", 400);
         }
         if (type == ALL && code != ALL) {
-            throw new AwsException(INVALID, "Wildcard ICMP type MUST have wildcard ICMP code", 400);
+            throw new AwsException(INVALID, "Wildcard " + protocol + " type MUST have wildcard " + protocol + " code",
+                    400);
+        }
+        requireInRange(protocol + " type", type, ALL, LAST_ICMP);
+        requireInRange(protocol + " code", code, ALL, LAST_ICMP);
+    }
+
+    private static void requireInRange(String what, int value, int first, int last) {
+        if (value < first || value > last) {
+            throw new AwsException(INVALID, what + " (" + value + ") out of range", 400);
         }
     }
 
