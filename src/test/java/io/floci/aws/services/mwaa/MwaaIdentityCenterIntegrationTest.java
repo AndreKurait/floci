@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.mwaa.model.Environment;
 import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
@@ -13,6 +14,7 @@ import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -23,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -139,6 +142,26 @@ class MwaaIdentityCenterIntegrationTest {
                 assertThrows(SignInException.class, () -> signIn.user(unassigned)).getMessage());
         assertEquals("Could not look up your user information from IAM Identity Center.",
                 assertThrows(SignInException.class, () -> signIn.user(nobody)).getMessage());
+    }
+
+    @Test
+    void aUserDisabledAfterTheyConfirmedTheirCodeIsRefusedAndHasNoAccess() {
+        String userId = user("ivy");
+        assign("Disabled" + suffix, "PT1H", ACCOUNT, userId, "USER");
+        IdentityCenterSignIn signIn = signIn();
+        DeviceCode code = signIn.start();
+        oidc.authorizeDevice(code.userCode(), userId);
+        assertTrue(signIn.hasAccess(userId));
+
+        ObjectNode disable = JacksonConfig.jsonMapper().createObjectNode()
+                .put("IdentityStoreId", ssoAdmin.getIdentityStoreId()).put("UserId", userId);
+        disable.putArray("Operations").addObject().put("AttributePath", "userStatus")
+                .put("AttributeValue", "DISABLED");
+        identityStore.updateUser(disable);
+
+        assertFalse(signIn.hasAccess(userId));
+        assertEquals("An error occurred. Please restart the sign-in process.",
+                assertThrows(SignInException.class, () -> signIn.user(code)).getMessage());
     }
 
     @Test

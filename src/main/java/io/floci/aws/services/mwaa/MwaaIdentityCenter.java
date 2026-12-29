@@ -189,6 +189,11 @@ public class MwaaIdentityCenter {
                     () -> checks.open(environmentArn, user, role));
         }
 
+        @Override
+        public boolean hasAccess(String userId) {
+            return !identityStore.lostAccess(userId);
+        }
+
         private List<Role> rolesOf(String userId, SsoInstance instance) {
             try {
                 if (identityStore.findUser(instance.identityStoreId(), userId).isEmpty()) {

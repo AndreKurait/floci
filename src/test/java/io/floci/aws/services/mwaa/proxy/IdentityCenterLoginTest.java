@@ -185,6 +185,21 @@ class IdentityCenterLoginTest {
         assertEquals("forwarded /dags", getAs("Bearer a.jwt.token").body());
     }
 
+    @Test
+    void airflowGetsNoTokenOfAUserWhoLostAccess() throws Exception {
+        String token = "_token=a.jwt.token";
+        signIn.roles = List.of(new Role("Airflow", "arn:aws:sso:::permissionSet/Airflow", Duration.ofHours(1)));
+        get(PATH, start("/"));
+        assertEquals("forwarded /dags with " + token, get("/dags", token).body());
+
+        signIn.lost = "user-1";
+        assertEquals("forwarded /dags", get("/dags", token).body());
+        assertEquals("forwarded /dags", getAs("Bearer a.jwt.token").body());
+
+        signIn.lost = "user-2";
+        assertEquals("forwarded /dags with " + token, get("/dags", token).body());
+    }
+
     private HttpResponse<String> getAs(String authorization) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create(url + "/dags")).header("Authorization", authorization)
                 .build(), HttpResponse.BodyHandlers.ofString());
@@ -257,6 +272,7 @@ class IdentityCenterLoginTest {
         private volatile Instant expiresAt = Instant.now().plusSeconds(600);
         private volatile int answers;
         private volatile String session;
+        private volatile String lost;
 
         @Override
         public DeviceCode start() {
@@ -276,6 +292,11 @@ class IdentityCenterLoginTest {
         @Override
         public Optional<String> session(User user, Role role) {
             return Optional.ofNullable(session).map(name -> name + " of " + user.id() + " as " + role.name());
+        }
+
+        @Override
+        public boolean hasAccess(String userId) {
+            return !userId.equals(lost);
         }
 
         private void refuse() {
