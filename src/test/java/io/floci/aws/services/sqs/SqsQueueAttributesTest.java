@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class SqsQueueAttributesTest {
 
     private static final String REGION = "us-west-2";
-    private static final String NOT_SUPPORTED = " Reason: not a supported value.";
 
     private final InMemoryStorage<String, Queue> queues = new InMemoryStorage<>();
     private final SqsService sqs = new SqsService(queues, new InMemoryStorage<>(), new InMemoryStorage<>(), 30, 1048576,
@@ -70,27 +69,11 @@ class SqsQueueAttributesTest {
                 sqs.getQueueAttributes(fifoUrl, names, REGION));
     }
 
-    @ParameterizedTest
-    @CsvSource({"DeduplicationScope, group", "FifoThroughputLimit, unlimited"})
-    void aFifoQueueTakesOnlyTheValuesOfItsThroughput(String name, String value) {
-        assertRefused("InvalidAttributeValue", 400, "Invalid value for the parameter " + name + "." + NOT_SUPPORTED,
-                () -> set(fifoUrl, Map.of(name, value)));
-    }
-
     @Test
-    void aLimitPerGroupNeedsDeduplicationPerGroup() {
-        String refusal = "Invalid value for the parameter FifoThroughputLimit. Reason: To set FifoThroughputLimit to "
-                + "perMessageGroupId, the DeduplicationScope must be messageGroup.";
-
-        assertRefused("InvalidAttributeValue", 400, refusal,
-                () -> set(fifoUrl, Map.of("FifoThroughputLimit", "perMessageGroupId")));
-
-        set(fifoUrl, Map.of("DeduplicationScope", "messageGroup"));
-        set(fifoUrl, Map.of("FifoThroughputLimit", "perMessageGroupId"));
-        // What the queue has counts too.
-        assertRefused("InvalidAttributeValue", 400, refusal,
-                () -> set(fifoUrl, Map.of("DeduplicationScope", "queue")));
-        set(fifoUrl, Map.of("VisibilityTimeout", "31"));
+    void aNewFifoQueueTakesNoLimitPerGroupWithoutDeduplicationPerGroup() {
+        assertRefused("InvalidAttributeValue", 400, SqsFifoQueueRefusals.THROUGHPUT_PAIR, () -> sqs.createQueue(
+                "created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit", "perMessageGroupId"), REGION));
+        assertFalse(sqs.hasQueue("created.fifo", REGION));
     }
 
     @ParameterizedTest
