@@ -55,8 +55,8 @@ class SecurityHubFindingsServiceTest {
     private AccountAwareStorageBackend<Map<String, ObjectNode>> storage;
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
+    private AutomationRuleService rules;
     private final SecurityHubEventPublisher events = mock(SecurityHubEventPublisher.class);
-    private final SecurityHubAutomationRulesService rules = mock(SecurityHubAutomationRulesService.class);
 
     @BeforeEach
     void setUp() {
@@ -65,8 +65,9 @@ class SecurityHubFindingsServiceTest {
         SecurityHubState state = new SecurityHubState();
         state.setEnabled(true);
         when(hub.state(anyString())).thenReturn(state);
-        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT), events, rules,
-                Clock.systemUTC());
+        rules = mock(AutomationRuleService.class);
+        when(rules.findingRules(anyString())).thenReturn(new FindingRules(List.of()));
+        service = service(ACCOUNT);
     }
 
     @Test
@@ -107,14 +108,14 @@ class SecurityHubFindingsServiceTest {
     void importedFindingSurvivesPersistentStoreRestart() {
         StorageFactory firstFactory = persistentFactory();
         SecurityHubFindingsService first = new SecurityHubFindingsService(firstFactory, hub,
-                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
+                rules, new RegionResolver(REGION, ACCOUNT), events, Clock.systemUTC());
         assertEquals(1, first.batchImportFindings(REGION, batch(finding("persisted", ACCOUNT, REGION)))
                 .successCount());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
-                new RegionResolver(REGION, ACCOUNT), events, rules, Clock.systemUTC());
+                rules, new RegionResolver(REGION, ACCOUNT), events, Clock.systemUTC());
         assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
@@ -848,8 +849,7 @@ class SecurityHubFindingsServiceTest {
         differentFilter.set("RecordState", predicates("ACTIVE", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(differentFilter, 1, first.nextToken()))).getErrorCode());
-        SecurityHubFindingsService other = new SecurityHubFindingsService(storage, hub,
-                new RegionResolver(REGION, OTHER_ACCOUNT), events, rules, Clock.systemUTC());
+        SecurityHubFindingsService other = service(OTHER_ACCOUNT);
         assertTrue(other.getFindings(REGION, objectMapper.createObjectNode()).items().isEmpty());
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> other.getFindings(REGION, query(null, 1, first.nextToken()))).getErrorCode());
@@ -892,6 +892,11 @@ class SecurityHubFindingsServiceTest {
         when(hub.state(anyString())).thenReturn(disabled);
         assertEquals("InvalidAccessException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, objectMapper.createObjectNode())).getErrorCode());
+    }
+
+    private SecurityHubFindingsService service(String account) {
+        return new SecurityHubFindingsService(storage, hub, rules, new RegionResolver(REGION, account),
+                events, Clock.systemUTC());
     }
 
     private List<ObjectNode> findWithFilter(String field, String value) {

@@ -1075,12 +1075,8 @@ io.floci.aws.services.securityhub.SecurityHubResourceType	CONFIGURATION_POLICY	p
 io.floci.aws.services.securityhub.SecurityHubResourceType	CONFIGURATION_POLICY	stem	configuration-policy
 io.floci.aws.services.securityhub.SecurityHubResourceType	RULESET	prefix	ruleset/
 io.floci.aws.services.securityhub.SecurityHubResourceType	RULESET	stem	ruleset
-io.floci.aws.services.securityhub.SecurityHubResourceType	INSIGHT	prefix	insight/
-io.floci.aws.services.securityhub.SecurityHubResourceType	INSIGHT	stem	insight
 io.floci.aws.services.securityhub.SecurityHubResourceType	CUSTOM_ACTION	prefix	action/custom/
 io.floci.aws.services.securityhub.SecurityHubResourceType	CUSTOM_ACTION	stem	action/custom
-io.floci.aws.services.securityhub.SecurityHubResourceType	AUTOMATION_RULE	prefix	automation-rule/
-io.floci.aws.services.securityhub.SecurityHubResourceType	AUTOMATION_RULE	stem	automation-rule
 io.floci.aws.services.securityhub.SecurityHubResourceType	STANDARD	prefix	standards/
 io.floci.aws.services.securityhub.SecurityHubResourceType	STANDARD	stem	standards
 io.floci.aws.services.servicecatalog.ServiceCatalogResourceType	PRODUCT	prefix	product/

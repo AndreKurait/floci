@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
+import static java.util.Collections.singletonList;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
@@ -301,6 +302,36 @@ class SecurityHubMembersIntegrationTest {
     }
 
     @Test
+    void theAdministratorsAutomationRulesApplyToItsMembersFindings() {
+        String management = "947100000101";
+        String administrator = "947100000102";
+        String member = "947100000103";
+        createOrganization(management, administrator, member);
+        designateAdministrator(management, administrator);
+        createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
+        String rule = """
+                {"RuleName":"r","RuleOrder":1,"Description":"d",
+                 "Criteria":{"AwsAccountId":[{"Value":"%s","Comparison":"EQUALS"}]},
+                 "Actions":[{"Type":"FINDING_FIELDS_UPDATE","FindingFieldsUpdate":{"Confidence":7}}]}"""
+                .formatted(member);
+        given().contentType("application/json").header("Authorization", auth(member)).body(rule)
+                .post("/automationrules/create").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"));
+        given().contentType("application/json").header("Authorization", auth(administrator)).body(rule)
+                .post("/automationrules/create").then().statusCode(200);
+
+        given().contentType("application/json").header("Authorization", auth(member)).body("""
+                {"Findings":[{"SchemaVersion":"2018-10-08","Id":"f","Title":"t","Description":"d",
+                 "ProductArn":"arn:aws:securityhub:us-east-1:%1$s:product/%1$s/default","GeneratorId":"tests",
+                 "AwsAccountId":"%1$s","Types":["Software and Configuration Checks"],
+                 "CreatedAt":"2026-01-01T00:00:00Z","UpdatedAt":"2026-01-01T00:00:00Z",
+                 "Severity":{"Label":"LOW"},"Resources":[{"Type":"AwsS3Bucket","Id":"b"}]}]}""".formatted(member))
+                .post("/findings/import").then().statusCode(200).body("SuccessCount", equalTo(1));
+        given().contentType("application/json").header("Authorization", auth(member)).body("{}")
+                .post("/findings").then().statusCode(200).body("Findings[0].Confidence", equalTo(7));
+    }
+
+    @Test
     void presignedMemberRequestsUseTheCredentialScope() {
         String administrator = "947100000091";
         enableSecurityHub(administrator);
@@ -318,30 +349,24 @@ class SecurityHubMembersIntegrationTest {
 
     @Test
     void theAdministratorSeesAndUpdatesTheFindingsOfItsMembersAlone() {
-        String management = "947100000101";
-        String administrator = "947100000102";
-        String member = "947100000103";
-        String other = "947100000104";
+        String management = "947100000111";
+        String administrator = "947100000112";
+        String member = "947100000113";
+        String other = "947100000114";
         createOrganization(management, administrator, member, other);
         designateAdministrator(management, administrator);
         createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
         enableSecurityHub(other);
-        String rule = """
-                {"RuleName": "Notes", "Description": "Notes", "RuleOrder": 1,
-                 "Criteria": {"GeneratorId": [{"Comparison": "EQUALS", "Value": "test"}]},
-                 "Actions": [{"Type": "FINDING_FIELDS_UPDATE", "FindingFieldsUpdate": {"Confidence": 42}}]}""";
-        given().contentType("application/json").header("Authorization", auth(administrator)).body(rule)
+        given().contentType("application/json").header("Authorization", auth(administrator)).body("""
+                {"RuleName":"r","RuleOrder":1,"Description":"d",
+                 "Criteria":{"GeneratorId":[{"Value":"test","Comparison":"EQUALS"}]},
+                 "Actions":[{"Type":"FINDING_FIELDS_UPDATE","FindingFieldsUpdate":{"Confidence":7}}]}""")
                 .post("/automationrules/create").then().statusCode(200);
-        given().contentType("application/json").header("Authorization", auth(member)).body(rule)
-                .post("/automationrules/create").then().statusCode(403)
-                .body("__type", equalTo("AccessDeniedException"));
         for (String account : List.of(administrator, member, other)) {
             importFinding(account);
-            // The administrator's rule updates its members' findings, and those of no other account.
-            given().contentType("application/json").header("Authorization", auth(account)).body("{}").post("/findings")
-                    .then().body("Findings.find { it.AwsAccountId == '" + account + "' }.Confidence",
-                            equalTo(other.equals(account) ? null : 42));
         }
+        given().contentType("application/json").header("Authorization", auth(other)).body("{}").post("/findings")
+                .then().statusCode(200).body("Findings.Confidence", equalTo(singletonList(null)));
 
         assertEquals(Set.of(administrator, member), findingsSeenBy(administrator));
         assertEquals(Set.of(member), findingsSeenBy(member));

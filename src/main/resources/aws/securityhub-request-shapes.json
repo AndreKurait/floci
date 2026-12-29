@@ -10,14 +10,10 @@
     "CreateInsight": "CreateInsightRequest",
     "GetInsights": "GetInsightsRequest",
     "UpdateInsight": "UpdateInsightRequest",
-    "DeleteInsight": "DeleteInsightRequest",
-    "GetInsightResults": "GetInsightResultsRequest",
     "CreateActionTarget": "CreateActionTargetRequest",
     "DescribeActionTargets": "DescribeActionTargetsRequest",
     "UpdateActionTarget": "UpdateActionTargetRequest",
-    "DeleteActionTarget": "DeleteActionTargetRequest",
     "CreateAutomationRule": "CreateAutomationRuleRequest",
-    "ListAutomationRules": "ListAutomationRulesRequest",
     "BatchGetAutomationRules": "BatchGetAutomationRulesRequest",
     "BatchUpdateAutomationRules": "BatchUpdateAutomationRulesRequest",
     "BatchDeleteAutomationRules": "BatchDeleteAutomationRulesRequest"
@@ -443,26 +439,9 @@
         "DAYS"
       ]
     },
-    "DeleteActionTargetRequest": {
-      "type": "structure",
-      "required": [
-        "ActionTargetArn"
-      ],
-      "members": {
-        "ActionTargetArn": "NonEmptyString"
-      }
-    },
-    "DeleteInsightRequest": {
-      "type": "structure",
-      "required": [
-        "InsightArn"
-      ],
-      "members": {
-        "InsightArn": "NonEmptyString"
-      }
-    },
     "DescribeActionTargetsRequest": {
       "type": "structure",
+      "required": [],
       "members": {
         "ActionTargetArns": "ArnList",
         "NextToken": "NextToken",
@@ -495,24 +474,16 @@
     },
     "GetFindingsRequest": {
       "type": "structure",
+      "required": [],
       "members": {
         "Filters": "AwsSecurityFindingFilters",
         "SortCriteria": "SortCriteria",
-        "NextToken": "NextToken",
         "MaxResults": "MaxResults"
-      }
-    },
-    "GetInsightResultsRequest": {
-      "type": "structure",
-      "required": [
-        "InsightArn"
-      ],
-      "members": {
-        "InsightArn": "NonEmptyString"
       }
     },
     "GetInsightsRequest": {
       "type": "structure",
+      "required": [],
       "members": {
         "InsightArns": "ArnList",
         "NextToken": "NextToken",
@@ -541,13 +512,6 @@
     "KeywordFilterList": {
       "type": "list",
       "member": "KeywordFilter"
-    },
-    "ListAutomationRulesRequest": {
-      "type": "structure",
-      "members": {
-        "NextToken": "NextToken",
-        "MaxResults": "MaxResults"
-      }
     },
     "MapFilter": {
       "type": "structure",
@@ -749,11 +713,8 @@
     },
     "UpdateActionTargetRequest": {
       "type": "structure",
-      "required": [
-        "ActionTargetArn"
-      ],
+      "required": [],
       "members": {
-        "ActionTargetArn": "NonEmptyString",
         "Name": "NonEmptyString",
         "Description": "NonEmptyString"
       }
@@ -782,11 +743,8 @@
     },
     "UpdateInsightRequest": {
       "type": "structure",
-      "required": [
-        "InsightArn"
-      ],
+      "required": [],
       "members": {
-        "InsightArn": "NonEmptyString",
         "Name": "NonEmptyString",
         "Filters": "AwsSecurityFindingFilters",
         "GroupByAttribute": "NonEmptyString"

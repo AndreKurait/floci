@@ -116,8 +116,10 @@ services.rolesanywhere.RolesAnywhereService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.s3vectors.S3VectorsAccessLogs	to do: access log records waiting for delivery
 services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
+services.securityhub.ActionTargetService	storage only
+services.securityhub.AutomationRuleService	storage only
+services.securityhub.InsightService	storage only
 services.securityhub.SecurityHubFindingsService	storage only
-services.securityhub.SecurityHubResources	storage only
 services.securityhub.SecurityHubService	storage only
 services.servicequotas.QuotaMonitoringService	storage only
 services.servicequotas.ServiceQuotaTemplates	storage only
