@@ -4941,7 +4941,7 @@ class Ec2ServiceTest {
     }
 
     @Test
-    void containerModeStopLeavesATerminatedInstanceAlone() {
+    void aStopThatNamesATerminatedInstanceStopsNoneOfItsInstances() {
         Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
         when(containerManager.reachablePublicAddress(any())).thenReturn("127.0.0.1");
         AmiImageResolver images = mock(AmiImageResolver.class);
@@ -4949,17 +4949,28 @@ class Ec2ServiceTest {
         Ec2Service service = new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class),
                 images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
         String region = "us-east-1";
-        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.251.0.0/24"),
-                null);
+        String subnet = publicSubnet(service, region, "10.251.0.0/24");
+        Instance running = runningContainerInstance(service, region, subnet, null);
+        Instance instance = runningContainerInstance(service, region, subnet, null);
         service.terminateInstances(region, List.of(instance.getInstanceId()));
         // What the container manager's teardown does once the container is gone.
         instance.setState(InstanceState.terminated());
+        List<String> both = List.of(running.getInstanceId(), instance.getInstanceId());
 
-        service.stopInstances(region, List.of(instance.getInstanceId()));
+        AwsException refused = assertThrows(AwsException.class, () -> service.stopInstances(region, both));
+        assertEquals("IncorrectInstanceState", refused.getErrorCode());
+        assertEquals("This instance '" + instance.getInstanceId()
+                + "' is not in a state from which it can be stopped.", refused.getMessage());
+        AwsException dryRun = assertThrows(AwsException.class, () -> service.stopInstances(region, both, true));
+        assertEquals("DryRunOperation", dryRun.getErrorCode());
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.stopInstances(region, List.of(running.getInstanceId(), "i-0123456789abcdef0")));
+        assertEquals("InvalidInstanceID.NotFound", unknown.getErrorCode());
 
-        // A container stop would set it stopped and so startable again.
-        verify(containerManager, never()).stop(instance);
-        assertNull(instance.getPublicIpAddress());
+        // A container stop would set the terminated one stopped and so startable again.
+        verify(containerManager, never()).stop(any(Instance.class));
+        assertEquals("terminated", instance.getState().getName());
+        assertEquals("running", running.getState().getName());
     }
 
     @Test
