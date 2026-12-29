@@ -1793,6 +1793,9 @@ public class Ec2ContainerManager {
         }
         options.ulimits().forEach((name, limit) -> specBuilder.withUlimit(name, limit.soft(), limit.hard()));
         options.mounts().forEach(specBuilder::withMount);
+        if (image.dockerRuntime() != null) {
+            specBuilder.withRuntime(image.dockerRuntime());
+        }
         if (!mounts.isEmpty()) {
             specBuilder.withCapAdd("SYS_RESOURCE");
             Set<String> devices = new HashSet<>();

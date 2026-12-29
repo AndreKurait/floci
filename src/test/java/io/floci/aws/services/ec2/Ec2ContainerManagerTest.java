@@ -7981,6 +7981,17 @@ class Ec2ContainerManagerTest {
         assertEquals("container:firewall-helper", host.getNetworkMode());
     }
 
+    @Test
+    void onlyAnImageThatNamesADockerRuntimeGetsIt() throws Exception {
+        ContainerSpec named = launchConfiguredGuest(new ResolvedAmiImage("example/guest:1", ResolvedAmiImage.IMAGE_RUNTIME,
+                false, null, List.of(), 0, null, 0, List.of(), "own-clock"), Map.of(), false, true, false);
+        assertEquals("own-clock", createGuestHostConfig(named).getRuntime());
+
+        ContainerSpec other = launchConfiguredGuest(new ResolvedAmiImage("example/guest:1", ResolvedAmiImage.IMAGE_RUNTIME,
+                false, null), Map.of(), false, true, false);
+        assertNull(createGuestHostConfig(other).getRuntime());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"minimal", "systemd", "image"})
     void configuredCapabilityAddsReachDocker(String runtime) throws Exception {
