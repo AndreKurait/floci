@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.testing.QueryRequests;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -91,6 +93,22 @@ class ElbV2SslPoliciesTest {
                 List.of(), List.of(), Map.of()).getListenerArn();
         assertRefused("ModifyListener", "SSL policy '" + ABSENT + "' not found", "ListenerArn", listener,
                 "Protocol", protocol, "SslPolicy", ABSENT, "Certificates.member.1.CertificateArn", "a");
+    }
+
+    @Test
+    void aListenerKeepsThePolicyOfAnEarlierVersion() {
+        String loadBalancer = service.createLoadBalancer(REGION, "front", "internal", "application", "ipv4",
+                List.of("subnet-a", "subnet-b"), List.of(), Map.of()).getLoadBalancerArn();
+        String arn = service.createListener(REGION, loadBalancer, "HTTPS", 443, DEFAULT, List.of("a"), List.of(),
+                List.of(), Map.of()).getListenerArn();
+        Listener stored = JsonMapper.shared().convertValue(service.requireListener(REGION, arn), Listener.class);
+        stored.setSslPolicy(ABSENT);
+        service.restoreListenerSettings(REGION, arn, stored);
+
+        service.modifyListener(REGION, arn, "HTTPS", 8443, ABSENT, null, null, null);
+
+        assertEquals(8443, service.requireListener(REGION, arn).getPort());
+        assertRefused("ModifyListener", "SSL policy 'other' not found", "ListenerArn", arn, "SslPolicy", "other");
     }
 
     private String describe(String... parameters) {

@@ -478,7 +478,8 @@ no blank lines, and its comments start with `#` and hold no `-`.
   `Order`, `authenticate-oidc`, `authenticate-cognito` or `jwt-validation` on a listener that isn't HTTPS, a redirect
   from HTTPS to HTTP or one that keeps protocol, host, port and path, a redirect or fixed response with an invalid
   port, path, status code or content type, more than five target groups, a weight outside 0 to 999, and target group
-  stickiness without a duration. A listener or rule that has such actions from an earlier version keeps them.
+  stickiness without a duration. A listener or rule that has such actions from an earlier version keeps them,
+  also when a request or a stack's update repeats them with another change.
 - A listener forwards to target groups of the protocols that go with its own: HTTP and HTTPS to either, and the others as
   the [Network Load Balancers guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-target-groups.html)
   lists them. Another target group is refused with `IncompatibleProtocols`.

@@ -2024,6 +2024,20 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
+    void anUpdateSendsNoAttributeValueTheTargetGroupHas() {
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("proxy_protocol_v2.enabled", "false", "earlier.key", "x"));
+        ObjectNode desired = declaring();
+        desired.putArray("TargetGroupAttributes")
+                .add(mapper.createObjectNode().put("Key", "earlier.key").put("Value", "x"))
+                .add(mapper.createObjectNode().put("Key", "proxy_protocol_v2.enabled").put("Value", "true"));
+
+        keptTargetGroupUpdatedTo(List.of(), desired, null);
+
+        verify(elb).modifyTargetGroupAttributes(REGION, TG_ARN, Map.of("proxy_protocol_v2.enabled", "true"));
+    }
+
+    @Test
     void registrationFailureRestoresDeclaredAttributesAndHealthIndependently() {
         priorHealth();
         when(elb.describeTargetGroupAttributes(REGION, TG_ARN))

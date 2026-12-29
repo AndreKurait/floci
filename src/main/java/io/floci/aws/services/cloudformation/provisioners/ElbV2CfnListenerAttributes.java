@@ -18,9 +18,10 @@ import java.util.TreeSet;
 
 /**
  * {@code ListenerAttributes} of an {@code AWS::ElasticLoadBalancingV2::Listener}, applied as the target group's are: the
- * declared keys are written, and a key the previous template declared and this one drops is removed, so the listener
- * goes back to the default that key gives (for a network load balancer, {@code tcp.idle_timeout.seconds} is 350). An
- * update keeps the previous values of the keys it touches until it commits, and a rollback puts them back.
+ * declared keys are written, on an update the ones whose value differs, and a key the previous template declared and
+ * this one drops is removed, so the listener goes back to the default that key gives (for a network load balancer,
+ * {@code tcp.idle_timeout.seconds} is 350). An update keeps the previous values of the keys it touches until it
+ * commits, and a rollback puts them back.
  */
 final class ElbV2CfnListenerAttributes {
 
@@ -72,10 +73,12 @@ final class ElbV2CfnListenerAttributes {
                 () -> service.deleteListener(ctx.region(), arn),
                 () -> restore(resource),
                 () -> {
+                    Map<String, String> changed = desired;
                     if (!created) {
                         Map<String, String> current = service.describeListenerAttributes(ctx.region(), arn);
+                        changed = ElbV2CfnTargetGroupAttributes.changed(desired, current);
                         Map<String, String> previous = new HashMap<>();
-                        desired.keySet().forEach(key -> previous.put(key, current.get(key)));
+                        changed.keySet().forEach(key -> previous.put(key, current.get(key)));
                         dropped.forEach(key -> previous.put(key, current.get(key)));
                         resource.getAttributes().put(SNAPSHOT, MAPPER.valueToTree(previous).toString());
                     }
@@ -84,8 +87,8 @@ final class ElbV2CfnListenerAttributes {
                         dropped.forEach(key -> removals.put(key, null));
                         service.restoreListenerAttributes(ctx.region(), arn, removals);
                     }
-                    if (!desired.isEmpty()) {
-                        service.modifyListenerAttributes(ctx.region(), arn, desired);
+                    if (!changed.isEmpty()) {
+                        service.modifyListenerAttributes(ctx.region(), arn, changed);
                     }
                 });
         if (!ctx.isUpdate()) {

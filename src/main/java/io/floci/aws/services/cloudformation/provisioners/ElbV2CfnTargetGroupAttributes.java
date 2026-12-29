@@ -14,8 +14,8 @@ import java.util.Map;
 
 /**
  * {@code TargetGroupAttributes} of an {@code AWS::ElasticLoadBalancingV2::TargetGroup}, applied the way
- * {@link ElbV2CfnLoadBalancerAttributes} applies a load balancer's: only the declared keys are written, an update
- * keeps the previous values of those keys until it commits, and a rollback puts them back.
+ * {@link ElbV2CfnLoadBalancerAttributes} applies a load balancer's: only the declared keys are written, on an
+ * update the ones whose value differs. It keeps their previous values until it commits, and a rollback puts them back.
  */
 final class ElbV2CfnTargetGroupAttributes {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -54,6 +54,16 @@ final class ElbV2CfnTargetGroupAttributes {
         return result;
     }
 
+    /**
+     * The attributes an update gives another value. A template declares all of them each time, and one the resource has
+     * from before a rule was there must not stop a change of another.
+     */
+    static Map<String, String> changed(Map<String, String> desired, Map<String, String> current) {
+        Map<String, String> changed = new LinkedHashMap<>(desired);
+        changed.entrySet().removeAll(current.entrySet());
+        return changed;
+    }
+
     void apply(StackResource resource, Map<String, String> desired, ProvisionContext ctx, boolean created) {
         String arn = resource.getPhysicalId();
         if (desired.isEmpty() || (!created && !ctx.reusesPriorEntity(arn))) {
@@ -63,13 +73,17 @@ final class ElbV2CfnTargetGroupAttributes {
                 () -> service.deleteTargetGroup(ctx.region(), arn),
                 () -> restore(resource),
                 () -> {
+                    Map<String, String> changed = desired;
                     if (!created) {
                         Map<String, String> current = service.describeTargetGroupAttributes(ctx.region(), arn);
+                        changed = changed(desired, current);
                         Map<String, String> previous = new LinkedHashMap<>();
-                        desired.keySet().forEach(key -> previous.put(key, current.get(key)));
+                        changed.keySet().forEach(key -> previous.put(key, current.get(key)));
                         resource.getAttributes().put(SNAPSHOT, MAPPER.valueToTree(previous).toString());
                     }
-                    service.modifyTargetGroupAttributes(ctx.region(), arn, desired);
+                    if (!changed.isEmpty()) {
+                        service.modifyTargetGroupAttributes(ctx.region(), arn, changed);
+                    }
                 });
         if (!ctx.isUpdate()) {
             resource.getAttributes().remove(SNAPSHOT);

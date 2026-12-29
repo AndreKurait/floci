@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.KeptMembers;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -2713,35 +2714,65 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 prior.getDefaultActions(), prior.getAlpnPolicy(), prior.getMutualAuthentication(), prior);
     }
 
+    /** Checks the settings a request gives a listener, as {@link KeptMembers} holds it to them. */
+    private void requireListenerChange(String region, Listener present, String protocol, String sslPolicy,
+                                       List<Action> defaultActions, List<String> alpnPolicy) {
+        String before = present.getProtocol();
+        String next = protocol != null ? protocol : before;
+        requireActionModel(defaultActions, present.getDefaultActions(), "defaultActions");
+        requireActionChange(region, defaultActions, present.getDefaultActions(), next, before);
+        KeptMembers.check(repeats(alpnPolicy, present.getAlpnPolicy()), () -> requireSecureForAlpn(next, alpnPolicy),
+                () -> requireSecureForAlpn(before, present.getAlpnPolicy()));
+        KeptMembers.check(repeats(sslPolicy, present.getSslPolicy()), () -> requireSslPolicy(next, sslPolicy),
+                () -> requireSslPolicy(before, present.getSslPolicy()));
+    }
+
+    private static void requireActionModel(List<Action> asked, List<Action> held, String list) {
+        KeptMembers.check(repeats(asked, held), () -> ElbV2ActionRules.requireModel(asked, list),
+                () -> ElbV2ActionRules.requireModel(held, list));
+    }
+
+    /** Checks the actions a request gives a listener or a rule that has the actions {@code held}. */
+    private void requireActionChange(String region, List<Action> asked, List<Action> held, String protocol,
+                                     String protocolBefore) {
+        boolean kept = repeats(asked, held);
+        KeptMembers.check(kept, () -> ElbV2ActionRules.require(asked, protocol),
+                () -> ElbV2ActionRules.require(held, protocolBefore));
+        if (kept && asked != null) {
+            // Each alone too: an action that is refused as before must not hide one refused for the new protocol.
+            for (Action action : asked) {
+                KeptMembers.check(true, () -> ElbV2ActionRules.require(List.of(action), protocol),
+                        () -> ElbV2ActionRules.require(List.of(action), protocolBefore));
+            }
+        }
+        requireForwardTargetGroups(region, asked);
+        KeptMembers.check(kept, () -> requireCompatibleTargetGroups(region, asked != null ? asked : held, protocol),
+                () -> requireCompatibleTargetGroups(region, held, protocolBefore));
+    }
+
+    /** Whether a request leaves a setting as it is: with null, which asks for nothing, or with what is held. */
+    private static boolean repeats(Object asked, Object held) {
+        return asked == null || JsonMapper.shared().valueToTree(asked).equals(JsonMapper.shared().valueToTree(held));
+    }
+
     /** {@link #modifyListener}, or with {@code prior} {@link #restoreListenerSettings}. */
     private Listener changeListener(String region, String listenerArn, String protocol, Integer port,
                                     String sslPolicy, List<String> certificates,
                                     List<Action> defaultActions, List<String> alpnPolicy,
                                     MutualAuthentication mutualAuthentication, Listener prior) {
         validatePort(port, "port");
-        if (prior == null) {
-            ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
-        }
         requireOneDefaultCertificate(certificates);
         Listener present = requireListener(region, listenerArn);
-        String nextProtocol = protocol != null ? protocol : present.getProtocol();
+        requireGatewayListenerSettings(requireLoadBalancer(region, present.getLoadBalancerArn()), protocol, port);
         if (prior == null) {
-            ElbV2ActionRules.require(defaultActions, nextProtocol);
-        }
-        requireForwardTargetGroups(region, defaultActions);
-        if (prior == null && (protocol != null || defaultActions != null)) {
-            requireCompatibleTargetGroups(region,
-                    defaultActions != null ? defaultActions : present.getDefaultActions(), nextProtocol);
+            requireListenerChange(region, present, protocol, sslPolicy, defaultActions, alpnPolicy);
+        } else {
+            requireForwardTargetGroups(region, defaultActions);
         }
         while (true) {
             Listener initial = requireListener(region, listenerArn);
             LoadBalancer initialLb = requireLoadBalancer(region, initial.getLoadBalancerArn());
             requireGatewayListenerSettings(initialLb, protocol, port);
-            if (prior == null) {
-                String effectiveProtocol = protocol != null ? protocol : initial.getProtocol();
-                requireSecureForAlpn(effectiveProtocol, alpnPolicy);
-                requireSslPolicy(effectiveProtocol, sslPolicy);
-            }
             ListenerState initialState = listenerState(initial, initialLb);
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), initial.getLoadBalancerArn(),
                     listenerArn, port != null ? port : initialState.port());
@@ -2980,19 +3011,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** Changes a rule: null leaves its conditions, actions or transforms, and an empty list removes its transforms. */
     public Rule modifyRule(String region, String ruleArn, List<RuleCondition> conditions, List<Action> actions,
                            List<RuleTransform> transforms) {
-        ElbV2ActionRules.requireModel(actions, "actions");
         Rule rule = requireRule(region, ruleArn);
+        requireActionModel(actions, rule.getActions(), "actions");
         if (rule.isDefault()) {
             // Not its actions either, which are the default actions ModifyListener changes.
             throw new AwsException("OperationNotPermitted", "Default rule '" + ruleArn + "' cannot be modified", 400);
         }
-        requireConditions(conditions);
-        ElbV2RuleTransforms.require(transforms);
+        KeptMembers.check(repeats(conditions, rule.getConditions()), () -> requireConditions(conditions),
+                () -> requireConditions(rule.getConditions()));
+        KeptMembers.check(repeats(transforms, rule.getTransforms()), () -> ElbV2RuleTransforms.require(transforms),
+                () -> ElbV2RuleTransforms.require(rule.getTransforms()));
         Listener listener = listeners.getOrDefault(region, Map.of()).get(rule.getListenerArn());
         String protocol = listener == null ? null : listener.getProtocol();
-        ElbV2ActionRules.require(actions, protocol);
-        requireForwardTargetGroups(region, actions);
-        requireCompatibleTargetGroups(region, actions, protocol);
+        requireActionChange(region, actions, rule.getActions(), protocol, protocol);
         return changeRule(region, rule, conditions, actions, transforms);
     }
 

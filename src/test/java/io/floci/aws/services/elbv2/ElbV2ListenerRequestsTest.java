@@ -1,6 +1,8 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.elbv2.model.Action;
+import io.floci.aws.services.elbv2.model.Listener;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -153,6 +156,21 @@ class ElbV2ListenerRequestsTest {
         rule.putSingle("RuleArn", XmlParser.extractFirst((String) created.getEntity(), "RuleArn", null));
         rule.putSingle("Actions.member.1.ForwardConfig.TargetGroups.member.1.TargetGroupArn", tcp);
         assertRefused("ModifyRule", rule, "IncompatibleProtocols", message);
+    }
+
+    @Test
+    void aListenerKeepsTheTargetGroupOfAnEarlierVersion() {
+        String listener = created(create(loadBalancer("application"), 80));
+        Listener stored = JsonMapper.shared().convertValue(service.requireListener(REGION, listener), Listener.class);
+        Action forward = new Action();
+        forward.setType("forward");
+        forward.setTargetGroupArn(targetGroup("tcp", "TCP"));
+        stored.setDefaultActions(List.of(forward));
+        service.restoreListenerSettings(REGION, listener, stored);
+
+        service.modifyListener(REGION, listener, "HTTP", 8080, null, null, List.of(forward), null);
+
+        assertEquals(8080, service.requireListener(REGION, listener).getPort());
     }
 
     @Test
