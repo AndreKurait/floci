@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -17,6 +18,9 @@ public class StackSetOperation {
     private Instant endTimestamp;
     /** What the request or the stack set resource asked for; null when it set no preferences. */
     private StackSetOperationPreferences operationPreferences;
+    /** The digest of the request that started it, by which one sent again is known; null when no request did. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String requestDigest;
 
     public StackSetOperation() {}
 
@@ -42,4 +46,6 @@ public class StackSetOperation {
     public void setOperationPreferences(StackSetOperationPreferences operationPreferences) {
         this.operationPreferences = operationPreferences;
     }
+    public String getRequestDigest() { return requestDigest; }
+    public void setRequestDigest(String requestDigest) { this.requestDigest = requestDigest; }
 }

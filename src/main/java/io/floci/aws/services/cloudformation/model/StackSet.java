@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -28,6 +29,12 @@ public class StackSet {
     private String administrationRoleArn;
     /** The execution role name the stack set was given; kept and returned, never applied. */
     private String executionRoleName;
+    /** The ClientRequestToken of the request that made the stack set, by which one sent again is known. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientRequestToken;
+    /** The digest of that request. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String requestDigest;
 
     public String getStackSetId() { return stackSetId; }
     public void setStackSetId(String stackSetId) { this.stackSetId = stackSetId; }
@@ -57,4 +64,8 @@ public class StackSet {
     public void setAdministrationRoleArn(String administrationRoleArn) { this.administrationRoleArn = administrationRoleArn; }
     public String getExecutionRoleName() { return executionRoleName; }
     public void setExecutionRoleName(String executionRoleName) { this.executionRoleName = executionRoleName; }
+    public String getClientRequestToken() { return clientRequestToken; }
+    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
+    public String getRequestDigest() { return requestDigest; }
+    public void setRequestDigest(String requestDigest) { this.requestDigest = requestDigest; }
 }

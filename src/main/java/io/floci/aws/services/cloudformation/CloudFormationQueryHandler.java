@@ -1347,7 +1347,8 @@ public class CloudFormationQueryHandler {
                     Boolean.parseBoolean(params.getFirst("AutoDeployment.RetainStacksOnAccountRemoval")),
                     Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")),
                     params.getFirst("AdministrationRoleARN"),
-                    params.getFirst("ExecutionRoleName"));
+                    params.getFirst("ExecutionRoleName"),
+                    IdentifiedRequest.of("CreateStackSet", params, "ClientRequestToken"));
             String xml = new XmlBuilder()
                     .start("CreateStackSetResponse", CF_NS)
                     .start("CreateStackSetResult")
@@ -1452,7 +1453,7 @@ public class CloudFormationQueryHandler {
                     extractList(params, "Capabilities.member."),
                     extractTags(params),
                     params.getFirst("Description"),
-                    params.getFirst("OperationId"),
+                    IdentifiedRequest.of("UpdateStackSet", params, "OperationId"),
                     params.containsKey("AutoDeployment.Enabled")
                             ? Boolean.parseBoolean(params.getFirst("AutoDeployment.Enabled")) : null,
                     params.containsKey("AutoDeployment.RetainStacksOnAccountRemoval")
@@ -1494,7 +1495,8 @@ public class CloudFormationQueryHandler {
     private Response createStackInstances(MultivaluedMap<String, String> params) {
         try {
             StackSetOperation op = stackSetService.createStackInstances(
-                    params.getFirst("StackSetName"), instanceTargets(params), params.getFirst("OperationId"),
+                    params.getFirst("StackSetName"), instanceTargets(params),
+                    IdentifiedRequest.of("CreateStackInstances", params, "OperationId"),
                     operationPreferences(params), true);
             return operationResponse("CreateStackInstances", op.getOperationId());
         } catch (AwsException e) {
@@ -1570,7 +1572,8 @@ public class CloudFormationQueryHandler {
             StackSetOperation op = stackSetService.deleteStackInstances(
                     params.getFirst("StackSetName"), instanceTargets(params),
                     Boolean.parseBoolean(params.getFirst("RetainStacks")),
-                    operationPreferences(params));
+                    operationPreferences(params),
+                    IdentifiedRequest.of("DeleteStackInstances", params, "OperationId"));
             return operationResponse("DeleteStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());

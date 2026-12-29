@@ -1204,7 +1204,7 @@ An `UpdateStackSet` with `Accounts` (or, for a service-managed stack set, `Deplo
 
 `CreateStackInstances`, `UpdateStackSet` and `DeleteStackInstances` accept `OperationPreferences`: a failure tolerance and a maximum concurrency each as a count or a percentage but not both, `RegionConcurrencyType`, `RegionOrder` and `ConcurrencyMode`. A value out of its range, both forms of one setting, or an unknown type or mode fails the call with `ValidationError` before any operation is recorded. The preferences are stored on the operation and returned by `DescribeStackSetOperation`, which leaves them out for an operation started without any. Floci does not schedule by them: instances are deployed one after another, no tolerance is ever reached and the Region order is not followed.
 
-Operation IDs are recorded and validated. Duplicate IDs return `OperationIdAlreadyExistsException`, missing stack sets return `StackSetNotFoundException`, and missing operation IDs return `OperationNotFoundException`. Invalid targets and request shapes use the CloudFormation query-protocol validation errors. Operations complete locally, so `OperationInProgressException` is only reachable when local operation state actually overlaps; Floci does not inject concurrency failures solely to exercise an error code.
+Operation IDs are recorded and validated. A `CreateStackInstances`, `UpdateStackSet` or `DeleteStackInstances` sent again with its `OperationId` and the same parameters returns that ID and starts no second operation, and a `CreateStackSet` sent again with its `ClientRequestToken` returns the stack set it made. The ID with other parameters returns `OperationIdAlreadyExistsException`, missing stack sets return `StackSetNotFoundException`, and missing operation IDs return `OperationNotFoundException`. Invalid targets and request shapes use the CloudFormation query-protocol validation errors. Operations complete locally, so `OperationInProgressException` is only reachable when local operation state actually overlaps, as while `DeleteStackInstances` waits for its stacks to go; Floci does not inject concurrency failures solely to exercise an error code.
 
 ## CloudWatch Logs log groups
 
@@ -4498,7 +4498,7 @@ before Floci kept them per Region is the default Region's.
 
 `DeleteStackInstances` removes instances and their resources, unless `RetainStacks=true`, which
 detaches the instances from the stack set but leaves their underlying stacks and resources in place.
-A stack set must be empty before `DeleteStackSet`.
+A stack set must be empty before `DeleteStackSet`, which also succeeds for one that is gone already.
 
 A `CreateStackInstances` / `UpdateStackSet` operation reports `FAILED` if any of its instances fails
 to deploy (the instance is marked `INOPERABLE`), so polling `DescribeStackSetOperation` reflects real
