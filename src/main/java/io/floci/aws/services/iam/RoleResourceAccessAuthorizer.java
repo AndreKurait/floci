@@ -306,6 +306,10 @@ public class RoleResourceAccessAuthorizer {
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, asks, keys) : keys;
                 Map<String, List<String>> context = new LinkedHashMap<>(
                         conditionContext.withResourceContext(known, action, resource));
+                if (action.startsWith("ec2:")) {
+                    // The request may ask for another value than the resource has, which only the whole of it says.
+                    IamConditionContextResolver.keysNotAskedFor(action, resource, asks).forEach(context::remove);
+                }
                 needed.known().forEach(context::putIfAbsent);
                 // The value a key has on a request without its member is none where the request may have it otherwise.
                 needed.open().stream().filter(key -> IamConditionContextResolver.isDefaulted(

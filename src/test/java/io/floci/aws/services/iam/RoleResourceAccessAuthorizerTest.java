@@ -188,10 +188,14 @@ class RoleResourceAccessAuthorizerTest {
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(),
                 any())).thenAnswer(call -> {
                     Map<String, String> asked = call.getArgument(4);
-                    return Map.of("ec2:MetadataHttpTokens", List.of(asked.get("HttpTokens")),
-                            "ec2:NewInstanceProfile", List.of(asked.get("IamInstanceProfile.Arn")));
+                    return Map.of("ec2:MetadataHttpTokens", List.of(asked.getOrDefault("HttpTokens", "optional")),
+                            "ec2:NewInstanceProfile", List.of(asked.getOrDefault("IamInstanceProfile.Arn", "")));
                 });
         String change = "ec2:ModifyInstanceMetadataOptions";
+        String deny = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"%s","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:MetadataHttpTokens":"optional"}}}]}""".formatted(change);
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"%s","Resource":"*",
@@ -206,6 +210,11 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(neededRefusal(policy, request(change),
                 JacksonConfig.jsonMapper().readTree(body.formatted("optional"))).orElse(""),
                 containsString("instance/i-0123456789abcdef0"));
+        // One known to change something of the options may give the tokens too, which the instance has as optional.
+        assertThat(neededRefusal(deny, request(change), JacksonConfig.jsonMapper().readTree("""
+                {"InstanceId":"i-0123456789abcdef0","HttpPutResponseHopLimit":2}""")), equalTo(Optional.empty()));
+        assertThat(neededRefusal(deny, request(change), JacksonConfig.jsonMapper().readTree(
+                body.formatted("optional"))).orElse(""), containsString("instance/i-0123456789abcdef0"));
     }
 
     @Test
