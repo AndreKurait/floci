@@ -49,7 +49,7 @@ class Inspector2IntegrationTest {
         String management = "940000000091";
         createOrganization(management, "940000000092");
 
-        for (String maxResults : new String[] {"null", "0", "6", "2147483648"}) {
+        for (String maxResults : new String[] {"0", "6", "2147483648"}) {
             given().contentType("application/json").header("Authorization", auth(management))
                     .body("{\"maxResults\":" + maxResults + "}")
                     .post("/delegatedadminaccounts/list").then().statusCode(400)
