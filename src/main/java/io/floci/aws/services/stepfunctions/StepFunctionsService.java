@@ -1733,17 +1733,19 @@ public class StepFunctionsService
      */
     private DataKeyRenewal dataKeyRenewal(StateMachine stateMachine, RoleUse use, String operation) {
         String roleArn = stateMachine.getRoleArn();
+        String stateMachineArn = unqualifiedArn(stateMachine);
         return encryptionKey(stateMachine).map(key -> new DataKeyRenewal(
                 dataKeyReusePeriod(stateMachine.getEncryptionConfiguration()),
-                () -> requireRoleUse(roleArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
+                () -> requireRoleUse(roleArn, stateMachineArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
     }
 
     /**
-     * Checks the execution role {@code roleArn} for what {@code use} needs on {@code key}, then that KMS uses the key,
-     * refusing {@code operation} otherwise.
+     * Checks the state machine's execution role {@code roleArn} for what {@code use} needs on {@code key}, then that
+     * KMS uses the key, refusing {@code operation} otherwise.
      */
-    private void requireRoleUse(String roleArn, RoleUse use, EncryptionKey key, String operation) {
-        keyAuthorizer.authorizeRole(roleArn, use, key);
+    private void requireRoleUse(String roleArn, String stateMachineArn, RoleUse use, EncryptionKey key,
+                                String operation) {
+        keyAuthorizer.authorizeRole(roleArn, stateMachineArn, use, key);
         keyAuthorizer.requireUsable(operation, key);
     }
 
@@ -1764,6 +1766,18 @@ public class StepFunctionsService
     Optional<EncryptionKey> encryptionKey(Execution execution) {
         return executionConfiguration(execution).flatMap(ran -> EncryptionKey.of(ran.getEncryptionConfiguration(),
                 execution.getMapRunArn() == null ? execution.getStateMachineArn() : unqualifiedArn(ran)));
+    }
+
+    /**
+     * Checks {@code roleArn}, the role of the {@code .sync} task that started {@code execution}, as the caller of the
+     * DescribeExecution that tells the task what the execution ended with: it needs what any caller of that operation
+     * needs on the customer managed key the execution's data is encrypted with.
+     *
+     * @throws AwsException {@code KmsAccessDeniedException} or {@code KmsInvalidStateException}
+     */
+    void authorizeReading(Execution execution, String roleArn) {
+        encryptionKey(execution).ifPresent(key -> keyAuthorizer.authorizeCallingRole("DescribeExecution",
+                objectMapper.createObjectNode(), roleArn, key));
     }
 
     /**
@@ -2327,15 +2341,15 @@ public class StepFunctionsService
     }
 
     /**
-     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role and KMS are
-     * checked on the customer managed key the activity is encrypted with.
+     * Schedules a task of an execution of {@code machine} for the activity's workers, once the execution's role and
+     * KMS are checked on the customer managed key the activity is encrypted with.
      *
      * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key, and
      *         {@code KmsInvalidStateException} when KMS does not use it; nothing is scheduled
      */
-    void enqueueActivityTask(String activityArn, String taskToken, String input, String roleArn) {
-        enqueueActivityTask(activityArn, taskToken, input,
-                key -> requireRoleUse(roleArn, RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
+    void enqueueActivityTask(String activityArn, String taskToken, String input, StateMachine machine) {
+        enqueueActivityTask(activityArn, taskToken, input, key -> requireRoleUse(machine.getRoleArn(),
+                unqualifiedArn(machine), RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
     }
 
     /** The check runs outside the lock, and again where the activity was made again under another key meanwhile. */

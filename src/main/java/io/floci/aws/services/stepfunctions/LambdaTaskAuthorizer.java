@@ -156,7 +156,7 @@ public class LambdaTaskAuthorizer {
         IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
                 () -> new AslExecutor.FailStateException("States.Permissions",
                         "The execution role " + machine.getRoleArn() + " does not exist."));
-        if (!trustsStepFunctions(executionRole, machine)) {
+        if (!trustsStepFunctions(executionRole, machine.getStateMachineArn())) {
             throw new AslExecutor.FailStateException("States.Permissions",
                     "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
         }
@@ -278,16 +278,25 @@ public class LambdaTaskAuthorizer {
      */
     void requireExecutionRole(StateMachine machine) {
         requireOwnAccountExecutionRole(machine);
-        if (access.role(machine.getRoleArn()).filter(role -> trustsStepFunctions(role, machine)).isEmpty()) {
-            throw new AslExecutor.FailStateException("States.TaskFailed",
-                    "The principal " + ServicePrincipals.of("states")
-                            + " is not authorized to assume the provided role. (role: " + machine.getRoleArn() + ")");
-        }
+        assumptionRefusal(machine.getRoleArn(), machine.getStateMachineArn()).ifPresent(refusal -> {
+            throw new AslExecutor.FailStateException("States.TaskFailed", refusal);
+        });
     }
 
-    private boolean trustsStepFunctions(IamRole role, StateMachine machine) {
-        return trustEvaluator.allowsService(role, ServicePrincipals.of("states"), machine.getStateMachineArn(),
-                AwsArnUtils.parse(machine.getStateMachineArn()).accountId());
+    /**
+     * Returns why Step Functions cannot assume {@code roleArn} for the state machine, or nothing when it can: the role
+     * exists and its trust policy lets Step Functions assume it.
+     */
+    Optional<String> assumptionRefusal(String roleArn, String stateMachineArn) {
+        return access.role(roleArn).filter(role -> trustsStepFunctions(role, stateMachineArn)).isPresent()
+                ? Optional.empty()
+                : Optional.of("The principal " + ServicePrincipals.of("states")
+                        + " is not authorized to assume the provided role. (role: " + roleArn + ")");
+    }
+
+    private boolean trustsStepFunctions(IamRole role, String stateMachineArn) {
+        return trustEvaluator.allowsService(role, ServicePrincipals.of("states"), stateMachineArn,
+                AwsArnUtils.parse(stateMachineArn).accountId());
     }
 
     /**
