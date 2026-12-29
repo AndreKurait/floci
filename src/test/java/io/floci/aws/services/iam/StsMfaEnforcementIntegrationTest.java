@@ -13,6 +13,8 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -138,6 +140,30 @@ class StsMfaEnforcementIntegrationTest {
         // A device enabled for somebody else is not this caller's to present.
         MfaDevice other = enabledDeviceFor(unique("mfa-other"));
         getSessionToken(user, other.serialNumber(), other.codeNow()).statusCode(403);
+    }
+
+    /** The account root acts through a key IAM does not hold, and has no device Floci keeps. */
+    @Test
+    void aCallerWhoseKeyIamDoesNotHoldPresentsNoDevice() {
+        S3RequestSigner root = S3RequestSigner.signedAs(ACCOUNT, "test");
+        String roleName = unique("mfa-root-role");
+        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                  "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole",
+                  "Condition":{"Bool":{"aws:MultiFactorAuthPresent":"true"}}}]}""".formatted(ACCOUNT));
+        MfaDevice device = enabledDeviceFor(unique("mfa-root-other"));
+        String refusal = "MultiFactorAuthentication failed, unable to validate MFA code.  Please verify your MFA"
+                + " serial number is valid and associated with this user.";
+
+        for (String serialNumber : List.of("arn:aws:iam::" + ACCOUNT + ":mfa/absent", device.serialNumber())) {
+            getSessionToken(root, serialNumber, device.codeNow()).statusCode(403)
+                    .body(CODE, equalTo("AccessDenied")).body(MESSAGE, equalTo(refusal));
+            assumeRole(root, roleName, serialNumber, device.codeNow()).statusCode(403)
+                    .body(CODE, equalTo("AccessDenied"));
+        }
+        assumeRole(root, roleName, null, null).statusCode(403);
+        // A call that names no device claims none, and is served as before.
+        getSessionToken(root, null, null).statusCode(200);
     }
 
     @Test

@@ -556,6 +556,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private IamBootstrapPrincipals bootstrapPrincipals;
     /** {@code floci.auth.session-token-delimiters}, none for a service built by hand. */
     private String sessionTokenDelimiters = "";
+    /** Whether requests are held to IAM's policies, false for a service built by hand. */
+    private boolean enforcementEnabled;
     private int trustPolicySize = IamQuotas.trustPolicySize(OptionalInt.empty());
     private final String seededAccountAlias;
     /**
@@ -703,6 +705,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             servicePrincipalKeys
         );
         sessionTokenDelimiters = config.auth().sessionTokenDelimiters().orElse("");
+        enforcementEnabled = config.services().iam().enforcementEnabled();
         trustPolicySize = IamQuotas.trustPolicySize(config.services().iam().roleTrustPolicyLength());
         config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
         config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
@@ -6372,11 +6375,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * takes the device "that is associated with the IAM user who is making the GetSessionToken
      * call", so a serial naming a device enabled for somebody else authenticates nobody.
      *
-     * <p>A key IAM does not hold is the one caller whose claim is taken as made. There is no
-     * identity behind such a key and so no device of its own to check, and this emulator already
-     * reads those keys as the account root acting as itself rather than as nobody: refusing the
-     * claim instead would leave a client configured with an MFA profile unable to mint a session
-     * against the default credentials at all.
+     * <p>A key IAM does not hold acts as the account root, whose devices Floci does not keep. With IAM
+     * enforcement on it so has no device to present and its claim is refused, since a policy may be waiting for
+     * one. With it off no policy asks, and the claim is taken as made: a client configured with an MFA profile
+     * mints its session against the default credentials.
      *
      * <p>The code is held to the device's own seed, as {@code EnableMFADevice} and
      * {@code ResyncMFADevice} hold theirs, with the same one step of drift the enable path allows,
@@ -6400,7 +6402,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         Optional<String> userName = mfaUserName(accessKeyId);
         if (userName.isEmpty()) {
-            return holdsKey(accessKeyId)
+            return enforcementEnabled || holdsKey(accessKeyId)
                     ? RequestMfaClaim.unknownSerial()
                     : RequestMfaClaim.authenticated(clock.instant());
         }
