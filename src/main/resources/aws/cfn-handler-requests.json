@@ -40135,6 +40135,12 @@
           {
             "action": "transfer:CreateServer",
             "call": "transfer:CreateServer",
+            "conditions": {
+              "Domain": "Domain",
+              "EndpointType": "EndpointType",
+              "Protocols[]": "Protocols",
+              "SecurityPolicyName": "SecurityPolicyName"
+            },
             "requestTags": true
           }
         ],
@@ -40158,6 +40164,11 @@
             "call": "transfer:UpdateServer",
             "members": {
               "ServerId": "Arn"
+            },
+            "changed": {
+              "EndpointType": "EndpointType",
+              "Protocols[]": "Protocols",
+              "SecurityPolicyName": "SecurityPolicyName"
             }
           }
         ],

@@ -457,6 +457,27 @@ class TransferServiceTest {
                         Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1"))))));
     }
 
+    /** IAM compares the values as they are sent, so none in another spelling makes a server. */
+    @Test
+    void aValueTheApiDoesNotHaveMakesNoServerAndChangesNone() {
+        Server server = service.createServer("us-east-1", "EFS", List.of("SFTP", "AS2"), "PUBLIC", null, null, null,
+                null, null, null);
+        String id = server.getServerId();
+
+        assertInvalidSetting(() -> service.createServer("us-east-1", "efs", null, null, null, null, null, null, null,
+                null));
+        assertInvalidSetting(() -> service.createServer("us-east-1", null, List.of("SFTP", "ftp"), null, null, null,
+                null, null, null, null));
+        assertInvalidSetting(() -> service.createServer("us-east-1", null, null, "public", null, null, null, null,
+                null, null));
+        assertInvalidSetting(() -> service.updateServer(id, List.of("ftp"), null, null, null, null, null));
+        assertInvalidSetting(() -> service.updateServer(id, null, "Public", null, null, null, null));
+
+        assertEquals(List.of(id), service.listServers(null, 10).items().stream().map(Server::getServerId).toList());
+        assertEquals(List.of("SFTP", "AS2"), service.getServer(id).getProtocols());
+        assertEquals("PUBLIC", service.getServer(id).getEndpointType());
+    }
+
     private static void assertInvalidSetting(Runnable construct) {
         AwsException failure = assertThrows(AwsException.class, construct::run);
         assertEquals("InvalidRequestException", failure.getErrorCode());

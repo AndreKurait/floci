@@ -6870,6 +6870,16 @@ floci populates:
   that doesn't apply to the certificate is absent." `acm-pca:x509Key/curve` and `acm-pca:x509Key/namedCurve` are absent
   for the RSA keys the service certifies. The guide does not say what `acm-pca:x509SAN/OtherName/${OID}` holds of a
   value that is no text. It counts as unknown there, so an `Allow` with it does not apply and a `Deny` does.
+- The AWS Transfer Family keys of what a server request passes, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awstransferfamily.html)
+  gives them: `transfer:RequestSecurityPolicyName`, `transfer:RequestServerEndpointType` and
+  `transfer:RequestServerProtocols` are the `SecurityPolicyName`, the `EndpointType` and the `Protocols` of a
+  `CreateServer` or `UpdateServer`, and `transfer:RequestServerDomain` is the `Domain` of a `CreateServer`. Each is "passed
+  in the request", so one that is left out has no value, whatever the service then takes. A stack's server is checked
+  with what [AWS's handler](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-transfer/blob/b0019f0b3c945621210db6d070f03725b54cc8e8/aws-transfer-server/src/main/java/software/amazon/transfer/server/translators/ResourceModelAdapter.java#L59-L76)
+  sends for a template that leaves it out: `PUBLIC`, `SFTP` and, when it creates the server,
+  `TransferSecurityPolicy-2018-11`, but no domain. `tools/aws/fetch_named_member_conditions.py` vendors the rows into
+  `tools/aws/sources/transfer-request-condition-keys.json`.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the

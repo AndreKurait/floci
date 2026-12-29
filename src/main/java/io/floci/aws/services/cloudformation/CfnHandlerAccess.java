@@ -244,6 +244,11 @@ public final class CfnHandlerAccess {
             // action fails", under a policy on the template's version.
             open.add(IamPolicyEvaluator.NOT_OPEN + "autoscaling:LaunchTemplateVersionSpecified");
         }
+        if ("transfer:CreateServer".equals(need.call()) && !gives(given.apply("Domain"))) {
+            // AWS's handler sends a default for the protocols, the endpoint type and the security policy of a template
+            // without them, which the provisioner asks for, and none for the domain.
+            open.add(IamPolicyEvaluator.NOT_OPEN + "transfer:RequestServerDomain");
+        }
         return open;
     }
 
