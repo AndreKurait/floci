@@ -1885,13 +1885,13 @@ def test_an_exception_to_a_default_that_the_request_cannot_give_is_refused():
 
 def test_account_region_conditions_match_all_three_named_operations_only():
     document = json.loads(OUTPUT.read_text())
-    expected = {"account:" + operation: ["account:TargetRegion"]
-                for operation in ("EnableRegion", "DisableRegion", "GetRegionOptStatus")}
+    regions = {"account:" + operation: {"account:TargetRegion": ["RegionName"]}
+               for operation in ("EnableRegion", "DisableRegion", "GetRegionOptStatus")}
+    expected = regions | {"account:PutMpaConfiguration": {"account:MpaApprovalTeamArn": ["MpaApprovalTeamArn"]}}
     assert {action: keys for action, keys in document["actions"].items()
-            if action.startswith("account:")} == expected
+            if action.startswith("account:")} == {action: list(keys) for action, keys in expected.items()}
     assert {action: keys for action, keys in document["members"].items()
-            if action.startswith("account:")} == {
-        action: {"account:TargetRegion": ["RegionName"]} for action in expected}
+            if action.startswith("account:")} == expected
     assert "account:ListRegions" not in document["actions"]
     assert "account:ListRegions" not in document["members"]
 
