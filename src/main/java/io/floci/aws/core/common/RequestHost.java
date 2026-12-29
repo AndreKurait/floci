@@ -62,19 +62,33 @@ public final class RequestHost {
                 // A malformed IP spelling remains subject to the ordinary HTTP route validation.
             }
         }
-        List<String> domains = new ArrayList<>(List.of("localhost",
-                EmbeddedDnsServer.DEFAULT_SUFFIX, EmbeddedDnsServer.LOCALSTACK_SUFFIX));
-        config.hostname().ifPresent(domains::add);
-        String baseHost = URI.create(config.baseUrl()).getHost();
-        if (baseHost != null) {
-            domains.add(baseHost);
-        }
+        List<String> domains = ownNames(config);
         LocalStackParity.withDnsSuffixes(config.dns().extraSuffixes()).ifPresent(domains::addAll);
         if (config.dns().spoofAwsEndpoints()) {
             domains.addAll(TlsConfigSource.awsEndpointSuffixes());
         }
         return domains.stream().map(RequestHost::normalizedHost)
                 .anyMatch(domain -> DomainNames.isWithin(host, domain));
+    }
+
+    /**
+     * Whether {@code host}, which may have a port, is a name of Floci itself, and not one under it. A client that
+     * names it wants the API of whichever account it signs for, so no site is served there.
+     */
+    public static boolean isOwnName(String host, EmulatorConfig config) {
+        String name = normalizedHost(host.replaceFirst(":\\d+$", ""));
+        return ownNames(config).stream().map(RequestHost::normalizedHost).anyMatch(name::equals);
+    }
+
+    private static List<String> ownNames(EmulatorConfig config) {
+        List<String> names = new ArrayList<>(List.of("localhost",
+                EmbeddedDnsServer.DEFAULT_SUFFIX, EmbeddedDnsServer.LOCALSTACK_SUFFIX));
+        config.hostname().ifPresent(names::add);
+        String baseHost = URI.create(config.baseUrl()).getHost();
+        if (baseHost != null) {
+            names.add(baseHost);
+        }
+        return names;
     }
 
     private static String normalizedHost(String name) {

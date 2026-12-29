@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.HostAndPort;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -8,9 +9,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 class RequestHostTest {
@@ -33,6 +38,20 @@ class RequestHostTest {
     void answersNullWithNeitherAHostHeaderNorAnAuthority() {
         assertNull(RequestHost.of(null, (URI) null));
         assertNull(RequestHost.of(null, URI.create("/relative/path")));
+    }
+
+    @Test
+    void theOwnNamesAreNotThoseUnderThem() {
+        EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
+        when(config.hostname()).thenReturn(Optional.of("Floci.example.test"));
+        when(config.baseUrl()).thenReturn("http://base.test:4566");
+        for (String own : List.of("localhost", "localhost.floci.io:4566", "LOCALHOST.localstack.cloud",
+                "floci.example.test.", "base.test:4566")) {
+            assertTrue(RequestHost.isOwnName(own, config), own);
+        }
+        for (String other : List.of("shop.localhost.floci.io", "www.floci.example.test", "example.test", "floci.io")) {
+            assertFalse(RequestHost.isOwnName(other, config), other);
+        }
     }
 
     @Test
