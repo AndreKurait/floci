@@ -79,6 +79,7 @@ class CfnRoleRequestsTest {
             AWS::Amplify::Domain | {"AutoSubDomainIAMRole":"@a"} | a>amplify
             AWS::AmplifyGen3::App | {"ProductionEnvironment":{"EnvironmentRoleArn":"@a"},"PreviewEnvironment":{"EnvironmentRoleArn":"@b"}} | a>amplifygen3 b>amplifygen3
             AWS::AmplifyGen3::Environment | {"EnvironmentRoleArn":"@a"} | a>amplifygen3
+            AWS::AmplifyGen3::NetworkConnector | {"NetworkConnectorRoleArn":"@a"} | a>amplifygen3
             AWS::ApiGateway::Account | {"CloudWatchRoleArn":"@a"} | a>apigateway
             AWS::ApiGateway::Authorizer | {"AuthorizerCredentials":"@a"} | a>apigateway
             AWS::ApiGateway::Method | {"Integration":{"Type":"AWS","Credentials":"@a"}} | a>apigateway

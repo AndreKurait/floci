@@ -12,6 +12,8 @@ import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
 import io.floci.aws.services.amplifygen3.Gen3Domains;
+import io.floci.aws.services.amplifygen3.Gen3Integrations;
+import io.floci.aws.services.amplifygen3.Gen3NetworkConnectors;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
 import io.floci.aws.services.apigateway.ApiGatewayClientCertificateService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -54,6 +56,7 @@ import io.floci.aws.services.cloudformation.provisioners.AcmPcaCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AcmPcaPermissionCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmazonMqCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3ConnectCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3DomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
@@ -708,6 +711,8 @@ final class CfnProvisionerFixture {
         private ElastiCacheServerlessService elastiCacheServerlessService;
         private AmplifyGen3Service amplifyGen3Service;
         private Gen3Domains gen3Domains;
+        private Gen3NetworkConnectors gen3NetworkConnectors;
+        private Gen3Integrations gen3Integrations;
         private AmplifyUiBuilderService amplifyUiBuilderService;
         private MwaaService mwaaService;
         private OpenSearchService openSearchService;
@@ -1338,6 +1343,10 @@ final class CfnProvisionerFixture {
             if (amplifyGen3Service != null && config != null) {
                 discovered.add(new AmplifyGen3CfnProvisioner(amplifyGen3Service, config));
             }
+            if (gen3NetworkConnectors != null) {
+                discovered.add(new AmplifyGen3ConnectCfnProvisioner(amplifyGen3Service, gen3NetworkConnectors,
+                        gen3Integrations, config));
+            }
             if (gen3Domains != null) {
                 discovered.add(new AmplifyGen3DomainCfnProvisioner(gen3Domains, amplifyGen3Service, config));
             }
@@ -1859,6 +1868,16 @@ final class CfnProvisionerFixture {
 
         public Builder amplifyGen3Service(AmplifyGen3Service s) {
             this.amplifyGen3Service = s;
+            return this;
+        }
+
+        public Builder gen3NetworkConnectors(Gen3NetworkConnectors s) {
+            this.gen3NetworkConnectors = s;
+            return this;
+        }
+
+        public Builder gen3Integrations(Gen3Integrations s) {
+            this.gen3Integrations = s;
             return this;
         }
 

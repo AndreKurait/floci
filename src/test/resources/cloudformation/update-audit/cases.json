@@ -3404,5 +3404,29 @@
     "fixed": {"AppName": "app-{S}", "EnvironmentName": "qa"},
     "a": {"EnvironmentRoleArn": "@{RoleAArn}", "EnvironmentRolePermissionMode": "SCOPED", "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}, "Web": {"SkewProtectionConfig": {"Status": "ENABLED", "CookieMaxAgeSeconds": 600}}, "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}, {"Key": "B", "Value": "2", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
     "b": {"EnvironmentRoleArn": "@{RoleBArn}", "EnvironmentRolePermissionMode": "FULL", "GradualRolloutConfig": {"PresetConfig": {"Preset": "CANARY_10_PERCENT_5_MINUTES"}}, "Web": {"SkewProtectionConfig": {"Status": "DISABLED", "CookieMaxAgeSeconds": 1200}}, "EnvironmentVariables": [{"Key": "A", "Value": "3", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyGen3NetworkConnector": {
+    "type": "AWS::AmplifyGen3::NetworkConnector",
+    "fixed": {"NetworkConnectorName": "{S}"},
+    "a": {"SubnetIds": ["@{SubnetA}"], "SecurityGroupIds": ["@{SgAId}"], "NetworkConnectorRoleArn": "@{RoleAArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"SubnetIds": ["@{SubnetA}", "@{SubnetB}"], "SecurityGroupIds": ["@{SgBId}"], "NetworkConnectorRoleArn": "@{RoleBArn}", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyGen3Integration": {
+    "type": "AWS::AmplifyGen3::IntegrationConfiguration",
+    "fixed": {"IntegrationName": "{S}", "IntegrationTypeId": "custom", "ResourceConfiguration": {"Custom": {"ResourceArn": "@{QueueAArn}"}}},
+    "a": {"EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT", "KeyOverride": "ONE"}, {"Key": "B", "Value": "2", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EnvironmentVariables": [{"Key": "A", "Value": "3", "Type": "PLAINTEXT", "KeyOverride": "TWO"}, {"Key": "C", "Value": "4", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyGen3IntegrationBucket": {
+    "type": "AWS::AmplifyGen3::IntegrationConfiguration",
+    "fixed": {"IntegrationName": "{S}", "IntegrationTypeId": "aws:s3:bucket", "ResourceConfiguration": {"S3": {"BucketArn": "@{BucketAArn}"}}},
+    "a": {"EnvironmentVariables": [{"Key": "BUCKET_NAME", "KeyOverride": "FILES"}]},
+    "b": {"EnvironmentVariables": [{"Key": "BUCKET_NAME", "KeyOverride": "STORE"}, {"Key": "BUCKET_REGION", "KeyOverride": "WHERE"}]}
+  },
+  "AmplifyGen3IntegrationModel": {
+    "type": "AWS::AmplifyGen3::IntegrationConfiguration",
+    "fixed": {"IntegrationName": "{S}", "IntegrationTypeId": "aws:bedrock:model"},
+    "a": {"ResourceConfiguration": {"Bedrock": {"RegionName": "us-east-1", "ModelId": "amazon.nova-lite-v1:0"}}},
+    "b": {"ResourceConfiguration": {"Bedrock": {"RegionName": "us-west-2", "ModelId": "amazon.titan-embed-text-v2:0"}}}
   }
 }
