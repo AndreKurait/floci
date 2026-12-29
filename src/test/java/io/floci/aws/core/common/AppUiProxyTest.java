@@ -486,9 +486,9 @@ class AppUiProxyTest {
                 .setServer(SocketAddress.inetSocketAddress(floci.actualPort(), "127.0.0.1"))
                 .setHost(host).setPort(4566).setURI(uri);
         headers.forEach(options::putHeader);
-        return await(client.request(options).compose(request -> body == null ? request.send()
-                : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body().map(read -> new Answered(response, read))));
+        return await(client.request(options)
+                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
+                        .compose(response -> response.body().map(read -> new Answered(response, read)))));
     }
 
     // The stand-in interface's answer to a handshake: one under /refused is turned down, one under /silent never
