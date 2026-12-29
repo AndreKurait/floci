@@ -291,12 +291,13 @@ public class SecretsManagerJsonHandler {
                     .put("Name", replica.getName())).build();
         }
 
+        List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
+        SecretsManagerService.requireReplicaRegions(replicaRegions, region);
         Secret secret = service.createSecret(name, secretString, secretBinary, description, kmsKeyId,
                 type, tags, null, clientRequestToken, region, keys.access(caller, "CreateSecret"));
 
         // AddReplicaRegions is the same work ReplicateSecretToRegions does, so the secret is
         // created first and then replicated, exactly as AWS documents the combined call.
-        List<SecretsManagerService.ReplicaRegion> replicaRegions = parseReplicaRegions(request);
         if (!replicaRegions.isEmpty()) {
             secret = service.replicateSecretToRegions(secret.getArn(), replicaRegions,
                     JsonBooleanCoercion.checked(request.path("ForceOverwriteReplicaSecret")), region,

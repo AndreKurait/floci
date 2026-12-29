@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -1497,9 +1498,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             // first delete the replicas." Deleting it here would strand every replica with no primary
             // to sync from and no way to remove them.
             if (secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty()) {
-                throw new AwsException("InvalidRequestException",
-                        "You can't delete a secret that is replicated to other Regions. "
-                                + "Remove the replicas with RemoveRegionsFromReplication first.", 400);
+                throw new AwsException("InvalidParameterException", "You can't delete secret " + secret.getArn()
+                        + " that still has replica regions " + secret.getReplicationStatus().stream()
+                                .map(Secret.ReplicaStatus::region).toList() + ".", 400);
             }
             if (secret.getCrossAccountReplica() != null) {
                 throw new AwsException("InvalidRequestException",
@@ -1766,14 +1767,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throwIfManagedRelease(primary.getArn());
             throwIfPendingDeletion(primary);
             throwIfReplica(primary);
+            requireReplicaRegions(targets, region);
             List<Secret.ReplicaStatus> statuses = primary.getReplicationStatus() != null
                     ? new ArrayList<>(primary.getReplicationStatus()) : new ArrayList<>();
 
             for (ReplicaRegion target : targets) {
-                if (target.region() == null || target.region().equals(region)) {
-                    throw new AwsException("InvalidParameterException",
-                            "You can't replicate a secret into its own Region.", 400);
-                }
                 Secret.ReplicaStatus replicated = replicateInto(primary, target, forceOverwrite, region, access);
                 // One refused changes nothing in a Region that already holds a replica: it keeps its key, and new
                 // values keep reaching it.
@@ -1790,6 +1788,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             putSecret(region, primary);
             return primary;
         }
+    }
+
+    /** Refuses to replicate a secret of {@code region} to that Region, or to one AWS has not. */
+    static void requireReplicaRegions(List<ReplicaRegion> targets, String region) {
+        for (ReplicaRegion target : targets) {
+            if (target.region() == null || !isReplicaRegion(target.region(), region)) {
+                throw invalidReplicaRegion();
+            }
+        }
+    }
+
+    private static boolean isReplicaRegion(String target, String region) {
+        return !target.equals(region) && AwsRegions.isRegionId(target);
+    }
+
+    private static AwsException invalidReplicaRegion() {
+        return new AwsException("InvalidParameterException", "Invalid replica region.", 400);
     }
 
     /** Writes one replica, or reports why it could not be written. */
@@ -1911,6 +1926,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             List<Secret.ReplicaStatus> statuses = primary.getReplicationStatus() != null
                     ? new ArrayList<>(primary.getReplicationStatus()) : new ArrayList<>();
 
+            // A replica that is held can be removed, also from a Region that would not be taken today.
+            if (!regionsToRemove.stream().allMatch(target -> isReplicaRegion(target, region)
+                    || statuses.stream().anyMatch(held -> held.region().equals(target)))) {
+                throw invalidReplicaRegion();
+            }
             for (String target : regionsToRemove) {
                 Secret replica = store.get(regionKey(target, primary.getName())).orElse(null);
                 // Only a replica of THIS secret is removed; an unrelated secret that happens to
@@ -1939,9 +1959,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return crossAccount.stop(replica);
         }
         if (!replica.isReplica()) {
-            throw new AwsException("InvalidRequestException",
-                    "You must call StopReplicationToReplica from the Region of the replica "
-                            + "you want to promote.", 400);
+            throw notAReplica(replica);
         }
 
         String primaryRegionName = replica.getPrimaryRegion();
@@ -1957,8 +1975,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             // pre-lock objects back over a deletion or over a newly independent secret.
             replica = resolveSecret(replica.getArn(), region);
             if (!replica.isReplica() || !primaryRegionName.equals(replica.getPrimaryRegion())) {
-                throw new AwsException("InvalidRequestException",
-                        "The secret is no longer a replica of the original primary.", 400);
+                throw notAReplica(replica);
             }
             if (primary != null) {
                 primary = resolveSecret(primary.getArn(), primaryRegionName);
@@ -1982,6 +1999,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         LOG.infov("Promoted replica of {0} in region {1} to a standalone secret",
                 replica.getName(), region);
         return replica;
+    }
+
+    private static AwsException notAReplica(Secret secret) {
+        boolean primary = secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty();
+        return new AwsException("InvalidParameterException", primary
+                ? "Operation not permitted on a primary secret. Call must be made in replica secret's region."
+                : "Operation not permitted on a primary/standalone secret.", 400);
     }
 
     /** Associates a replica in another account with a primary of the caller's, and copies the secret to it. */
@@ -2092,9 +2116,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /** A replica is read-only; AWS directs the caller to the primary's region instead. */
     private static void throwIfRegionReplica(Secret secret) {
         if (secret.isReplica()) {
-            throw new AwsException("InvalidRequestException",
-                    "You can't modify a replica secret. Make the change in the primary secret's "
-                            + "Region " + secret.getPrimaryRegion() + ".", 400);
+            throw new AwsException("InvalidParameterException",
+                    "Operation not permitted on a replica secret. Call must be made in primary secret's region.", 400);
         }
     }
 

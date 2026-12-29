@@ -1744,14 +1744,16 @@ class SecretsManagerServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.putSecretValue("multi", "sneaky", null, null, REPLICA_REGION, null));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        assertEquals("InvalidParameterException", ex.getErrorCode());
+        assertEquals("Operation not permitted on a replica secret. Call must be made in primary secret's region.",
+                ex.getMessage());
     }
 
     @Test
     void restoringAReplicaIsRejected() {
         service.createSecret("multi", "v", null, null, null, null, REGION);
         replicate("multi", REPLICA_REGION);
-        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
                 () -> service.restoreSecret("multi", REPLICA_REGION)).getErrorCode());
         assertNull(service.restoreSecret("multi", REGION).getDeletedDate());
     }
@@ -1763,7 +1765,11 @@ class SecretsManagerServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.deleteSecret("multi", null, false, REGION));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        assertEquals("InvalidParameterException", ex.getErrorCode());
+        Secret primary = service.describeSecret("multi", REGION);
+        assertEquals("You can't delete secret " + primary.getArn() + " that still has replica regions ["
+                + REPLICA_REGION + "].", ex.getMessage());
+        assertNull(primary.getDeletedDate());
     }
 
     @Test
@@ -1798,11 +1804,21 @@ class SecretsManagerServiceTest {
     @Test
     void stopReplicationOnAPrimaryIsRejected() {
         service.createSecret("multi", "v1", null, null, null, null, REGION);
-        replicate("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary/standalone secret.");
 
-        AwsException ex = assertThrows(AwsException.class, () ->
-                service.stopReplicationToReplica("multi", REGION));
-        assertEquals("InvalidRequestException", ex.getErrorCode());
+        replicate("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary secret. Call must be made in replica secret's region.");
+        assertEquals("InSync", service.describeSecret("multi", REGION).getReplicationStatus().getFirst().status());
+
+        service.stopReplicationToReplica("multi", REPLICA_REGION);
+        assertStopRefused("Operation not permitted on a primary/standalone secret.");
+    }
+
+    private void assertStopRefused(String message) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.stopReplicationToReplica("multi", REGION));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     // ─── ListSecrets planned deletion ──────────────────────────────────────────

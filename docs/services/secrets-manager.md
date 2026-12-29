@@ -373,6 +373,9 @@ aws secretsmanager validate-resource-policy \
   they are asked to replicate to, as AWS does, but the secret is copied before they return: `DescribeSecret` then
   reports `InSync`. A copy that fails is reported as `Failed` in the answer itself. Replicas are read-only and track
   later writes to the primary.
+- **Replica Regions** are other published Regions than the secret's own. `CreateSecret`, `ReplicateSecretToRegions`
+  and `RemoveRegionsFromReplication` refuse a request that names any other with "Invalid replica region." before
+  they change anything. `RemoveRegionsFromReplication` takes a Region that holds no replica.
 - **Cross-account replication** copies the value, its versions and staging labels and the description to a replica the
   other account created with `CrossAccountPrimaryARN`, in the same Region and under a customer managed key. Tags, the
   resource policy and the key stay each account's own. The copy is made before the call returns:

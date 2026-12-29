@@ -97,8 +97,10 @@ class SecretsManagerCrossAccountReplicaTest {
                 .map(SecretVersion::getSecretString).findFirst().orElse(null);
     }
 
-    private static void refused(String code, Executable call) {
-        assertEquals(code, assertThrows(AwsException.class, call).getErrorCode());
+    private static AwsException refused(String code, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals(code, refused.getErrorCode());
+        return refused;
     }
 
     @Test
@@ -213,6 +215,13 @@ class SecretsManagerCrossAccountReplicaTest {
                 replica.getArn().replace("replica-", "missing-"), null, null), REGION));
         refused("InvalidParameterException", () -> service.associateCrossAccountReplica(
                 new Association("primary", another.getArn(), null, null), REGION));
+        refused("ResourceNotFoundException", () -> service.associateCrossAccountReplica(new Association("primary",
+                another.getArn().replace("another-", "missing-"), null, null), REGION));
+        for (String notASecret : List.of("replica", "arn:aws:iam::" + REPLICA_ACCOUNT + ":role/replica")) {
+            assertEquals("Invalid replica secret ARN", refused("InvalidParameterException",
+                    () -> service.associateCrossAccountReplica(
+                            new Association("primary", notASecret, null, null), REGION)).getMessage());
+        }
         refused("InvalidParameterException", () -> service.associateCrossAccountReplica(new Association("primary",
                 replica.getArn().replace(REGION, "eu-west-1"), null, null), REGION));
         refused("InvalidParameterException", () -> service.associateCrossAccountReplica(new Association("primary",
@@ -276,8 +285,8 @@ class SecretsManagerCrossAccountReplicaTest {
         assertEquals("one", current(replica()));
         refused("InvalidRequestException", () -> service.deleteSecret("primary", null, true, REGION));
         service.disassociateCrossAccountReplica("primary", replica.getArn(), REGION);
-        refused("InvalidRequestException",
-                () -> service.disassociateCrossAccountReplica("primary", replica.getArn(), REGION));
+        assertEquals("Current secret is not a cross-account primary secret.", refused("InvalidRequestException",
+                () -> service.disassociateCrossAccountReplica("primary", replica.getArn(), REGION)).getMessage());
         service.deleteSecret("primary", null, true, REGION);
     }
 

@@ -1951,6 +1951,50 @@ class SecretsManagerJsonHandlerTest {
         assertThat(value.get("SecretString").asString(), is("value"));
     }
 
+    /** Recorded: replication-unknown-own-region-and-pending-secret and its neighbours. Nothing is left behind. */
+    @Test
+    void aReplicaRegionIsAnotherOneThatExists() {
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode create = MAPPER.createObjectNode().put("Name", "born-refused").put("SecretString", "v");
+            create.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+            create.withArray("AddReplicaRegions").addObject().put("Region", region);
+            assertInvalidReplicaRegion("CreateSecret", create);
+            for (String held : List.of(REGION, REPLICA_REGION)) {
+                assertThat(region, assertThrows(AwsException.class, () -> describe("born-refused", held))
+                        .getErrorCode(), is("ResourceNotFoundException"));
+            }
+        }
+
+        handler.handle("CreateSecret",
+                MAPPER.createObjectNode().put("Name", "wire-multi").put("SecretString", "v"), REGION);
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode add = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+            add.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+            add.withArray("AddReplicaRegions").addObject().put("Region", region);
+            assertInvalidReplicaRegion("ReplicateSecretToRegions", add);
+            assertThat(region, describe("wire-multi").has("ReplicationStatus"), is(false));
+        }
+
+        replicateOverWire("wire-multi", REPLICA_REGION, false);
+        for (String region : List.of(REGION, "xx-nowhere-1")) {
+            ObjectNode remove = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+            remove.putArray("RemoveReplicaRegions").add(REPLICA_REGION).add(region);
+            assertInvalidReplicaRegion("RemoveRegionsFromReplication", remove);
+            assertThat(region, describe("wire-multi").get("ReplicationStatus").size(), is(1));
+        }
+        // A Region that holds no replica is no error.
+        ObjectNode remove = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+        remove.putArray("RemoveReplicaRegions").add("eu-central-1");
+        assertThat(((ObjectNode) handler.handle("RemoveRegionsFromReplication", remove, REGION).getEntity())
+                .get("ReplicationStatus").size(), is(1));
+    }
+
+    private void assertInvalidReplicaRegion(String operation, ObjectNode request) {
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(operation, request, REGION));
+        assertThat(operation, refused.getErrorCode(), is("InvalidParameterException"));
+        assertThat(operation, refused.getMessage(), is("Invalid replica region."));
+    }
+
     @Test
     void createSecretWithoutReplicasOmitsReplicationStatus() {
         ObjectNode req = MAPPER.createObjectNode();
