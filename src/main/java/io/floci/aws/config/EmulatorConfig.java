@@ -6888,8 +6888,6 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /**
          * How long a container create or start waits, in seconds, while {@link #maxConcurrentLaunches}
          * others run, before it fails. Unset means as long as {@link #connectionRequestTimeoutSeconds}.
-         * A slow disk can hold up every create for minutes, for example while it writes images that were
-         * pulled just before; that is no reason to let every other call wait as long for a connection.
          */
         Optional<Integer> launchSlotTimeoutSeconds();
 

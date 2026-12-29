@@ -138,7 +138,11 @@ class LaunchBulkheadDockerHttpClientTest {
             }
             return new StatusResponse(201);
         });
-        LaunchBulkheadDockerHttpClient bulkhead = new LaunchBulkheadDockerHttpClient(transport, 1, Duration.ofMillis(100));
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.connectionRequestTimeoutSeconds()).thenReturn(30);
+        when(docker.launchSlotTimeoutSeconds()).thenReturn(Optional.of(1));
+        LaunchBulkheadDockerHttpClient bulkhead =
+                new LaunchBulkheadDockerHttpClient(transport, 1, DockerClientProducer.launchWait(docker));
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
             Future<Response> holder = pool.submit(() -> bulkhead.execute(post("/containers/create")));
@@ -147,6 +151,7 @@ class LaunchBulkheadDockerHttpClientTest {
             RuntimeException e = assertThrows(RuntimeException.class,
                     () -> bulkhead.execute(post("/containers/create")));
             assertInstanceOf(LaunchBulkheadDockerHttpClient.LaunchSlotTimeoutException.class, e.getCause());
+            assertTrue(e.getCause().getMessage().contains("floci.docker.launch-slot-timeout-seconds"));
             assertFalse(DockerRetry.isTransientIo(e), "a slot timeout must not be replayed");
 
             release.countDown();
