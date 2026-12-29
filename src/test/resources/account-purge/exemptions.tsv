@@ -43,7 +43,6 @@ services.codeartifact.PypiserverSidecarManager	no account state: a container ser
 services.codeartifact.ReposiliteSidecarManager	no account state: the shared container holds no account of its own, and CodeArtifactService.purgeAccount releases each repository's artifacts and settings entry in it
 services.codeartifact.VerdaccioSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
 services.codebuild.CodeBuildRunner	to do: build containers
-services.controlcatalog.ControlCatalogService	no account state: the control catalog, the same for every account
 services.detective.DetectiveService	storage only
 services.dlm.DlmService	storage only
 services.dynamodb.DynamoDbBulkOperationService	to do: running imports and exports
