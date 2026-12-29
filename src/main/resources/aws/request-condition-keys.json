@@ -196,10 +196,16 @@
       "autoscaling:TrafficSourceIdentifiers"
     ],
     "autoscaling:CreateAutoScalingGroup": [
+      "autoscaling:CapacityReservationIds",
+      "autoscaling:CapacityReservationResourceGroupArns",
+      "autoscaling:InstanceTypes",
       "autoscaling:LaunchConfigurationName",
+      "autoscaling:LaunchTemplateVersionSpecified",
       "autoscaling:LoadBalancerNames",
       "autoscaling:MaxSize",
       "autoscaling:MinSize",
+      "autoscaling:OperatorPrincipal",
+      "autoscaling:TargetCapacityTypes",
       "autoscaling:TargetGroupARNs",
       "autoscaling:TrafficSourceIdentifiers",
       "autoscaling:VPCZoneIdentifiers"
@@ -211,6 +217,9 @@
       "autoscaling:MetadataHttpPutResponseHopLimit",
       "autoscaling:MetadataHttpTokens",
       "autoscaling:SpotPrice"
+    ],
+    "autoscaling:DeleteAutoScalingGroup": [
+      "autoscaling:ForceDelete"
     ],
     "autoscaling:DetachLoadBalancerTargetGroups": [
       "autoscaling:TargetGroupARNs"
@@ -225,10 +234,18 @@
       "autoscaling:MaxSize",
       "autoscaling:MinSize"
     ],
+    "autoscaling:StartInstanceRefresh": [
+      "autoscaling:TargetCapacityTypes"
+    ],
     "autoscaling:UpdateAutoScalingGroup": [
+      "autoscaling:CapacityReservationIds",
+      "autoscaling:CapacityReservationResourceGroupArns",
+      "autoscaling:InstanceTypes",
       "autoscaling:LaunchConfigurationName",
+      "autoscaling:LaunchTemplateVersionSpecified",
       "autoscaling:MaxSize",
       "autoscaling:MinSize",
+      "autoscaling:TargetCapacityTypes",
       "autoscaling:VPCZoneIdentifiers"
     ],
     "aws-marketplace:ListAgreementCancellationRequests": [
@@ -5480,14 +5497,29 @@
     "arc-zonal-shift:ResourceIdentifier": [
       "String"
     ],
+    "autoscaling:CapacityReservationIds": [
+      "ArrayOfString"
+    ],
+    "autoscaling:CapacityReservationResourceGroupArns": [
+      "ArrayOfString"
+    ],
+    "autoscaling:ForceDelete": [
+      "Bool"
+    ],
     "autoscaling:ImageId": [
       "String"
     ],
     "autoscaling:InstanceType": [
       "String"
     ],
+    "autoscaling:InstanceTypes": [
+      "String"
+    ],
     "autoscaling:LaunchConfigurationName": [
       "String"
+    ],
+    "autoscaling:LaunchTemplateVersionSpecified": [
+      "Bool"
     ],
     "autoscaling:LoadBalancerNames": [
       "ArrayOfString"
@@ -5507,8 +5539,14 @@
     "autoscaling:MinSize": [
       "Numeric"
     ],
+    "autoscaling:OperatorPrincipal": [
+      "String"
+    ],
     "autoscaling:SpotPrice": [
       "Numeric"
+    ],
+    "autoscaling:TargetCapacityTypes": [
+      "ArrayOfString"
     ],
     "autoscaling:TargetGroupARNs": [
       "ArrayOfARN"
@@ -9765,8 +9803,28 @@
       ]
     },
     "autoscaling:CreateAutoScalingGroup": {
+      "autoscaling:CapacityReservationIds": [
+        "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*"
+      ],
+      "autoscaling:CapacityReservationResourceGroupArns": [
+        "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*"
+      ],
+      "autoscaling:InstanceTypes": [
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType"
+      ],
       "autoscaling:LaunchConfigurationName": [
         "LaunchConfigurationName"
+      ],
+      "autoscaling:LaunchTemplateVersionSpecified": [
+        "LaunchTemplate.LaunchTemplateId",
+        "LaunchTemplate.LaunchTemplateName",
+        "LaunchTemplate.Version",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version"
       ],
       "autoscaling:LoadBalancerNames": [
         "LoadBalancerNames.member.*"
@@ -9776,6 +9834,12 @@
       ],
       "autoscaling:MinSize": [
         "MinSize"
+      ],
+      "autoscaling:OperatorPrincipal": [
+        "Operator.Principal"
+      ],
+      "autoscaling:TargetCapacityTypes": [
+        "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*"
       ],
       "autoscaling:TargetGroupARNs": [
         "TargetGroupARNs.member.*"
@@ -9807,6 +9871,11 @@
         "SpotPrice"
       ]
     },
+    "autoscaling:DeleteAutoScalingGroup": {
+      "autoscaling:ForceDelete": [
+        "ForceDelete"
+      ]
+    },
     "autoscaling:DetachLoadBalancerTargetGroups": {
       "autoscaling:TargetGroupARNs": [
         "TargetGroupARNs.member.*"
@@ -9830,15 +9899,43 @@
         "MinSize"
       ]
     },
+    "autoscaling:StartInstanceRefresh": {
+      "autoscaling:TargetCapacityTypes": [
+        "DesiredConfiguration.MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*"
+      ]
+    },
     "autoscaling:UpdateAutoScalingGroup": {
+      "autoscaling:CapacityReservationIds": [
+        "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*"
+      ],
+      "autoscaling:CapacityReservationResourceGroupArns": [
+        "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*"
+      ],
+      "autoscaling:InstanceTypes": [
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType"
+      ],
       "autoscaling:LaunchConfigurationName": [
         "LaunchConfigurationName"
+      ],
+      "autoscaling:LaunchTemplateVersionSpecified": [
+        "LaunchTemplate.LaunchTemplateId",
+        "LaunchTemplate.LaunchTemplateName",
+        "LaunchTemplate.Version",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName",
+        "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName",
+        "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version"
       ],
       "autoscaling:MaxSize": [
         "MaxSize"
       ],
       "autoscaling:MinSize": [
         "MinSize"
+      ],
+      "autoscaling:TargetCapacityTypes": [
+        "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*"
       ],
       "autoscaling:VPCZoneIdentifiers": [
         "VPCZoneIdentifier"
@@ -18741,10 +18838,24 @@
       "TrafficSources.member.*.Identifier": "XmlStringMaxLen511"
     },
     "autoscaling:CreateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "AsciiStringMaxLen255",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "ResourceName",
       "LaunchConfigurationName": "XmlStringMaxLen255",
+      "LaunchTemplate.LaunchTemplateId": "XmlStringMaxLen255",
+      "LaunchTemplate.LaunchTemplateName": "LaunchTemplateName",
+      "LaunchTemplate.Version": "XmlStringMaxLen255",
       "LoadBalancerNames.member.*": "XmlStringMaxLen255",
       "MaxSize": "AutoScalingGroupMaxSize",
       "MinSize": "AutoScalingGroupMinSize",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "TargetCapacityType",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "XmlStringMaxLen255",
+      "Operator.Principal": "ManagerIdentifier",
       "TargetGroupARNs.member.*": "XmlStringMaxLen511",
       "TrafficSources.member.*.Identifier": "XmlStringMaxLen511",
       "VPCZoneIdentifier": "XmlStringMaxLen5000"
@@ -18756,6 +18867,9 @@
       "MetadataOptions.HttpPutResponseHopLimit": "InstanceMetadataHttpPutResponseHopLimit",
       "MetadataOptions.HttpTokens": "InstanceMetadataHttpTokensState",
       "SpotPrice": "SpotPrice"
+    },
+    "autoscaling:DeleteAutoScalingGroup": {
+      "ForceDelete": "ForceDelete"
     },
     "autoscaling:DetachLoadBalancerTargetGroups": {
       "TargetGroupARNs.member.*": "XmlStringMaxLen511"
@@ -18770,10 +18884,26 @@
       "MaxSize": "AutoScalingGroupMaxSize",
       "MinSize": "AutoScalingGroupMinSize"
     },
+    "autoscaling:StartInstanceRefresh": {
+      "DesiredConfiguration.MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "TargetCapacityType"
+    },
     "autoscaling:UpdateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "AsciiStringMaxLen255",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "ResourceName",
       "LaunchConfigurationName": "XmlStringMaxLen255",
+      "LaunchTemplate.LaunchTemplateId": "XmlStringMaxLen255",
+      "LaunchTemplate.LaunchTemplateName": "LaunchTemplateName",
+      "LaunchTemplate.Version": "XmlStringMaxLen255",
       "MaxSize": "AutoScalingGroupMaxSize",
       "MinSize": "AutoScalingGroupMinSize",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "TargetCapacityType",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "XmlStringMaxLen255",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "XmlStringMaxLen255",
       "VPCZoneIdentifier": "XmlStringMaxLen5000"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
@@ -23202,10 +23332,24 @@
       "TrafficSources.member.*.Identifier": "string"
     },
     "autoscaling:CreateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "string",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "string",
       "LaunchConfigurationName": "string",
+      "LaunchTemplate.LaunchTemplateId": "string",
+      "LaunchTemplate.LaunchTemplateName": "string",
+      "LaunchTemplate.Version": "string",
       "LoadBalancerNames.member.*": "string",
       "MaxSize": "integer",
       "MinSize": "integer",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "string",
+      "Operator.Principal": "string",
       "TargetGroupARNs.member.*": "string",
       "TrafficSources.member.*.Identifier": "string",
       "VPCZoneIdentifier": "string"
@@ -23217,6 +23361,9 @@
       "MetadataOptions.HttpPutResponseHopLimit": "integer",
       "MetadataOptions.HttpTokens": "string",
       "SpotPrice": "string"
+    },
+    "autoscaling:DeleteAutoScalingGroup": {
+      "ForceDelete": "boolean"
     },
     "autoscaling:DetachLoadBalancerTargetGroups": {
       "TargetGroupARNs.member.*": "string"
@@ -23231,10 +23378,26 @@
       "MaxSize": "integer",
       "MinSize": "integer"
     },
+    "autoscaling:StartInstanceRefresh": {
+      "DesiredConfiguration.MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "string"
+    },
     "autoscaling:UpdateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "string",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "string",
       "LaunchConfigurationName": "string",
+      "LaunchTemplate.LaunchTemplateId": "string",
+      "LaunchTemplate.LaunchTemplateName": "string",
+      "LaunchTemplate.Version": "string",
       "MaxSize": "integer",
       "MinSize": "integer",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName": "string",
+      "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "string",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "string",
       "VPCZoneIdentifier": "string"
     },
     "aws-marketplace:ListAgreementCancellationRequests": {
@@ -27522,7 +27685,14 @@
       "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
     },
     "autoscaling:CreateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.*",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.*",
       "LoadBalancerNames.member.*": "LoadBalancerNames.*",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.*.TargetCapacityTypes.*",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.InstanceType",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.LaunchTemplateId",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.Version",
       "TargetGroupARNs.member.*": "TargetGroupARNs.*",
       "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
     },
@@ -27534,6 +27704,18 @@
     },
     "autoscaling:DetachTrafficSources": {
       "TrafficSources.member.*.Identifier": "TrafficSources.*.Identifier"
+    },
+    "autoscaling:StartInstanceRefresh": {
+      "DesiredConfiguration.MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "DesiredConfiguration.MixedInstancesPolicy.InstancesDistribution.DistributionSegments.*.TargetCapacityTypes.*"
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.member.*": "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationIds.*",
+      "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.member.*": "CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArns.*",
+      "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.member.*.TargetCapacityTypes.member.*": "MixedInstancesPolicy.InstancesDistribution.DistributionSegments.*.TargetCapacityTypes.*",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.InstanceType",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateId": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.LaunchTemplateId",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.LaunchTemplateName": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.LaunchTemplateName",
+      "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": "MixedInstancesPolicy.LaunchTemplate.Overrides.*.LaunchTemplateSpecification.Version"
     },
     "bedrock-agentcore:CreateEvent": {
       "extractionConfig.namespaceVariables.*()": "extractionConfig.namespaceVariables"
@@ -28135,10 +28317,12 @@
     "autoscaling:AttachTrafficSources": "query",
     "autoscaling:CreateAutoScalingGroup": "query",
     "autoscaling:CreateLaunchConfiguration": "query",
+    "autoscaling:DeleteAutoScalingGroup": "query",
     "autoscaling:DetachLoadBalancerTargetGroups": "query",
     "autoscaling:DetachLoadBalancers": "query",
     "autoscaling:DetachTrafficSources": "query",
     "autoscaling:PutScheduledUpdateGroupAction": "query",
+    "autoscaling:StartInstanceRefresh": "query",
     "autoscaling:UpdateAutoScalingGroup": "query",
     "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
     "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
@@ -29068,6 +29252,9 @@
     "apigateway:PutMethod": {
       "apigateway:Request/RouteAuthorizationType": "NONE"
     },
+    "autoscaling:DeleteAutoScalingGroup": {
+      "autoscaling:ForceDelete": "false"
+    },
     "ecs:CreateService": {
       "ecs:enable-execute-command": "false"
     },
@@ -29471,6 +29658,90 @@
     }
   },
   "memberCases": {
+    "autoscaling:CreateAutoScalingGroup": {
+      "autoscaling:LaunchTemplateVersionSpecified": [
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              ">0"
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": [
+              ""
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": [
+              ""
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              ""
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": [
+              ">0"
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": [
+              "",
+              ">0"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              "",
+              "*"
+            ]
+          },
+          "value": "false"
+        }
+      ]
+    },
+    "autoscaling:UpdateAutoScalingGroup": {
+      "autoscaling:LaunchTemplateVersionSpecified": [
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              ">0"
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": [
+              ""
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": [
+              ""
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              ""
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.LaunchTemplateSpecification.Version": [
+              ">0"
+            ],
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.LaunchTemplateSpecification.Version": [
+              "",
+              ">0"
+            ]
+          },
+          "value": "true"
+        },
+        {
+          "when": {
+            "LaunchTemplate.Version": [
+              "",
+              "*"
+            ]
+          },
+          "value": "false"
+        }
+      ]
+    },
     "elasticache:CreateCacheCluster": {
       "elasticache:AuthTokenEnabled": [
         {

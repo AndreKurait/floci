@@ -28,7 +28,7 @@ public class ElbV2OmittedMembers implements RequestConditionSpelling {
 
     @Override
     public List<String> omitted(String action, String member, Function<String, List<String>> values) {
-        if (!CREATE_LISTENER.equals(action)) {
+        if (!CREATE_LISTENER.equals(action) || !values.apply(member).isEmpty()) {
             return List.of();
         }
         return switch (member) {

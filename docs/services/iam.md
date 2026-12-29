@@ -6851,6 +6851,24 @@ floci populates:
   reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
   No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
   the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
+- The Auto Scaling keys on what a group is made with, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
+  and the
+  [Amazon EC2 Auto Scaling user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/security_iam_id-based-policy-examples.html)
+  give them, on `CreateAutoScalingGroup` and `UpdateAutoScalingGroup`: `autoscaling:InstanceTypes` is the instance type
+  of each override of a mixed instances policy, `autoscaling:TargetCapacityTypes` what each of its distribution segments
+  lists, also in the desired configuration of a `StartInstanceRefresh`, `autoscaling:CapacityReservationIds` and
+  `autoscaling:CapacityReservationResourceGroupArns` what the capacity reservation target lists, and
+  `autoscaling:OperatorPrincipal` the principal of the `Operator` of a create.
+  `autoscaling:LaunchTemplateVersionSpecified` is `true` where the request names its launch template, and with a mixed
+  instances policy that of each override that has its own, with a version number, and `false` for `$Latest`, `$Default`
+  or no version. A request with a launch configuration has no value, and one with a version but no launch template is
+  refused. `autoscaling:ForceDelete` is the `ForceDelete` of a
+  `DeleteAutoScalingGroup`, `false` without it. No AWS page says whether a stack deletes its group by force, so a stack's
+  delete is not refused for this key. The reference lists `autoscaling:ImageId` on these requests too, as "the AMI ID for
+  the launch configuration". They make none, and no page says that the key holds the image of an override, so it has no
+  value on them. `tools/aws/fetch_autoscaling_group_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/autoscaling-group-condition-keys.json`.
 - The Elastic Load Balancing keys of a listener, as the
   [Elastic Load Balancing user guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/security_iam_service-with-iam.html)
   gives them. `elasticloadbalancing:ListenerProtocol` is the `Protocol` of a `CreateListener` and a `ModifyListener`,

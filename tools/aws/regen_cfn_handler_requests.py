@@ -187,9 +187,11 @@ another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMappin
 and, as those of a create do, the ones that name what the request passes, which is in a structure it sends whole: the
 connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an UpdateTable. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
-leaves as it is, so its request is known to have the member only where the property changes. `secrets` are the
-properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential), or of which a
-key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their values are not to be kept anywhere.
+leaves as it is, so its request is known to have the member only where the property changes. A structure that a key reads
+several members of together is given whole there: `LaunchTemplate`, by `autoscaling:LaunchTemplateVersionSpecified`.
+`secrets` are the properties giving those members that the SDK's model marks as sensitive (`Token`, of a
+SourceCredential), or of which a key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their
+values are not to be kept anywhere.
 Where no property gives a create's and the key has the type's own service as one of its
 values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
 
@@ -1548,12 +1550,37 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
                 found[member + LISTED * listed] = "/".join((given, *place))
     for (name, given), members in inside.items():
         if all(steps == place for steps, place in members.values()):
-            # A list of structures named as the request's is given whole, as each of its entries has a value.
-            found.setdefault(name, given)
+            # A list of structures named as the request's is given whole, as each of its entries has a value, and what
+            # surrounds the list with it.
+            found = {member: place for member, place in found.items()
+                     if place.split("/") != [given, *member.removesuffix(LISTED).split(".")[1:]]}
+            found[name] = given
         else:
             found |= {member.replace(".*", LISTED): "/".join((given, *place)).replace("/*", LISTED)
                       for member, (_, place) in members.items()}
     return dict(sorted(found.items()))
+
+
+def given_whole(changed: dict[str, str], cases: Collection[str], keys: dict[str, list[str]],
+                inputs: dict[str, str] | None) -> dict[str, str]:
+    """`changed`, with a structure that one key reads several members of together (`cases`, its keys) in place of those
+    of its members: a request sends a structure whole, so the member that changes comes with the others, as the
+    `Version` of a `LaunchTemplate` with the `LaunchTemplateId` of another."""
+    whole = dict(changed)
+    for key in cases:
+        structures: dict[str, list[str]] = {}
+        for path in keys.get(key, ()):
+            member = (inputs or {}).get(path, path)
+            if "." in member and member in changed:
+                structures.setdefault(member.partition(".")[0], []).append(member)
+        for structure, members in structures.items():
+            given = {changed[member].partition("/")[0] for member in members}
+            if len(members) > 1 and len(given) == 1 and all(
+                    changed[member].partition("/")[2].split("/") == member.split(".")[1:] for member in members):
+                for member in members:
+                    whole.pop(member, None)
+                whole[structure] = given.pop()
+    return dict(sorted(whole.items()))
 
 
 def passed_by_name(authorized: dict) -> dict[str, list[str]]:
@@ -1777,6 +1804,7 @@ class Needs:
         self.present = condition_keys.get("presentMembers", {})
         self.member_apis = condition_keys.get("memberApis", {})
         self.inputs = condition_keys.get("inputMembers", {})
+        self.cases = condition_keys.get("memberCases", {})
         self.associated = condition_keys.get("associatedKeys", {})
         self.key_values = condition_keys.get("keyValues", {})
         self.condition_reads = condition_reads(condition_keys)
@@ -2243,7 +2271,7 @@ class Needs:
                      if (part := self.part(resource_type, member)) is not None}
         apart = said_apart(resource_type, operation, members_read(keys, self.inputs.get(call)))
         if operation == UPDATE:
-            changed = dict(sorted((changed | apart).items()))
+            changed = given_whole(changed | apart, self.cases.get(call, ()), keys, self.inputs.get(call))
         if operation == CREATE:
             read = dict(sorted((read | apart).items()))
             # A service that is itself one of the values of a key its request gives makes nothing of another: the

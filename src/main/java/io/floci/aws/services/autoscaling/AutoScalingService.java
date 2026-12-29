@@ -720,7 +720,7 @@ public class AutoScalingService implements PassedRoleLookup {
                             "Auto Scaling group '" + name + "' already exists.", 400);
                 }
                 validateLaunchSource(launchConfigName, instanceId, launchTemplateId, launchTemplateName,
-                        mixedInstancesPolicy);
+                        launchTemplateVersion, mixedInstancesPolicy);
                 if (launchConfigName == null && instanceId == null && launchTemplateId == null
                         && launchTemplateName == null && mixedInstancesPolicy == null) {
                     throw new AwsException("ValidationError",
@@ -837,11 +837,8 @@ public class AutoScalingService implements PassedRoleLookup {
             String key = asgKey(region, name);
             synchronized (lockFor(key)) {
                 AutoScalingGroup asg = requireGroup(region, name);
-                validateLaunchSource(launchConfigName, null, launchTemplateId, launchTemplateName, mixedInstancesPolicy);
-                if (launchTemplateVersion != null && launchTemplateId == null && launchTemplateName == null) {
-                    throw new AwsException("ValidationError",
-                            "LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName.", 400);
-                }
+                validateLaunchSource(launchConfigName, null, launchTemplateId, launchTemplateName,
+                        launchTemplateVersion, mixedInstancesPolicy);
                 validateOptionalFields(optionalFields, region);
                 rejectDesiredConfigurationUpdateDuringActiveRefresh(region, name,
                         launchConfigName, launchTemplateId, launchTemplateName, launchTemplateVersion, mixedInstancesPolicy);
@@ -3749,7 +3746,9 @@ public class AutoScalingService implements PassedRoleLookup {
                                              String instanceId,
                                              String launchTemplateId,
                                              String launchTemplateName,
+                                             String launchTemplateVersion,
                                              MixedInstancesPolicy mixedInstancesPolicy) {
+        requireTemplateOfVersion(launchTemplateId, launchTemplateName, launchTemplateVersion);
         int sources = 0;
         if (launchConfigName != null) {
             sources++;
@@ -3773,6 +3772,17 @@ public class AutoScalingService implements PassedRoleLookup {
                             + "or LaunchTemplateName.", 400);
         }
         validateLaunchTemplateOverrides(mixedInstancesPolicy);
+    }
+
+    /**
+     * Refuses a launch template that is a {@code version} and no template, "You must specify either a LaunchTemplateId
+     * or a LaunchTemplateName", so that no group is made of something else under a version its request gives.
+     */
+    public static void requireTemplateOfVersion(String launchTemplateId, String launchTemplateName, String version) {
+        if (version != null && !notBlank(launchTemplateId) && !notBlank(launchTemplateName)) {
+            throw new AwsException("ValidationError",
+                    "LaunchTemplateVersion requires a LaunchTemplateId or LaunchTemplateName.", 400);
+        }
     }
 
     private static void validateLaunchTemplateOverrides(MixedInstancesPolicy mixedInstancesPolicy) {

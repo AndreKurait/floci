@@ -928,6 +928,21 @@ def test_the_vendored_table_reads_a_listeners_protocol_and_policy_from_the_reque
     assert policy not in document["keyValues"]
 
 
+def test_the_vendored_table_reads_what_an_auto_scaling_group_is_made_with():
+    document = json.loads(OUTPUT.read_text())
+    specified, forced = "autoscaling:LaunchTemplateVersionSpecified", "autoscaling:ForceDelete"
+    for operation in ("CreateAutoScalingGroup", "UpdateAutoScalingGroup"):
+        members = document["members"][f"autoscaling:{operation}"]
+        assert members["autoscaling:InstanceTypes"] == [
+            "MixedInstancesPolicy.LaunchTemplate.Overrides.member.*.InstanceType"]
+        assert len(members[specified]) == 9
+        cases = document["memberCases"][f"autoscaling:{operation}"][specified]
+        assert [case["value"] for case in cases] == ["true", "true", "false"]
+        # No page says that it holds the image of an override.
+        assert "autoscaling:ImageId" not in members
+    assert document["memberDefaults"]["autoscaling:DeleteAutoScalingGroup"] == {forced: "false"}
+
+
 def test_api_gateway_s_resource_keys_are_read_from_what_an_update_or_a_deletion_is_on():
     # list_apigateway.html: "Filters access by access log destination of the current Stage resource. Available during
     # the UpdateStage and DeleteStage operations".
