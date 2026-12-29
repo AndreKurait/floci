@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -33,7 +34,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
-/** A stop asked for while an instance is still pending wins over its launch, with a real container as its guest. */
+/** A stop or termination asked for while an instance is still pending wins over its launch, with real containers. */
 @QuarkusTest
 @TestProfile(IndependentServiceSettingsProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
@@ -58,17 +59,9 @@ class Ec2PendingStopDockerNightlyIntegrationTest {
     // start after the stop.
     @Test
     void anInstanceStoppedWhilePendingStopsAndRunsItsUserDataAtItsNextStart(@TempDir Path directory) throws Exception {
-        Files.writeString(directory.resolve("Dockerfile"), """
-                FROM %s
-                ENTRYPOINT ["sh", "-c", "trap 'exit 0' TERM; echo boot >> /root/boots; while :; do sleep 1; done"]
-                """.formatted(TestImages.PYTHON_ALPINE));
-        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
-        when(images.resolveImage(anyString()))
-                .thenReturn(new ResolvedAmiImage(image, ResolvedAmiImage.IMAGE_RUNTIME, false, null));
+        String image = buildGuest(directory);
         try {
-            Instance instance = ec2Service.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1, null, List.of(),
-                    null, null, List.of(), "#!/bin/sh\nwc -l < /root/boots >> /root/user-data\n", null)
-                    .getInstances().getFirst();
+            Instance instance = launch();
             List<String> ids = List.of(instance.getInstanceId());
             try {
                 Map<String, String> stopping = ec2Service.stopInstances(REGION, ids).getFirst();
@@ -102,6 +95,43 @@ class Ec2PendingStopDockerNightlyIntegrationTest {
         } finally {
             dockerClient.removeImageCmd(image).exec();
         }
+    }
+
+    @Test
+    void anInstanceTerminatedWhilePendingLeavesNoContainer(@TempDir Path directory) throws Exception {
+        String image = buildGuest(directory);
+        try {
+            Instance instance = launch();
+            List<String> ids = List.of(instance.getInstanceId());
+
+            assertEquals("pending", ec2Service.terminateInstances(REGION, ids).getFirst().get("previousState"),
+                    "the termination has to come before the launch ends");
+
+            // Its network helper has the instance's ID in its name, too. The launch may still be at work when the
+            // instance is terminated, so both have to stay away for longer than a launch takes.
+            await().during(Duration.ofSeconds(10)).atMost(Duration.ofMinutes(2)).until(() ->
+                    "terminated".equals(described(ids).getState().getName()) && dockerClient.listContainersCmd()
+                            .withShowAll(true).withNameFilter(ids).exec().isEmpty());
+        } finally {
+            dockerClient.removeImageCmd(image).exec();
+        }
+    }
+
+    /** Builds a guest that counts its boots and has every launch use it. */
+    private String buildGuest(Path directory) throws IOException {
+        Files.writeString(directory.resolve("Dockerfile"), """
+                FROM %s
+                ENTRYPOINT ["sh", "-c", "trap 'exit 0' TERM; echo boot >> /root/boots; while :; do sleep 1; done"]
+                """.formatted(TestImages.PYTHON_ALPINE));
+        String image = dockerClient.buildImageCmd(directory.toFile()).start().awaitImageId();
+        when(images.resolveImage(anyString()))
+                .thenReturn(new ResolvedAmiImage(image, ResolvedAmiImage.IMAGE_RUNTIME, false, null));
+        return image;
+    }
+
+    private Instance launch() {
+        return ec2Service.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1, null, List.of(), null, null, List.of(),
+                "#!/bin/sh\nwc -l < /root/boots >> /root/user-data\n", null).getInstances().getFirst();
     }
 
     private Instance described(List<String> ids) {
