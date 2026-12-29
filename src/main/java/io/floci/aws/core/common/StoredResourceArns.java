@@ -414,10 +414,6 @@ public interface StoredResourceArns {
     }
 
     /**
-     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
-     * a value as an empty one, as a resource-tag condition key reads it.
-     */
-    /**
      * The value a request gives a variable the table names {@code Encoded} and a botocore shape's name, as the service
      * writes it into its ARNs: by default percent-encoded as RFC 3986 encodes a URI's path, every byte but its
      * unreserved characters and {@code /}, its hex digits in upper case. A service whose ARNs encode it otherwise
@@ -454,6 +450,10 @@ public interface StoredResourceArns {
         return kept.isEmpty() ? Optional.of(false) : kept.filter(named).map(resource -> true);
     }
 
+    /**
+     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
+     * a value as an empty one, as a resource-tag condition key reads it.
+     */
     static Map<String, String> withEmptyValues(Map<String, String> tags) {
         Map<String, String> copy = new LinkedHashMap<>();
         tags.forEach((key, value) -> copy.put(key, value == null ? "" : value));

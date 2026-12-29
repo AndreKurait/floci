@@ -9,6 +9,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.TagDispatcher;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
@@ -68,14 +69,17 @@ public class SchedulerController {
     private static final Logger LOG = Logger.getLogger(SchedulerController.class);
 
     private final SchedulerService schedulerService;
+    private final SchedulerTagHandler tagHandler;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SchedulerController(SchedulerService schedulerService,
+                               SchedulerTagHandler tagHandler,
                                RegionResolver regionResolver,
                                ObjectMapper objectMapper) {
         this.schedulerService = schedulerService;
+        this.tagHandler = tagHandler;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -678,26 +682,12 @@ public class SchedulerController {
         return result;
     }
 
-    @SuppressWarnings("unchecked")
+    /** The tags of a new group, which refuses what TagResource refuses: a tag without a value would be lost. */
     private Map<String, String> parseTags(String body) {
         if (body == null || body.isBlank()) {
             return Map.of();
         }
-        Map<String, Object> parsed = objectMapper.readValue(body, Map.class);
-        Object tagsObj = parsed.get("Tags");
-        if (!(tagsObj instanceof List<?> tagList)) {
-            return Map.of();
-        }
-        Map<String, String> tags = new HashMap<>();
-        for (Object entry : tagList) {
-            if (entry instanceof Map<?, ?> tagMap) {
-                Object key = tagMap.get("Key");
-                Object value = tagMap.get("Value");
-                if (key != null && value != null) {
-                    tags.put(key.toString(), value.toString());
-                }
-            }
-        }
-        return tags;
+        ObjectNode request = objectMapper.readValue(body, ObjectNode.class);
+        return request.hasNonNull("Tags") ? TagDispatcher.parseTags(tagHandler, request) : Map.of();
     }
 }

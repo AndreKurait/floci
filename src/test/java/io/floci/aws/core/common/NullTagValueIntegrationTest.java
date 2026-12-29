@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.net.URI;
@@ -35,6 +36,9 @@ import static org.hamcrest.Matchers.lessThan;
  * "When a dense map contains a null value, the response should be a 400 SerializationException" (Smithy's protocol
  * tests for REST-JSON, {@code RestJsonBodyMalformedMapNullValue}). So the null reaches the service, which refuses it in
  * its words; left out, it would make a resource without a tag that the request was checked with.
+ *
+ * <p>A tag in a list is a structure, so its null value is one left out: refused where the service requires it, and
+ * otherwise a tag with an empty value, in the request and on the resource.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -241,6 +245,81 @@ class NullTagValueIntegrationTest {
         cleanup.register(() -> ecs(admin, "DeleteCluster", "{\"cluster\":\"" + name + "\"}"));
         ecs(admin, "ListTagsForResource", "{\"resourceArn\":\"" + arn + "\"}").statusCode(200)
                 .body("tags.key", equalTo(List.of("team"))).body("tags.value", equalTo(List.of("")));
+    }
+
+    /** EventBridge Scheduler requires a tag's value: CreateScheduleGroup refuses a tag without one. */
+    @Test
+    void aScheduleGroupsTagWithoutAValueIsRefused() {
+        String name = "nulltag" + suffix();
+        String path = "/schedule-groups/" + name;
+        String caller = callerGivingTheTag(name, "scheduler");
+        String body = "{\"Tags\":[{\"Key\":\"team\"%s}]}";
+        for (String missing : List.of("", ",\"Value\":null")) {
+            send(caller, path, body.formatted(missing)).statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("ValidationException"));
+        }
+
+        succeeded(send(caller, path, body.formatted(",\"Value\":\"blue\"")));
+        deleteLater(auth(ACCOUNT, "scheduler"), path);
+    }
+
+    /** Reads a resource whose tag has no value, and one with another tag, under an Allow and a Deny on that tag. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "firehose | Firehose_20150804. | CreateDeliveryStream | {\"DeliveryStreamName\":\"%1$s\","
+                + "\"Tags\":[{\"Key\":\"%2$s\"}]} | | DescribeDeliveryStream | {\"DeliveryStreamName\":\"%1$s\"}"
+                + " | DeleteDeliveryStream | {\"DeliveryStreamName\":\"%1$s\"}",
+        "athena | AmazonAthena. | CreateWorkGroup | {\"Name\":\"%1$s\",\"Tags\":[{\"Key\":\"%2$s\"}]}"
+                + " | | GetWorkGroup | {\"WorkGroup\":\"%1$s\"} | DeleteWorkGroup | {\"WorkGroup\":\"%1$s\"}",
+        "athena | AmazonAthena. | CreateWorkGroup | {\"Name\":\"%1$s\",\"Tags\":[{\"Key\":\"%2$s\"}]}"
+                + " | | ListQueryExecutions | {\"WorkGroup\":\"%1$s\"} | DeleteWorkGroup | {\"WorkGroup\":\"%1$s\"}",
+        "athena | AmazonAthena. | CreateWorkGroup | {\"Name\":\"%1$s\",\"Tags\":[{\"Key\":\"%2$s\"}]}"
+                + " | | ListPreparedStatements | {\"WorkGroup\":\"%1$s\"} | DeleteWorkGroup | {\"WorkGroup\":\"%1$s\"}",
+        "elasticmapreduce | ElasticMapReduce. | RunJobFlow | {\"Name\":\"%1$s\",\"ReleaseLabel\":\"emr-7.11.0\","
+                + "\"Instances\":{\"KeepJobFlowAliveWhenNoSteps\":true},\"Tags\":[{\"Key\":\"%2$s\"}]}"
+                + " | JobFlowId | DescribeCluster | {\"ClusterId\":\"%1$s\"}"
+                + " | TerminateJobFlows | {\"JobFlowIds\":[\"%1$s\"]}",
+        "acm | CertificateManager. | RequestCertificate | {\"DomainName\":\"%1$s.example.com\","
+                + "\"Tags\":[{\"Key\":\"%2$s\"}]} | CertificateArn"
+                + " | DescribeCertificate | {\"CertificateArn\":\"%1$s\"}"
+                + " | DeleteCertificate | {\"CertificateArn\":\"%1$s\"}",
+    })
+    void aConditionOnAResourcesTagFindsOneWithoutAValue(String service, String target, String create, String body,
+                                                        String idPath, String read, String readBody, String delete,
+                                                        String deleteBody) {
+        String name = "nulltag" + suffix();
+        String admin = auth(ACCOUNT, service);
+        String every = "\"Action\":\"" + service + ":*\",\"Resource\":\"*\"";
+        String onTheTag = every + ",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"\"}}}";
+        String allowed = caller(name, service, "{\"Effect\":\"Allow\"," + onTheTag);
+        String denied = caller(name + "-denied", service,
+                "{\"Effect\":\"Allow\"," + every + "},{\"Effect\":\"Deny\"," + onTheTag);
+        for (String tag : List.of("team", "stage")) {
+            String resource = name + "-" + tag;
+            ValidatableResponse made = rpc(admin, target + create, body.formatted(resource, tag)).statusCode(200);
+            String id = idPath == null ? resource : made.extract().path(idPath);
+            cleanup.register(() -> rpc(admin, target + delete, deleteBody.formatted(id)));
+
+            boolean tagged = "team".equals(tag);
+            rpc(tagged ? allowed : denied, target + read, readBody.formatted(id)).statusCode(200);
+            rpc(tagged ? denied : allowed, target + read, readBody.formatted(id)).statusCode(400)
+                    .body("__type", containsString("AccessDenied"));
+        }
+    }
+
+    /** IoT requires a tag's key alone, so TagResource gives the resource the tag its request is checked with. */
+    @Test
+    void anIotTagWithoutAValueIsKeptWithAnEmptyOne() {
+        String group = "/thing-groups/nulltag" + suffix();
+        String admin = auth(ACCOUNT, "iot");
+        String arn = send(admin, group, "{}").statusCode(200).extract().path("thingGroupArn");
+        deleteLater(admin, group);
+
+        send(admin, "/tags", "{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\"},"
+                + "{\"Key\":\"stage\",\"Value\":null}]}").statusCode(200);
+        json(admin).queryParam("resourceArn", arn).get("/tags").then().statusCode(200)
+                .body("tags.collectEntries { [it.Key, it.Value] }",
+                        allOf(aMapWithSize(2), hasEntry("team", ""), hasEntry("stage", "")));
     }
 
     private static String template(String target, String action) {
