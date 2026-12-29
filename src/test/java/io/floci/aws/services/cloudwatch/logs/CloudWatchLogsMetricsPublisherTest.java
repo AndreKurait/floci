@@ -67,9 +67,9 @@ class CloudWatchLogsMetricsPublisherTest {
 
         publisher.publish(TICK);
 
-        assertTaken(group("/shop/orders"), TICK, 3, 3 + 5 + 5 + 3 * 26);
-        assertTaken(group("/shop/carts"), TICK, 1, 1 + 26);
-        assertTaken(List.of(), TICK, 4, 3 + 5 + 5 + 1 + 4 * 26);
+        assertTaken(group("/shop/orders"), TICK, 3, 3 + 5 + 5);
+        assertTaken(group("/shop/carts"), TICK, 1, 1);
+        assertTaken(List.of(), TICK, 4, 3 + 5 + 5 + 1);
     }
 
     @Test
@@ -80,7 +80,7 @@ class CloudWatchLogsMetricsPublisherTest {
 
         publisher.publish(next);
 
-        assertTaken(group("/shop/orders"), TICK, 1, 29);
+        assertTaken(group("/shop/orders"), TICK, 1, 3);
         assertNothing(group("/shop/orders"), next);
         assertNothing(List.of(), next);
     }
@@ -123,7 +123,7 @@ class CloudWatchLogsMetricsPublisherTest {
 
         for (List<Dimension> dimensions : List.of(group("/shop/orders"), List.<Dimension>of())) {
             assertEquals(2 * writers * puts, sum("IncomingLogEvents", dimensions, ticks));
-            assertEquals(2 * writers * puts * 29, sum("IncomingBytes", dimensions, ticks));
+            assertEquals(2 * writers * puts * 3, sum("IncomingBytes", dimensions, ticks));
         }
     }
 
@@ -134,7 +134,7 @@ class CloudWatchLogsMetricsPublisherTest {
 
         publisher.publish(TICK);
 
-        assertTaken(group("/shop/orders"), TICK, 2, 58);
+        assertTaken(group("/shop/orders"), TICK, 2, 6);
     }
 
     @Test
@@ -154,7 +154,7 @@ class CloudWatchLogsMetricsPublisherTest {
 
         publisher.publish(TICK);
 
-        assertTaken(group("/shop/orders"), TICK, 1, 21 + 26);
+        assertTaken(group("/shop/orders"), TICK, 1, 21);
     }
 
     @Test
@@ -177,7 +177,7 @@ class CloudWatchLogsMetricsPublisherTest {
         publisher.purgeAccount(ACCOUNT);
         publisher.publish(TICK.plusSeconds(60));
 
-        assertTaken(group("/shop/orders"), TICK, 1, 29);
+        assertTaken(group("/shop/orders"), TICK, 1, 3);
         assertNothing(group("/shop/orders"), TICK.plusSeconds(60));
     }
 

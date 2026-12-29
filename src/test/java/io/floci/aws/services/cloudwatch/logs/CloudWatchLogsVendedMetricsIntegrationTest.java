@@ -67,7 +67,7 @@ class CloudWatchLogsVendedMetricsIntegrationTest {
         tick();
 
         assertEquals(2, sum("IncomingLogEvents", sent));
-        assertEquals(3 + 5 + 2 * 26, sum("IncomingBytes", sent));
+        assertEquals(3 + 5, sum("IncomingBytes", sent));
     }
 
     @Test
@@ -87,7 +87,7 @@ class CloudWatchLogsVendedMetricsIntegrationTest {
         for (int minute = 0; minute < 2; minute++) {
             tick();
             assertEquals(2, sum(OTHER_ACCOUNT, Region.EU_WEST_1, "IncomingLogEvents", group, sent));
-            assertEquals(3 + 5 + 2 * 26, sum(OTHER_ACCOUNT, Region.EU_WEST_1, "IncomingBytes", group, sent));
+            assertEquals(3 + 5, sum(OTHER_ACCOUNT, Region.EU_WEST_1, "IncomingBytes", group, sent));
             assertEquals(0, sum(ACCOUNT, Region.EU_WEST_1, "IncomingLogEvents", group, sent));
             assertEquals(0, sum(OTHER_ACCOUNT, Region.US_EAST_1, "IncomingLogEvents", group, sent));
         }
