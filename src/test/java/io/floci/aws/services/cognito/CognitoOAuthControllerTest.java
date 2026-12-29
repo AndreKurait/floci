@@ -58,6 +58,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -92,6 +93,7 @@ class CognitoOAuthControllerTest {
 
     @Test
     void authorizeRedirectsToConfiguredIdentityProvider() {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         when(federationService.beginAuthorization(POOL_ID, CLIENT_ID, CALLBACK_URI, List.of("openid"), List.of("openid"),
                 "nonce", "ExampleOidc", " relying-party-state ", RFC_7636_CHALLENGE))
                 .thenReturn("https://provider.example.test/authorize?state=provider-state");
@@ -235,6 +237,7 @@ class CognitoOAuthControllerTest {
      */
     @Test
     void authorizeWithoutAScopeAsksTheProviderForNoneWhileTheCodeGetsEveryAllowedScope() throws Exception {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         IdentityProvider provider = new IdentityProvider();
         provider.setUserPoolId(POOL_ID);
         provider.setProviderName("ExampleOidc");
@@ -382,6 +385,30 @@ class CognitoOAuthControllerTest {
         assertEquals(302, response.getStatus());
         assertEquals(CALLBACK_URI + "?error=access_denied&error_description=The+provider+refused+access&state=relying-party-state",
                 response.getHeaderString("Location"));
+    }
+
+    @Test
+    void aProviderTheClientDoesNotListSignsNobodyInToIt() {
+        List<Response> refused = new ArrayList<>();
+        for (List<String> listed : List.of(List.<String>of(), List.of("COGNITO"), List.of("COGNITO", "exampleoidc"))) {
+            client.setSupportedIdentityProviders(listed);
+            refused.add(controller.authorize(requestContext(null), CLIENT_ID, CALLBACK_URI, "code", "openid", null,
+                    "ExampleOidc", null, null, null, null, null));
+        }
+        // Nor when the client stops listing it while the browser is at the provider.
+        String oidc = putTransaction(null);
+        String saml = putTransaction(null);
+        client.setSupportedIdentityProviders(List.of("COGNITO"));
+        refused.add(controller.idpResponse(requestContext(null), oidc, "provider-code", null, null));
+        refused.add(controller.samlIdpResponse(requestContext(null),
+                form("SAMLResponse", "saml-response", "RelayState", saml)));
+
+        for (Response response : refused) {
+            assertOAuthError(response, "invalid_request");
+            assertEquals("ExampleOidc is not a supported identity provider for this client",
+                    ((JsonNode) response.getEntity()).path("error_description").asString());
+        }
+        verifyNoInteractions(federationService);
     }
 
     @Test
@@ -1026,7 +1053,9 @@ class CognitoOAuthControllerTest {
         verify(cognitoService, never()).revokeToken(any(), any(), any());
     }
 
+    /** A transaction of a client that lists its provider. */
     private String putTransaction(String relyingPartyState) {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         return stateStore.putTransaction(new CognitoAuthorizationTransaction(POOL_ID, CLIENT_ID, CALLBACK_URI,
                 List.of("openid"), "nonce", "ExampleOidc", relyingPartyState, null, CLOCK.instant().plusSeconds(60)));
     }
