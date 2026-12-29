@@ -4504,6 +4504,12 @@ A `CreateStackInstances` / `UpdateStackSet` operation reports `FAILED` if any of
 to deploy (the instance is marked `INOPERABLE`), so polling `DescribeStackSetOperation` reflects real
 provisioning outcomes rather than always returning `SUCCEEDED`.
 
+`ListStackSets` takes a `Status` of `ACTIVE` or `DELETED` and lists both without one. A deleted stack set is
+listed for as long as a deleted stack can still be described
+(`FLOCI_SERVICES_CLOUDFORMATION_DELETED_STACK_RETENTION_SECONDS`, 30 seconds by default), and not after a restart.
+`ListStackSets`, `ListStackInstances`, `ListStackSetOperations` and `ListStackSetAutoDeploymentTargets` return pages
+of `MaxResults`, 100 at most and by default.
+
 An operation that was running when Floci stopped is `FAILED` after the restart, and the stack set
 takes new operations. Instances it had not finished are not in `ListStackInstances`, or have the
 status from before the operation.

@@ -34,6 +34,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -45,6 +46,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -53,6 +55,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation StackSets — manages stack sets and provisions their instances across target
@@ -81,6 +84,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String UNION = "UNION";
     private static final List<String> ACCOUNT_FILTER_TYPES = List.of("NONE", "INTERSECTION", "DIFFERENCE", UNION);
     private static final String ORGANIZATIONS_ACCESS_KEY = "organizations-access";
+    private static final List<String> STACK_SET_STATUSES = List.of("ACTIVE", "DELETED");
     private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
     private static final Pattern STACK_SET_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,127}");
@@ -96,6 +100,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private final AccountAwareStorageBackend<StackSetOperation> storedOperations;
     private final StorageBackend<String, StackSetOperation> operations;
     private final StorageBackend<String, String> organizationsAccess;
+    /** The deleted stack sets that ListStackSets still tells of, by ID. */
+    private final Map<String, DeletedStackSet> deletedStackSets = new ConcurrentHashMap<>();
     private final StorageBackend<String, StackSetAutoDeploymentTarget> autoDeploymentTargets;
     private final OrganizationsService organizationsService;
     private final RegionResolver regionResolver;
@@ -351,6 +357,47 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
     public List<StackSet> listStackSets() {
         return stackSets.scan(k -> true);
+    }
+
+    /**
+     * The stack sets of that status, or all of them for none, a deleted one among them for as long as a deleted stack
+     * is told of.
+     */
+    public List<StackSet> listStackSets(String status) {
+        if (status != null && !STACK_SET_STATUSES.contains(status)) {
+            throw SmithyValidationErrors.validationError(
+                    SmithyValidationErrors.notInEnum(status, "status", STACK_SET_STATUSES));
+        }
+        forgetDeletedStackSets();
+        String accountId = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        return Stream.concat(listStackSets().stream(), deletedStackSets.values().stream()
+                        .filter(deleted -> accountId.equals(deleted.accountId()) && region.equals(deleted.region()))
+                        .map(DeletedStackSet::summary))
+                .filter(stackSet -> status == null || status.equals(stackSet.getStatus()))
+                .sorted(Comparator.comparing(StackSet::getStackSetId))
+                .toList();
+    }
+
+    private void forgetDeletedStackSets() {
+        Instant now = clock.instant();
+        deletedStackSets.values().removeIf(deleted -> !now.isBefore(deleted.until()));
+    }
+
+    /** Keeps what ListStackSets says of a stack set, without its template, parameters and tags. */
+    private void rememberDeletedStackSet(StackSet stackSet) {
+        StackSet summary = new StackSet();
+        summary.setStackSetId(stackSet.getStackSetId());
+        summary.setStackSetName(stackSet.getStackSetName());
+        summary.setDescription(stackSet.getDescription());
+        summary.setStatus("DELETED");
+        summary.setPermissionModel(stackSet.getPermissionModel());
+        summary.setAutoDeploymentEnabled(stackSet.isAutoDeploymentEnabled());
+        summary.setRetainStacksOnAccountRemoval(stackSet.isRetainStacksOnAccountRemoval());
+        summary.setManagedExecutionActive(stackSet.isManagedExecutionActive());
+        forgetDeletedStackSets();
+        deletedStackSets.put(summary.getStackSetId(), new DeletedStackSet(summary, regionResolver.getAccountId(),
+                regionResolver.getRegion(), clock.instant().plus(cfnService.deletedStackRetention())));
     }
 
     public StackSetOperation updateStackSet(String name, String templateBody, Map<String, String> parameters,
@@ -614,7 +661,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (name == null) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("stackSetName"));
         }
-        if (stackSets.get(name).isEmpty()) {
+        StackSet stackSet = stackSets.get(name).orElse(null);
+        if (stackSet == null) {
             return;
         }
         if (!listStackInstances(name, null, null).isEmpty()) {
@@ -631,6 +679,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 operations.delete(operationKey);
             }
         }
+        rememberDeletedStackSet(stackSet);
         LOG.infov("Deleted StackSet: {0}", name);
     }
 
@@ -960,7 +1009,13 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return instances.scan(k -> k.startsWith(prefix)).stream()
                 .filter(i -> accountFilter == null || accountFilter.equals(i.getAccount()))
                 .filter(i -> regionFilter == null || regionFilter.equals(i.getRegion()))
+                .sorted(Comparator.comparing(StackSetService::instanceCursor))
                 .toList();
+    }
+
+    /** An instance's place among those of its stack set. */
+    static String instanceCursor(StackInstance instance) {
+        return instance.getAccount() + ":" + instance.getRegion();
     }
 
     public StackInstance describeStackInstance(String name, String account, String region) {
@@ -1089,8 +1144,14 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         getStackSetOrThrow(name);
         String prefix = name + ":";
         return operations.scan(k -> k.startsWith(prefix)).stream()
-                .sorted((a, b) -> b.getCreationTimestamp().compareTo(a.getCreationTimestamp()))
+                .sorted(Comparator.comparing(StackSetService::operationCursor).reversed())
                 .toList();
+    }
+
+    /** An operation's place among those of its stack set, which are listed from the last one started on. */
+    static String operationCursor(StackSetOperation operation) {
+        Instant started = operation.getCreationTimestamp();
+        return "%019d.%09d:%s".formatted(started.getEpochSecond(), started.getNano(), operation.getOperationId());
     }
 
     public StackSetOperation describeStackSetOperation(String name, String operationId) {
@@ -1371,6 +1432,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         instance.setDeploymentTargetIds(orderedTargets);
         instance.setOrganizationalUnitId(orderedTargets.isEmpty() ? null : orderedTargets.getFirst());
     }
+
+    private record DeletedStackSet(StackSet summary, String accountId, String region, Instant until) {}
 
     private record TargetAccount(String accountId, Set<String> organizationalUnitIds) {}
 

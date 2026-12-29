@@ -63,6 +63,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -8696,7 +8697,7 @@ public class CloudFormationService implements ResourceProvider {
             // reduces by stack id.
             deletedStacks.put(stack.getStackId(), new DeletedStackEntry(
                     stack,
-                    now().plusSeconds(config.services().cloudformation().deletedStackRetentionSeconds())));
+                    now().plus(deletedStackRetention())));
             stacks.remove(stackKey(ownerAccount(stack), stack.getStackName(), region));
             unpersistStack(ownerAccount(stack), stack.getStackName(), region);
             LOG.infov("Stack {0} deleted", stack.getStackName());
@@ -9591,6 +9592,11 @@ public class CloudFormationService implements ResourceProvider {
     private void purgeExpiredDeletedStacks() {
         Instant current = now();
         deletedStacks.entrySet().removeIf(entry -> entry.getValue().isExpired(current));
+    }
+
+    /** For how long a deleted stack, or stack set, is still told of. */
+    Duration deletedStackRetention() {
+        return Duration.ofSeconds(config.services().cloudformation().deletedStackRetentionSeconds());
     }
 
     private record DeletedStackEntry(Stack stack, Instant expiresAt) {
