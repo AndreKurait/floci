@@ -56,7 +56,7 @@ class WafV2RegionScopingIntegrationTest {
             invalidArn("GetWebACL", OTHER, ipSetArn);
             waf("GetWebACL", HOME, "{\"ARN\":\"" + ipSetArn + "\"}").statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
-                    .body("message", equalTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn));
+                    .body("Message", equalTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn));
             nonexistent(waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + lockToken + "\"}"));
             nonexistent(waf("ListTagsForResource", OTHER, "{\"ResourceARN\":\"" + arn + "\"}"));
             nonexistent(waf("PutLoggingConfiguration", OTHER, "{\"LoggingConfiguration\":{\"ResourceArn\":\""

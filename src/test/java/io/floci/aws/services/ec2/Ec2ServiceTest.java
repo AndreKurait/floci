@@ -6317,13 +6317,12 @@ class Ec2ServiceTest {
      * Describe answers it, while the interface and the dead instance stay as stored until Describe releases them.
      */
     /**
-     * IAM reads a volume a request names from the caller's own volumes in the Region, as a copy: an io1, io2 or gp3
-     * volume with the IOPS provisioned for it, a gp3's 3000 baseline included, and a gp2 volume with none, while the
-     * stored volume keeps its IOPS, type and tags and DescribeVolumes keeps reporting the gp2 baseline. An id the
-     * caller holds no volume under, another account's volume and another Region's are absent.
+     * IAM reads a volume a request names from the caller's own volumes in the Region, as a copy with the IOPS that
+     * DescribeVolumes reports, the baseline of a gp2 or gp3 volume included, while the stored volume keeps its IOPS,
+     * type and tags. An id the caller holds no volume under, another account's volume and another Region's are absent.
      */
     @Test
-    void readingAVolumeForIamGivesACopyWithOnlyProvisionedIops() {
+    void readingAVolumeForIamGivesACopyWithTheIopsDescribeReports() {
         RequestContext context = new RequestContext();
         context.setAccountId("111122223333");
         jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
@@ -6341,7 +6340,7 @@ class Ec2ServiceTest {
         Map<String, Object> held = service.heldResources(region, "volume", List.of(gp2, gp3, io1, "vol-0missing"));
         assertEquals(Set.of(gp2, gp3, io1), held.keySet());
         Volume readGp2 = (Volume) held.get(gp2);
-        assertEquals(0, readGp2.getIops());
+        assertEquals(100, readGp2.getIops());
         assertEquals("gp2", readGp2.getVolumeType());
         assertEquals(3000, ((Volume) held.get(gp3)).getIops());
         assertEquals(125, ((Volume) held.get(gp3)).getThroughput());
@@ -6363,10 +6362,10 @@ class Ec2ServiceTest {
 
     /**
      * IAM reads the volume a CreateVolume makes as the create will hold it, by the create's own checks and defaults:
-     * gp2 where it names no type, a gp3's 3000 IOPS and 125 MiB/s where it names none, its snapshot's size and its id
-     * as the parent, and its zone's id; a volume of another type is read with no IOPS. A request the create refuses
-     * makes none. Reading it stores nothing, makes no backing file and gives no id, so the next real create is the
-     * only volume held.
+     * gp2 where it names no type, with the baseline of its size, a gp3's 3000 IOPS and 125 MiB/s where it names none,
+     * its snapshot's size and its id as the parent, and its zone's id. A request the create refuses makes none.
+     * Reading it stores nothing, makes no backing file and gives no id, so the next real create is the only volume
+     * held.
      */
     @Test
     void aCreateVolumesVolumeIsReadAsTheCreateWillHoldItWithoutMakingIt() {
