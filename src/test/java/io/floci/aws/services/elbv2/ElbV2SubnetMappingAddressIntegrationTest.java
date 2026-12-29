@@ -21,6 +21,9 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerNotFoundException;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.SubnetMapping;
 
+import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -355,11 +358,16 @@ class ElbV2SubnetMappingAddressIntegrationTest {
         return vpc;
     }
 
+    /** In the VPC's second block: the fourth group of the first can be zero, and its text then has only three. */
     private Ipv6Subnet ipv6Subnet() {
         String vpc = vpc(true);
         String block = ec2(client -> client.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst()
-                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock()).replace("/56", "/64");
-        return new Ipv6Subnet(subnet(vpc, "10.96.1.0/24", block), block.replace("::/64", ""));
+                .ipv6CidrBlockAssociationSet().getFirst().ipv6CidrBlock());
+        ShortBuffer groups = ByteBuffer.wrap(InetAddress.ofLiteral(block.replace("/56", "")).getAddress())
+                .asShortBuffer();
+        String prefix = "%x:%x:%x:%x".formatted(groups.get(0), groups.get(1), groups.get(2),
+                (short) (groups.get(3) + 1));
+        return new Ipv6Subnet(subnet(vpc, "10.96.1.0/24", prefix + "::/64"), prefix);
     }
 
     /** A subnet with an IPv6 block, and the first half of its addresses. */
