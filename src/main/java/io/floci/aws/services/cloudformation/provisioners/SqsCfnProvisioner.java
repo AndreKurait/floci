@@ -227,7 +227,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
     public boolean putBackStableState(StackResource resource, String region, Collection<StackResource> peers) {
         Set<String> done = CfnStablePolicies.putBack(resource, peers,
                 kept -> currentQueuePolicy(kept.target(), region),
-                kept -> setQueuePolicy(kept.target(), kept.policy(), region)).stream()
+                kept -> restoreQueuePolicy(kept.target(), kept.policy(), region)).stream()
                 .map(kept -> SqsService.extractQueuePath(kept.target())).collect(Collectors.toSet());
         writeQueueUrlsExcept(resource, done);
         if (CfnRollback.updateSnapshot(resource, POLICY_TAKEOVER_ATTR) instanceof ObjectNode takenOver) {
@@ -243,13 +243,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         if (held == null || !CfnWrittenPolicy.digest(held).equals(CfnRollback.snapshotText(taken, "wrote"))) {
             return false;
         }
-        setQueuePolicy(queueUrl, CfnRollback.snapshotText(taken, "previous"), region);
+        restoreQueuePolicy(queueUrl, CfnRollback.snapshotText(taken, "previous"), region);
         return true;
     }
 
-    /** Gives the queue {@code policy}, or none where that is null. */
-    private void setQueuePolicy(String queueUrl, String policy, String region) {
-        sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy == null ? "" : policy), region);
+    /** Gives the queue back the {@code policy} it had, or none where that is null, also one a request no longer may give. */
+    private void restoreQueuePolicy(String queueUrl, String policy, String region) {
+        sqsService.restoreQueueAttributes(queueUrl, Map.of("Policy", policy == null ? "" : policy), region);
     }
 
     /** The queue's policy, null when it has none or the queue is gone. */
@@ -397,13 +397,14 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             resetDroppedAttributes(attrs, fifo);
             // Each property is the attribute of its name. One the update does not change stays as the queue has it.
             attrs.keySet().removeIf(attribute -> ctx.leaves("AWS::SQS::Queue", props, attribute));
-            Map<String, String> currentAttrs = sqsService.getQueueAttributes(ctx.priorPhysicalId(), List.of("All"), ctx.region());
+            Map<String, String> before =
+                    sqsService.attributesToRestore(ctx.priorPhysicalId(), attrs.keySet(), ctx.region());
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("queueUrl", ctx.priorPhysicalId());
             snapshot.put("region", ctx.region());
             ObjectNode attrsNode = snapshot.putObject("attributes");
             for (String attrKey : attrs.keySet()) {
-                attrsNode.put(attrKey, currentAttrs.getOrDefault(attrKey, ""));
+                attrsNode.put(attrKey, before.getOrDefault(attrKey, ""));
             }
             r.getAttributes().put(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
 
@@ -566,7 +567,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 found = CfnStablePolicies.found(r, key, held, peers).put("wrote", CfnWrittenPolicy.digest(given));
                 CfnStablePolicies.keep(r, key, queueUrl, held, peers);
             }
-            setQueuePolicy(queueUrl, given, region);
+            sqsService.setQueueAttributes(queueUrl, Map.of("Policy", given == null ? "" : given), region);
             CfnStablePolicies.wrote(r, key, given);
             if (recordApplied) {
                 applied.add(queueUrl);
@@ -581,7 +582,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             attemptedQueues.add(priorQueue);
             CfnStablePolicies.toLeave(r, queueKey(priorQueue), peers, ctx).ifPresentOrElse(
                     kept -> CfnDeletes.safeDelete("SQS queue policy", priorQueue,
-                            () -> setQueuePolicy(priorQueue, kept.policy(), region),
+                            () -> restoreQueuePolicy(priorQueue, kept.policy(), region),
                             MISSING_QUEUE_CODES.toArray(String[]::new)),
                     () -> clearQueuePolicyUnlessLastApplied(priorQueue, r, peers, region));
         }
@@ -688,7 +689,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 if (policy == null || policy.isBlank()) {
                     clearQueuePolicy(queueUrl, region);
                 } else {
-                    sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), region);
+                    restoreQueuePolicy(queueUrl, policy, region);
                 }
             } catch (RuntimeException restoreFailure) {
                 LOG.errorv("Could not restore the policy of queue {0} for {1}: {2}",

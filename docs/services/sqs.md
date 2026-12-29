@@ -112,7 +112,7 @@ aws sqs set-queue-attributes \
 
 ## Queue Attributes
 
-`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue` and `ContentBasedDeduplication`.
+`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue`) and `FifoThroughputLimit` (`perQueue`).
 
 A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
 
@@ -121,6 +121,29 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 `CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80.
 
 A name ending in `.fifo` needs `FifoQueue=true`. Without it, or with `FifoQueue=false`, `CreateQueue` answers `InvalidParameterValue` (`Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length`), as AWS does, also when a FIFO queue of that name exists. An `AWS::SQS::Queue` with such a `QueueName` and no `FifoQueue: true` fails its stack the same way. Earlier Floci versions created a FIFO queue from the name alone; those queues keep working.
+
+`CreateQueue`, `SetQueueAttributes` and `GetQueueAttributes` refuse an attribute SQS does not have with
+`InvalidAttributeName` (`Unknown Attribute Colour.`), as AWS does. Names are case-sensitive. A standard queue also has no
+`ContentBasedDeduplication`, `DeduplicationScope` or `FifoThroughputLimit` to set, so an `AWS::SQS::Queue` that sets one
+of them without `FifoQueue: true` fails its stack; leave it out. AWS was not recorded for a write of an attribute that is
+only read, such as `QueueArn`; Floci takes it. A `SetQueueAttributes` without attributes fails with `MissingParameter`.
+
+These values fail with `InvalidAttributeValue`:
+
+- a `DeduplicationScope` other than `queue` and `messageGroup`, and a `FifoThroughputLimit` other than `perQueue` and
+  `perMessageGroupId`
+- `FifoThroughputLimit=perMessageGroupId` while the queue's `DeduplicationScope` is not `messageGroup`
+- a `SqsManagedSseEnabled` other than `true` and `false`, and a `KmsDataKeyReusePeriodSeconds` outside 60 to 86400
+- a `Policy` of `{}`
+
+A `Policy` with more than 20 statements, or a statement with more than 10 conditions, fails with `OverLimit` and status
+403 on `SetQueueAttributes`, and with `InvalidParameterValue` on `CreateQueue`. A value an earlier Floci version stored
+stays in effect, and a stack that rolls an update back puts it back.
+
+`CreateQueue` for a queue that exists returns it when the attributes and tags it names are those of the queue, and fails
+with `QueueAlreadyExists` naming the first that differs. A request without tags is taken whatever tags the queue has.
+Two policies are the same when they differ only in a `Sid` or `Id`, in the order of a list, in a list of one against its
+member, or in an account number against that account's root ARN.
 
 `MaximumMessageSize` defaults to `1048576` bytes, the AWS default and maximum since August 2025, when AWS raised both from `262144`. `CreateQueue` and `SetQueueAttributes` reject values outside 1024 to 1048576 with `InvalidAttributeValue`; raising `FLOCI_SERVICES_SQS_MAX_MESSAGE_SIZE` above the AWS maximum raises that accepted ceiling with it. Lowering the variable below 1048576 only changes the default a new queue receives: the accepted ceiling stays at the AWS maximum, so a queue can still be set to `1048576` explicitly.
 

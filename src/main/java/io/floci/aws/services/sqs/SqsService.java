@@ -958,11 +958,13 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
             validateQueueName(queueName, fifoRequested);
             validateFifoQueueAttribute(attributes, fifoRequested);
+            SqsQueueAttributes.checkNames(attributes, fifoRequested);
+            SqsQueueAttributes.checkValues(attributes, Map.of());
 
             validateMaximumMessageSize(attributes);
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
-            validatePolicy(attributes);
+            validatePolicy(attributes, PolicyUse.CREATE);
             validateRedriveAllowPolicy(attributes);
             String redrivePolicy = validateRedrivePolicy(attributes);
             attributes = compactRedrivePolicies(attributes);
@@ -997,11 +999,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                             if ("MaximumMessageSize".equals(entry.getKey())) {
                                 requested = String.valueOf(parseMaxMessageSize(requested));
                             }
-                            if (storedValue != null && !storedValue.equals(requested)) {
-                                throw new AwsException("QueueAlreadyExists",
-                                        "A queue already exists with the same name but different attributes.", 400);
+                            if (storedValue != null && !storedValue.equals(requested)
+                                    && !("Policy".equals(entry.getKey())
+                                            && SqsQueueAttributes.samePolicy(storedValue, requested))) {
+                                throw queueExistsWithOther("attribute " + entry.getKey());
                             }
                         }
+                    }
+                    if (tags != null && !tags.isEmpty() && !tags.equals(existing.getTags())) {
+                        // AWS ends this message with a space.
+                        throw queueExistsWithOther("tags ");
                     }
                     getOrCreateQueue(storageKey).activity().accessed();
                     return withCurrentQueueUrl(existing, region);
@@ -1041,6 +1048,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 return queue;
             }
         }
+    }
+
+    private static AwsException queueExistsWithOther(String what) {
+        return new AwsException("QueueAlreadyExists",
+                "A queue already exists with the same name and a different value for " + what, 400);
     }
 
     /** A FIFO queue takes only {@code FifoQueue=true}. A standard one has no such attribute, so even {@code false} is refused. */
@@ -1238,6 +1250,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         try (Operation operation = resetAdmission.enter()) {
             String storageKey = regionKey(region, queueUrl);
             Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+            SqsQueueAttributes.checkRequested(attributeNames);
 
             Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
             // Add computed attributes.
@@ -1269,6 +1282,23 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * The values of {@code names} to give the queue back after a stack update that failed ({@link
+     * #restoreQueueAttributes}). One the queue reports as its default alone, without storing it, is empty, which takes
+     * it off again; a retention period is never empty.
+     */
+    public Map<String, String> attributesToRestore(String queueUrl, Collection<String> names, String region) {
+        Map<String, String> reported = getQueueAttributes(queueUrl, List.of("All"), region);
+        Set<String> stored = getQueueByUrl(regionKey(region, queueUrl), queueUrl)
+                .orElseThrow(SqsService::nonExistentQueue).getAttributes().keySet();
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String name : names) {
+            boolean held = stored.contains(name) || "MessageRetentionPeriod".equals(name);
+            values.put(name, held ? reported.getOrDefault(name, "") : "");
+        }
+        return values;
+    }
+
+    /**
      * Fills in the attributes reported on read but not necessarily stored. Shared by
      * GetQueueAttributes and the CreateQueue conflict check so the two cannot drift.
      */
@@ -1292,6 +1322,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.putIfAbsent("DelaySeconds", "0");
         attrs.putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
         attrs.putIfAbsent("MessageRetentionPeriod", "345600");
+        if ("true".equalsIgnoreCase(attrs.get("FifoQueue"))) {
+            attrs.putIfAbsent("DeduplicationScope", "queue");
+            attrs.putIfAbsent("FifoThroughputLimit", "perQueue");
+        }
     }
 
     /**
@@ -1667,18 +1701,26 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static void validatePolicy(Map<String, String> attributes) {
+    private enum PolicyUse { CREATE, SET, RESTORE }
+
+    private static void validatePolicy(Map<String, String> attributes, PolicyUse use) {
         String value = attributes == null ? null : attributes.get("Policy");
         // An empty value removes the policy.
         if (value == null || value.isEmpty()) {
             return;
         }
+        JsonNode policy;
         try {
-            if (!STRICT_JSON_MAPPER.readTree(value).isObject()) {
-                throw invalidPolicy();
-            }
+            policy = STRICT_JSON_MAPPER.readTree(value);
         } catch (JacksonException ignored) {
             throw invalidPolicy();
+        }
+        if (!policy.isObject()) {
+            throw invalidPolicy();
+        }
+        // One stored before the limits were checked goes back as it was.
+        if (use != PolicyUse.RESTORE) {
+            SqsQueueAttributes.checkPolicy(policy, use == PolicyUse.CREATE);
         }
     }
 
@@ -2591,13 +2633,16 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             Queue queue = queueStore.get(storageKey)
                     .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                             "The specified queue does not exist.", 400));
+            if (!restoring) {
+                SqsQueueAttributes.checkAny(attributes);
+                SqsQueueAttributes.checkNames(attributes, queue.isFifo());
+                SqsQueueAttributes.checkValues(attributes, queue.getAttributes());
+                validateRedriveAllowPolicy(attributes);
+            }
             validateMaximumMessageSize(attributes);
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
-            validatePolicy(attributes);
-            if (!restoring) {
-                validateRedriveAllowPolicy(attributes);
-            }
+            validatePolicy(attributes, restoring ? PolicyUse.RESTORE : PolicyUse.SET);
             String redrivePolicy = validateRedrivePolicy(attributes);
             validateFifoQueueAttribute(attributes, queue.isFifo());
             attributes = compactRedrivePolicies(attributes);

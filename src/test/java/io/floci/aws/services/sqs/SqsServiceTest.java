@@ -392,12 +392,12 @@ class SqsServiceTest {
     @CsvSource({",300", "60,60", "30,60", "86400,86400", "90000,86400", "abc,300", "3600,3600"})
     void queueKey_reuseKeepsTheDocumentedPeriodWithinItsRange(String attribute, int expected) {
         String region = "us-east-1";
-        Map<String, String> attributes = new HashMap<>();
-        attributes.put("KmsMasterKeyId", "key-one");
+        Queue queue = sqsService.createQueue("reuse-" + attribute, Map.of("KmsMasterKeyId", "key-one"), region);
         if (attribute != null) {
-            attributes.put("KmsDataKeyReusePeriodSeconds", attribute);
+            // As stored before SetQueueAttributes refused a period outside the range.
+            sqsService.restoreQueueAttributes(queue.getQueueUrl(),
+                    Map.of("KmsDataKeyReusePeriodSeconds", attribute), region);
         }
-        Queue queue = sqsService.createQueue("reuse-" + attribute, attributes, region);
 
         assertEquals(expected, sqsService.queueKey(queue.getQueueUrl(), region).orElseThrow().reusePeriodSeconds());
     }
