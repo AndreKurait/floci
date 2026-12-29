@@ -3761,6 +3761,12 @@ def _created_aliases(model: dict) -> dict[str, str]:
     return aliases
 
 
+# A member botocore documents as one the service does not take: RequestSpotInstances' `LaunchSpecification
+# .SecurityGroups`, "Not supported.", beside its `SecurityGroupIds`, and Kinesis's `StreamId`, "Not Implemented.
+# Reserved for future use".
+UNSUPPORTED_RE = re.compile(r"(?:not supported|not implemented|reserved for future use)\b")
+
+
 def with_documented(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
                     resources: list[dict]) -> list[dict]:
     """The resources, completed from what botocore's shapes and documentation say each member names.
@@ -3788,7 +3794,9 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     - A field of a structure named as a top-level member filling the same variable fills it only when that member
       is absent or null (Cloud Map's `DnsConfig.NamespaceId`).
     - A bare id of the type a non-create operation is about, which its action does not act on, names the types the
-      action acts on through their service (`through`): a CodeBuild build id, its project."""
+      action acts on through their service (`through`): a CodeBuild build id, its project.
+    - A member documented as one its service does not take (`UNSUPPORTED_RE`) names nothing: RequestSpotInstances'
+      `LaunchSpecification.SecurityGroups`, "Not supported.", leaves its `SecurityGroupIds` the one member read."""
     name = operation.split(":", 1)[1]
     made = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
     # A create makes a type of its namespace: `AddTags` makes no tag, `RegisterUser` a user.
@@ -3904,7 +3912,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             if own and path not in own and not fact["nested"] \
                     and not related(stem(path.split(".")[-1]), stem(variable)):
                 continue
-            if path in used or re.search(r"arns?$", path, re.IGNORECASE) \
+            if path in used or re.search(r"arns?$", path, re.IGNORECASE) or UNSUPPORTED_RE.match(fact["lead"]) \
                     or any(resource.get("through") == fact["path"] for resource in resources):
                 continue
             field = path.split(".")[-1]

@@ -3420,6 +3420,10 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.".
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. A list of everything an account has is checked on every resource of the type its action
 requires in the Service Authorization Reference: Budgets' `DescribeBudgets` on `budget/*`, CodePipeline's
