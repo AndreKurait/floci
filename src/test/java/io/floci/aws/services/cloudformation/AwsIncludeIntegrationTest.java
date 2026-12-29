@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -178,6 +179,26 @@ class AwsIncludeIntegrationTest {
         assertThat(CfnRequests.physicalId(stackName, "Key", AUTHORIZATION), equalTo(key));
         assertThat(kmsKeyPolicy(key), containsString("after"));
         assertThat(s3Service.getBucketPolicy(bucket), containsString("after"));
+    }
+
+    @Test
+    void anUpdateDeploysTheSnippetThatItsParameterNames() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "aws-include-parameter-" + suffix;
+        stacksToDelete.add(stackName);
+        String template = """
+                {"Parameters": {"Snippet": {"Type": "String"}}, "Resources": {
+                  "Fn::Transform": {"Name": "AWS::Include", "Parameters": {"Location": {"Ref": "Snippet"}}}}}""";
+        for (String action : List.of("CreateStack", "UpdateStack")) {
+            String location = putSnippet(action.toLowerCase(Locale.ROOT) + "-" + suffix, "topic.json",
+                    "{\"" + action + "Topic\": {\"Type\": \"AWS::SNS::Topic\"}}");
+            CfnRequests.cfn(action, stackName).header("Authorization", AUTHORIZATION)
+                    .formParam("TemplateBody", template)
+                    .formParam("Parameters.member.1.ParameterKey", "Snippet")
+                    .formParam("Parameters.member.1.ParameterValue", location).post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, action.replace("Stack", "").toUpperCase(Locale.ROOT) + "_COMPLETE");
+            assertThat(CfnRequests.physicalId(stackName, action + "Topic", AUTHORIZATION), containsString("Topic"));
+        }
     }
 
     private static String keyPolicy(String id) {
