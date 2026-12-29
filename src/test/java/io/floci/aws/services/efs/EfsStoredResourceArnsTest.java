@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
 
 /** What EFS gives the request-resources table through a mount target or a resource id: the ARN IAM checks. */
 class EfsStoredResourceArnsTest {
@@ -27,7 +28,7 @@ class EfsStoredResourceArnsTest {
     @BeforeEach
     void setUp() {
         service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
-                EfsTestSubnets.ec2WithEverySubnet(REGION));
+                EfsTestSubnets.ec2WithEverySubnet(REGION), mock(EfsFileSystemKeys.class));
         stored = new EfsStoredResourceArns(service);
         fileSystem = service.createFileSystem(new CreateFileSystemRequest(), REGION);
     }

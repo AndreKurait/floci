@@ -102,6 +102,22 @@ public class CallerKeyRequests {
     }
 
     /**
+     * As {@link #requireDataKey(List, Caller, String, String)}, with the requests the table gives {@code operation}.
+     * The AWS managed key of the holder's service in the holder's own account needs none of them of the caller: its
+     * key policy lets everybody the account authorizes for the service use it through that.
+     *
+     * @param operation the service's operation, {@code rds:CreateDBInstance}
+     * @param service   the service the AWS managed key is named after, {@code rds} for {@code aws/rds}
+     */
+    public String requireDataKey(String operation, String service, Caller caller, String key, String holderArn) {
+        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
+        Optional<String> managed = kms.findKeyArnOfAccount(key, holder.accountId(), holder.region())
+                .filter(arn -> kms.isAwsManagedKeyOf(arn, service, holder.accountId()));
+        List<Forwarded> uses = uses(operation);
+        return requireDataKey(managed.isPresent() ? List.of() : uses, caller, managed.orElse(key), holderArn);
+    }
+
+    /**
      * Makes each request {@code operation} makes for {@code key}, in the key's account, as the service, with none of
      * the caller's credentials, once {@link #authorize} has passed.
      *

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /** A replication configuration: one source, one destination, and the destination's overwrite protection through it. */
 class EfsReplicationServiceTest {
@@ -36,7 +37,7 @@ class EfsReplicationServiceTest {
     @BeforeEach
     void setUp() {
         service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
-                EfsTestSubnets.ec2WithEverySubnet(REGION));
+                EfsTestSubnets.ec2WithEverySubnet(REGION), mock(EfsFileSystemKeys.class));
     }
 
     private String fileSystem(String region) {

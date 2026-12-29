@@ -1086,7 +1086,8 @@ final class CfnProvisionerFixture {
                         objectMapper, Mockito.mock(HostVolumePolicy.class))));
             }
             if (efsService != null) {
-                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class)));
+                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class),
+                        mock(CfnOperationCaller.class)));
             }
             if (apiGatewayService != null) {
                 discovered.add(new ApiGatewayAccountCfnProvisioner(apiGatewayService));

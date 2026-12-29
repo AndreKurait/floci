@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.efs.EfsException;
@@ -59,7 +60,8 @@ class EfsCfnProvisionerTest {
 
     private final EfsService efs = mock(EfsService.class);
     private final EfsFileSystemPolicies policies = mock(EfsFileSystemPolicies.class);
-    private final EfsCfnProvisioner provisioner = new EfsCfnProvisioner(efs, policies);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
+    private final EfsCfnProvisioner provisioner = new EfsCfnProvisioner(efs, policies, operationCaller);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
@@ -126,7 +128,7 @@ class EfsCfnProvisionerTest {
 
     @Test
     void createSetsPhysicalIdAndGetAttAttributes() {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         StackResource r = resource();
 
         provisioner.provision(r, props(), createCtx());
@@ -139,7 +141,7 @@ class EfsCfnProvisionerTest {
 
     @Test
     void createMapsPropertiesOntoTheRequest() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"Encrypted": true, "KmsKeyId": "key-1", "PerformanceMode": "maxIO",
                  "ThroughputMode": "provisioned", "ProvisionedThroughputInMibps": 128,
@@ -149,7 +151,7 @@ class EfsCfnProvisionerTest {
         provisioner.provision(resource(), props, createCtx());
 
         ArgumentCaptor<CreateFileSystemRequest> captor = ArgumentCaptor.forClass(CreateFileSystemRequest.class);
-        verify(efs).createFileSystem(captor.capture(), eq(REGION));
+        verify(efs).createFileSystem(captor.capture(), eq(REGION), any());
         CreateFileSystemRequest request = captor.getValue();
         assertEquals(Boolean.TRUE, request.getEncrypted());
         assertEquals("key-1", request.getKmsKeyId());
@@ -175,56 +177,56 @@ class EfsCfnProvisionerTest {
             assertEquals("ProvisionedThroughputInMibps is only valid when ThroughputMode is provisioned.",
                     e.getMessage());
         }
-        verify(efs, never()).createFileSystem(any(), any());
+        verify(efs, never()).createFileSystem(any(), any(), any());
     }
 
     @Test
     void createWithoutABackupPolicyLeavesBackupsOffForARegionalFileSystem() {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
 
         provisioner.provision(resource(), props(), createCtx());
 
         ArgumentCaptor<CreateFileSystemRequest> captor = ArgumentCaptor.forClass(CreateFileSystemRequest.class);
-        verify(efs).createFileSystem(captor.capture(), eq(REGION));
+        verify(efs).createFileSystem(captor.capture(), eq(REGION), any());
         assertEquals(Boolean.FALSE, captor.getValue().getBackup());
     }
 
     @Test
     void createWithoutABackupPolicyTurnsBackupsOnForAOneZoneFileSystem() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"AvailabilityZoneName": "us-east-1a"}""");
 
         provisioner.provision(resource(), props, createCtx());
 
         ArgumentCaptor<CreateFileSystemRequest> captor = ArgumentCaptor.forClass(CreateFileSystemRequest.class);
-        verify(efs).createFileSystem(captor.capture(), eq(REGION));
+        verify(efs).createFileSystem(captor.capture(), eq(REGION), any());
         assertEquals(Boolean.TRUE, captor.getValue().getBackup());
     }
 
     @Test
     void createHonorsAnEnabledBackupPolicyOnARegionalFileSystem() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"BackupPolicy": {"Status": "ENABLED"}}""");
 
         provisioner.provision(resource(), props, createCtx());
 
         ArgumentCaptor<CreateFileSystemRequest> captor = ArgumentCaptor.forClass(CreateFileSystemRequest.class);
-        verify(efs).createFileSystem(captor.capture(), eq(REGION));
+        verify(efs).createFileSystem(captor.capture(), eq(REGION), any());
         assertEquals(Boolean.TRUE, captor.getValue().getBackup());
     }
 
     @Test
     void createHonorsADisabledBackupPolicyOnAOneZoneFileSystem() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"AvailabilityZoneName": "us-east-1a", "BackupPolicy": {"Status": "DISABLED"}}""");
 
         provisioner.provision(resource(), props, createCtx());
 
         ArgumentCaptor<CreateFileSystemRequest> captor = ArgumentCaptor.forClass(CreateFileSystemRequest.class);
-        verify(efs).createFileSystem(captor.capture(), eq(REGION));
+        verify(efs).createFileSystem(captor.capture(), eq(REGION), any());
         assertEquals(Boolean.FALSE, captor.getValue().getBackup());
     }
 
@@ -244,24 +246,24 @@ class EfsCfnProvisionerTest {
             assertEquals("ProvisionedThroughputInMibps is required when ThroughputMode is provisioned.",
                     e.getMessage());
         }
-        verify(efs, never()).createFileSystem(any(), any());
+        verify(efs, never()).createFileSystem(any(), any(), any());
         verify(efs, never()).updateFileSystem(any(), any(), any());
     }
 
     @Test
     void provisionedThroughputModeWithAThroughputIsAccepted() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"ThroughputMode": "provisioned", "ProvisionedThroughputInMibps": 64}""");
 
         provisioner.provision(resource(), props, createCtx());
 
-        verify(efs).createFileSystem(any(), eq(REGION));
+        verify(efs).createFileSystem(any(), eq(REGION), any());
     }
 
     @Test
     void createAppliesLifecyclePolicyAndProtectionAfterCreation() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"LifecyclePolicies": [{"TransitionToIA": "AFTER_30_DAYS"}],
                  "FileSystemPolicy": {"Version": "2012-10-17", "Statement": []},
@@ -279,7 +281,7 @@ class EfsCfnProvisionerTest {
 
     @Test
     void createWithoutOptionalPropertiesTouchesNothingElse() {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
 
         provisioner.provision(resource(), props(), createCtx());
 
@@ -292,7 +294,7 @@ class EfsCfnProvisionerTest {
 
     @Test
     void failedFollowUpStepDeletesTheFileSystemItCreated() throws Exception {
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem(FS_ID));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem(FS_ID));
         doThrow(EfsException.invalidPolicy("bad policy")).when(policies)
                 .put(any(), any(), any(), anyBoolean(), any());
         ObjectNode props = (ObjectNode) mapper.readTree("{\"FileSystemPolicy\": {\"Statement\": []}}");
@@ -313,7 +315,7 @@ class EfsCfnProvisionerTest {
 
         r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(FS_ID, null));
 
-        verify(efs, never()).createFileSystem(any(), any());
+        verify(efs, never()).createFileSystem(any(), any(), any());
         assertEquals(FS_ID, r.getPhysicalId());
         ArgumentCaptor<UpdateFileSystemRequest> update = ArgumentCaptor.forClass(UpdateFileSystemRequest.class);
         verify(efs).updateFileSystem(eq(REGION), eq(FS_ID), update.capture());
@@ -385,7 +387,7 @@ class EfsCfnProvisionerTest {
     @Test
     void createOnlyChangeReplacesTheFileSystemAndOwesTheOldOneADelete() throws Exception {
         stubExisting(fileSystem(FS_ID));
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem("fs-new"));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem("fs-new"));
         StackResource r = resource();
         r.setPhysicalId(FS_ID);
         ObjectNode props = (ObjectNode) mapper.readTree("{\"Encrypted\": true}");
@@ -402,7 +404,7 @@ class EfsCfnProvisionerTest {
     @Test
     void missingPriorFileSystemIsCreatedAgain() {
         when(efs.getFileSystem(REGION, FS_ID)).thenThrow(EfsException.fileSystemNotFound(FS_ID));
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem("fs-new"));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem("fs-new"));
         StackResource r = resource();
 
         provisioner.provision(r, props(), ctx(FS_ID, null));
@@ -413,7 +415,7 @@ class EfsCfnProvisionerTest {
     @Test
     void completingAReplacementDeletesTheDisplacedFileSystem() throws Exception {
         stubExisting(fileSystem(FS_ID));
-        when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem("fs-new"));
+        when(efs.createFileSystem(any(), eq(REGION), any())).thenReturn(fileSystem("fs-new"));
         StackResource r = resource();
         r.setPhysicalId(FS_ID);
         r = ProvisionContexts.provisionUpdate(provisioner, r,

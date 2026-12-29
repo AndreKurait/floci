@@ -10130,6 +10130,96 @@ def test_a_neptune_guide_the_generator_cannot_read_fails_rather_than_dropping_a_
         neptune_forwarded(**changed)
 
 
+# The Amazon EFS user guide on the key of a file system, as tools/aws/fetch_efs_kms_permissions.py copies it.
+EFS_VIA = {"Amazon Elastic File System (Amazon EFS)": "elasticfilesystem.AWS_region.amazonaws.com"}
+EFS_KEY_SOURCE = {"required": {"actions": ["kms:Decrypt", "kms:GenerateDataKeyWithoutPlaintext", "kms:CreateGrant",
+                                           "kms:DescribeKey"]},
+                  "context": {"value": "file system ID", "key": "aws:elasticfilesystem:filesystem:id"}}
+EFS_KEY_REFERENCE = [
+    {**service("elasticfilesystem", {name: [f"elasticfilesystem:{name}"] for name in (
+        "CreateFileSystem", "CreateReplicationConfiguration", "UpdateFileSystem")}),
+     "Resources": [{"Name": "file-system", "ARNFormats": [
+         "arn:${Partition}:elasticfilesystem:${Region}:${Account}:file-system/${FileSystemId}"]}]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:RequestAlias", "kms:ViaService"]},
+        {"Name": "GenerateDataKeyWithoutPlaintext", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionAlgorithm",
+                                 "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys",
+                                 "kms:ViaService"]}]}]
+EFS_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "elasticfilesystem"},
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "CreateFileSystem", "CreateReplicationConfiguration", "UpdateFileSystem", "CopyUnlisted")},
+    "shapes": {"CreateFileSystem": {"type": "structure", "members": {"KmsKeyId": {"shape": "Key"}}},
+               "CreateReplicationConfiguration": {"type": "structure", "members": {"Destinations": {"shape": "List"}}},
+               "List": {"type": "list", "member": {"shape": "Destination"}},
+               "Destination": {"type": "structure", "members": {"KmsKeyId": {"shape": "Key"}}},
+               "UpdateFileSystem": {"type": "structure", "members": {"FileSystemId": {"shape": "Key"}}},
+               "CopyUnlisted": {"type": "structure", "members": {"KmsKeyId": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+EFS_HANDLERS = {"AWS::EFS::FileSystem": {"handlers": {"create": [
+    "elasticfilesystem:CreateFileSystem", "kms:DescribeKey", "kms:GenerateDataKeyWithoutPlaintext",
+    "kms:CreateGrant"]}}}
+
+
+def efs_forwarded(documents=EFS_KEY_REFERENCE, source=EFS_KEY_SOURCE, via=None, model=None, handlers=None):
+    return r.efs_forwarded(documents, source, EFS_VIA if via is None else via, model or EFS_KEY_MODEL,
+                           handlers=handlers or EFS_HANDLERS)
+
+
+def test_a_request_making_a_file_system_needs_what_the_create_handler_does_on_its_key():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "elasticfilesystem"}
+    uses = [{"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]},
+            {"action": "kms:GenerateDataKeyWithoutPlaintext", **use,
+             "context": {"member": "EncryptionContext", "pairs": {"aws:elasticfilesystem:filesystem:id": "name"}},
+             "undocumented": ["kms:EncryptionAlgorithm"]},
+            {"action": "kms:CreateGrant", **use, "request": {
+                "GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+                "RetiringServicePrincipal": None, "Constraints": None, "Operations": None}}]
+    found = efs_forwarded()
+    # Not an operation that names no key, nor one the Service Reference does not list.
+    assert found == {"elasticfilesystem": {"CreateFileSystem": uses, "CreateReplicationConfiguration": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert efs_forwarded(EFS_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_source_of_efs_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["elasticfilesystem"]
+    keys = {use["action"]: use.get("undocumented", []) for use in vendored["CreateFileSystem"]}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *named]} for action, named in keys.items()]}
+    reference = [{**EFS_KEY_REFERENCE[0], "Operations": service("elasticfilesystem", {
+        name: [f"elasticfilesystem:{name}"] for name in vendored})["Operations"]}, kms]
+    assert r.efs_forwarded(reference, r.load_efs_kms_permissions(), r.load_via_services())[
+        "elasticfilesystem"] == vendored
+
+
+def test_the_vendored_efs_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_efs_kms_permissions(tmp_path / "efs-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Elastic File System (Amazon EFS)": "efs.AWS_region.amazonaws.com"}}, "not the endpoint of its"),
+    ({"source": {**EFS_KEY_SOURCE, "context": {"value": "access point ID", "key": "x"}}}, "no ARN of the Service"),
+    ({"source": {**EFS_KEY_SOURCE, "required": {"actions": ["kms:DescribeKey"]}}}, "does not require"),
+    ({"documents": [EFS_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"handlers": {"AWS::EFS::FileSystem": {"handlers": {"create": ["elasticfilesystem:CreateFileSystem"]}}}},
+     "needs no AWS KMS action any more"),
+    ({"model": {**EFS_KEY_MODEL, "operations": {}}}, "no operation of EFS names a KmsKeyId"),
+])
+def test_an_efs_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        efs_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "
