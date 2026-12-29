@@ -27,6 +27,7 @@ public class Repository {
     private boolean scanOnPush;
     private String encryptionType = "AES256";
     private String kmsKey;
+    private List<String> kmsGrantIds = List.of();
     private String lifecyclePolicyText;
     private String repositoryPolicyText;
     private volatile Map<String, String> tags = new HashMap<>();
@@ -48,6 +49,7 @@ public class Repository {
         scanOnPush = source.scanOnPush;
         encryptionType = source.encryptionType;
         kmsKey = source.kmsKey;
+        kmsGrantIds = List.copyOf(source.kmsGrantIds);
         lifecyclePolicyText = source.lifecyclePolicyText;
         repositoryPolicyText = source.repositoryPolicyText;
         tags = source.tags == null ? new HashMap<>() : new HashMap<>(source.tags);
@@ -97,6 +99,12 @@ public class Repository {
 
     public String getKmsKey() { return kmsKey; }
     public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
+
+    /** The ids of the grants ECR made on the customer managed key; empty without one, and for an earlier version's. */
+    public List<String> getKmsGrantIds() { return kmsGrantIds; }
+    public void setKmsGrantIds(List<String> kmsGrantIds) {
+        this.kmsGrantIds = kmsGrantIds == null ? List.of() : List.copyOf(kmsGrantIds);
+    }
 
     public String getLifecyclePolicyText() { return lifecyclePolicyText; }
     public void setLifecyclePolicyText(String lifecyclePolicyText) { this.lifecyclePolicyText = lifecyclePolicyText; }

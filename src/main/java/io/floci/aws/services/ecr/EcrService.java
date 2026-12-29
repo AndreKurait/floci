@@ -34,6 +34,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrStorageNames;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
@@ -113,6 +114,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     @Inject
     EcrRegistryAuthorization registryAuthorization;
+
+    @Inject
+    EcrRepositoryKeys repositoryKeys;
 
     private final StorageBackend<String, Repository> repoStore;
     private final StorageBackend<String, ImageMetadata> imageMetaStore;
@@ -656,6 +660,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                 encryptionType, kmsKey, tags, region);
     }
 
+    /** As {@link #createRepository} for a caller, for one nobody names: refused a KMS key with IAM enforcement on. */
     public Repository createRepository(String repositoryName,
                                        String registryId,
                                        String imageTagMutability,
@@ -665,7 +670,32 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                                        String kmsKey,
                                        Map<String, String> tags,
                                        String region) {
+        return createRepository(repositoryName, registryId, imageTagMutability, exclusionFilters, scanOnPush,
+                encryptionType, kmsKey, tags, region, null);
+    }
+
+    /**
+     * Creates a repository for {@code caller}, who grants ECR the AWS KMS key it is encrypted with where it has one
+     * ({@link EcrRepositoryKeys#grant}). A null caller is one nobody is checked for with IAM enforcement off, and one
+     * that is refused with it on.
+     */
+    public Repository createRepository(String repositoryName,
+                                       String registryId,
+                                       String imageTagMutability,
+                                       List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters,
+                                       Boolean scanOnPush,
+                                       String encryptionType,
+                                       String kmsKey,
+                                       Map<String, String> tags,
+                                       String region,
+                                       Caller caller) {
         validateRepoName(repositoryName);
+        boolean underKmsKey = EcrRepositoryKeys.uses(encryptionType);
+        if (kmsKey != null && !underKmsKey) {
+            throw new AwsException("InvalidParameterException", "Invalid parameter at 'encryptionConfiguration' failed "
+                    + "to satisfy constraint: 'Invalid encryption configuration: Encryption key should not be set for "
+                    + "AES256 encryption.'", 400);
+        }
         boolean mutabilityGiven = imageTagMutability != null && !imageTagMutability.isBlank();
         validateTagMutability(mutabilityGiven ? imageTagMutability : "MUTABLE", declaredFilters(exclusionFilters));
         synchronized (creationPruneGate) {
@@ -712,7 +742,17 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                     repo.getTags().putAll(tags);
                 }
 
-                saveRepository(repo, region);
+                if (underKmsKey) {
+                    repositoryKeys.grant(repo, caller);
+                }
+                try {
+                    saveRepository(repo, region);
+                } catch (RuntimeException e) {
+                    if (underKmsKey) {
+                        repositoryKeys.retire(repo);
+                    }
+                    throw e;
+                }
                 LOG.infov("Created ECR repository {0}/{1}/{2}", region, account, repositoryName);
                 return new Repository(repo);
             }
@@ -793,21 +833,34 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     // DeleteRepository
     // ============================================================
 
+    /** As {@link #deleteRepository(String, String, boolean, String, Caller)}, for a caller nobody names. */
     public Repository deleteRepository(String repositoryName,
                                        String registryId,
                                        boolean force,
                                        String region) {
+        return deleteRepository(repositoryName, registryId, force, region, null);
+    }
+
+    /**
+     * Deletes a repository for {@code caller}, who retires ECR's grants on the AWS KMS key it is encrypted with where
+     * it has one ({@link EcrRepositoryKeys#requireRetirable}). A null caller is taken as at the creation.
+     */
+    public Repository deleteRepository(String repositoryName,
+                                       String registryId,
+                                       boolean force,
+                                       String region,
+                                       Caller caller) {
         String lifecycleKey = key(region, effectiveAccount(registryId), repositoryName);
         lockLifecycle(lifecycleKey);
         try {
-            return deleteRepositoryUnderLifecycleLock(repositoryName, registryId, force, region);
+            return deleteRepositoryUnderLifecycleLock(repositoryName, registryId, force, region, caller);
         } finally {
             unlockLifecycle(lifecycleKey);
         }
     }
 
     private Repository deleteRepositoryUnderLifecycleLock(String repositoryName, String registryId, boolean force,
-                                                          String region) {
+                                                          String region, Caller caller) {
         String account = effectiveAccount(registryId);
         String logical = key(region, account, repositoryName);
         Repository repo = registryRepository(repositoryName, account, region).map(Repository::new)
@@ -847,6 +900,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                         "The repository with name '" + repositoryName + "' in registry with id '" + account
                                 + "' cannot be deleted because it still contains images", 400);
             }
+            if (EcrRepositoryKeys.uses(repo.getEncryptionType())) {
+                repositoryKeys.requireRetirable(repo, caller);
+            }
             if (force && http != null) {
                 try {
                     registryManager.deleteRepositoryStorageByInternalName(physical);
@@ -868,6 +924,9 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             }
         } finally {
             unlockRepositoryWrites(physical);
+        }
+        if (!repo.getKmsGrantIds().isEmpty()) {
+            repositoryKeys.retire(repo);
         }
         lifecycleEvaluations.remove(logical);
         synchronized (creationPruneGate) {

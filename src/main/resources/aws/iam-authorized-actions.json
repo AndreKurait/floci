@@ -10664,6 +10664,78 @@
         }
       ]
     },
+    "ecr": {
+      "CreateRepository": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ecr"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ecr",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "key": "aws:ecr:arn",
+            "arn": "resource"
+          },
+          "request": {
+            "GranteePrincipal": "ecr.<Region>.amazonaws.com",
+            "RetiringPrincipal": "ecr.<Region>.amazonaws.com",
+            "Operations": [
+              "Decrypt",
+              "GenerateDataKey"
+            ]
+          }
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ecr",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "key": "aws:ecr:arn",
+            "arn": "resource"
+          },
+          "request": {
+            "GranteePrincipal": "ecr.<Region>.amazonaws.com",
+            "RetiringPrincipal": "ecr.<Region>.amazonaws.com",
+            "Operations": [
+              "Decrypt",
+              "GenerateDataKey"
+            ]
+          }
+        }
+      ],
+      "DeleteRepository": [
+        {
+          "action": "kms:RetireGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ecr",
+          "undocumented": [
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:GrantConstraintType"
+          ]
+        },
+        {
+          "action": "kms:RetireGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ecr",
+          "undocumented": [
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:GrantConstraintType"
+          ]
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

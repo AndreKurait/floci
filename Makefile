@@ -1603,6 +1603,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_appconfig_kms_permissions.py \
 	tools/aws/sources/codeartifact-kms-permissions.json tools/aws/fetch_codeartifact_kms_permissions.py \
 	tools/aws/test_fetch_codeartifact_kms_permissions.py \
+	tools/aws/sources/ecr-kms-permissions.json tools/aws/fetch_ecr_kms_permissions.py \
+	tools/aws/test_fetch_ecr_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \

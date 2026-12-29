@@ -3926,6 +3926,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   see [Customer managed keys](appconfig.md#kms-keys).
   CodeArtifact's come from its user guide's page on forward access sessions and its example key policy. The grant they
   create is the one AWS's emulator evaluation suite records: see [Customer managed keys](codeartifact.md#kms-keys).
+  ECR's come from its user guide's page on encryption at rest, with the grant its example AWS CloudTrail event shows.
+  The entry of the grants' retirement names the condition keys on the grant as `undocumented`: see
+  [AWS KMS keys](ecr.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
