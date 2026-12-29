@@ -2,8 +2,10 @@ package io.floci.aws.services.emr;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.PullImageResultCallback;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -70,7 +72,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code trino-exchange-manager} spools a fault-tolerant query in the cluster's HDFS. A
  * cluster with no step starts its Trino as it becomes ready, and a client outside the cluster queries it through Floci
  * on the cluster's own host. With {@code trino-password-authenticator}, Trino checks passwords against a file a
- * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries.
+ * bootstrap action wrote, over HTTPS alone. A core node runs a Trino worker, which runs the cluster's queries. With a
+ * security configuration's PEM certificates, its Trino reaches the metastore over TLS.
  *
  * <p>A nightly check: it pulls the Trino image of {@code emr-7.5.0}'s Trino, 446, about 1 GB, and the release's Spark
  * and Hive images.
@@ -97,6 +100,9 @@ class EmrTrinoNightlyIntegrationTest {
 
     @Inject
     DockerClient docker;
+
+    @Inject
+    EmulatorConfig config;
 
     private S3Client s3;
     private String bucket;
@@ -302,6 +308,29 @@ class EmrTrinoNightlyIntegrationTest {
                 .isEmpty());
     }
 
+    // With PEM certificates for encryption in transit, the metastore serves TLS alone, and Trino reads through it the
+    // table a Hive step made there. The coordinator leaves the query to the core node's worker, so both of them started
+    // with a hive catalog that trusts the certificates.
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void trinoReadsAHiveTableThroughTheMetastoreThatServesTlsWithTheClustersPemCertificates() {
+        startCluster("[]", null, 1, "[{\"Name\":\"Hive\"},{\"Name\":\"Trino\"}]",
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, cleanup));
+
+        assertCompleted(EmrRequests.addStep(clusterId, "hive", "command-runner.jar", "hive", "-e", """
+                create external table sales (id int, item string, qty int)
+                  row format delimited fields terminated by ',' location '%s';
+                create table totals location '%s' as select item, sum(qty) as total from sales group by item;
+                """.formatted(s3Uri("data/sales/"), s3Uri("warehouse/totals/"))));
+        EmrCertificateFixtures.assertMetastoreServesTls(docker,
+                ContainerStorageHelper.dockerName(config, "emr-" + clusterId + "-node-1-1"));
+        String query = trinoStep("SELECT item, total FROM hive.default.totals ORDER BY item");
+
+        assertCompleted(query);
+        String logs = logs(query);
+        assertTrue(logs.contains("\"apple\",\"10\"\n\"pear\",\"5\""), logs);
+    }
+
     private String tables(String schema) {
         return "CREATE SCHEMA hive." + schema + " WITH (location = '" + s3Uri("warehouse/") + "'); "
                 + "CREATE TABLE hive." + schema + ".sales (id integer, item varchar, qty integer) WITH (format = "
@@ -323,16 +352,25 @@ class EmrTrinoNightlyIntegrationTest {
 
     // The same with coreNodes core nodes.
     private void startCluster(String configurations, String bootstrapActions, int coreNodes) {
+        startCluster(configurations, bootstrapActions, coreNodes, "[{\"Name\":\"Trino\"}]", null);
+    }
+
+    // The same with applications in place of Trino alone, and securityConfiguration unless that is null.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes, String applications,
+                              String securityConfiguration) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
         try {
-            request.set("Applications", JSON.readTree("[{\"Name\":\"Trino\"}]"));
+            request.set("Applications", JSON.readTree(applications));
             request.set("Configurations", JSON.readTree(configurations));
             if (bootstrapActions != null) {
                 request.set("BootstrapActions", JSON.readTree(bootstrapActions));
             }
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));
+        }
+        if (securityConfiguration != null) {
+            request.put("SecurityConfiguration", securityConfiguration);
         }
         ArrayNode groups = request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true)
                 .putArray("InstanceGroups");
