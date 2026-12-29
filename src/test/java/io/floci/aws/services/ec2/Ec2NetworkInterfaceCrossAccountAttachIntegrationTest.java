@@ -16,6 +16,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -290,6 +291,74 @@ class Ec2NetworkInterfaceCrossAccountAttachIntegrationTest {
         call(OWNER, "DeleteNetworkInterfacePermission", "NetworkInterfacePermissionId", "perm-0123")
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfacePermissionID.Malformed"));
+    }
+
+    private static void assertInterfaceNotFound(String account, String action, String... params) {
+        call(account, action, params).statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.NotFound"));
+    }
+
+    @Test
+    void theInstancesAccountCannotChangeTheInterface() {
+        String eni = ownersInterface();
+        grantInstanceAttach(eni, GRANTEE);
+        String attachment = attach(GRANTEE, eni, runningInstance(GRANTEE));
+        String address = call(GRANTEE, "AllocateAddress", "Domain", "vpc").statusCode(200)
+                .extract().path("AllocateAddressResponse.allocationId");
+
+        assertAll(
+                () -> assertInterfaceNotFound(GRANTEE, "ModifyNetworkInterfaceAttribute", "NetworkInterfaceId", eni,
+                        "Attachment.AttachmentId", attachment, "Attachment.DeleteOnTermination", "false"),
+                () -> assertInterfaceNotFound(GRANTEE, "ModifyNetworkInterfaceAttribute", "NetworkInterfaceId", eni,
+                        "Attachment.AttachmentId", attachment, "Attachment.DeleteOnTermination", "true"),
+                () -> assertInterfaceNotFound(GRANTEE, "ModifyNetworkInterfaceAttribute", "NetworkInterfaceId", eni,
+                        "SourceDestCheck.Value", "false"),
+                () -> assertInterfaceNotFound(GRANTEE, "AssociateAddress", "NetworkInterfaceId", eni,
+                        "AllocationId", address),
+                () -> assertInterfaceNotFound(GRANTEE, "AssignPrivateIpAddresses", "NetworkInterfaceId", eni,
+                        "SecondaryPrivateIpAddressCount", "1"),
+                () -> assertInterfaceNotFound(GRANTEE, "UnassignPrivateIpAddresses", "NetworkInterfaceId", eni,
+                        "PrivateIpAddress.1", "172.31.0.99"),
+                () -> assertInterfaceNotFound(GRANTEE, "AssignIpv6Addresses", "NetworkInterfaceId", eni,
+                        "Ipv6AddressCount", "1"),
+                () -> assertInterfaceNotFound(GRANTEE, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni));
+    }
+
+    /** What the instance's account asks for on the interface leaves nothing by which the interface becomes its own. */
+    @Test
+    void theInstancesAccountCannotLendTheInterfaceOn() {
+        String eni = ownersInterface();
+        grantInstanceAttach(eni, GRANTEE);
+        String attachment = attach(GRANTEE, eni, runningInstance(GRANTEE));
+        keepAfterTermination(GRANTEE, eni, attachment);
+
+        assertInterfaceNotFound(GRANTEE, "CreateNetworkInterfacePermission", "NetworkInterfaceId", eni,
+                "AwsAccountId", STRANGER, "Permission", "INSTANCE-ATTACH");
+    }
+
+    @Test
+    void theInstancesAccountCannotAttachOrDeleteTheInterfaceOnceItsPermissionIsGone() {
+        String eni = ownersInterface();
+        String permission = grantInstanceAttach(eni, GRANTEE);
+        String instanceId = runningInstance(GRANTEE);
+        keepAfterTermination(GRANTEE, eni, attach(GRANTEE, eni, instanceId));
+        call(GRANTEE, "TerminateInstances", "InstanceId.1", instanceId).statusCode(200);
+        call(OWNER, "DeleteNetworkInterfacePermission", "NetworkInterfacePermissionId", permission).statusCode(200);
+
+        String another = runningInstance(GRANTEE);
+        assertAll(
+                () -> assertInterfaceNotFound(GRANTEE, "AttachNetworkInterface", "NetworkInterfaceId", eni,
+                        "InstanceId", another, "DeviceIndex", "1"),
+                () -> assertInterfaceNotFound(GRANTEE, "DeleteNetworkInterface", "NetworkInterfaceId", eni),
+                () -> call(OWNER, "DescribeNetworkInterfaces", "NetworkInterfaceId.1", eni).statusCode(200)
+                        .body("DescribeNetworkInterfacesResponse.networkInterfaceSet.item.status",
+                                equalTo("available")));
+    }
+
+    /** Asks for it, whatever the answer is. */
+    private static void keepAfterTermination(String account, String eni, String attachment) {
+        call(account, "ModifyNetworkInterfaceAttribute", "NetworkInterfaceId", eni,
+                "Attachment.AttachmentId", attachment, "Attachment.DeleteOnTermination", "false");
     }
 
     @Test

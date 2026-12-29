@@ -2100,6 +2100,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
                 putInstanceForOwner(key(inst.getRegion(), inst.getInstanceId()), inst);
@@ -2938,6 +2939,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             store.get(key).ifPresent(value -> entries.add(new AccountAwareStorageBackend.AccountEntry<>(null, key, value)));
         }
         return entries;
+    }
+
+    /**
+     * Drops the records that earlier versions made of a lent interface in the account of the instance it was attached
+     * to. By such a record that account could change the interface, lend it and attach it again as its own. The
+     * owner's record stays, and one whose interface the owner no longer has is left alone. Runs once at startup.
+     */
+    void dropSecondInterfaceRecords() {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface>)) {
+            return;
+        }
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOfEveryAccount(networkInterfaces)) {
+            String owner = entry.value().getOwnerId();
+            if (owner != null && !owner.equals(entry.accountId())
+                    && getForOwner(networkInterfaces, owner, entry.key()).isPresent()) {
+                deleteForOwner(networkInterfaces, entry);
+                LOG.infov("Dropped account {0}''s record of network interface {1}, which is account {2}''s",
+                        entry.accountId(), entry.value().getNetworkInterfaceId(), owner);
+            }
+        }
     }
 
     /**
@@ -32911,7 +32933,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** The instance an interface is attached to: the one its standalone record names, or the one launched with it. */
+    /**
+     * The instance an interface of the caller's is attached to: the one its standalone record names, or the one
+     * launched with it. An interface that another account lent to an instance of the caller's stays that account's:
+     * it is not found here, so that nothing changes it for the caller or makes a record of it in the caller's account.
+     */
     private Optional<Instance> interfaceHost(String region, String networkInterfaceId) {
         String attached = instanceAttachedTo(region, networkInterfaceId);
         if (attached != null) {
@@ -32920,7 +32946,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A terminated instance's launch interfaces are gone with it, as describeNetworkInterfaces reports them.
         return instances.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(inst -> inst.getState() == null || !"terminated".equals(inst.getState().getName()))
-                .filter(inst -> instanceCopy(inst, networkInterfaceId) != null)
+                .filter(inst -> {
+                    InstanceNetworkInterface copy = instanceCopy(inst, networkInterfaceId);
+                    return copy != null && (copy.getOwnerId() == null || copy.getOwnerId().equals(callerAccountId()));
+                })
                 .findFirst();
     }
 
