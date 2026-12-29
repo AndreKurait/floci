@@ -110,19 +110,25 @@ class ContainerStorageHelperTest {
     /** A reset keeps the directories of these services, so one that takes to a host path has to be among them. */
     @Test
     void everyServiceWithAHostPathIsNamed() throws IOException {
-        Pattern call = Pattern.compile("hostResourcePath\\(\\s*config,\\s*(?:\"([^\"]+)\"|(\\w+))");
+        // A database that TrustingPostgres runs keeps its data there, under the service it is given.
+        Pattern call = Pattern.compile("(?:hostResourcePath\\(\\s*config,|new TrustingPostgres\\.Database\\()\\s*"
+                + "(?:\"([^\"]+)\"|(?:(\\w+)\\.)?(\\w+))");
         Set<String> services = new TreeSet<>();
         try (Stream<Path> sources = Files.walk(Path.of("src/main/java/io/floci/aws/services"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
-                String text = Files.readString(source);
-                for (MatchResult found : call.matcher(text).results().toList()) {
-                    services.add(found.group(1) != null ? found.group(1)
-                            : text.replaceFirst("(?s).* String " + found.group(2) + " = \"([^\"]+)\".*", "$1"));
+                for (MatchResult found : call.matcher(Files.readString(source)).results().toList()) {
+                    Path declaring = found.group(2) == null ? source
+                            : source.resolveSibling(found.group(2) + ".java");
+                    services.add(found.group(1) != null ? found.group(1) : constant(declaring, found.group(3)));
                 }
             }
         }
 
         assertEquals(new TreeSet<>(ContainerStorageHelper.HOST_PATH_SERVICES), services);
+    }
+
+    private static String constant(Path source, String name) throws IOException {
+        return Files.readString(source).replaceFirst("(?s).* String " + name + " = \"([^\"]+)\".*", "$1");
     }
 
     @Test
