@@ -8,11 +8,12 @@ import java.util.List;
  * MiB its emulator needs beside the guest's memory, which is the instance type's. {@code swapDevice} is where the image
  * looks for an EBS volume to make its swap space of, or null, and {@code swapGib} the size of the volume that the
  * instance has there, 0 without one. {@code tmpfsMounts} are the file systems in memory that the image expects.
+ * {@code dockerRuntime} names the OCI runtime of the container, or is null for the Docker daemon's default.
  */
 public record ResolvedAmiImage(String dockerImage, String guestRuntime, boolean cloudInit,
                                String dockerPlatform, List<Ec2ImageCatalog.VolumeMount> volumeMounts,
                                int guestVmMemoryOverheadMib, String swapDevice, int swapGib,
-                               List<Ec2ImageCatalog.TmpfsMount> tmpfsMounts) {
+                               List<Ec2ImageCatalog.TmpfsMount> tmpfsMounts, String dockerRuntime) {
     public static final String DEFAULT_RUNTIME = "minimal";
     public static final String SYSTEMD_RUNTIME = "systemd";
     public static final String SYSTEMD_V1_RUNTIME = "systemd-v1";
@@ -27,6 +28,13 @@ public record ResolvedAmiImage(String dockerImage, String guestRuntime, boolean 
         if (guestVmMemoryOverheadMib > 0 && !IMAGE_RUNTIME.equals(guestRuntime)) {
             throw new IllegalArgumentException("A guest VM image needs guestRuntime: image");
         }
+    }
+
+    public ResolvedAmiImage(String dockerImage, String guestRuntime, boolean cloudInit, String dockerPlatform,
+                            List<Ec2ImageCatalog.VolumeMount> volumeMounts, int guestVmMemoryOverheadMib,
+                            String swapDevice, int swapGib, List<Ec2ImageCatalog.TmpfsMount> tmpfsMounts) {
+        this(dockerImage, guestRuntime, cloudInit, dockerPlatform, volumeMounts, guestVmMemoryOverheadMib, swapDevice,
+                swapGib, tmpfsMounts, null);
     }
 
     public ResolvedAmiImage(String dockerImage, String guestRuntime, boolean cloudInit, String dockerPlatform,
@@ -68,18 +76,18 @@ public record ResolvedAmiImage(String dockerImage, String guestRuntime, boolean 
     /** The same image run from {@code launchImage}, a captured or locally resolved image of it. */
     public ResolvedAmiImage withDockerImage(String launchImage) {
         return new ResolvedAmiImage(launchImage, guestRuntime, cloudInit, dockerPlatform, volumeMounts,
-                guestVmMemoryOverheadMib, swapDevice, swapGib, tmpfsMounts);
+                guestVmMemoryOverheadMib, swapDevice, swapGib, tmpfsMounts, dockerRuntime);
     }
 
     /** The same image with only {@code mounts} of its declared data-volume mounts. */
     public ResolvedAmiImage withVolumeMounts(List<Ec2ImageCatalog.VolumeMount> mounts) {
         return new ResolvedAmiImage(dockerImage, guestRuntime, cloudInit, dockerPlatform, mounts,
-                guestVmMemoryOverheadMib, swapDevice, swapGib, tmpfsMounts);
+                guestVmMemoryOverheadMib, swapDevice, swapGib, tmpfsMounts, dockerRuntime);
     }
 
     /** The same image on an instance that has a volume of {@code gib} at its swap device, or none there with 0. */
     public ResolvedAmiImage withSwapGib(int gib) {
         return new ResolvedAmiImage(dockerImage, guestRuntime, cloudInit, dockerPlatform, volumeMounts,
-                guestVmMemoryOverheadMib, swapDevice, gib, tmpfsMounts);
+                guestVmMemoryOverheadMib, swapDevice, gib, tmpfsMounts, dockerRuntime);
     }
 }
