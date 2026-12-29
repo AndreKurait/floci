@@ -3,6 +3,7 @@ package io.floci.aws.services.ssoadmin;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.ssooidc.SsoOidcException;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -30,6 +31,7 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+import software.amazon.awssdk.services.sts.model.StsException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -381,13 +383,7 @@ class SsoPermissionSetRoleIntegrationTest {
         Role role = provisionedRole(target, name);
         assertEquals(ROLE_PATH, role.path());
 
-        Response portal = given().header("x-amz-sso_bearer_token", accessToken(userId))
-                .queryParam("account_id", TARGET).queryParam("role_name", name)
-                .get("/federation/credentials");
-        portal.then().statusCode(200);
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
+        AwsSessionCredentials credentials = portalCredentials(userId, name);
         String parameter = "/sso-role-" + suffix();
         try (SsmClient owner = AwsTestClients.create(SsmClient.builder(), TARGET, Region.US_EAST_1, endpoint);
              SsmClient session = AwsTestClients.create(SsmClient.builder(), credentials, Region.US_EAST_1, endpoint);
@@ -408,6 +404,87 @@ class SsoPermissionSetRoleIntegrationTest {
             assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
             assertEquals("permitted", owner.getParameter(r -> r.name(parameter)).parameter().value());
         }
+    }
+
+    @Test
+    void portalCredentialsEndWithTheRoleOfThePermissionSet() {
+        String name = "Ended" + suffix();
+        String permissionSet = permissionSet(name);
+        IamClient target = iam(TARGET);
+        trackRoles(target, name);
+        String userId = portalUser();
+        ObjectNode assignment = assignment(permissionSet, userId);
+        successful("CreateAccountAssignment", assignment);
+        cleanup.register(() -> sso("DeleteAccountAssignment", assignment));
+        Role role = provisionedRole(target, name);
+
+        try (StsClient session = AwsTestClients.create(StsClient.builder(), portalCredentials(userId, name),
+                Region.US_EAST_1, endpoint)) {
+            assertTrue(session.getCallerIdentity().userId().startsWith(role.roleId() + ":"));
+            successful("DeleteAccountAssignment", assignment);
+            assertTrue(roles(target, name).isEmpty());
+            StsException ended = assertThrows(StsException.class, session::getCallerIdentity);
+            assertEquals("InvalidClientTokenId", ended.awsErrorDetails().errorCode());
+        }
+    }
+
+    /** AWS: who is disabled or deleted loses the portal at once, and keeps the role sessions they have. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aUserDisabledOrDeletedLosesThePortalAndKeepsTheRoleSessionsTheyHave(boolean deleted) {
+        String name = "Lost" + suffix();
+        String permissionSet = permissionSet(name);
+        trackRoles(iam(TARGET), name);
+        String userId = portalUser();
+        ObjectNode assignment = assignment(permissionSet, userId);
+        successful("CreateAccountAssignment", assignment);
+        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String token = accessToken(userId);
+        AwsSessionCredentials before = portalCredentials(userId, name);
+        assertEquals(1, admin.portalAssignmentsForUser(userId).size());
+
+        if (deleted) {
+            identityStore.deleteUser(user(userId));
+        } else {
+            status(userId, "DISABLED");
+        }
+
+        credentialsFor(token, name).then().statusCode(401).body("__type", equalTo("UnauthorizedException"));
+        given().header("x-amz-sso_bearer_token", token).get("/assignment/accounts").then().statusCode(401);
+        assertEquals("access_denied",
+                assertThrows(SsoOidcException.class, () -> accessToken(userId)).error());
+        assertEquals(List.of(), admin.portalAssignmentsForUser(userId));
+        try (StsClient session = AwsTestClients.create(StsClient.builder(), before, Region.US_EAST_1, endpoint)) {
+            assertEquals(TARGET, session.getCallerIdentity().account());
+        }
+
+        if (!deleted) {
+            status(userId, "ENABLED");
+            portalCredentials(userId, name);
+        }
+    }
+
+    private void status(String userId, String status) {
+        ObjectNode update = user(userId);
+        update.putArray("Operations").addObject().put("AttributePath", "userStatus").put("AttributeValue", status);
+        identityStore.updateUser(update);
+    }
+
+    private ObjectNode user(String userId) {
+        return mapper.createObjectNode().put("IdentityStoreId", admin.getIdentityStoreId()).put("UserId", userId);
+    }
+
+    private static Response credentialsFor(String accessToken, String permissionSetName) {
+        return given().header("x-amz-sso_bearer_token", accessToken)
+                .queryParam("account_id", TARGET).queryParam("role_name", permissionSetName)
+                .get("/federation/credentials");
+    }
+
+    private AwsSessionCredentials portalCredentials(String userId, String permissionSetName) {
+        Response portal = credentialsFor(accessToken(userId), permissionSetName);
+        portal.then().statusCode(200);
+        return AwsSessionCredentials.create(portal.path("roleCredentials.accessKeyId"),
+                portal.path("roleCredentials.secretAccessKey"), portal.path("roleCredentials.sessionToken"));
     }
 
     private String permissionSet(String name) {
@@ -439,8 +516,11 @@ class SsoPermissionSetRoleIntegrationTest {
         ObjectNode user = mapper.createObjectNode().put("IdentityStoreId", admin.getIdentityStoreId())
                 .put("UserName", "portal-" + suffix() + "@example.com");
         String userId = identityStore.createUser(user).userId();
-        cleanup.register(() -> identityStore.deleteUser(mapper.createObjectNode()
-                .put("IdentityStoreId", admin.getIdentityStoreId()).put("UserId", userId)));
+        cleanup.register(() -> {
+            if (identityStore.findUser(admin.getIdentityStoreId(), userId).isPresent()) {
+                identityStore.deleteUser(user(userId));
+            }
+        });
         return userId;
     }
 

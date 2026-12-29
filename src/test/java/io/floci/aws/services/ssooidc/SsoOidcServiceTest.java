@@ -3,6 +3,7 @@ package io.floci.aws.services.ssooidc;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -25,17 +26,22 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SsoOidcServiceTest {
+    private static final String USER = "11111111-1111-1111-1111-111111111111";
+
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final IdentityStoreService identityStore = mock(IdentityStoreService.class);
     private SsoOidcService service;
 
     @BeforeEach
     void setUp() {
         service = new SsoOidcService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), "http://localhost:4566/");
+                new InMemoryStorage<>(), identityStore, "http://localhost:4566/");
     }
 
     @Test
@@ -147,6 +153,54 @@ class SsoOidcServiceTest {
         token.put("redirectUri", "http://127.0.0.1:8400/callback");
         assertEquals(client.clientId(), service.createToken(token).clientId());
         assertOidcError("invalid_grant", () -> service.createToken(token));
+    }
+
+    @Test
+    void aUserWhoLostAccessGetsNoTokenAndUsesNoneTheyHave() {
+        ObjectNode register = mapper.createObjectNode().put("clientName", "Lost").put("clientType", "public");
+        register.putArray("redirectUris").add("http://127.0.0.1:8400/callback");
+        RegisteredClient client = service.registerClient(register);
+        ObjectNode start = mapper.createObjectNode().put("clientId", client.clientId())
+                .put("clientSecret", client.clientSecret()).put("startUrl", "https://example.awsapps.com/start");
+        String verifier = "01234567890123456789012345678901234567890123456789";
+        String challenge = Base64Url.encode(Digests.sha256(verifier.getBytes(StandardCharsets.US_ASCII)));
+        ObjectNode device = tokenRequest(client, "urn:ietf:params:oauth:grant-type:device_code")
+                .put("deviceCode", approvedDevice(start));
+        ObjectNode code = tokenRequest(client, "authorization_code").put("codeVerifier", verifier)
+                .put("redirectUri", "http://127.0.0.1:8400/callback")
+                .put("code", authorizationCode(client, challenge).code());
+        TokenSession session = service.createToken(tokenRequest(client, "urn:ietf:params:oauth:grant-type:device_code")
+                .put("deviceCode", approvedDevice(start)));
+        String context = service.issueIdentityContext(session);
+        String waiting = service.startDeviceAuthorization(start).userCode();
+        assertTrue(service.issued(context));
+
+        when(identityStore.lostAccess(USER)).thenReturn(true);
+
+        assertOidcError("invalid_grant", () -> service.requireAccessToken(session.accessToken()));
+        assertFalse(service.issued(context));
+        assertOidcError("invalid_grant", () -> service.createToken(device));
+        assertOidcError("invalid_grant", () -> service.createToken(code));
+        assertOidcError("invalid_grant", () -> service.createToken(tokenRequest(client, "refresh_token")
+                .put("refreshToken", session.refreshToken())));
+        assertOidcError("access_denied", () -> service.authorizeDevice(waiting, USER));
+        assertOidcError("access_denied", () -> authorizationCode(client, challenge));
+    }
+
+    private String approvedDevice(ObjectNode start) {
+        DeviceAuthorization authorization = service.startDeviceAuthorization(start);
+        service.authorizeDevice(authorization.userCode(), USER);
+        return authorization.deviceCode();
+    }
+
+    private AuthorizationCode authorizationCode(RegisteredClient client, String challenge) {
+        return service.createAuthorizationCodeForPrincipal(client.clientId(), "http://127.0.0.1:8400/callback",
+                challenge, client.redirectUris(), USER);
+    }
+
+    private ObjectNode tokenRequest(RegisteredClient client, String grantType) {
+        return mapper.createObjectNode().put("clientId", client.clientId())
+                .put("clientSecret", client.clientSecret()).put("grantType", grantType);
     }
 
     @Test

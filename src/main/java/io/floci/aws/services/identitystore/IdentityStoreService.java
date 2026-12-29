@@ -59,6 +59,8 @@ public class IdentityStoreService implements Resettable {
     private final AccountAwareStorageBackend<User> users;
     private final AccountAwareStorageBackend<Membership> memberships;
     private final AccountAwareStorageBackend<ObjectNode> networks;
+    /** When each deleted user was deleted, by its ID, which no other user is given. */
+    private final AccountAwareStorageBackend<String> deletedUsers;
     private final ObjectMapper mapper;
 
     @Inject
@@ -72,6 +74,8 @@ public class IdentityStoreService implements Resettable {
                         new TypeReference<Map<String, Membership>>() {}),
                 storageFactory.create("identitystore", "identitystore-networks.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
+                storageFactory.create("identitystore", "identitystore-deleted-users.json",
+                        new TypeReference<Map<String, String>>() {}),
                 mapper);
     }
 
@@ -79,11 +83,13 @@ public class IdentityStoreService implements Resettable {
                          AccountAwareStorageBackend<User> users,
                          AccountAwareStorageBackend<Membership> memberships,
                          AccountAwareStorageBackend<ObjectNode> networks,
+                         AccountAwareStorageBackend<String> deletedUsers,
                          ObjectMapper mapper) {
         this.groups = groups;
         this.users = users;
         this.memberships = memberships;
         this.networks = networks;
+        this.deletedUsers = deletedUsers;
         this.mapper = mapper;
     }
 
@@ -259,6 +265,17 @@ public class IdentityStoreService implements Resettable {
         return users.scanForAccount(GLOBAL_PARTITION, key -> key.endsWith("::" + userId)).stream().findFirst();
     }
 
+    /**
+     * Whether the user of that id has lost IAM Identity Center: "When an IAM Identity Center administrator deletes a
+     * user or disables a user's access, the user loses access to the AWS access portal and is prevented from signing
+     * back in to start a new application or IAM role session" (IAM Identity Center User Guide, "Understanding
+     * authentication sessions in IAM Identity Center"). An id no identity store ever gave a user has lost nothing.
+     */
+    public boolean lostAccess(String userId) {
+        return userId != null && (deletedUsers.getForAccount(GLOBAL_PARTITION, userId).isPresent()
+                || findUser(userId).filter(user -> !USER_ENABLED.equals(user.status())).isPresent());
+    }
+
     /** The user of the identity store {@code storeId} whose {@code UserName} is {@code userName}, if it holds one. */
     public Optional<User> findUserByName(String storeId, String userName) {
         if (storeId == null || userName == null) {
@@ -311,6 +328,12 @@ public class IdentityStoreService implements Resettable {
                 .filter(membership -> userId.equals(membership.userId()))
                 .forEach(membership -> memberships.deleteForAccount(GLOBAL_PARTITION,
                         membershipKey(storeId, membership.membershipId())));
+        removeUser(storeId, userId);
+    }
+
+    /** Its id is kept first, so that nobody finds the user neither there nor deleted. */
+    private void removeUser(String storeId, String userId) {
+        deletedUsers.putForAccount(GLOBAL_PARTITION, userId, Instant.now().toString());
         users.deleteForAccount(GLOBAL_PARTITION, userKey(storeId, userId));
     }
 
@@ -480,7 +503,7 @@ public class IdentityStoreService implements Resettable {
             groups.deleteForAccount(GLOBAL_PARTITION, groupKey(storeId, group.groupId()));
         }
         for (User user : scanUsers(storeId)) {
-            users.deleteForAccount(GLOBAL_PARTITION, userKey(storeId, user.userId()));
+            removeUser(storeId, user.userId());
         }
         networks.deleteForAccount(GLOBAL_PARTITION, storeId);
     }
@@ -491,6 +514,7 @@ public class IdentityStoreService implements Resettable {
         users.clear();
         memberships.clear();
         networks.clear();
+        deletedUsers.clear();
     }
 
     private List<Group> listGroupsAll(String storeId, String displayName) {

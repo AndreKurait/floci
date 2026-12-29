@@ -37,6 +37,7 @@ class IdentityStoreServiceTest {
         users = AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION);
         memberships = AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION);
         service = new IdentityStoreService(groups, users, memberships,
+                AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION),
                 AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION), mapper);
     }
 
@@ -140,6 +141,28 @@ class IdentityStoreServiceTest {
         Group unchanged = service.describeGroup(describeGroup(group.groupId()));
         assertEquals(group.groupId(), unchanged.groupId());
         assertEquals("ImmutableGroup", unchanged.displayName());
+    }
+
+    @Test
+    void aUserLosesAccessWhileDisabledAndOnceDeleted() {
+        String user = service.createUser(request("UserName", "ada@example.com")).userId();
+        String other = service.createUser(request("UserName", "grace@example.com")).userId();
+        assertFalse(service.lostAccess(user));
+
+        service.updateUser(updateRequest("UserId", user, "userStatus", "DISABLED"));
+        assertTrue(service.lostAccess(user));
+        service.updateUser(updateRequest("UserId", user, "userStatus", "ENABLED"));
+        assertFalse(service.lostAccess(user));
+        service.deleteUser(describeUser(user));
+        assertTrue(service.lostAccess(user));
+
+        assertFalse(service.lostAccess(other));
+        service.deleteIdentityStore(STORE);
+        assertTrue(service.lostAccess(other));
+
+        // An application's session without a user, and a principal no store has held.
+        assertFalse(service.lostAccess(null));
+        assertFalse(service.lostAccess("11111111-1111-1111-1111-111111111111"));
     }
 
     @Test
