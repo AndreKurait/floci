@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CrossAccountPassRoles;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -297,7 +298,7 @@ public class SchedulerService implements StoredResourceArns {
      * ({@link ScheduleKeys}). With IAM enforcement on, a null one is refused such a key.
      */
     public synchronized Schedule createSchedule(ScheduleRequest req, String region, Caller caller) {
-        validateScheduleRequest(req, region, true);
+        validateScheduleRequest(req, region, "CreateSchedule");
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         getScheduleGroup(effectiveGroup, region); // verify group exists
         requireNoNullPipelineParameter(req.getTarget());
@@ -371,7 +372,7 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     private Schedule update(ScheduleRequest req, String region, boolean checked, Caller caller) {
-        validateScheduleRequest(req, region, checked);
+        validateScheduleRequest(req, region, checked ? "UpdateSchedule" : null);
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
         requireNoNullPipelineParameter(req.getTarget());
@@ -540,12 +541,17 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req, String region, boolean checkRole) {
+    /**
+     * The checks of a schedule request for {@code operation}, whichever way it comes: a request, a stack's provisioner
+     * or a state machine's task. A null one doesn't ask whose the role is ({@link #updateScheduleWithoutRoleCheck}).
+     */
+    private void validateScheduleRequest(ScheduleRequest req, String region, String operation) {
         SchedulerRequestShapes.checkConstraints(req);
-        if (checkRole
-                && !regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
-            throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
-        }
+        // A role of another account is refused after the checks of the request against the model.
+        CrossAccountPassRoles.ordered(CrossAccountPassRoles.Passed.ROLE, "scheduler", operation,
+                req.getTarget().getRoleArn(), regionResolver.getAccountId()).ifPresent(refusal -> {
+                    throw refusal.exception();
+                });
         String timezone = req.getScheduleExpressionTimezone();
         try {
             if (timezone != null) {

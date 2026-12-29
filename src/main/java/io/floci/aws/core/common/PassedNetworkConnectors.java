@@ -61,6 +61,19 @@ final class PassedNetworkConnectors {
 
     /** The same for a request made for its sender, such as a stack's, from its JSON {@code body}. */
     static List<String> ofBody(String operation, JsonNode body, String region) {
+        return connectors(operation, body, region);
+    }
+
+    /**
+     * The connectors a request for {@code operation} names, in the order AWS checks them, without the Lambda-managed
+     * connector a member it leaves out passes; empty when it names none.
+     */
+    static List<String> named(String operation, ContainerRequestContext ctx) {
+        return table().containsKey(operation) ? connectors(operation, PassedRoles.jsonBody(ctx), null) : List.of();
+    }
+
+    /** The connectors a request passes, with the managed ones of {@code managedIn}'s Region; none where it is null. */
+    private static List<String> connectors(String operation, JsonNode body, String managedIn) {
         List<Member> members = Holder.TABLE.operations().get(operation);
         if (members == null) {
             return List.of();
@@ -69,8 +82,8 @@ final class PassedNetworkConnectors {
         for (Member member : members) {
             List<String> named = new ArrayList<>();
             PassedRoles.collect(body, member.steps(), 0, named);
-            if (named.isEmpty() && member.whenAbsent() != null) {
-                named.add(AwsArnUtils.Arn.of("lambda", region, "aws",
+            if (named.isEmpty() && member.whenAbsent() != null && managedIn != null) {
+                named.add(AwsArnUtils.Arn.of("lambda", managedIn, "aws",
                         LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent()).toString());
             }
             connectors.addAll(named);

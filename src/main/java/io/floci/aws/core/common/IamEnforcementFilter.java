@@ -1381,7 +1381,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * read for the request's {@code operation}, which the table of passed roles is keyed by, as AWS's Service
      * Reference lists it: S3's {@code PutBucketReplication} is authorized as {@code s3:PutReplicationConfiguration}.
      * The check is made in {@code calledIn}, the Region the operation is called in ({@link #regionCalled}), whose
-     * connection, a role naming no Region, gives the keys it is checked with.
+     * connection, a role naming no Region, gives the keys it is checked with. A role the operation's service refuses
+     * as one its caller's account does not hold ({@link CrossAccountPassRoles}) is not decided here: the service's
+     * refusal comes first ({@link CrossAccountPassRoleFilter}).
      * Returns true when the request was aborted.
      */
     private boolean abortIfRolePassDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
@@ -1389,6 +1391,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                           String credentialScope, String region, String calledIn, String accountId,
                                           String akid) {
         for (PassedRoles.PassedRole passed : PassedRoles.of(operation, ctx, lookupsFor(accountId, region))) {
+            if (CrossAccountPassRoles.refuses(CrossAccountPassRoles.Passed.ROLE, operation, passed.roleArn(),
+                    accountId)) {
+                // The operation's service refuses this role before IAM decides on it (CrossAccountPassRoleFilter).
+                continue;
+            }
             Map<String, List<String>> context = new HashMap<>();
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
@@ -1408,14 +1415,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * A request that names a Lambda network connector also needs {@code lambda:PassNetworkConnector} on it (see
      * {@link PassedNetworkConnectors}), checked as the caller on the connector as the request names it, with the
      * keys that say who is calling. A connector has no resource policy. The refusal is Lambda's, which names the
-     * policy type that refused it and the ARN of a managed policy or boundary that denies. Returns true when the
-     * request was aborted.
+     * policy type that refused it and the ARN of a managed policy or boundary that denies. A connector the request
+     * names that Lambda refuses as one its caller's account does not hold ({@link CrossAccountPassRoles}) is not
+     * decided here: Lambda's refusal comes first ({@link CrossAccountPassRoleFilter}). Returns true when the request
+     * was aborted.
      */
     private boolean abortIfConnectorPassDenied(ContainerRequestContext ctx, CallerContext caller,
                                                CallerArns callerArns, String operation, String region,
                                                String accountId, String akid) {
         String action = PassedNetworkConnectors.action();
+        List<String> refused = PassedNetworkConnectors.named(operation, ctx).stream()
+                .filter(named -> CrossAccountPassRoles.refuses(CrossAccountPassRoles.Passed.NETWORK_CONNECTOR,
+                        operation, named, accountId))
+                .toList();
         for (String connector : PassedNetworkConnectors.of(operation, ctx, region)) {
+            if (refused.contains(connector)) {
+                // Lambda refuses this connector before IAM decides on it (CrossAccountPassRoleFilter).
+                continue;
+            }
             Map<String, List<String>> context = new HashMap<>();
             if (callerArns != null) {
                 callerArns.putPrincipalKeys(context);
@@ -5274,11 +5291,27 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 || ProtocolErrorResponses.isFormEncoded(requestMediaType)) {
             return queryXmlError(queryAccessDeniedCode(credentialScope), message);
         }
+        return jsonAccessDenied(message, jsonAccessDeniedStatus(credentialScope, protocol, restStatus));
+    }
+
+    /**
+     * The status the service of {@code credentialScope} refuses a request in the request's protocol with, as
+     * {@link #filter} answers one its caller may not make.
+     */
+    static int accessDeniedStatus(String credentialScope, ContainerRequestContext ctx) {
+        return jsonAccessDeniedStatus(credentialScope, claimedProtocol(ctx),
+                IamActionRegistry.accessDeniedStatus(credentialScope, ctx, 403));
+    }
+
+    /**
+     * HTTP 400 for a JSON 1.x request, but the 403 of its Query protocol for one to SQS, and {@code restStatus}, the
+     * service's modelled denial status, for others.
+     */
+    private static int jsonAccessDeniedStatus(String credentialScope, WireProtocol protocol, int restStatus) {
         if (protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1) {
-            // SQS answers its JSON protocol with the 403 of its Query protocol, the other services with 400.
-            return jsonAccessDenied(message, "sqs".equals(credentialScope) ? 403 : 400);
+            return "sqs".equals(credentialScope) ? 403 : 400;
         }
-        return jsonAccessDenied(message, restStatus);
+        return restStatus;
     }
 
     /**
