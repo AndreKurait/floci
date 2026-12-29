@@ -92,7 +92,7 @@ fallback takes no time.
 | Action | Description |
 |--------|-------------|
 | CreateLoadBalancer | Creates an ALB or NLB with persisted attributes and tags. It answers `provisioning`, as AWS does. The load balancer is `active` right after, or once its nodes run in its VPC. |
-| DescribeLoadBalancers | Lists or returns stored load balancers. |
+| DescribeLoadBalancers | Lists stored load balancers, or returns up to 20 of them, named by their ARNs or by their names and not in pages. |
 | DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. Refused while [deletion protection](#deletion-protection) is on. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes, those [its type can have](#attributes-by-type). |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
@@ -109,7 +109,7 @@ fallback takes no time.
 | Action | Description |
 |--------|-------------|
 | CreateTargetGroup | Creates a target group with protocol, port, health check, and target-type settings. |
-| DescribeTargetGroups | Lists or returns stored target groups. |
+| DescribeTargetGroups | Lists stored target groups, those of one load balancer, or up to 20 named by their ARNs or by their names. |
 | ModifyTargetGroup | Updates mutable target group settings. |
 | DeleteTargetGroup | Deletes an unused target group. |
 | ModifyTargetGroupAttributes | Updates persisted target group attributes, those [its protocol can have](#attributes-by-type). |
@@ -198,7 +198,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 | Action | Description |
 |--------|-------------|
 | CreateListener | Creates a listener and its non-deletable default rule. |
-| DescribeListeners | Lists or returns stored listeners. |
+| DescribeListeners | Returns the listeners of a load balancer, or the ones the request names. One of the two is required. |
 | ModifyListener | Updates a listener's configuration and default actions. |
 | ModifyListenerAttributes | Updates persisted listener attributes, those [its load balancer's type can have](#attributes-by-type). |
 | DescribeListenerAttributes | Returns attributes stored for a listener. |
@@ -263,7 +263,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 | Action | Description |
 |--------|-------------|
 | CreateRule | Creates a non-default listener rule with conditions, actions, transforms, and priority. |
-| DescribeRules | Lists or returns listener rules. |
+| DescribeRules | Returns the rules of a listener, or the ones the request names. One of the two is required. |
 | ModifyRule | Updates a listener rule's conditions, actions, and transforms. |
 | DeleteRule | Deletes a non-default listener rule. |
 | SetRulePriorities | Atomically updates rule priorities after validating uniqueness. |
@@ -274,7 +274,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 |--------|-------------|
 | AddTags | Adds tags to supported ELBv2 resources. Refused, like the other two, when one of the resources is not there. |
 | RemoveTags | Removes tags from supported ELBv2 resources. |
-| DescribeTags | Returns tags for supported ELBv2 resources. |
+| DescribeTags | Returns tags for up to 20 supported ELBv2 resources. |
 
 ### Metadata
 

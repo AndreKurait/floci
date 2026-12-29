@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.Certificate;
@@ -12,6 +13,7 @@ import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.acm.model.ValidationMethod;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.InlineMocks;
 import io.floci.aws.testing.RdsMockProfile;
@@ -343,9 +345,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
         LoadBalancerRef loadBalancer = createLoadBalancer("https-missing-create");
         Certificate certificate = requestCertificate(loadBalancer.dnsName());
         try {
-            List<String> rulesBefore = given().header("Authorization", AUTH).formParam("Action", "DescribeRules")
-                    .when().post("/").then().statusCode(200).extract().xmlPath()
-                    .getList("DescribeRulesResponse.DescribeRulesResult.Rules.member.RuleArn");
+            List<String> rulesBefore = rulesOfTheRegion();
             Response rejected = given().header("Authorization", AUTH)
                     .formParam("Action", "CreateListener").formParam("LoadBalancerArn", loadBalancer.arn())
                     .formParam("Protocol", "HTTPS").formParam("Port", HTTPS_PORT)
@@ -362,9 +362,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
             assertAll("Refuse before publishing listener, default rule, or tags",
                     () -> assertEquals(400, rejected.statusCode()),
                     () -> assertTrue(published.isEmpty(), "failed create must not leave a visible listener"),
-                    () -> assertEquals(rulesBefore, given().header("Authorization", AUTH)
-                            .formParam("Action", "DescribeRules").when().post("/").then().statusCode(200)
-                            .extract().xmlPath().getList("DescribeRulesResponse.DescribeRulesResult.Rules.member.RuleArn")),
+                    () -> assertEquals(rulesBefore, rulesOfTheRegion()),
                     () -> {
                         for (String listener : published) {
                             assertTrue(given().header("Authorization", AUTH).formParam("Action", "DescribeRules")
@@ -1817,6 +1815,12 @@ class ElbV2HttpsDataPlaneIntegrationTest {
 
     private static void assertListenerNotFound(RequestSpecification request) {
         request.when().post("/").then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("ListenerNotFound"));
+    }
+
+    /** Of every listener, which no DescribeRules request asks for. */
+    private List<String> rulesOfTheRegion() {
+        return RequestScopes.callAs("000000000000", "us-east-1",
+                () -> elbV2Service.describeRules("us-east-1", null, null)).stream().map(Rule::getRuleArn).toList();
     }
 
     private static void awaitTargetHealthy(String targetGroupArn) {

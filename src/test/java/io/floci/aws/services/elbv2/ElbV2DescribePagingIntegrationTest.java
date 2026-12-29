@@ -33,11 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class ElbV2DescribePagingIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
+    private static final String ACCOUNT = "731400000059";
 
     private ElasticLoadBalancingV2Client elb;
     private final List<String> loadBalancerArns = new ArrayList<>();
-    private final List<String> loadBalancerNames = new ArrayList<>();
     private final List<String> targetGroupArns = new ArrayList<>();
     private final List<String> listenerArns = new ArrayList<>();
 
@@ -47,7 +46,6 @@ class ElbV2DescribePagingIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         for (int i = 0; i < 3; i++) {
             String name = "page-lb-" + i + "-" + suffix;
-            loadBalancerNames.add(name);
             loadBalancerArns.add(AlbFixtures.createLoadBalancer(ACCOUNT, name));
             targetGroupArns.add(AlbFixtures.createTargetGroup(ACCOUNT, "page-tg-" + i + "-" + suffix, "ip", 80));
         }
@@ -55,7 +53,8 @@ class ElbV2DescribePagingIntegrationTest {
         // may return the same port, which the load balancer refuses as a duplicate listener.
         int[] ports = FreePorts.anyInterfacePorts(3);
         for (int i = 0; i < 3; i++) {
-            listenerArns.add(AlbFixtures.createListener(loadBalancerArns.get(0), targetGroupArns.get(0), ports[i]));
+            listenerArns.add(AlbFixtures.createListener(ACCOUNT, loadBalancerArns.get(0), targetGroupArns.get(0),
+                    ports[i]));
         }
         elb.createRule(r -> r.listenerArn(listenerArns.get(0)).priority(1)
                 .conditions(c -> c.field("path-pattern").values("/paged"))
@@ -68,9 +67,9 @@ class ElbV2DescribePagingIntegrationTest {
             return;
         }
         try {
-            listenerArns.forEach(AlbFixtures::deleteListener);
-            targetGroupArns.forEach(AlbFixtures::deleteTargetGroup);
-            loadBalancerArns.forEach(AlbFixtures::deleteLoadBalancer);
+            listenerArns.forEach(arn -> AlbFixtures.deleteListener(ACCOUNT, arn));
+            targetGroupArns.forEach(arn -> AlbFixtures.deleteTargetGroup(ACCOUNT, arn));
+            loadBalancerArns.forEach(arn -> AlbFixtures.deleteLoadBalancer(ACCOUNT, arn));
         } finally {
             elb.close();
         }
@@ -78,11 +77,10 @@ class ElbV2DescribePagingIntegrationTest {
 
     @Test
     void describeLoadBalancersPagesByPageSizeAndMarker() {
-        DescribeLoadBalancersResponse first = elb.describeLoadBalancers(r -> r.names(loadBalancerNames).pageSize(2));
+        DescribeLoadBalancersResponse first = elb.describeLoadBalancers(r -> r.pageSize(2));
         assertEquals(2, first.loadBalancers().size());
         assertNotNull(first.nextMarker());
-        DescribeLoadBalancersResponse second = elb.describeLoadBalancers(
-                r -> r.names(loadBalancerNames).pageSize(2).marker(first.nextMarker()));
+        DescribeLoadBalancersResponse second = elb.describeLoadBalancers(r -> r.pageSize(2).marker(first.nextMarker()));
         assertEquals(1, second.loadBalancers().size());
         assertNull(second.nextMarker());
         List<String> paged = new ArrayList<>(first.loadBalancers().stream().map(LoadBalancer::loadBalancerArn).toList());

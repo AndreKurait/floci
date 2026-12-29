@@ -94,6 +94,7 @@ public class ElbV2QueryHandler {
         try {
             AwsQueryLists.requireIndexes(params);
             ElbV2RequestShapes.check(action, params);
+            ElbV2RequestedResources.check(action, params, region);
             return switch (action) {
                 // Load Balancers
                 case "CreateLoadBalancer"            -> handleCreateLoadBalancer(params, region);
@@ -1349,8 +1350,8 @@ public class ElbV2QueryHandler {
             }
             ElbV2Service.validateMemberRange(pageSize, "pageSize", 1, MAX_PAGE_SIZE);
         }
-        return Pagination.paginate(all, keyOf, pageSize, p.getFirst("Marker"), Integer.MAX_VALUE, MAX_PAGE_SIZE,
-                "ValidationError", "Marker");
+        return Pagination.paginate(all, keyOf, pageSize == null ? Integer.MAX_VALUE : pageSize, p.getFirst("Marker"),
+                "elbv2", marker -> new AwsException("ValidationError", "Invalid Marker Id: " + marker, 400));
     }
 
     /** The values of a list of the request: every one it numbers, past a gap, as IAM reads the list. */

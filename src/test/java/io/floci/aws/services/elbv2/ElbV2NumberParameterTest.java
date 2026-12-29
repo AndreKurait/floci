@@ -68,7 +68,8 @@ class ElbV2NumberParameterTest {
         params.putSingle("VpcId", "vpc-a");
         params.putSingle("TargetGroupArn", "target-group-arn");
         params.putSingle("LoadBalancerArn", "load-balancer-arn");
-        params.putSingle("ListenerArn", "listener-arn");
+        params.putSingle("ListenerArn", "arn:aws:elasticloadbalancing:" + REGION
+                + ":000000000000:listener/app/numbers/0123456789abcdef/0123456789abcdef");
         params.putSingle("Priority", "10");
         params.putSingle("Conditions.member.1.Field", "path-pattern");
         params.putSingle("Conditions.member.1.Values.member.1", "/a/*");
