@@ -74,9 +74,10 @@ public class IcebergMetadataAccess {
     }
 
     /** Refuses {@code operation} as {@link S3TablesCatalogAccess#require} does, in the catalog's error model. */
-    void requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation, String namespace, String name) {
+    S3TablesCatalogAccess.Allowed requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation,
+                                                  String namespace, String name) {
         try {
-            tableBuckets.require(bucket, operation, namespace, name);
+            return tableBuckets.require(bucket, operation, namespace, name);
         } catch (AwsException e) {
             throw IcebergRestException.refused(e);
         }

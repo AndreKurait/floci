@@ -587,6 +587,9 @@ ATHENA_S3TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/athena-s3tables-per
 # What a request to AWS Glue on a catalog federated from S3 Tables needs beside Glue's action, from the AWS Glue Developer
 # Guide's page and the Amazon S3 user guide's, as tools/aws/fetch_glue_s3tables_permissions.py copies it.
 GLUE_S3TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/glue-s3tables-permissions.json"
+# The permissions AWS Lake Formation grants on the Data Catalog's resources, from the AWS Lake Formation Developer
+# Guide's reference, as tools/aws/fetch_lakeformation_permissions.py copies them.
+LAKEFORMATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lakeformation-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2526,6 +2529,13 @@ def load_glue_s3tables_permissions(source: Path = GLUE_S3TABLES_PERMISSIONS) -> 
     """What the vendored guides say the caller of a request to AWS Glue on a catalog federated from S3 Tables needs beside
     Glue's own action (`fetch_glue_s3tables_permissions`). The file is required: without it an action of Glue alone
     could drop a table of S3 Tables with its data."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_lakeformation_permissions(source: Path = LAKEFORMATION_PERMISSIONS) -> dict:
+    """The vendored AWS Lake Formation Developer Guide's permissions on each resource of the Data Catalog, with the
+    actions a grantee also needs (`fetch_lakeformation_permissions`). The file is required: without it a request to a
+    catalog under Lake Formation's access control would need no grant of it."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -10437,6 +10447,43 @@ def catalog_actions(documents: list[dict], models: dict | None, source: dict, gl
                               for operation in sorted(of_glue)}}
 
 
+# The resources of the Data Catalog a request to an Iceberg REST catalog can be on, by the names the AWS Lake Formation
+# Developer Guide's reference has for them.
+CATALOG_GRANT_RESOURCES = {"Data Catalog": "catalog", "DATABASE": "database", "TABLE": "table"}
+
+
+def catalog_grants(documents: list[dict], models: dict | None, source: dict) -> dict[str, dict]:
+    """The permission of AWS Lake Formation a request to an Iceberg REST catalog of S3 Tables needs where the catalog is
+    under Lake Formation's access control, and what it has to be granted on, by the operation of S3 Tables the request
+    is.
+
+    The AWS Lake Formation Developer Guide's reference (`source`, `load_lakeformation_permissions`) has each permission
+    stand beside an action of AWS Glue, DROP on a table beside glue:DeleteTable, and Glue's Iceberg REST endpoint, whose
+    vendored routes are Glue's operations, says which action a request is. An operation the reference has none beside, or
+    one beside on a resource the request doesn't name, a list or the catalog's configuration, has no entry; one with
+    several fails rather than dropping one."""
+    if S3TABLES not in {document.get("Name") for document in documents} \
+            or not {S3TABLES_ICEBERG_ROUTES, GLUE_ICEBERG_ROUTES} <= set(models or {}):
+        return {}
+    glue_routes = {asked: (f"glue:{operation}", {GLUE_ICEBERG_TYPES.get(part, part) for part in located.values()})
+                   for operation, route in models[GLUE_ICEBERG_ROUTES]["operations"].items()
+                   for asked, located in _iceberg_requests(route)}
+    found = {}
+    for operation, route in sorted(models[S3TABLES_ICEBERG_ROUTES]["operations"].items()):
+        made = [glue_routes[asked] for asked, _ in _iceberg_requests(route) if asked in glue_routes]
+        granted = [{"permission": each["permission"], "on": on}
+                   for each in source["permissions"] if (on := CATALOG_GRANT_RESOURCES.get(each["resource"]))
+                   and any(action in each["needs"] and (on == "catalog" or on in named) for action, named in made)]
+        if len(granted) > 1:
+            raise ValueError(f"the Lake Formation guide has {granted} stand beside {sorted(action for action, _ in made)},"
+                             f" not one permission")
+        if granted:
+            found[operation] = granted[0]
+    if not found and models[S3TABLES_ICEBERG_ROUTES]["operations"]:
+        raise ValueError("the Lake Formation guide has no permission stand beside an action of an Iceberg REST catalog")
+    return found
+
+
 def _iceberg_requests(route: dict) -> list[tuple[tuple[str, str], dict]]:
     """The requests a vendored `route` of an Iceberg REST endpoint answers: each by its method and its path below the
     catalog, with where it names what it is on."""
@@ -13469,6 +13516,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
                                              sections["versioned"]),
         "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions(),
                                           load_glue_s3tables_permissions()),
+        "catalogGrants": catalog_grants(documents, models, load_lakeformation_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -13883,6 +13931,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                for each in needed):
                 problems.append(f"catalogActions {service}:{operation} is not a list of actions, each on a resource "
                                 f"type")
+    for operation, granted in (document.get("catalogGrants") or {}).items():
+        if not NAME_RE.match(operation) or not isinstance(granted, dict) or set(granted) != {"permission", "on"} \
+                or not re.fullmatch(r"[A-Z][A-Z_]+", str(granted["permission"])) \
+                or granted["on"] not in CATALOG_GRANT_RESOURCES.values():
+            problems.append(f"catalogGrants {operation} is not a permission of Lake Formation on a resource of a catalog")
     for section, namespace, operations in [(section, *each)
                                            for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
                                                            "atRestKeys", "principalKeys")
@@ -15236,6 +15289,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_cognito_kms_permissions
                 import fetch_athena_s3tables_permissions
                 import fetch_glue_s3tables_permissions
+                import fetch_lakeformation_permissions
                 import fetch_s3tables_data_actions
                 import fetch_s3tables_kms_permissions
                 import fetch_neptune_kms_permissions
@@ -15314,6 +15368,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_athena_s3tables_permissions.fetch_all, "Amazon Athena user guide on S3 Tables"),
                     (GLUE_S3TABLES_PERMISSIONS, load_glue_s3tables_permissions(), fetch_glue_s3tables_permissions,
                      fetch_glue_s3tables_permissions.fetch_all, "AWS Glue Developer Guide on S3 Tables"),
+                    (LAKEFORMATION_PERMISSIONS, load_lakeformation_permissions(), fetch_lakeformation_permissions,
+                     fetch_lakeformation_permissions.fetch_all, "AWS Lake Formation Developer Guide's permissions"),
                     (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
                      fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
                      "Amazon Verified Permissions user guide"),
@@ -15786,6 +15842,7 @@ def main(argv: list[str] | None = None) -> int:
                                                          named["versioned"]),
                     "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions(),
                                                       load_glue_s3tables_permissions()),
+                    "catalogGrants": catalog_grants(documents, models, load_lakeformation_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

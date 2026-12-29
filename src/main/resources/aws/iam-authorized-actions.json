@@ -16036,6 +16036,40 @@
       ]
     }
   },
+  "catalogGrants": {
+    "CreateNamespace": {
+      "permission": "CREATE_DATABASE",
+      "on": "catalog"
+    },
+    "CreateTable": {
+      "permission": "CREATE_TABLE",
+      "on": "database"
+    },
+    "DeleteNamespace": {
+      "permission": "DROP",
+      "on": "database"
+    },
+    "DeleteTable": {
+      "permission": "DROP",
+      "on": "table"
+    },
+    "GetNamespace": {
+      "permission": "DESCRIBE",
+      "on": "database"
+    },
+    "GetTable": {
+      "permission": "DESCRIBE",
+      "on": "table"
+    },
+    "GetTableMetadataLocation": {
+      "permission": "DESCRIBE",
+      "on": "table"
+    },
+    "UpdateTableMetadataLocation": {
+      "permission": "ALTER",
+      "on": "table"
+    }
+  },
   "heldForwarded": {
     "dynamodb": {
       "BatchExecuteStatement": [

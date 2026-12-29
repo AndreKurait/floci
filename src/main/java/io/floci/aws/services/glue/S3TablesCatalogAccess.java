@@ -1,13 +1,18 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.lakeformation.CatalogGrants;
+import io.floci.aws.services.lakeformation.CatalogGrants.CatalogObject;
 import io.floci.aws.services.lakeformation.LakeFormationStorage;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
@@ -17,6 +22,8 @@ import jakarta.inject.Inject;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.BiPredicate;
 
 /**
  * Whether the caller of a request to the Data Catalog on a table bucket, a catalog federated from Amazon S3 Tables, may
@@ -33,14 +40,18 @@ import java.util.Map;
  * request signed for Glue then needs {@code lakeformation:GetDataAccess} instead, as the Amazon S3 user guide's policy
  * for Glue's Iceberg REST endpoint has it
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-glue-endpoint.html">user
- * guide</a>), and the role S3 Tables' permissions ({@link #vendsCredentials}). Floci does not evaluate Lake Formation's
- * own grants there.
+ * guide</a>), and the role S3 Tables' permissions ({@link #vendsCredentials}). The Glue guide's page
+ * has "AWS Lake Formation grants determine which catalog resources (databases, tables, columns, rows) the principal can
+ * access" there, so the request needs the grant Lake Formation's reference has beside Glue's action too
+ * ({@link IamAuthorizedActions#catalogGrant}).
  */
 @ApplicationScoped
 public class S3TablesCatalogAccess {
 
     private static final String GLUE = "glue";
     private static final String LAKE_FORMATION = "lakeformation";
+    private static final String TABLE = "table";
+    private static final String DESCRIBE = "DESCRIBE";
     private static final String NAMESPACE_KEY = "s3tables:namespace";
     private static final String TABLE_NAME_KEY = "s3tables:tableName";
 
@@ -50,26 +61,42 @@ public class S3TablesCatalogAccess {
     private final S3TablesService s3Tables;
     private final LakeFormationStorage lakeFormation;
     private final ServiceRoleAuthorizer serviceRoles;
+    private final CatalogGrants grants;
+    private final IamService iam;
 
     @Inject
     public S3TablesCatalogAccess(IamEnforcementFilter enforcement, RequestContext requestContext,
                                  RegionResolver regionResolver, S3TablesService s3Tables,
-                                 LakeFormationStorage lakeFormation, ServiceRoleAuthorizer serviceRoles) {
+                                 LakeFormationStorage lakeFormation, ServiceRoleAuthorizer serviceRoles,
+                                 CatalogGrants grants, IamService iam) {
         this.enforcement = enforcement;
         this.requestContext = requestContext;
         this.regionResolver = regionResolver;
         this.s3Tables = s3Tables;
         this.lakeFormation = lakeFormation;
         this.serviceRoles = serviceRoles;
+        this.grants = grants;
+        this.iam = iam;
+    }
+
+    /**
+     * What a request that was let through is answered with: {@code shown}, whether it may list a namespace (with a null
+     * table) or one of its tables; and {@code creator}, who has Lake Formation's permissions on what it creates, null
+     * where Lake Formation doesn't decide.
+     */
+    public record Allowed(BiPredicate<String, String> shown, String creator) {
+
+        /** Everything there is, for a request Lake Formation doesn't decide. */
+        public static final Allowed EVERYTHING = new Allowed((namespace, table) -> true, null);
     }
 
     /**
      * Refuses {@code operation}, S3 Tables' name of what a request asks of {@code bucket}, to a caller who may not have
      * it done, on {@code namespace} and the table {@code name}, null for an operation that names none.
      */
-    public void require(GlueCatalogService.FederatedBucket bucket, String operation, String namespace, String name) {
+    public Allowed require(GlueCatalogService.FederatedBucket bucket, String operation, String namespace, String name) {
         if (!enforcement.enforces()) {
-            return;
+            return Allowed.EVERYTHING;
         }
         String service = requestContext.getForwardedVia();
         String asking = service != null ? service.split("\\.", 2)[0]
@@ -88,6 +115,76 @@ public class S3TablesCatalogAccess {
                 throw refused(e.getMessage());
             }
         }
+        return LAKE_FORMATION.equals(asking) ? requireGrant(bucket, operation, namespace, name) : Allowed.EVERYTHING;
+    }
+
+    /**
+     * Refuses {@code operation} to a caller Lake Formation grants no permission for it on what it names, the catalog,
+     * the namespace or the table. Who created a namespace or a table through the catalog has every permission on it
+     * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/implicit-permissions.html">implicit
+     * permissions</a>). That a table isn't there is answered to whoever sees its namespace. The account's root is no
+     * principal Lake Formation grants to, and as anywhere under IAM enforcement it may do everything.
+     */
+    private Allowed requireGrant(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
+                                 String name) {
+        String key = requestContext.getAccessKeyId();
+        Optional<IamService.CallerArns> caller = iam.resolveCallerArns(key);
+        // Without a caller only the root's own key counts: any other is a service's, or has ended since the check above.
+        if (caller.map(found -> IamService.CallerArns.TYPE_ACCOUNT.equals(found.principalType()))
+                .orElseGet(() -> isRootKey(key))) {
+            return Allowed.EVERYTHING;
+        }
+        String region = regionResolver.getRegion();
+        String account = regionResolver.getAccountId();
+        String principal = caller.map(IamService.CallerArns::principalArn)
+                .orElseThrow(() -> refused("Lake Formation grants the signer of the request no permission on "
+                        + bucket.catalogId()));
+        String catalog = catalog(bucket);
+        CatalogGrants.Held held = grants.of(principal, account, region, catalog);
+        BiPredicate<String, String> shown = (database, table) -> {
+            CatalogObject object = new CatalogObject(database, table);
+            return held.shows(object)
+                    || s3Tables.isCatalogCreator(bucket.bucketArn(), database, table, principal, region)
+                    || table == null
+                            && s3Tables.isCatalogCreatorWithin(bucket.bucketArn(), database, principal, region);
+        };
+        IamAuthorizedActions.catalogGrant(operation).ifPresent(needed -> {
+            CatalogObject object = named(needed.on(), namespace, name);
+            boolean missing = TABLE.equals(needed.on())
+                    && s3Tables.tableArn(bucket.bucketArn(), namespace, name, region).isEmpty();
+            boolean allowed = missing ? shown.test(namespace, null)
+                    : held.permits(needed.permission(), object) || object.database() != null
+                            && (DESCRIBE.equals(needed.permission()) ? shown.test(namespace, object.table())
+                                    : s3Tables.isCatalogCreator(bucket.bucketArn(), namespace,
+                                            object.table() == null ? null : name, principal, region));
+            if (!allowed) {
+                throw refused("Insufficient Lake Formation permission(s): " + needed.permission() + " on the "
+                        + needed.on() + (TABLE.equals(needed.on()) ? " " + namespace + "." + name
+                                : object.database() == null ? " " + bucket.catalogId() : " " + namespace)
+                        + " is required");
+            }
+        });
+        return new Allowed(shown, principal);
+    }
+
+    /** Whether {@code key} is an account's root's, the account's ID, or the legacy key, which acts as it. */
+    private static boolean isRootKey(String key) {
+        return AccountResolver.isAccountId(key) || SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(key);
+    }
+
+    /** The path of the table bucket's catalog below its account, {@code s3tablescatalog/<bucket>}. */
+    private static String catalog(GlueCatalogService.FederatedBucket bucket) {
+        return bucket.catalogId().split(":", 2)[1];
+    }
+
+    /** What a permission granted {@code on} a catalog, a database or a table has to be granted on for a request. */
+    private static CatalogObject named(String on, String namespace, String name) {
+        return switch (on) {
+            case "catalog" -> new CatalogObject(null, null);
+            case "database" -> new CatalogObject(namespace, null);
+            case TABLE -> new CatalogObject(namespace, name);
+            default -> throw new IllegalStateException("A request to an S3 Tables catalog names no " + on);
+        };
     }
 
     /**
@@ -97,7 +194,8 @@ public class S3TablesCatalogAccess {
      * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/enable-s3-tables-catalog-integration.html">
      * guide</a>), and not for hybrid access, where IAM's permissions decide for whoever has not opted in, and that role
      * is there, trusts Lake Formation and has the permissions of S3 Tables the operation needs. Where any of it is
-     * missing the caller needs them. A registration of the bucket itself decides before the one for every bucket.
+     * missing, or where what the operation is on is left to IAM ({@link CatalogGrants#leftToIam}), the caller needs
+     * them. A registration of the bucket itself decides before the one for every bucket.
      */
     private boolean vendsCredentials(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
                                      String name) {
@@ -109,6 +207,11 @@ public class S3TablesCatalogAccess {
                 .map(use -> new ServiceRoleAuthorizer.Permission(use.action(), arn(bucket, use.type(), namespace, name),
                         region, requestKeys(use.action(), namespace, name)))
                 .toList();
+        CatalogObject object = IamAuthorizedActions.catalogGrant(operation)
+                .map(grant -> named(grant.on(), namespace, name)).orElse(null);
+        if (object != null && grants.leftToIam(regionResolver.getAccountId(), region, catalog(bucket), object)) {
+            return false;
+        }
         String everyBucket = regionResolver.buildArn("s3tables", region, S3TablesResourceType.BUCKET.resource("*"));
         return !needed.isEmpty() && lakeFormation.describeResource(region, bucket.bucketArn())
                 .or(() -> lakeFormation.describeResource(region, everyBucket))
@@ -141,7 +244,7 @@ public class S3TablesCatalogAccess {
      */
     private String arn(GlueCatalogService.FederatedBucket bucket, String type, String namespace, String name) {
         String region = regionResolver.getRegion();
-        String catalogPath = bucket.catalogId().split(":", 2)[1] + "/";
+        String catalogPath = catalog(bucket) + "/";
         return switch (type) {
             case "*" -> type;
             case "TableBucket" -> bucket.bucketArn();
@@ -149,7 +252,7 @@ public class S3TablesCatalogAccess {
                     .orElse(bucket.bucketArn() + S3TablesResourceType.TABLE.prefix() + "*");
             case "database" -> regionResolver.buildArn(GLUE, region,
                     GlueResourceType.DATABASE.resource(catalogPath + GlueService.normalizeName(namespace)));
-            case "table" -> regionResolver.buildArn(GLUE, region, GlueResourceType.TABLE.resource(catalogPath
+            case TABLE -> regionResolver.buildArn(GLUE, region, GlueResourceType.TABLE.resource(catalogPath
                     + GlueService.normalizeName(namespace) + "/" + GlueService.normalizeName(name)));
             default -> throw new IllegalStateException("A request to an S3 Tables catalog names no " + type);
         };

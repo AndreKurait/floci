@@ -12,6 +12,7 @@ public class Namespace {
     private String tableBucketId;
     private String ownerAccountId;
     private String createdAt;
+    private String catalogCreator;
     private Map<String, S3Table> tables = new LinkedHashMap<>();
 
     public Namespace() {
@@ -32,6 +33,9 @@ public class Namespace {
     public void setOwnerAccountId(String ownerAccountId) { this.ownerAccountId = ownerAccountId; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+    /** As {@link S3Table#getCatalogCreator}, of the namespace. */
+    public String getCatalogCreator() { return catalogCreator; }
+    public void setCatalogCreator(String catalogCreator) { this.catalogCreator = catalogCreator; }
     public Map<String, S3Table> getTables() { return tables; }
     public void setTables(Map<String, S3Table> tables) { this.tables = tables == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tables); }
 }

@@ -3,6 +3,7 @@ package io.floci.aws.services.glue.iceberg;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueCatalogService;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -193,7 +194,8 @@ class GlueIcebergS3TablesRestIntegrationTest {
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA + "}")
                 .then().statusCode(200);
-        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION, false);
+        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION, false,
+                S3TablesCatalogAccess.Allowed.EVERYTHING);
         IcebergCatalogStore.StoredTable base = RequestScopes.callAs(ACCOUNT, REGION,
                 () -> store.table("sales", "orders").orElseThrow());
         RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.updateTableMetadataLocation(bucket.getArn(), "sales",

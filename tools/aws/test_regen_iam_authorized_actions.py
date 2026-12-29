@@ -10823,6 +10823,8 @@ def test_the_vendored_s3_tables_sources_are_required(tmp_path):
         r.load_athena_s3tables_permissions(tmp_path / "athena-s3tables-permissions.json")
     with pytest.raises(FileNotFoundError):
         r.load_glue_s3tables_permissions(tmp_path / "glue-s3tables-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_lakeformation_permissions(tmp_path / "lakeformation-permissions.json")
 
 
 TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
@@ -10986,6 +10988,69 @@ def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dr
 def test_a_catalog_action_without_an_action_on_a_type_is_a_problem(needed):
     assert [each for each in r._section_problems({"catalogActions": {"athena": {"DeleteTable": needed}}}, {})
             if each.startswith("catalogActions")] != []
+
+
+LAKE_FORMATION_REFERENCE = (("CREATE_TABLE", "DATABASE", "glue:CreateTable"), ("DROP", "DATABASE", "glue:DeleteDatabase"),
+                            ("DROP", "TABLE", "glue:DeleteTable"), ("DROP", "LF-Tag", "glue:DeleteTable"),
+                            ("CREATE_DATABASE", "Data Catalog", "glue:CreateDatabase"))
+
+
+def catalog_grants(reference=LAKE_FORMATION_REFERENCE):
+    """`r.catalog_grants` on the operations of both Iceberg REST endpoints and rows of the Lake Formation guide."""
+    below = "/{prefix}/namespaces/{namespace}"
+    operations = {"CreateNamespace": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces"},
+                  "CreateTable": {"method": "POST", "requestUri": f"/iceberg/v1{below}/tables"},
+                  "DeleteNamespace": {"method": "DELETE", "requestUri": f"/iceberg/v1{below}"},
+                  "DeleteTable": {"method": "DELETE", "requestUri": f"/iceberg/v1{below}/tables/{{table}}"},
+                  "ListTables": {"method": "GET", "requestUri": f"/iceberg/v1{below}/tables"},
+                  "RenameTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename"}}
+    below = "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}"
+    glue = {"CreateDatabase": {"method": "POST", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces",
+                               "located": {"CatalogId": "{catalog}", "DatabaseInput.Name": "body.namespace"}},
+            "CreateTable": {"method": "POST", "requestUri": below + "/tables",
+                            "located": {**GLUE_DATABASE, "TableInput.Name": "body.name"}},
+            "DeleteDatabase": {"method": "DELETE", "requestUri": below, "located": GLUE_DATABASE},
+            "DeleteTable": {"method": "DELETE", "requestUri": below + "/tables/{table}", "located": GLUE_TABLE},
+            "GetTables": {"method": "GET", "requestUri": below + "/tables", "located": GLUE_DATABASE}}
+    return r.catalog_grants([{"Name": "s3tables"}],
+                            {"s3tables-iceberg-rest": {"operations": operations},
+                             "glue-iceberg-rest": {"operations": glue}},
+                            {"permissions": [{"permission": permission, "resource": resource, "needs": [action]}
+                                             for permission, resource, action in reference]})
+
+
+def test_a_request_to_a_catalog_needs_the_permission_of_lake_formation_that_stands_beside_glues_action():
+    found = catalog_grants()
+    assert found == {"CreateNamespace": {"permission": "CREATE_DATABASE", "on": "catalog"},
+                     "CreateTable": {"permission": "CREATE_TABLE", "on": "database"},
+                     "DeleteNamespace": {"permission": "DROP", "on": "database"},
+                     "DeleteTable": {"permission": "DROP", "on": "table"}}
+    assert r._section_problems({"catalogGrants": found}, {}) == r._section_problems({}, {})
+    assert r.catalog_grants([{"Name": "s3tables"}], {}, {}) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["catalogGrants"]
+    assert found.items() <= vendored.items()
+    assert vendored["GetTableMetadataLocation"] == vendored["GetTable"] == {"permission": "DESCRIBE", "on": "table"}
+    assert vendored["UpdateTableMetadataLocation"] == {"permission": "ALTER", "on": "table"}
+    # The reference has no permission beside a list or the catalog's configuration.
+    assert set(json.loads(r.OUTPUT.read_text())["catalogActions"]["glue"]) - set(vendored) == {
+        "GetTableBucket", "ListNamespaces", "ListTables"}
+
+
+@pytest.mark.parametrize("reference, message", [
+    ((*LAKE_FORMATION_REFERENCE, ("DELETE", "TABLE", "glue:DeleteTable")), "not one permission"),
+    ((("SELECT", "TABLE", "glue:GetPartitions"),), "no permission stand beside"),
+])
+def test_a_permission_of_lake_formation_the_generator_cannot_place_fails_rather_than_dropping_a_check(
+        reference, message):
+    with pytest.raises(ValueError, match=message):
+        catalog_grants(reference)
+
+
+@pytest.mark.parametrize("granted", [{}, "DROP", {"permission": "DROP"}, {"permission": "drop", "on": "table"},
+                                     {"permission": "DROP", "on": "view"}])
+def test_a_catalog_grant_without_a_permission_on_a_resource_is_a_problem(granted):
+    assert [each for each in r._section_problems({"catalogGrants": {"DeleteTable": granted}}, {})
+            if each.startswith("catalogGrants")] != []
 
 
 @pytest.mark.parametrize("changed, message", [

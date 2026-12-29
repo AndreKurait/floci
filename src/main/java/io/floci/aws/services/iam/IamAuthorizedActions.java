@@ -184,6 +184,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
                  Map<String, List<Forwarded>> principalKeys, Map<String, Map<String, String>> heldDataActions,
                  Map<String, Map<String, List<CatalogAction>>> catalogActions,
+                 Map<String, CatalogGrant> catalogGrants,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -2547,6 +2548,19 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.catalogActions().getOrDefault(service, Map.of()).getOrDefault(operation, List.of());
     }
 
+    /** A permission of Lake Formation, and what it is granted on: a {@code catalog}, a {@code database} or a {@code table}. */
+    public record CatalogGrant(String permission, String on) {
+    }
+
+    /**
+     * What Lake Formation has to grant for {@code operation} of S3 Tables' Iceberg REST catalog, named as S3 Tables does,
+     * where the catalog is under its access control: {@code DROP} on the table to delete one. Empty for an operation
+     * that names nothing Lake Formation grants a permission on, such as a list.
+     */
+    public static Optional<CatalogGrant> catalogGrant(String operation) {
+        return Optional.ofNullable(Holder.TABLE.catalogGrants().get(operation));
+    }
+
     /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
@@ -3202,7 +3216,7 @@ public final class IamAuthorizedActions {
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
                 forwarded(document.path("principalKeys")), heldDataActions(document.path("heldDataActions")),
-                catalogActions(document.path("catalogActions")),
+                catalogActions(document.path("catalogActions")), catalogGrants(document.path("catalogGrants")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4661,6 +4675,20 @@ public final class IamAuthorizedActions {
             namespace.getValue().properties().forEach(action -> actions.put(action.getKey(),
                     actionOf(namespace.getKey(), action.getKey(), action.getValue())));
             found.put(namespace.getKey(), Map.copyOf(actions));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, CatalogGrant> catalogGrants(JsonNode operations) {
+        Map<String, CatalogGrant> found = new LinkedHashMap<>();
+        operations.properties().forEach(operation -> {
+            CatalogGrant grant = new CatalogGrant(JsonNodes.asText(operation.getValue().path("permission"), ""),
+                    JsonNodes.asText(operation.getValue().path("on"), ""));
+            if (grant.permission().isEmpty() || grant.on().isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + operation.getKey() + " "
+                        + operation.getValue() + ", which is not a permission on a resource");
+            }
+            found.put(operation.getKey(), grant);
         });
         return Map.copyOf(found);
     }

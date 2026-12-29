@@ -4,6 +4,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.lakeformation.LakeFormationService;
 import io.floci.aws.services.lakeformation.model.DeregisterResourceRequest;
+import io.floci.aws.services.lakeformation.model.GrantPermissionsRequest;
+import io.floci.aws.services.lakeformation.model.PutDataLakeSettingsRequest;
 import io.floci.aws.services.lakeformation.model.RegisterResourceRequest;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
@@ -50,7 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html">user
  * guide</a>). Where Lake Formation vends the credentials, lakeformation:GetDataAccess is needed instead
  * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-glue-endpoint.html">user
- * guide</a>).
+ * guide</a>), and Lake Formation's own permission on what the request names, by its
+ * <a href="https://docs.aws.amazon.com/lake-formation/latest/dg/lf-permissions-reference.html">reference</a>.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -63,6 +66,9 @@ class GlueS3TablesCatalogIamIntegrationTest {
     /** The settings of AWS's guide for a catalog under Lake Formation's access control. */
     private static final String LAKE_FORMATION_CONTROL = "{\"CreateDatabaseDefaultPermissions\":[],"
             + "\"CreateTableDefaultPermissions\":[],\"AllowFullTableExternalDataAccess\":\"True\"}";
+    private static final String ORDERS = "{\"Table\":{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}}";
+    private static final String IAM_GROUP = "IAM_ALLOWED_PRINCIPALS";
+    private static final String IN_CATALOG = "{\"CatalogId\":\"s3tablescatalog/";
     private static final String SET_PROPERTY =
             "{\"requirements\":[],\"updates\":[{\"action\":\"set-properties\",\"updates\":{\"owner\":\"me\"}}]}";
     private static final String CREATE = """
@@ -180,6 +186,7 @@ class GlueS3TablesCatalogIamIntegrationTest {
         String role = role(LAKE_FORMATION, statement("Allow", "s3tables:*", all));
         String access = statement("Allow", "lakeformation:GetDataAccess", "*");
         setCatalog(LAKE_FORMATION_CONTROL);
+        grant(userArn(), ORDERS, "ALL");
         for (String registered : List.of(bucketArn, all)) {
             Runnable deregister = register(registered, role, true, null);
             userMay(GLUE);
@@ -211,7 +218,7 @@ class GlueS3TablesCatalogIamIntegrationTest {
         userMay(GLUE, statement("Allow", "lakeformation:GetDataAccess", "*"));
         Runnable registered = register(all, role, true, null);
         assertCallersPermissionsNeeded("a catalog that says nothing of its access control");
-        String iamControl = "[{\"Principal\":{\"DataLakePrincipalIdentifier\":\"IAM_ALLOWED_PRINCIPALS\"},"
+        String iamControl = "[{\"Principal\":{\"DataLakePrincipalIdentifier\":\"" + IAM_GROUP + "\"},"
                 + "\"Permissions\":[\"ALL\"]}]";
         for (String kind : List.of("Database", "Table")) {
             setCatalog(LAKE_FORMATION_CONTROL);
@@ -241,6 +248,173 @@ class GlueS3TablesCatalogIamIntegrationTest {
         register(bucketArn, role, true, true);
         assertCallersPermissionsNeeded("hybrid access to the bucket, whatever holds for every bucket");
         assertEquals(List.of("orders"), tables());
+    }
+
+    // Catches: a namespace or a table read, changed, made or dropped with its data, or listed, that Lake Formation
+    // grants the caller nothing on, or one permission taken for another.
+    @Test
+    void whereLakeFormationControlsTheCatalogItsGrantsDecideWhatACallerMayDo() {
+        String tables = "/namespaces/sales/tables";
+        lakeFormationControls();
+        assertNotGranted("DESCRIBE on the database sales", get("/namespaces/sales"));
+        assertNotGranted("DESCRIBE on the table sales.orders", get(tables + "/orders"));
+        signed().head(path(tables + "/orders")).then().statusCode(403);
+        assertNotGranted("DESCRIBE on the table sales.missing", get(tables + "/missing"));
+        assertNotGranted("DESCRIBE on the database missing", get("/namespaces/missing"));
+        assertNotGranted("DROP on the table missing.orders",
+                signed().delete(path("/namespaces/missing/tables/orders")).then());
+        assertNotGranted("CREATE_DATABASE on the catalog", post("/namespaces", "{\"namespace\":[\"ops\"]}"));
+        assertNotGranted("CREATE_TABLE on the database sales", post(tables, CREATE));
+        assertNotGranted("ALTER on the table sales.orders", post(tables + "/orders", SET_PROPERTY));
+        assertNotGranted("DROP on the table sales.orders", signed().delete(path(tables + "/orders")).then());
+        assertNotGranted("DROP on the database sales", signed().delete(path("/namespaces/sales")).then());
+        glue("GetTable", IN_CATALOG + bucket + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}").statusCode(400)
+                .body("__type", containsString("AccessDeniedException"))
+                .body("message", containsString("DESCRIBE on the table sales.orders"));
+        glue("GetDatabase", IN_CATALOG + bucket + "\",\"Name\":\"sales\"}").statusCode(400)
+                .body("message", containsString("DESCRIBE on the database sales"));
+        assertListed(List.of(), List.of());
+
+        grant(userArn(), ORDERS, "DESCRIBE");
+        get(tables + "/orders").statusCode(200);
+        get("/namespaces/sales").statusCode(200);
+        assertListed(List.of("sales"), List.of("orders"));
+        // Whoever sees the namespace is told that a table isn't there.
+        get(tables + "/missing").statusCode(404);
+        signed().delete(path(tables + "/missing")).then().statusCode(404);
+        assertNotGranted("ALTER on the table sales.orders", post(tables + "/orders", SET_PROPERTY));
+        assertNotGranted("DROP on the table sales.orders", signed().delete(path(tables + "/orders")).then());
+        grant(userArn(), ORDERS, "ALTER");
+        post(tables + "/orders", SET_PROPERTY).statusCode(200);
+        assertNotGranted("DROP on the table sales.orders", signed().delete(path(tables + "/orders")).then());
+        grant(userArn(), "{\"Database\":{\"Name\":\"sales\"}}", "ALL");
+        assertNotGranted("DROP on the table sales.orders", signed().delete(path(tables + "/orders")).then());
+        assertEquals(List.of("orders"), tables());
+        assertEquals("rows", files.getObjectAsBytes(get -> get.bucket(warehouse()).key(FILE)).asUtf8String());
+
+        // The account's root is no principal of Lake Formation's.
+        given().urlEncodingEnabled(false).header("Authorization", auth(account, "glue"))
+                .get(path(tables + "/orders")).then().statusCode(200);
+        grant(userArn(), ORDERS, "DROP");
+        signed().delete(path(tables + "/orders")).then().statusCode(204);
+        assertEquals(List.of(), tables());
+    }
+
+    // Catches: who made a namespace or a table refused on it, or let do more than AWS's guide gives its creator.
+    @Test
+    void whoCreatesATableOrANamespaceHasEveryPermissionOnIt() {
+        lakeFormationControls();
+        grant(userArn(), "{\"Database\":{\"Name\":\"sales\"}}", "CREATE_TABLE");
+        post("/namespaces/sales/tables", CREATE).statusCode(200);
+        assertListed(List.of("sales"), List.of("returns"));
+        get("/namespaces/sales/tables/returns").statusCode(200);
+        post("/namespaces/sales/tables/returns", SET_PROPERTY).statusCode(200);
+        assertNotGranted("DROP on the table sales.orders",
+                signed().delete(path("/namespaces/sales/tables/orders")).then());
+        String other = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"),
+                user + "-2").accessKeyId();
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user + "-2", "catalog",
+                policyOf(String.join(",", GLUE, statement("Allow", "lakeformation:GetDataAccess", "*"))));
+        assertNotGranted("DROP on the table sales.returns", given().urlEncodingEnabled(false)
+                .header("Authorization", auth(other, "glue"))
+                .delete(path("/namespaces/sales/tables/returns")).then());
+        signed().delete(path("/namespaces/sales/tables/returns")).then().statusCode(204);
+        // A table made anew under the name of one of the caller's is not the caller's.
+        root.createTable(create -> create.tableBucketARN(bucketArn).namespace("sales").name("returns")
+                .format(OpenTableFormat.ICEBERG));
+        assertNotGranted("DROP on the table sales.returns",
+                signed().delete(path("/namespaces/sales/tables/returns")).then());
+
+        grant(userArn(), "{\"Catalog\":{}}", "CREATE_DATABASE");
+        post("/namespaces", "{\"namespace\":[\"ops\"]}").statusCode(200);
+        get("/namespaces/ops").statusCode(200);
+        post("/namespaces/ops/tables", CREATE).statusCode(200);
+        root.createTable(create -> create.tableBucketARN(bucketArn).namespace("ops").name("runs")
+                .format(OpenTableFormat.ICEBERG));
+        assertNotGranted("DROP on the table ops.runs", signed().delete(path("/namespaces/ops/tables/runs")).then());
+        root.deleteTable(delete -> delete.tableBucketARN(bucketArn).namespace("ops").name("runs"));
+        signed().delete(path("/namespaces/ops/tables/returns")).then().statusCode(204);
+        signed().delete(path("/namespaces/ops")).then().statusCode(204);
+        assertNotGranted("DROP on the database sales", signed().delete(path("/namespaces/sales")).then());
+    }
+
+    // Catches: a role's session not decided by its role's grants, a table left to IAM decided by Lake Formation, or an
+    // administrator of the data lake let drop what others made.
+    @Test
+    void aRoleAnAdministratorAndATableLeftToIamAreDecidedAsLakeFormationsGuideHasThem() {
+        String orders = "/namespaces/sales/tables/orders";
+        lakeFormationControls();
+        String role = EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", unique("reads-"),
+                policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + account
+                        + "\"},\"Action\":\"sts:AssumeRole\"}"),
+                policyOf(String.join(",", GLUE, statement("Allow", "lakeformation:GetDataAccess", "*"))));
+        String session = EnforcementFixtures.assumeRole(RestAssured.port, account, role).accessKeyId();
+        assertNotGranted("DESCRIBE on the table sales.orders", given().urlEncodingEnabled(false)
+                .header("Authorization", auth(session, "glue")).get(path(orders)).then());
+        grant(role, ORDERS, "SELECT");
+        given().urlEncodingEnabled(false).header("Authorization", auth(session, "glue")).get(path(orders)).then()
+                .statusCode(200);
+        assertNotGranted("DESCRIBE on the table sales.orders", get(orders));
+
+        administrator(userArn());
+        get(orders).statusCode(200);
+        assertListed(List.of("sales"), List.of("orders"));
+        post("/namespaces", "{\"namespace\":[\"ops\"]}").statusCode(200);
+        assertNotGranted("DROP on the table sales.orders", signed().delete(path(orders)).then());
+        assertNotGranted("CREATE_TABLE on the database sales", post("/namespaces/sales/tables", CREATE));
+
+        grant(IAM_GROUP, ORDERS, "ALL");
+        assertForbidden("s3tables:DeleteTable", signed().delete(path(orders)).then());
+        assertNotGranted("DROP on the database sales", signed().delete(path("/namespaces/sales")).then());
+        userMay(GLUE, statement("Allow", "s3tables:DeleteTable", table.tableARN()));
+        signed().delete(path(orders)).then().statusCode(204);
+        assertEquals(List.of(), tables());
+    }
+
+    /** The catalog under Lake Formation's access control, and the user with the policy AWS's guide gives a client. */
+    private void lakeFormationControls() {
+        String all = "arn:aws:s3tables:" + REGION + ":" + account + ":bucket/*";
+        setCatalog(LAKE_FORMATION_CONTROL);
+        register(all, role(LAKE_FORMATION, statement("Allow", "s3tables:*", all)), true, null);
+        userMay(GLUE, statement("Allow", "lakeformation:GetDataAccess", "*"));
+    }
+
+    private String userArn() {
+        return "arn:aws:iam::" + account + ":user/" + user;
+    }
+
+    /** Grants {@code principal} the permission on {@code resource}, in the table bucket's catalog. */
+    private void grant(String principal, String resource, String permission) {
+        GrantPermissionsRequest request = JacksonConfig.jsonMapper().readValue("{\"CatalogId\":\"" + account + ":"
+                + catalogId + "\",\"Principal\":{\"DataLakePrincipalIdentifier\":\"" + principal
+                + "\"},\"Resource\":" + resource + ",\"Permissions\":[\"" + permission + "\"]}",
+                GrantPermissionsRequest.class);
+        RequestScopes.runAs(account, REGION, () -> lakeFormation.grantPermissions(REGION, request));
+    }
+
+    private void administrator(String principal) {
+        PutDataLakeSettingsRequest request = JacksonConfig.jsonMapper().readValue(
+                "{\"DataLakeSettings\":{\"DataLakeAdmins\":[{\"DataLakePrincipalIdentifier\":\"" + principal
+                        + "\"}]}}", PutDataLakeSettingsRequest.class);
+        RequestScopes.runAs(account, REGION, () -> lakeFormation.putDataLakeSettings(REGION, request));
+    }
+
+    /** The namespaces and the tables of sales each list of both of Glue's interfaces names. */
+    private void assertListed(List<String> namespaces, List<String> tables) {
+        get("/namespaces").statusCode(200).body("namespaces.flatten()", equalTo(namespaces));
+        get("/namespaces/sales/tables").statusCode(200).body("identifiers.name", equalTo(tables));
+        glue("GetDatabases", IN_CATALOG + bucket + "\"}").statusCode(200)
+                .body("DatabaseList.Name", equalTo(namespaces));
+        glue("GetTables", IN_CATALOG + bucket + "\",\"DatabaseName\":\"sales\"}").statusCode(200)
+                .body("TableList.Name", equalTo(tables));
+        glue("SearchTables", IN_CATALOG + bucket + "\"}").statusCode(200).body("TableList.Name", equalTo(tables));
+        glue("SearchTables", IN_CATALOG + bucket + "\",\"SearchText\":\"r\"}").statusCode(200)
+                .body("TableList.Name", equalTo(tables));
+    }
+
+    private static void assertNotGranted(String permission, ValidatableResponse response) {
+        response.statusCode(403).body("error.type", equalTo("AccessDeniedException"))
+                .body("error.message", containsString("Insufficient Lake Formation permission(s): " + permission));
     }
 
     private void assertCallersPermissionsNeeded(String what) {

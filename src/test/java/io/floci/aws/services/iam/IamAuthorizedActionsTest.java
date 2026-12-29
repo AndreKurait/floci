@@ -490,6 +490,18 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.permitsHeldData("s3:PutObject"));
     }
 
+    /** The AWS Lake Formation Developer Guide's reference has DROP on a table stand beside glue:DeleteTable. */
+    @Test
+    void aRequestToACatalogUnderLakeFormationNeedsThePermissionOfItsReference() {
+        Map.of("CreateNamespace", "CREATE_DATABASE catalog", "CreateTable", "CREATE_TABLE database",
+                "DeleteNamespace", "DROP database", "DeleteTable", "DROP table",
+                "GetNamespace", "DESCRIBE database", "GetTable", "DESCRIBE table",
+                "GetTableMetadataLocation", "DESCRIBE table", "UpdateTableMetadataLocation", "ALTER table")
+                .forEach((operation, needed) -> assertEquals(needed, IamAuthorizedActions.catalogGrant(operation)
+                        .map(grant -> grant.permission() + " " + grant.on()).orElse(null), operation));
+        assertTrue(IamAuthorizedActions.catalogGrant("ListTables").isEmpty());
+    }
+
     /**
      * The Amazon S3 user guide gives each operation of S3 Tables' Iceberg REST endpoint its actions, and the Amazon
      * Athena user guide lists those a statement's caller needs. Its list has s3tables:GetTable, not

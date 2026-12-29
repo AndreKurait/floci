@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
@@ -323,7 +324,8 @@ public class GlueIcebergCatalog {
     public Optional<String> tableLocation(String catalog, String namespace, String name) {
         return federatedBucket(catalog).flatMap(bucket -> {
             try {
-                return tableBucketStore(bucket).table(namespace, name).map(IcebergCatalogStore.StoredTable::location);
+                return tableBucketStore(bucket, S3TablesCatalogAccess.Allowed.EVERYTHING).table(namespace, name)
+                        .map(IcebergCatalogStore.StoredTable::location);
             } catch (IcebergRestException e) {
                 LOG.debugv("No table {0}.{1} in {2}: {3}", namespace, name, bucket.bucketArn(), e.getMessage());
                 return Optional.empty();
@@ -481,12 +483,12 @@ public class GlueIcebergCatalog {
             return glueStore;
         }
         GlueCatalogService.FederatedBucket bucket = requireFederatedBucket(catalog);
-        metadataAccess.requireS3Tables(bucket, operation, namespace, name);
-        return tableBucketStore(bucket);
+        return tableBucketStore(bucket, metadataAccess.requireS3Tables(bucket, operation, namespace, name));
     }
 
-    private S3TablesIcebergStore tableBucketStore(GlueCatalogService.FederatedBucket bucket) {
-        return new S3TablesIcebergStore(s3Tables, bucket.bucketArn(), regionResolver.getRegion(), false);
+    private S3TablesIcebergStore tableBucketStore(GlueCatalogService.FederatedBucket bucket,
+                                                  S3TablesCatalogAccess.Allowed allowed) {
+        return new S3TablesIcebergStore(s3Tables, bucket.bucketArn(), regionResolver.getRegion(), false, allowed);
     }
 
     private GlueCatalogService.FederatedBucket requireFederatedBucket(String catalog) {

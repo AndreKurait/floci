@@ -70,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 @ApplicationScoped
 public class GlueJsonHandler {
@@ -352,10 +353,10 @@ public class GlueJsonHandler {
                 String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
                 GlueTableProjection projection = GlueTableProjection.of(request.get("AttributesToGet"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
-                requireS3Tables(catalogId, "ListTables", dbName, null, region);
+                BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListTables", dbName, null, region);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, expression, maxResults, nextToken)
-                        : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
+                        : catalogService.getTables(catalogId, dbName, shown, maxResults, nextToken, region);
                 List<Object> tables = page.items().stream().map(projection::apply).toList();
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
@@ -1062,11 +1063,14 @@ public class GlueJsonHandler {
 
     /**
      * Refuses {@code operation}, S3 Tables' name of what a request asks of the table bucket {@code catalogId} names, to
-     * a caller who may not have it done ({@link S3TablesCatalogAccess#require}). Any other catalog needs none of it.
+     * a caller who may not have it done ({@link S3TablesCatalogAccess#require}), and gives what a list may show the
+     * others. Any other catalog needs none of it.
      */
-    private void requireS3Tables(String catalogId, String operation, String namespace, String name, String region) {
-        catalogService.federatedTableBucket(catalogId, region)
-                .ifPresent(bucket -> tableBuckets.require(bucket, operation, namespace, name));
+    private BiPredicate<String, String> requireS3Tables(String catalogId, String operation, String namespace,
+                                                        String name, String region) {
+        return catalogService.federatedTableBucket(catalogId, region)
+                .map(bucket -> tableBuckets.require(bucket, operation, namespace, name))
+                .orElse(S3TablesCatalogAccess.Allowed.EVERYTHING).shown();
     }
 
     private Response handleSearchTables(JsonNode request, String region) {
@@ -1078,13 +1082,14 @@ public class GlueJsonHandler {
                 : null;
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
         boolean defaultCatalog = isDefaultOrExistingCatalog("SearchTables", catalogId, region);
-        requireS3Tables(catalogId, "ListTables", null, null, region);
+        BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListTables", null, null, region);
         String searchText = JsonNodes.asText(request.path("SearchText"), null);
         Integer maxResults = readMaxResults(request);
         String nextToken = readNextToken(request);
         GlueService.Page<Table> page = defaultCatalog
                 ? glueService.searchTables(searchText, filters, sortCriteria, maxResults, nextToken)
-                : catalogService.searchTables(catalogId, searchText, filters, sortCriteria, maxResults, nextToken, region);
+                : catalogService.searchTables(catalogId, shown, searchText, filters, sortCriteria, maxResults, nextToken,
+                        region);
         List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
         return Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
     }
@@ -1415,10 +1420,10 @@ public class GlueJsonHandler {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
-        requireS3Tables(catalogId, "ListNamespaces", null, null, region);
+        BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListNamespaces", null, null, region);
         GlueService.Page<Database> page = catalogService.isDefaultCatalog(catalogId)
                 ? glueService.getDatabases(maxResults, nextToken)
-                : catalogService.getDatabases(catalogId, maxResults, nextToken, region);
+                : catalogService.getDatabases(catalogId, shown, maxResults, nextToken, region);
         return Response.ok(pageResponse("DatabaseList", page.items(), page.nextToken())).build();
     }
 
