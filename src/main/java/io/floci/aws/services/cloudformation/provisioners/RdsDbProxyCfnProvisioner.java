@@ -10,6 +10,7 @@ import io.floci.aws.services.rds.model.DbProxyAuth;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -82,15 +83,8 @@ public class RdsDbProxyCfnProvisioner extends RdsCfnLifecycle implements CfnReso
         String name = change.name();
         if (ctx.isUpdate() && !change.replaces()) {
             DbProxy before = rds.getDbProxy(name, region);
-            updateInPlace(r, ctx, name, before.getDbProxyArn(), new HashMap<>(before.getTags()), tags, snapshot -> {
-                snapshot.put("defaultAuthScheme", before.getDefaultAuthScheme());
-                snapshot.set("auth", MAPPER.valueToTree(before.getAuth()));
-                snapshot.put("requireTls", before.isRequireTls());
-                snapshot.put("idleClientTimeout", before.getIdleClientTimeout());
-                snapshot.put("debugLogging", before.isDebugLogging());
-                snapshot.put("roleArn", before.getRoleArn());
-                snapshot.set("securityGroupIds", MAPPER.valueToTree(before.getVpcSecurityGroupIds()));
-            }, () -> record(r, rds.modifyDbProxy(name, authScheme, auth, requireTls, idleClientTimeout, debugLogging,
+            updateInPlace(r, ctx, name, before.getDbProxyArn(), new HashMap<>(before.getTags()), tags,
+                    () -> record(r, rds.modifyDbProxy(name, authScheme, auth, requireTls, idleClientTimeout, debugLogging,
                     roleArn, securityGroupIds, null, region)));
         } else {
             boolean iamAuth = "IAM_AUTH".equalsIgnoreCase(authScheme) || auth.stream().anyMatch(entry ->
@@ -142,6 +136,16 @@ public class RdsDbProxyCfnProvisioner extends RdsCfnLifecycle implements CfnReso
             return;
         }
         throw new AwsException("InvalidParameterValue", propertyName + " must be " + validValues + ".", 400);
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        DbProxy held = rds.getDbProxy(name, region);
+        snapshot.put("defaultAuthScheme", held.getDefaultAuthScheme()).put("requireTls", held.isRequireTls())
+                .put("idleClientTimeout", held.getIdleClientTimeout()).put("debugLogging", held.isDebugLogging())
+                .put("roleArn", held.getRoleArn());
+        snapshot.set("auth", MAPPER.valueToTree(held.getAuth()));
+        snapshot.set("securityGroupIds", MAPPER.valueToTree(held.getVpcSecurityGroupIds()));
     }
 
     @Override

@@ -222,6 +222,16 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR, before -> {
+            String name = CfnRollback.snapshotText(before.path("state").path("namespace"), "namespaceName");
+            String region = CfnRollback.snapshotText(before, "region");
+            before.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, region)));
+            return before.set("snapshotCopies", copiesAsJson(currentCopies(name, region)));
+        });
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         String raw = resource.getAttributes().get(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
         if (raw != null) {
@@ -464,7 +474,11 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
 
     /** Puts the saved snapshot copy configurations back after a failed update. */
     private void restoreCopies(String namespaceName, JsonNode saved, String region) {
-        for (SnapshotCopyConfiguration existing : currentCopies(namespaceName, region)) {
+        List<SnapshotCopyConfiguration> current = currentCopies(namespaceName, region);
+        if (copiesAsJson(current).equals(saved)) {
+            return;
+        }
+        for (SnapshotCopyConfiguration existing : current) {
             snapshotCopies.deleteSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(), region);
         }
         for (JsonNode entry : saved) {

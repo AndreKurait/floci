@@ -366,6 +366,12 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(
+                stored(resource.getResourceType(), Named.of(resource.getPhysicalId()))));
+    }
+
     /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {

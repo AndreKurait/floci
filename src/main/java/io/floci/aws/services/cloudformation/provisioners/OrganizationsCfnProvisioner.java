@@ -410,6 +410,23 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> {
+            String caller = CfnRollback.snapshotText(before, "caller");
+            if (POLICY.equals(resource.getResourceType())) {
+                OrganizationPolicy held = organizationsService.describePolicy(caller, resource.getPhysicalId());
+                before.put("name", held.getName()).put("content", held.getContent());
+                if (before.has("description")) {
+                    before.put("description", Objects.requireNonNullElse(held.getDescription(), ""));
+                }
+            } else if (RESOURCE_POLICY.equals(resource.getResourceType())) {
+                before.put("content", organizationsService.describeResourcePolicy(caller).content());
+            }
+            return before;
+        });
+    }
+
     /**
      * A unit or policy an update replaced is the resource again and its replacement is deleted; what an update
      * changed is put back. That is so even when the update that failed was of another resource, and every resource is

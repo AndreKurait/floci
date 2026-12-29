@@ -303,6 +303,36 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return switch (resource.getResourceType()) {
+            case API -> ChangedMembers.now(resource, API_SNAPSHOT, before -> {
+                String region = CfnRollback.snapshotText(before, "region");
+                String apiId = CfnRollback.snapshotText(before, "apiId");
+                before.set("api", objectMapper.valueToTree(apiGatewayV2Service.getApi(region, apiId)));
+                return before.set("quickCreate", objectMapper.valueToTree(quickCreated(region, apiId)));
+            });
+            case AUTHORIZER -> childNow(resource, AUTHORIZER_SNAPSHOT, "authorizer", "authorizerId",
+                    apiGatewayV2Service::getAuthorizer);
+            case ROUTE -> childNow(resource, ROUTE_SNAPSHOT, "route", "routeId", apiGatewayV2Service::getRoute);
+            case INTEGRATION -> childNow(resource, INTEGRATION_SNAPSHOT, "integration", "integrationId",
+                    apiGatewayV2Service::getIntegration);
+            case STAGE -> childNow(resource, STAGE_SNAPSHOT, "stage", "stageName", apiGatewayV2Service::getStage);
+            default -> Map.of();
+        };
+    }
+
+    private interface ChildReader {
+        Object read(String region, String apiId, String id);
+    }
+
+    private Map<String, JsonNode> childNow(StackResource resource, String attribute, String member, String id,
+                                           ChildReader reader) {
+        return ChangedMembers.now(resource, attribute, before -> before.set(member, objectMapper.valueToTree(
+                reader.read(CfnRollback.snapshotText(before, "region"), CfnRollback.snapshotText(before, "apiId"),
+                        CfnRollback.snapshotText(before.path(member), id)))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         StackResource cleanup = childCleanupResource(resource);
         try {

@@ -515,6 +515,27 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
 
     // ── Rollback ─────────────────────────────────────────────────────────────
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.APPSYNC_UPDATE_SNAPSHOT_ATTR, before -> {
+            String apiId = CfnRollback.snapshotText(before, "apiId");
+            Object held = switch (resource.getResourceType()) {
+                case GRAPHQL_API -> appSyncService.getGraphqlApi(apiId);
+                case DATA_SOURCE -> appSyncService.getDataSource(apiId, CfnRollback.snapshotText(before, "name"));
+                case FUNCTION_CONFIGURATION ->
+                        appSyncService.getFunction(apiId, CfnRollback.snapshotText(before, "functionId"));
+                case RESOLVER -> appSyncService.getResolver(apiId, CfnRollback.snapshotText(before, "typeName"),
+                        CfnRollback.snapshotText(before, "fieldName"));
+                default -> appSyncService.getApiKey(apiId, CfnRollback.snapshotText(before, "keyId"));
+            };
+            if (before.has("environmentVariables")) {
+                before.set("environmentVariables", MAPPER.valueToTree(appSyncService.getEnvironmentVariables(apiId)));
+            }
+            return before.set("members", MAPPER.valueToTree(members(resource.getResourceType(), held,
+                    before.path("members").has("expires"))));
+        });
+    }
+
     /**
      * Undoes the update of a resource: one that moved to another entity names the prior one again
      * and has the one it created deleted, and one this update changed in place gets back the members
@@ -583,14 +604,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         if (current == null) {
             return;
         }
-        Map<String, Object> entity = MAPPER.convertValue(current, OBJECT_MAP);
-        Map<String, Object> members = new LinkedHashMap<>();
-        for (String member : ROLLBACK_MEMBERS.get(r.getResourceType())) {
-            members.put(member, entity.get(member));
-        }
-        if (API_KEY.equals(r.getResourceType()) && request.containsKey("expires")) {
-            members.put("expires", entity.get("expires"));
-        }
+        Map<String, Object> members = members(r.getResourceType(), current, request.containsKey("expires"));
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("region", ctx.region());
         snapshot.putAll(identity);
@@ -606,6 +620,18 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not record the AppSync update snapshot for "
                     + r.getLogicalId(), e);
         }
+    }
+
+    private static Map<String, Object> members(String resourceType, Object current, boolean expires) {
+        Map<String, Object> entity = MAPPER.convertValue(current, OBJECT_MAP);
+        Map<String, Object> members = new LinkedHashMap<>();
+        for (String member : ROLLBACK_MEMBERS.get(resourceType)) {
+            members.put(member, entity.get(member));
+        }
+        if (API_KEY.equals(resourceType) && expires) {
+            members.put("expires", entity.get("expires"));
+        }
+        return members;
     }
 
     /**

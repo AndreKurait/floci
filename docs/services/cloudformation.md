@@ -4044,6 +4044,12 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   which a skipped rollback may have left a second one, under the name the failed update gave or took away, takes no
   other update until that one is deleted.
 
+The rollback of an update in place puts back what the update changed, with the other settings that the same request of
+the service writes, as those often only fit together. A setting that another request writes stays as it is by then, also
+where it was changed outside the stack in the meantime. A type whose update always writes every setting, such as
+`AWS::Amplify::App`, gets all of them back. The size of an Auto Scaling group stays too, unless the minimum or maximum
+size that is put back does not allow it: then the group gets that size.
+
 The rollback of an update in place does not make a resource again that was deleted outside the stack since. As
 [on AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html),
 it fails with the service's error until the resource is there again or `ResourcesToSkip` names it. Some types end in

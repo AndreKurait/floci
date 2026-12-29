@@ -2397,7 +2397,7 @@
   "Firehose": {
     "type": "AWS::KinesisFirehose::DeliveryStream",
     "a": {"ExtendedS3DestinationConfiguration": {"BucketARN": "@{BucketAArn}", "RoleARN": "@{RoleAArn}"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
-    "b": {"ExtendedS3DestinationConfiguration": {"BucketARN": "@{BucketBArn}", "RoleARN": "@{RoleBArn}", "Prefix": "changed/", "BufferingHints": {"IntervalInSeconds": 61, "SizeInMBs": 7}, "CompressionFormat": "GZIP"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+    "b": {"ExtendedS3DestinationConfiguration": {"BucketARN": "@{BucketBArn}", "RoleARN": "@{RoleBArn}", "Prefix": "changed/", "BufferingHints": {"IntervalInSeconds": 61, "SizeInMBs": 7}, "CompressionFormat": "GZIP"}, "DeliveryStreamEncryptionConfigurationInput": {"KeyType": "AWS_OWNED_CMK"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "EventBus": {
     "type": "AWS::Events::EventBus",

@@ -48,6 +48,12 @@ final class ElbV2CfnListenerSettings {
         resource.getAttributes().put(SNAPSHOT, settings(rule, RULE));
     }
 
+    /** What the listener or the rule has now of the settings {@link #record} kept. */
+    Map<String, JsonNode> now(StackResource resource, boolean isRule) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.readTree(
+                isRule ? settings(rule(resource), RULE) : settings(listener(resource), LISTENER)));
+    }
+
     boolean isListenerAsBefore(StackResource resource) {
         return snapshot(resource, Listener.class).map(prior -> settings(prior, LISTENER)
                 .equals(settings(listener(resource), LISTENER))).orElse(true);

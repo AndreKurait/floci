@@ -1395,14 +1395,19 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void snapshotZone(StackResource resource, String id, ProvisionContext ctx) {
-        ObjectNode snapshot = MAPPER.createObjectNode();
+        ObjectNode snapshot = zoneNow(id);
         CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+        resource.getAttributes().put(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private ObjectNode zoneNow(String id) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.set("zone", MAPPER.valueToTree(route53Service.getHostedZone(id)));
         route53Service.findQueryLoggingConfig(id)
                 .ifPresent(config -> snapshot.set("queryLogging", MAPPER.valueToTree(config)));
         snapshot.set("tags", MAPPER.valueToTree(
                 route53Service.listTagsForResource(Route53ResourceType.HOSTED_ZONE.stem(), id)));
-        resource.getAttributes().put(CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        return snapshot;
     }
 
     /** Undoes an in-place update. The networks it took away come back first, since a private zone must keep one. */
@@ -1606,6 +1611,13 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return HOSTED_ZONE.equals(resource.getResourceType())
+                ? ChangedMembers.now(resource, CfnRollback.HOSTED_ZONE_UPDATE_SNAPSHOT_ATTR,
+                        before -> zoneNow(CfnRollback.snapshotText(before.path("zone"), "id"))) : Map.of();
     }
 
     /**

@@ -187,6 +187,17 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR,
+                before -> MAPPER.valueToTree(switch (resource.getResourceType()) {
+                    case USER_POOL -> cognitoService.userPoolSettings(resource.getPhysicalId());
+                    case USER_POOL_DOMAIN -> cognitoService.describeUserPoolDomain(resource.getPhysicalId());
+                    default -> cognitoService.userPoolClientSettings(CfnRollback.snapshotText(before, "userPoolId"),
+                            resource.getPhysicalId());
+                }));
+    }
+
     /**
      * A replacement is undone through the cleanup record, and an in-place update of a pool or a
      * client from the snapshot taken before it. With neither, a pool or client provision failed

@@ -884,7 +884,10 @@ class CloudFormationHandlerAccessIntegrationTest {
                 .body("EnvironmentVariables.Value", equalTo(List.of("2", "1")));
     }
 
-    /** An update that finishes a failed one takes every variable away that the template lacks. */
+    /**
+     * An update after a failed one first undoes that, which takes away the variables that one gave. One that was given
+     * outside the stack stays, as after any other update.
+     */
     @Test
     void theUpdateAfterAFailedOneTakesVariablesAwayOnlyByWhoMayDeleteThem() {
         String variables = "/apps/" + stack + "/environments/qa/environment-variables";
@@ -903,7 +906,8 @@ class CloudFormationHandlerAccessIntegrationTest {
 
         grant("amplifygen3:*", "iam:PassRole");
         updateKeepingFailures(environment(variables("A", "2")), "UPDATE_COMPLETE");
-        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value", equalTo(List.of("2")));
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value",
+                equalTo(List.of("2", "outside")));
     }
 
     private void updateKeepingFailures(String template, String status) {

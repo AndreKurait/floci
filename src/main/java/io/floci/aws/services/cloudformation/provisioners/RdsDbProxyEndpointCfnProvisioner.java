@@ -8,6 +8,7 @@ import io.floci.aws.services.rds.model.DbProxyEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -66,7 +67,6 @@ public class RdsDbProxyEndpointCfnProvisioner extends RdsCfnLifecycle implements
                         "TargetRole is a create-only property and cannot be updated.", 400);
             }
             updateInPlace(r, ctx, name, before.getDbProxyEndpointArn(), new HashMap<>(before.getTags()), tags,
-                    snapshot -> snapshot.set("securityGroupIds", MAPPER.valueToTree(before.getVpcSecurityGroupIds())),
                     // An endpoint keeps the groups it has when the template names none.
                     () -> record(r, rds.modifyDbProxyEndpoint(region, name, null,
                             securityGroupIds.isEmpty() ? null : securityGroupIds)));
@@ -92,6 +92,11 @@ public class RdsDbProxyEndpointCfnProvisioner extends RdsCfnLifecycle implements
         } else {
             r.getAttributes().remove("VpcId");
         }
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        snapshot.set("securityGroupIds", MAPPER.valueToTree(endpoint(name, region).getVpcSecurityGroupIds()));
     }
 
     @Override

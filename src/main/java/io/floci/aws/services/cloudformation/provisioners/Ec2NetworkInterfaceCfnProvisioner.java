@@ -218,10 +218,8 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         requireMove(r, id, moves.ipv4(), "PrivateIpAddresses", ctx);
         requireMove(r, id, moves.ipv6(), "Ipv6Addresses", ctx);
 
-        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id)
-                .put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck())
-                .put("primaryIpv6", held.isPrimaryIpv6());
-        groupIds(held).forEach(snapshot.putArray("groups")::add);
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("id", id);
+        putSettings(snapshot, held);
         moves.ipv4().note(snapshot, "ipv4", "privateIpAddresses", secondaries(held), held.getIpv4Prefixes());
         moves.ipv6().note(snapshot, "ipv6", "ipv6Addresses", held.getIpv6Addresses(), held.getIpv6Prefixes());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
@@ -540,6 +538,23 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         }
         CfnDeletes.safeDelete("network interface attachment", physicalId,
                 () -> ec2.detachNetworkInterface(region, physicalId, true), "InvalidAttachmentID.NotFound");
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> {
+            if (before.has("groups")) {
+                putSettings(before, networkInterface(CfnRollback.snapshotText(before, "region"),
+                        CfnRollback.snapshotText(before, "id")));
+            }
+            return before;
+        });
+    }
+
+    private static void putSettings(ObjectNode snapshot, NetworkInterface held) {
+        snapshot.put("description", held.getDescription()).put("sourceDestCheck", held.isSourceDestCheck())
+                .put("primaryIpv6", held.isPrimaryIpv6());
+        groupIds(held).forEach(snapshot.putArray("groups")::add);
     }
 
     @Override

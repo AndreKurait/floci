@@ -657,6 +657,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, UPDATE_SNAPSHOT_ATTR, before -> !before.has("identity") ? before
+                : before.set("identity", MAPPER.valueToTree(identityService.find(
+                        CfnRollback.snapshotText(before.path("identity"), "Identity"),
+                        CfnRollback.snapshotText(before, "region")).orElseThrow())));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }

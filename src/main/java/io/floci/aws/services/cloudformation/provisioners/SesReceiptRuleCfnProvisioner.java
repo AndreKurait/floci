@@ -177,6 +177,19 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, UPDATE_ATTR, before -> {
+            if (before.has("rule")) {
+                Identity held = identity(before);
+                String region = CfnRollback.snapshotText(before, "region");
+                before.set("rule", MAPPER.valueToTree(rules.describeReceiptRule(held.set(), held.name(), region)));
+                before.put("after", previousRule(held, region));
+            }
+            return before;
+        });
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }

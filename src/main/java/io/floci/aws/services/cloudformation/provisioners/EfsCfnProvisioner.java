@@ -185,6 +185,16 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return FILE_SYSTEM.equals(resource.getResourceType())
+                ? ChangedMembers.now(resource, CfnRollback.EFS_FILE_SYSTEM_UPDATE_SNAPSHOT_ATTR, before -> {
+                    String region = CfnRollback.snapshotText(before, "region");
+                    ObjectNode now = snapshot(efsService.getFileSystem(region, resource.getPhysicalId()), region);
+                    return now.set("replication", before.path("replication"));
+                }) : Map.of();
+    }
+
     /**
      * A replacement is undone through the cleanup record, and an update in place from the snapshot
      * taken before it. The snapshot is spent only once the restore succeeded, so a restore that
