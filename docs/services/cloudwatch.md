@@ -892,6 +892,9 @@ is logged; Logs ingestion remains committed and those contributions are not retr
 Tags on `PutInsightRule` apply only on creation; use `TagResource` and `UntagResource` to change
 existing tags. `ListTagsForResource` returns the current tags.
 
+The metric math function `INSIGHT_RULE_METRIC` gives a metric of a rule to `GetMetricData` and to alarms: see
+[Metric math and alarms](#metric-math-and-alarms).
+
 Rules with `Sum`, CLF, `LogGroupARNs`, other JSON paths or
 `ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
 `UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after
@@ -917,7 +920,7 @@ An existing native rule with the same name is not adopted by a stack.
 
 ### Rules of DynamoDB tables {#contributor-insights-dynamodb}
 
-`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` is not supported for any rule. What follows holds for the rules of DynamoDB only.
+`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` has no data for them. What follows holds for the rules of DynamoDB only.
 
 ```bash
 aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
@@ -1885,6 +1888,16 @@ and of `otherwise` if it is: `IF(errors >= 10, 100 * errors / total, 0)`. A chos
 time gives 0. Without `otherwise` a false data point is dropped, and so is one for which `then` is a scalar and the
 series `otherwise` has no value. With a scalar as its condition `IF` returns the whole series it chooses; scalar
 values are refused there.
+
+`INSIGHT_RULE_METRIC("rule", "UniqueContributors")` returns one of the seven report metrics of a
+[Contributor Insights](#contributor-insights) rule. The query needs a `Period`, a multiple of 60 seconds. A period
+without contributors has 0 for `UniqueContributors` and `SampleCount` and no value for the other metrics. A rule
+that does not exist, that Floci stores without evaluating it, or that is a DynamoDB table's gives no data. With IAM
+enforcement on, a `GetMetricData` with this function also needs `cloudwatch:GetInsightRuleReport` on each rule it
+names, as [AWS's page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-GraphReportData.html)
+says, even in a query that returns no data. The page also says that an alarm can use the function, and leaves open
+whether `PutMetricAlarm` needs that permission. Floci does not ask for it there, although the state of an alarm
+follows from values of the rule.
 
 An alarm based on an anomaly detection model names an `ANOMALY_DETECTION_BAND(m1, 2)` expression in
 `ThresholdMetricId`, with one of the three comparison operators AWS keeps for such alarms
