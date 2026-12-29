@@ -315,7 +315,7 @@ class EmrTrinoNightlyIntegrationTest {
     @Timeout(value = 10, unit = TimeUnit.MINUTES)
     void trinoReadsAHiveTableThroughTheMetastoreThatServesTlsWithTheClustersPemCertificates() {
         startCluster("[]", null, 1, "[{\"Name\":\"Hive\"},{\"Name\":\"Trino\"}]",
-                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, cleanup));
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
 
         assertCompleted(EmrRequests.addStep(clusterId, "hive", "command-runner.jar", "hive", "-e", """
                 create external table sales (id int, item string, qty int)
@@ -329,6 +329,60 @@ class EmrTrinoNightlyIntegrationTest {
         assertCompleted(query);
         String logs = logs(query);
         assertTrue(logs.contains("\"apple\",\"10\"\n\"pear\",\"5\""), logs);
+    }
+
+    // In-transit encryption with PEM certificates: Trino's coordinator and the core node's worker serve HTTPS alone, on
+    // EMR's port for it, 8446, with the primary node's key stores, and reach each other over it, the worker running
+    // the query; the step's trino-cli reaches the coordinator so at the primary node's name, trusting the node's trust
+    // store, nothing answering on 8889, and a client outside the cluster reaches it through Floci's host for it, which
+    // reaches Trino over HTTPS.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void withInTransitEncryptionTrinosNodesServeHttpsAloneWhereTrinoCliAndAClientOutsideTheClusterReachIt() {
+        startCluster("[{\"Classification\": \"trino-connector-tpch\", \"Properties\": {}}]", null, 1,
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        String query = trinoStep("SELECT count(*) FROM tpch.tiny.nation; "
+                + "SELECT coordinator, count(*) FROM system.runtime.nodes GROUP BY coordinator ORDER BY coordinator");
+        assertCompleted(query);
+        String logs = logs(query);
+        assertTrue(logs.contains("\"25\"\n"), logs);
+        assertTrue(logs.contains("\"false\",\"1\"\n\"true\",\"1\""), logs);
+        String ports = EmrRequests.addStep(clusterId, "ports", "command-runner.jar", "bash", "-c", """
+                echo "server $FLOCI_TRINO_SERVER"
+                host=${FLOCI_TRINO_SERVER#https://}
+                echo "http $(curl -s -o /dev/null -w '%{http_code}' "http://${host%:*}:8889/v1/info")"
+                """);
+        assertCompleted(ports);
+        String answers = logs(ports);
+        assertTrue(answers.matches("(?s)server https://ip-[0-9-]+\\.ec2\\.internal:8446\nhttp 000\n.*"), answers);
+        String host = clusterId.toLowerCase(Locale.ROOT) + "." + EmrTrino.HOST_LABEL + ".localhost:" + RestAssured.port;
+        assertTrue(query(host, "SHOW CATALOGS").contains(List.of("tpch")));
+    }
+
+    // With in-transit encryption a step's trino-cli reaches Trino over HTTPS, so Trino takes the password it sends,
+    // checked against a password file a bootstrap action wrote: the right one lets it in, a wrong one is refused.
+    @Test
+    @Timeout(value = 7, unit = TimeUnit.MINUTES)
+    void withInTransitEncryptionAStepsTrinoCliSendsAPasswordTrinoChecks() {
+        s3.putObject(request -> request.bucket(bucket).key("bootstrap/passwords.sh"), RequestBody.fromString(
+                "#!/bin/bash\nmkdir -p /home/hadoop/trino\necho '" + PASSWORDS + "' > " + PASSWORD_FILE + "\n"));
+        startCluster("""
+                [{"Classification": "trino-config", "Properties": {"http-server.authentication.type": "PASSWORD"}},
+                 {"Classification": "trino-password-authenticator",
+                  "Properties": {"password-authenticator.name": "file", "file.password-file": "%s"}}]"""
+                .formatted(PASSWORD_FILE), "[{\"Name\": \"passwords\", \"ScriptBootstrapAction\": {\"Path\": \""
+                + s3Uri("bootstrap/passwords.sh") + "\"}}]", 0,
+                EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, "trino-in-transit-", cleanup));
+
+        String step = EmrRequests.addStep(clusterId, "passwords", "command-runner.jar", "bash", "-c", """
+                TRINO_PASSWORD=secret1 trino-cli --user alice --password --execute 'SELECT 1' && echo right
+                TRINO_PASSWORD=secret2 trino-cli --user alice --password --execute 'SELECT 1' || echo wrong
+                """);
+
+        assertCompleted(step);
+        String logs = logs(step);
+        assertTrue(logs.contains("\"1\"\nright\nwrong"), logs);
     }
 
     private String tables(String schema) {
@@ -352,14 +406,23 @@ class EmrTrinoNightlyIntegrationTest {
 
     // The same with coreNodes core nodes.
     private void startCluster(String configurations, String bootstrapActions, int coreNodes) {
-        startCluster(configurations, bootstrapActions, coreNodes, "[{\"Name\":\"Trino\"}]", null);
+        startCluster(configurations, bootstrapActions, coreNodes, null);
     }
 
-    // The same with applications in place of Trino alone, and securityConfiguration unless that is null.
+    // The same with the security configuration of that name, unless it is null.
+    private void startCluster(String configurations, String bootstrapActions, int coreNodes,
+                              String securityConfiguration) {
+        startCluster(configurations, bootstrapActions, coreNodes, "[{\"Name\":\"Trino\"}]", securityConfiguration);
+    }
+
+    // The same with applications in place of Trino alone.
     private void startCluster(String configurations, String bootstrapActions, int coreNodes, String applications,
                               String securityConfiguration) {
         ObjectNode request = JSON.createObjectNode().put("Name", "trino").put("ReleaseLabel", "emr-7.5.0")
                 .put("LogUri", s3Uri("logs/"));
+        if (securityConfiguration != null) {
+            request.put("SecurityConfiguration", securityConfiguration);
+        }
         try {
             request.set("Applications", JSON.readTree(applications));
             request.set("Configurations", JSON.readTree(configurations));
@@ -368,9 +431,6 @@ class EmrTrinoNightlyIntegrationTest {
             }
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));
-        }
-        if (securityConfiguration != null) {
-            request.put("SecurityConfiguration", securityConfiguration);
         }
         ArrayNode groups = request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true)
                 .putArray("InstanceGroups");

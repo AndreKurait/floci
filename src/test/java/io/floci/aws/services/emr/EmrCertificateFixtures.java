@@ -50,11 +50,11 @@ final class EmrCertificateFixtures {
     }
 
     /**
-     * A security configuration of in-transit encryption with CERTIFICATE's zip file, which goes into {@code bucket}, by
-     * its name; {@code cleanup} deletes it.
+     * A security configuration of in-transit encryption with CERTIFICATE's PEM files, in a zip file in {@code bucket},
+     * through {@code s3}, by its name, which starts with {@code prefix}; deleted with {@code cleanup}.
      */
-    static String inTransitSecurityConfiguration(S3Client s3, String bucket, PartitionCleanup cleanup) {
-        String name = "in-transit-" + System.nanoTime();
+    static String inTransitSecurityConfiguration(S3Client s3, String bucket, String prefix, PartitionCleanup cleanup) {
+        String name = prefix + System.nanoTime();
         s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
                 RequestBody.fromBytes(certificatesZip()));
         emr("CreateSecurityConfiguration", JacksonConfig.jsonMapper().createObjectNode().put("Name", name)

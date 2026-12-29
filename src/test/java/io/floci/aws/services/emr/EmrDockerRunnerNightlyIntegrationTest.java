@@ -432,7 +432,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
-        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, cleanup);
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration,
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
@@ -522,7 +523,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket, cleanup);
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
