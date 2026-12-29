@@ -145,7 +145,7 @@ public class RdsQueryHandler {
                 case "CreateDBInstance" -> handleCreateDbInstance(params, region, caller);
                 case "DescribeDBInstances" -> handleDescribeDbInstances(params, region);
                 case "DeleteDBInstance" -> handleDeleteDbInstance(params, region);
-                case "ModifyDBInstance" -> handleModifyDbInstance(params, region);
+                case "ModifyDBInstance" -> handleModifyDbInstance(params, region, caller);
                 case "RebootDBInstance" -> handleRebootDbInstance(params, region);
                 case "StopDBInstance" -> handleStopDbInstance(params, region);
                 case "StartDBInstance" -> handleStartDbInstance(params, region);
@@ -993,7 +993,7 @@ public class RdsQueryHandler {
     }
 
     private Response handleModifyDbInstance(
-            MultivaluedMap<String, String> params, String region) {
+            MultivaluedMap<String, String> params, String region, Caller caller) {
         String id = params.getFirst("DBInstanceIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBInstanceIdentifier is required.", AwsNamespaces.RDS, 400);
@@ -1005,6 +1005,7 @@ public class RdsQueryHandler {
         Boolean autoMinorVersionUpgrade;
         Boolean publiclyAccessible;
         Boolean deletionProtection;
+        ManagedPasswordChange managedPassword;
         try {
             // The managed-password members are validated below.
             Boolean manage = parseOptionalBoolean(params, "ManageMasterUserPassword");
@@ -1015,6 +1016,9 @@ public class RdsQueryHandler {
                 RdsService.validateSecretKeyNeedsManagement(manage, secretKey, currentlyManaged);
                 RdsService.validatePasswordNeededToUnmanage(manage, newPassword, currentlyManaged);
             }
+            managedPassword = new ManagedPasswordChange(manage, secretKey,
+                    Boolean.TRUE.equals(parseOptionalBoolean(params, "RotateMasterUserPassword")),
+                    Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), caller);
             iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
             autoMinorVersionUpgrade = parseOptionalBoolean(params, "AutoMinorVersionUpgrade");
             publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
@@ -1035,7 +1039,7 @@ public class RdsQueryHandler {
                     id, newPassword, iamEnabled, dbSubnetGroupName,
                     vpcSecurityGroupIds, optionGroupName, region, autoMinorVersionUpgrade,
                     settings, publiclyAccessible, scaling, deletionProtection,
-                    params.getFirst("DBParameterGroupName"));
+                    params.getFirst("DBParameterGroupName"), managedPassword);
             if (promotionTier != null) {
                 instance = service.setInstancePromotionTier(region, id, promotionTier);
             }

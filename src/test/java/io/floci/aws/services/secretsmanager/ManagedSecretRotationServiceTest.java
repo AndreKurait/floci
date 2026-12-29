@@ -405,6 +405,72 @@ class ManagedSecretRotationServiceTest {
     }
 
     @Test
+    void theOwnerGoesOnAtOnceWithARotationThatWasCutOff() {
+        SecretsManagerService service = service(owner(rotation -> fail("rotated in the background"), () -> { }));
+        try {
+            Secret original = create(service);
+            String arn = original.getArn();
+            String current = original.getCurrentVersionId();
+            assertFalse(service.hasIncompleteRotation(arn, REGION));
+            assertThrows(IllegalStateException.class, () -> service.rotateManagedSecret(arn, "redshift", REGION,
+                    rotation -> {
+                        rotation.stage("cut-off-password");
+                        rotation.commit(() -> {
+                            throw new IllegalStateException("cut off");
+                        }, () -> {
+                            throw new IllegalStateException("the backend may have the new password");
+                        });
+                    }));
+            assertTrue(service.hasIncompleteRotation(arn, REGION));
+            String token = service.getSecretValue(arn, null, "AWSPENDING", REGION).getVersionId();
+
+            // The backend refuses now, which doesn't tell what it took before.
+            assertThrows(IllegalStateException.class, () -> service.rotateManagedSecret(arn, "redshift", REGION,
+                    rotation -> rotation.commit(() -> {
+                        throw new IllegalStateException("backend refused password");
+                    }, () -> { })));
+            assertEquals("cut-off-password", service.getSecretValue(arn, null, "AWSPENDING", REGION)
+                    .getSecretString());
+
+            service.rotateManagedSecret(arn, "redshift", REGION, rotation -> rotation.commit(rotation::staged,
+                    () -> fail("unexpected rollback")));
+
+            assertFalse(service.hasIncompleteRotation(arn, REGION));
+            assertEquals(token, service.describeSecret(arn, REGION).getCurrentVersionId());
+            assertEquals("cut-off-password", service.getSecretValue(arn, null, null, REGION).getSecretString());
+            assertEquals(current, service.getSecretValue(arn, null, "AWSPREVIOUS", REGION).getVersionId());
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void aRotationTheBackendRefusesAtOnceLeavesTheSecretAsItWas() {
+        SecretsManagerService service = service(owner(rotation -> fail("rotated in the background"), () -> { }));
+        try {
+            Secret original = create(service);
+            String arn = original.getArn();
+            String current = original.getCurrentVersionId();
+
+            assertThrows(IllegalStateException.class, () -> service.rotateManagedSecret(arn, "redshift", REGION,
+                    rotation -> {
+                        rotation.stage("new-password");
+                        rotation.commit(() -> {
+                            throw new IllegalStateException("backend refused password");
+                        }, () -> { });
+                    }));
+            assertEquals(List.of(current),
+                    List.copyOf(service.describeSecret(arn, REGION).getVersions().keySet()));
+            assertThrows(AwsException.class, () -> service.rotateManagedSecret(arn, "rds", REGION,
+                    rotation -> fail("another service's secret")));
+            // Neither attempt holds the secret.
+            service.deleteSecret(arn, null, true, REGION);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
     void aRotationThatChangedNothingLeavesNoPendingValue() throws Exception {
         Semaphore ended = new Semaphore(0);
         SecretsManagerService service = service(owner(rotation -> {

@@ -2547,8 +2547,8 @@ runs with.
 `AWS::RDS::DBInstance` sends `KmsKeyId` (with `StorageEncrypted`), `PerformanceInsightsKMSKeyId`, `PubliclyAccessible`,
 `DeletionProtection`, `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create. On update it sends
 `PerformanceInsightsKMSKeyId`, `PubliclyAccessible` and `DeletionProtection`. `KmsKeyId` is create-only, so an update that
-changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBInstance` does not change the managed password
-or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
+changes it replaces the instance, as it does for `StorageEncrypted`. An update of an instance does not change its managed
+password or its secret's key: one that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
 changes. `AWS::RDS::DBCluster` sends `KmsKeyId` on create, and `ManageMasterUserPassword` and
 `MasterUserSecret.KmsKeyId` on create and update. An update that drops
 `PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the

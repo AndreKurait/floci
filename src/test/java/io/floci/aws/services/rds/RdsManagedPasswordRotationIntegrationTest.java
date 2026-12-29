@@ -18,6 +18,7 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.rds.model.MasterUserSecret;
 import software.amazon.awssdk.services.rds.model.RdsException;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.DescribeSecretResponse;
@@ -167,6 +168,62 @@ class RdsManagedPasswordRotationIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDatabaseWhosePasswordIsManagedFromNowOnGetsANewOne(boolean cluster) throws Exception {
+        try (RdsClient rds = rdsClient(REGION, ACCOUNT); SecretsManagerClient secrets = secrets(REGION, ACCOUNT)) {
+            ManagedDatabase database = ManagedDatabase.withPassword(rds, cluster, "the-first-password");
+            try {
+                database.modify(rds, true, null);
+                String arn = database.describedSecret(rds).secretArn();
+                assertEquals("active", database.describedSecret(rds).secretStatus());
+                String managed = password(secrets.getSecretValue(request -> request.secretId(arn)));
+                assertNotEquals("the-first-password", managed);
+                assertEquals(managed, storedPassword(database));
+                assertEquals(true, secrets.describeSecret(request -> request.secretId(arn)).rotationEnabled());
+
+                database.modify(rds, true, null);
+                assertEquals(arn, database.describedSecret(rds).secretArn());
+                assertEquals(managed, storedPassword(database));
+
+                database.modify(rds, false, "the-second-password");
+                assertNull(database.describedSecret(rds));
+                assertEquals("the-second-password", storedPassword(database));
+                assertThrows(ResourceNotFoundException.class,
+                        () -> secrets.describeSecret(request -> request.secretId(arn)));
+            } finally {
+                database.delete(rds);
+            }
+        }
+    }
+
+    @Test
+    void modifyingAnInstanceRotatesItsManagedPassword() throws Exception {
+        try (RdsClient rds = rdsClient(REGION, ACCOUNT); SecretsManagerClient secrets = secrets(REGION, ACCOUNT)) {
+            ManagedDatabase database = ManagedDatabase.create(rds, false);
+            String arn = database.secretArn();
+            try {
+                GetSecretValueResponse before = secrets.getSecretValue(request -> request.secretId(arn));
+                assertEquals("InvalidParameterCombination", assertThrows(RdsException.class,
+                        () -> rds.modifyDBInstance(request -> request.dbInstanceIdentifier(database.id())
+                                .rotateMasterUserPassword(true))).awsErrorDetails().errorCode());
+                assertEquals(before.versionId(), secrets.getSecretValue(request -> request.secretId(arn)).versionId());
+
+                rds.modifyDBInstance(request -> request.dbInstanceIdentifier(database.id())
+                        .rotateMasterUserPassword(true).applyImmediately(true));
+
+                GetSecretValueResponse after = secrets.getSecretValue(request -> request.secretId(arn));
+                assertNotEquals(before.versionId(), after.versionId());
+                assertNotEquals(password(before), password(after));
+                assertEquals(password(after), storedPassword(database));
+                assertEquals(before.versionId(), secrets.getSecretValue(request -> request.secretId(arn)
+                        .versionStage("AWSPREVIOUS")).versionId());
+            } finally {
+                database.delete(rds);
+            }
+        }
+    }
+
     @Test
     void theSecretOfAStoppedDatabaseKeepsItsValue() {
         try (RdsClient rds = rdsClient(REGION, ACCOUNT); SecretsManagerClient secrets = secrets(REGION, ACCOUNT)) {
@@ -212,7 +269,7 @@ class RdsManagedPasswordRotationIntegrationTest {
     void aDatabaseKeepsThePasswordThatACopyOfItHas(Copy copy) throws Exception {
         try (RdsClient rds = rdsClient(REGION, ACCOUNT); RdsClient elsewhere = rdsClient("eu-west-1", ACCOUNT);
              SecretsManagerClient secrets = secrets(REGION, ACCOUNT)) {
-            ManagedDatabase database = copy.source(rds);
+            ManagedDatabase database = copy.source(rds, null);
             String arn = database.secretArn();
             try {
                 GetSecretValueResponse before = secrets.getSecretValue(request -> request.secretId(arn));
@@ -220,6 +277,12 @@ class RdsManagedPasswordRotationIntegrationTest {
                 try {
                     assertThrows(InvalidRequestException.class,
                             () -> secrets.rotateSecret(request -> request.secretId(arn)));
+                    if (!database.cluster()) {
+                        assertEquals("InvalidDBInstanceState", assertThrows(RdsException.class,
+                                () -> rds.modifyDBInstance(request -> request.dbInstanceIdentifier(database.id())
+                                        .rotateMasterUserPassword(true).applyImmediately(true)))
+                                .awsErrorDetails().errorCode());
+                    }
 
                     assertEquals(1, secrets.describeSecret(request -> request.secretId(arn))
                             .versionIdsToStages().size());
@@ -238,28 +301,57 @@ class RdsManagedPasswordRotationIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(Copy.class)
+    void aDatabaseWithACopyKeepsItsPasswordWhereItIsManagedFromNowOn(Copy copy) throws Exception {
+        try (RdsClient rds = rdsClient(REGION, ACCOUNT); RdsClient elsewhere = rdsClient("eu-west-1", ACCOUNT);
+             SecretsManagerClient secrets = secrets(REGION, ACCOUNT)) {
+            ManagedDatabase database = copy.source(rds, "the-first-password");
+            try {
+                copy.create(rds, elsewhere, database.id());
+                try {
+                    database.modify(rds, true, null);
+
+                    String arn = database.describedSecret(rds).secretArn();
+                    assertEquals("the-first-password",
+                            password(secrets.getSecretValue(request -> request.secretId(arn))));
+                    assertEquals("the-first-password", storedPassword(database));
+                    assertEquals(1, secrets.describeSecret(request -> request.secretId(arn))
+                            .versionIdsToStages().size());
+                } finally {
+                    copy.delete(rds, elsewhere, database.id());
+                }
+            } finally {
+                database.delete(rds);
+            }
+        }
+    }
+
     /** The databases that start with the master user password of another, whose secret alone is rotated. */
     private enum Copy {
         INSTANCE_REPLICA, REPLICA_CLUSTER_OF_AN_INSTANCE, INSTANCE_REPLICA_OF_A_CLUSTER, REPLICA_CLUSTER,
         SECONDARY_CLUSTER, FORMER_PRIMARY_CLUSTER;
 
-        ManagedDatabase source(RdsClient rds) {
+        /** The database to copy, with {@code password}, or for null one that RDS manages. */
+        ManagedDatabase source(RdsClient rds, String password) {
             String id = "copied-" + UUID.randomUUID().toString().substring(0, 8);
-            String arn = switch (this) {
+            Boolean managed = password == null ? true : null;
+            MasterUserSecret secret = switch (this) {
                 case INSTANCE_REPLICA, REPLICA_CLUSTER_OF_AN_INSTANCE -> rds.createDBInstance(request -> request
                         .dbInstanceIdentifier(id).engine("postgres").engineVersion("16.3")
                         .dbInstanceClass("db.t3.micro").allocatedStorage(20).backupRetentionPeriod(1)
-                        .masterUsername("copyadmin").manageMasterUserPassword(true))
-                        .dbInstance().masterUserSecret().secretArn();
+                        .masterUsername("copyadmin").masterUserPassword(password).manageMasterUserPassword(managed))
+                        .dbInstance().masterUserSecret();
                 case INSTANCE_REPLICA_OF_A_CLUSTER -> rds.createDBCluster(request -> request.dbClusterIdentifier(id)
                         .engine("postgres").engineVersion("16.3").dbClusterInstanceClass("db.m5d.large")
-                        .allocatedStorage(100).masterUsername("copyadmin").manageMasterUserPassword(true))
-                        .dbCluster().masterUserSecret().secretArn();
+                        .allocatedStorage(100).masterUsername("copyadmin").masterUserPassword(password)
+                        .manageMasterUserPassword(managed)).dbCluster().masterUserSecret();
                 default -> rds.createDBCluster(request -> request.dbClusterIdentifier(id).engine("aurora-postgresql")
-                        .engineVersion("16.3").masterUsername("copyadmin").manageMasterUserPassword(true))
-                        .dbCluster().masterUserSecret().secretArn();
+                        .engineVersion("16.3").masterUsername("copyadmin").masterUserPassword(password)
+                        .manageMasterUserPassword(managed)).dbCluster().masterUserSecret();
             };
-            return new ManagedDatabase(id, this != INSTANCE_REPLICA && this != REPLICA_CLUSTER_OF_AN_INSTANCE, arn);
+            return new ManagedDatabase(id, this != INSTANCE_REPLICA && this != REPLICA_CLUSTER_OF_AN_INSTANCE,
+                    secret == null ? null : secret.secretArn());
         }
 
         void create(RdsClient rds, RdsClient elsewhere, String source) {
@@ -342,6 +434,38 @@ class RdsManagedPasswordRotationIntegrationTest {
                             .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("instanceadmin")
                             .manageMasterUserPassword(true)).dbInstance().masterUserSecret().secretArn();
             return new ManagedDatabase(id, cluster, arn);
+        }
+
+        /** One whose password the caller gives, so that RDS has no secret for it. */
+        static ManagedDatabase withPassword(RdsClient rds, boolean cluster, String password) {
+            String id = "managed-" + UUID.randomUUID().toString().substring(0, 8);
+            if (cluster) {
+                rds.createDBCluster(request -> request.dbClusterIdentifier(id).engine("aurora-postgresql")
+                        .masterUsername("clusteradmin").masterUserPassword(password));
+            } else {
+                rds.createDBInstance(request -> request.dbInstanceIdentifier(id).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("instanceadmin")
+                        .masterUserPassword(password));
+            }
+            return new ManagedDatabase(id, cluster, null);
+        }
+
+        void modify(RdsClient rds, boolean manage, String password) {
+            if (cluster) {
+                rds.modifyDBCluster(request -> request.dbClusterIdentifier(id).manageMasterUserPassword(manage)
+                        .masterUserPassword(password).applyImmediately(true));
+            } else {
+                rds.modifyDBInstance(request -> request.dbInstanceIdentifier(id).manageMasterUserPassword(manage)
+                        .masterUserPassword(password).applyImmediately(true));
+            }
+        }
+
+        MasterUserSecret describedSecret(RdsClient rds) {
+            return cluster
+                    ? rds.describeDBClusters(request -> request.dbClusterIdentifier(id))
+                            .dbClusters().getFirst().masterUserSecret()
+                    : rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                            .dbInstances().getFirst().masterUserSecret();
         }
 
         void delete(RdsClient rds) {
