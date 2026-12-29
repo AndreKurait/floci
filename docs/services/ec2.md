@@ -1477,18 +1477,26 @@ doesn't have. Without either, or with `NextToken` alone, everything that is left
 | DescribeSecurityGroups | 5 to 1000 | `InvalidParameterCombination`; group names are answered |
 | DescribeInstanceStatus | 5 or more, a page has at most 1000 | `InvalidParameterCombination` |
 | DescribeSnapshots | 5 or more, a page has at most 1000 | answered |
-| DescribeSecurityGroupRules, DescribeInternetGateways, DescribeNetworkAcls | 5 to 1000 | answered |
+| DescribeSecurityGroupRules, DescribeInternetGateways, DescribeNetworkAcls, DescribeVpcPeeringConnections, DescribeClientVpnEndpoints, DescribeClientVpnTargetNetworks, DescribeSpotInstanceRequests | 5 to 1000 | answered |
+| DescribeHosts | 5 to 500 | answered |
+| DescribeCapacityReservations | 1 to 1000 | answered |
 | DescribeNatGateways | 5 to 1000, otherwise `InvalidParameter` | answered |
-| DescribeVpcEndpoints, DescribeImages | a page has at most 1000 | answered |
+| DescribeVpcEndpoints, DescribeImages, DescribeFlowLogs, DescribePrefixLists, DescribeIamInstanceProfileAssociations | a page has at most 1000 | answered |
+| DescribeVolumesModifications | 5 or more, a page has at most 500 | answered |
+| DescribeTransitGateways, DescribeTransitGatewayAttachments, DescribeTransitGatewayVpcAttachments, DescribeTransitGatewayPeeringAttachments, DescribeTransitGatewayConnects, DescribeTransitGatewayRouteTables | up to 1000 | answered |
+| DescribeIpams, DescribeIpamScopes, DescribeIpamPools | 1 to 1000, otherwise `InvalidMaxResults` | answered |
+| DescribeManagedPrefixLists, DescribeAddressesAttribute | 1 to 100, otherwise `InvalidMaxResults` | answered |
 | DescribeLaunchTemplates | 1 to 200 | answered |
 
 A page size outside the range is `InvalidParameterValue` where the table names no other code. So is a token the action
-didn't issue, which DescribeLaunchTemplates refuses with `InvalidPaginationToken`. A `MaxResults` that isn't an integer
+didn't issue, which DescribeLaunchTemplates refuses with `InvalidPaginationToken` and DescribeFlowLogs with
+`InvalidParameter`. A `MaxResults` that isn't an integer
 is refused before `DryRun` is answered, one outside the range after it.
 
 The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
-IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates
-for one, so the actions listed as answered are those not known to refuse it.
+IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates,
+DescribeFlowLogs, DescribeHosts and DescribeAddressesAttribute among them, so the actions listed as answered are those
+not known to refuse it.
 
 ### Instances
 

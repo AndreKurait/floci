@@ -22,6 +22,7 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.getList;
 final class Ec2DescribePage {
 
     private static final String INVALID_VALUE = "InvalidParameterValue";
+    private static final String INVALID_SIZE = "Value (%d) for parameter MaxResults is invalid.";
 
     /** The limits of the actions that name the parameter {@code MaxResults} in their errors. */
     private static final Limits FROM_5_TO_1000 = new Limits(5, 1000, INVALID_VALUE,
@@ -42,22 +43,55 @@ final class Ec2DescribePage {
                     + "Member must have value less than or equal to 1000");
     private static final Limits OF_LAUNCH_TEMPLATES = new Limits(1, 200, INVALID_VALUE,
             "Maximum results allowed are between 1 and 200", "Maximum results allowed are between 1 and 200");
-    /** AWS documents no lower limit; a value below 1 counts as none given. */
+    private static final Limits OF_VOLUME_MODIFICATIONS = new Limits(5, 500, INVALID_VALUE,
+            "Value ( %d ) for parameter MaxResults is invalid. Expecting a value greater than 5.", null);
+    private static final Limits OF_ADDRESSES = new Limits(1, 100, "InvalidMaxResults",
+            "The specified maximum results (%d) must be greater than 0 and less than or equal to 100.",
+            "The specified maximum results (%d) must be greater than 0 and less than or equal to 100.");
+    private static final Limits OF_PREFIX_LISTS = new Limits(1, 100, "InvalidMaxResults",
+            "The requested max results (%d) is larger than limit (100).",
+            "The requested max results (%d) is larger than limit (100).");
+    private static final Limits OF_IPAM = new Limits(1, 1000, "InvalidMaxResults",
+            "The number of requested max results must be between 1 and 1000.",
+            "The number of requested max results must be between 1 and 1000.");
+    /** AWS documents no lower limit, or takes a value below the documented one; below 1 counts as none given. */
     private static final Limits CAPPED = new Limits(1, 1000, INVALID_VALUE, null, null);
+    private static final Limits UP_TO_1000 = new Limits(1, 1000, INVALID_VALUE, null, INVALID_SIZE);
 
     private static final Map<String, Limits> LIMITS = Map.ofEntries(
+            Map.entry("DescribeAddressesAttribute", OF_ADDRESSES),
+            Map.entry("DescribeCapacityReservations", documented(1, 1000)),
+            Map.entry("DescribeClientVpnEndpoints", documented(5, 1000)),
+            Map.entry("DescribeClientVpnTargetNetworks", documented(5, 1000)),
+            Map.entry("DescribeFlowLogs", CAPPED),
+            Map.entry("DescribeHosts", documented(5, 500)),
+            Map.entry("DescribeIamInstanceProfileAssociations", CAPPED),
             Map.entry("DescribeImages", CAPPED),
             Map.entry("DescribeInstanceStatus", FROM_5_CAPPED),
             Map.entry("DescribeInternetGateways", FROM_5_TO_1000),
+            Map.entry("DescribeIpamPools", OF_IPAM),
+            Map.entry("DescribeIpamScopes", OF_IPAM),
+            Map.entry("DescribeIpams", OF_IPAM),
             Map.entry("DescribeLaunchTemplates", OF_LAUNCH_TEMPLATES),
+            Map.entry("DescribeManagedPrefixLists", OF_PREFIX_LISTS),
             Map.entry("DescribeNatGateways", OF_NAT_GATEWAYS),
             Map.entry("DescribeNetworkAcls", FROM_5_TO_1000),
+            Map.entry("DescribePrefixLists", CAPPED),
             Map.entry("DescribeRouteTables", FROM_5_TO_100),
             Map.entry("DescribeSecurityGroupRules", OF_SECURITY_GROUPS),
             Map.entry("DescribeSecurityGroups", OF_SECURITY_GROUPS),
             Map.entry("DescribeSnapshots", FROM_5_CAPPED),
+            Map.entry("DescribeSpotInstanceRequests", documented(5, 1000)),
             Map.entry("DescribeSubnets", FROM_5_TO_1000),
+            Map.entry("DescribeTransitGatewayAttachments", UP_TO_1000),
+            Map.entry("DescribeTransitGatewayConnects", UP_TO_1000),
+            Map.entry("DescribeTransitGatewayPeeringAttachments", UP_TO_1000),
+            Map.entry("DescribeTransitGatewayRouteTables", UP_TO_1000),
+            Map.entry("DescribeTransitGatewayVpcAttachments", UP_TO_1000),
+            Map.entry("DescribeTransitGateways", UP_TO_1000),
+            Map.entry("DescribeVolumesModifications", OF_VOLUME_MODIFICATIONS),
             Map.entry("DescribeVpcEndpoints", CAPPED),
+            Map.entry("DescribeVpcPeeringConnections", FROM_5_TO_1000),
             Map.entry("DescribeVpcs", FROM_5_TO_1000));
 
     /**
@@ -115,12 +149,18 @@ final class Ec2DescribePage {
     }
 
     private AwsException invalidToken(String sent) {
-        if ("DescribeLaunchTemplates".equals(action)) {
-            return new AwsException("InvalidPaginationToken",
+        return switch (action) {
+            case "DescribeFlowLogs" -> new AwsException("InvalidParameter", "NextToken is not valid.", 400);
+            case "DescribeLaunchTemplates" -> new AwsException("InvalidPaginationToken",
                     "Invalid pagination token specified in the request.", 400);
-        }
-        return new AwsException(INVALID_VALUE, "Value ( " + XmlBuilder.cleaned(sent)
-                + " ) for parameter NextToken is invalid. The token is invalid.", 400);
+            default -> new AwsException(INVALID_VALUE, "Value ( " + XmlBuilder.cleaned(sent)
+                    + " ) for parameter NextToken is invalid. The token is invalid.", 400);
+        };
+    }
+
+    /** Limits AWS documents without showing the answer to a value outside them. */
+    private static Limits documented(int least, int most) {
+        return new Limits(least, most, INVALID_VALUE, INVALID_SIZE, INVALID_SIZE);
     }
 
     /**
