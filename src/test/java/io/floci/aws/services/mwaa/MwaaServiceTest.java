@@ -228,6 +228,26 @@ class MwaaServiceTest {
         assertThrows(AwsException.class, () -> mwaaService.getEnvironment("foreign-env"));
     }
 
+    // Catches: a name taken as the key of another environment, which is then moved from under its own name.
+    @Test
+    void aNameThatReadsAsTheKeyOfAnotherEnvironmentNamesNone() {
+        currentAccount = "111111111111";
+        currentRegion = "us-east-1";
+        for (String name : List.of("orders", "a/b")) {
+            Environment environment = new Environment();
+            environment.setName(name);
+            environment.setArn("arn:aws:airflow:us-east-1:111111111111:environment/" + name);
+            environmentStorage.putForAccount("111111111111", "orders".equals(name) ? "us-east-1/orders" : name,
+                    environment);
+        }
+
+        assertThrows(AwsException.class, () -> mwaaService.getEnvironment("us-east-1/orders"));
+        assertThrows(AwsException.class, () -> mwaaService.getEnvironment("111111111111/us-east-1/orders"));
+
+        assertEquals("orders", mwaaService.getEnvironment("orders").getName());
+        assertEquals("a/b", mwaaService.getEnvironment("a/b").getName());
+    }
+
     @Test
     void listMigratesMatchingLegacyEnvironmentAndRemovesTheOldKey() {
         Environment legacy = new Environment();

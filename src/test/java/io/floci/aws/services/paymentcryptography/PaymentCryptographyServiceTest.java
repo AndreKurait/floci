@@ -1675,6 +1675,26 @@ class PaymentCryptographyServiceTest {
                 replica.isUsingDefaultReplicationRegions());
     }
 
+    // Catches: a record without a Region in its key taken for one of every Region, and changed from another one.
+    @Test
+    void aKeyAndAnAliasSavedUnderTheOldNamesAreTheirRegionsAlone() {
+        InMemoryStorage<String, PaymentCryptographyKey> keys = new InMemoryStorage<>();
+        InMemoryStorage<String, PaymentCryptographyAlias> aliases = new InMemoryStorage<>();
+        PaymentCryptographyService old = new PaymentCryptographyService(keys, aliases,
+                new RegionResolver("us-east-1", "000000000000"), new PaymentCryptographyRequestContext());
+        PaymentCryptographyKey key = createKey("us-east-1");
+        keys.put(key.getKeyId(), key);
+        aliases.put("alias/team/old-key",
+                new PaymentCryptographyAlias("alias/team/old-key", "us-east-1", key.getArn(), key.getKeyId()));
+
+        assertNull(old.findAlias("eu-west-1", "alias/team/old-key"));
+        assertNull(old.findKey("eu-west-1", "alias/team/old-key"));
+        assertThrows(AwsException.class, () -> old.detachAlias("eu-west-1", "alias/team/old-key"));
+
+        assertEquals(key.getArn(), old.findAlias("us-east-1", "alias/team/old-key").getKeyArn());
+        assertEquals(key.getKeyId(), old.findKey("us-east-1", "alias/team/old-key").getKeyId());
+    }
+
     @Test
     void replicatingAKeySavedUnderTheOldNameKeepsOneRecordOfIt() {
         // A store written before the region became part of the name holds its keys under
