@@ -28,6 +28,8 @@ final class DynamoDbAttributeValueValidator {
 
     static final String FALSE_NULL = INVALID + "Null attribute value types must have the value of true";
 
+    static final String NULL_VALUE = "The supplied Item contains a null AttributeValue";
+
     // Rust's Debug format also escapes these Other_Grapheme_Extend characters.
     private static final Set<Integer> SPACING_GRAPHEME_EXTENDERS = Set.of(
             0x09BE, 0x09D7, 0x0B3E, 0x0B57, 0x0BBE, 0x0BD7, 0x0CC2, 0x0CD5, 0x0CD6, 0x0D3E, 0x0D57,
@@ -100,9 +102,22 @@ final class DynamoDbAttributeValueValidator {
     // DynamoDB checks each attribute in full before the next one.
     private static void requireAttributesInReadOrder(JsonNode attributes, int levels) {
         NativeDynamoDbJsonHandler.inReadOrder(attributes).forEach((name, value) -> {
+            requireNamedValue(name, value);
             requireName(name);
             requireStorableInReadOrder(value, levels);
         });
+    }
+
+    static void requireNamedValue(String name, JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE + ": " + name + " is null");
+        }
+    }
+
+    static void requireValue(JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE);
+        }
     }
 
     static void requireName(String name) {
@@ -122,6 +137,7 @@ final class DynamoDbAttributeValueValidator {
 
     // DynamoDB reads a value from start to end and refuses the first fault it meets.
     private static void requireStorableInReadOrder(JsonNode value, int levels) {
+        requireValue(value);
         if (levels < 1) {
             throw validationEx(NESTED_BEYOND_LIMIT);
         }
@@ -136,22 +152,23 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // A number set is read in full before its members are compared by value.
+    // A number set without a null is read in full before its members are compared by value.
     private static String setProblem(String setType, JsonNode members) {
         if (members.isEmpty()) {
             return emptySetProblem(setType);
         }
-        String nullProblem = nullMemberProblem(setType, members);
-        if (nullProblem != null) {
-            return nullProblem;
-        }
         if ("NS".equals(setType)) {
+            if (holdsNull(members)) {
+                DynamoDbNumberUtils.requireNumberSetInReadOrder(members);
+            }
             for (JsonNode member : members) {
                 String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
                 }
             }
+        } else if (holdsNull(members)) {
+            return nullMemberProblem(setType);
         }
         List<JsonNode> held = DynamoDbSetOrder.orderAtFirstRepeat(setType, members);
         if (held == null) {
@@ -174,11 +191,21 @@ final class DynamoDbAttributeValueValidator {
         };
     }
 
-    /** What DynamoDB answers to a set with a null member, or null when it has none. */
-    static String nullMemberProblem(String setType, JsonNode members) {
-        if (members.valueStream().noneMatch(JsonNode::isNull)) {
-            return null;
+    static void requireNoNullMember(String setType, JsonNode members) {
+        members.forEach(member -> requireNotNullMember(setType, member));
+    }
+
+    static void requireNotNullMember(String setType, JsonNode member) {
+        if (member.isNull()) {
+            throw validationEx(nullMemberProblem(setType));
         }
+    }
+
+    private static boolean holdsNull(JsonNode members) {
+        return members.valueStream().anyMatch(JsonNode::isNull);
+    }
+
+    private static String nullMemberProblem(String setType) {
         return INVALID + switch (setType) {
             case "NS" -> "Numeric sets may not contain null";
             case "BS" -> "Binary sets may not contain null or empty values";
@@ -291,25 +318,20 @@ final class DynamoDbAttributeValueValidator {
 
     static final String EMPTY_ATTRIBUTE_NAME = "Empty attribute name";
 
-    // A number fault, an empty number set and a repeated set member come without the start key.
+    // A number fault, a fault of a number set and a repeated set member come without the start key.
     static boolean olderValidatorNamesStartKey(String problem) {
-        return problem.startsWith("Supplied AttributeValue ")
+        return problem.startsWith("Supplied AttributeValue ") || problem.startsWith(NULL_VALUE)
                 || List.of(FALSE_NULL, EMPTY_ATTRIBUTE_NAME, NESTED_BEYOND_LIMIT, emptySetProblem("SS"),
-                        emptySetProblem("BS")).contains(problem);
+                        emptySetProblem("BS"), nullMemberProblem("SS"), nullMemberProblem("BS")).contains(problem);
     }
 
-    // DynamoDB's newer validator gives up on a value that is anything but one type it knows, and on a null in a set.
+    // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
     static boolean needsOlderValidator(JsonNode value) {
         if (!value.isObject()) {
-            return false;
+            return value.isNull();
         }
         if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
             return true;
-        }
-        for (String setType : SET_TYPES) {
-            if (value.path(setType).valueStream().anyMatch(JsonNode::isNull)) {
-                return true;
-            }
         }
         for (JsonNode member : value.path("M")) {
             if (needsOlderValidator(member)) {
@@ -321,7 +343,7 @@ final class DynamoDbAttributeValueValidator {
                 return true;
             }
         }
-        return false;
+        return SET_TYPES.stream().anyMatch(setType -> holdsNull(value.path(setType)));
     }
 
     // DynamoDB reads a null member as one it does not know.
@@ -369,7 +391,6 @@ final class DynamoDbAttributeValueValidator {
             requireBase64Text(value.get("B"));
         }
         if (value.has("BS")) {
-            // A null member is refused once the value is read, in the words for a set.
             value.get("BS").valueStream().filter(member -> !member.isNull())
                     .forEach(DynamoDbAttributeValueValidator::requireBase64Text);
         }
