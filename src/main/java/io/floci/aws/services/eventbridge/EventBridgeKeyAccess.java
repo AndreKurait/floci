@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.secretsmanager.ManagedSecretCallerAccess;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -24,7 +25,8 @@ import java.util.function.BiFunction;
  * operation ({@link IamAuthorizedActions#forwarded}). For an event bus and an archive EventBridge needs its own, as its
  * service principal ({@link IamAuthorizedActions#principalKey}): those the key policies in the
  * <a href="https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html">guide</a> give
- * it. A connection's key is used by AWS Secrets Manager, on behalf of the caller alone.
+ * it. A connection's key is used by AWS Secrets Manager, on behalf of the caller alone, who needs Secrets Manager's own
+ * permissions for the connection's secret, too.
  *
  * <p>The key itself is looked at whether enforcement is on or off, as far as an AWS source says what EventBridge
  * answers: one that is not symmetric is refused, and so is an alias an event bus is given that names no key. With
@@ -38,14 +40,21 @@ public class EventBridgeKeyAccess {
     private static final String EVENTS = "events";
     private static final String ACCESS_DENIED = "AccessDeniedException";
     private static final String NOT_FOUND = "NotFoundException";
+    private static final List<String> WRITE_VALUE_ACTIONS =
+            List.of("secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue");
+    private static final List<String> CREATE_SECRET_ACTIONS = List.of("secretsmanager:CreateSecret",
+            "secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue");
 
     private final CallerKeyRequests requests;
     private final ForwardedRequestAuthorizer forwarded;
+    private final ManagedSecretCallerAccess secrets;
 
     @Inject
-    public EventBridgeKeyAccess(CallerKeyRequests requests, ForwardedRequestAuthorizer forwarded) {
+    public EventBridgeKeyAccess(CallerKeyRequests requests, ForwardedRequestAuthorizer forwarded,
+                                ManagedSecretCallerAccess secrets) {
         this.requests = requests;
         this.forwarded = forwarded;
+        this.secrets = secrets;
     }
 
     /** What an operation asks before it gives an event bus, an archive or a connection a key. */
@@ -69,6 +78,14 @@ public class EventBridgeKeyAccess {
          * @throws AwsException {@code AccessDeniedException}, or {@code ValidationException}
          */
         default void requireTakenOff(String busArn, String key) { }
+
+        /**
+         * Refuses having the secret of a connection written: {@code secretArn} given a new value, or for null the one
+         * {@code name} made, with {@code key}, which may be null.
+         *
+         * @throws AwsException {@code AccessDeniedException}
+         */
+        default void requireSecret(String name, String secretArn, String key, String region) { }
 
         /** As {@link #require}, where {@code key} may name none. */
         default void requireNamed(String holderArn, String key) {
@@ -109,9 +126,35 @@ public class EventBridgeKeyAccess {
                 EventBridgeKeyAccess::archiveKeyDenied);
     }
 
-    /** The use {@code CreateConnection} or {@code UpdateConnection}, the {@code operation}, makes of a key. */
+    /**
+     * The use {@code CreateConnection} or {@code UpdateConnection}, the {@code operation}, makes of a key and of the
+     * connection's secret: "To successfully create or update a connection, you must use an account that has permission
+     * to use Secrets Manager"
+     * (<a href="https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-target-connection-auth.html">guide</a>).
+     * The actions are those the handler of {@code AWS::Events::Connection} needs for the operation.
+     */
     public KeyUse ofConnection(Caller caller, String operation) {
-        return (secretArn, key) -> requireCallers(operation, caller, secretArn, key, false);
+        return new KeyUse() {
+            @Override
+            public void require(String secretArn, String key) {
+                requireCallers(operation, caller, secretArn, key, false);
+            }
+
+            @Override
+            public void requireSecret(String name, String secretArn, String key, String region) {
+                try {
+                    if (secretArn == null) {
+                        secrets.requireMayCreate(caller, EVENTS, CREATE_SECRET_ACTIONS, name, List.of(), key, region);
+                        return;
+                    }
+                    secrets.requireMay(caller, EVENTS, "secretsmanager:UpdateSecret", secretArn, key);
+                    WRITE_VALUE_ACTIONS.forEach(action -> secrets.requireMay(caller, EVENTS, action, secretArn));
+                } catch (AwsException refusal) {
+                    throw "AccessDenied".equals(refusal.getErrorCode())
+                            ? new AwsException(ACCESS_DENIED, refusal.getMessage(), 400) : refusal;
+                }
+            }
+        };
     }
 
     /**

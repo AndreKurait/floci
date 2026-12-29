@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code Arn}, {@code ArnForPolicy} and {@code SecretArn}. An {@code AWS::Events::ApiDestination}
  * can take the connection's ARN, a description change updates the connection in place, a dropped
  * description stays and an empty one clears it, dropped Kms and connectivity settings are cleared, dropping a property the service cannot clear is refused, a failed
- * update rolls the connection back, and the stack delete removes the connection.
+ * update rolls the connection and its secret's value back, and the stack delete removes both.
  */
 @QuarkusTest
 class CloudFormationEventsConnectionIntegrationTest {
@@ -165,13 +165,19 @@ class CloudFormationEventsConnectionIntegrationTest {
 
         // The connection is updated first; the destination after it points at a connection that
         // does not exist, so the update fails and the connection has to go back to "first".
-        updateStack(stack, withBrokenDestination(template(connection(name, "second"), false)));
+        Map<String, Object> second = connection(name, "second");
+        second.put("AuthParameters", Map.of("ApiKeyAuthParameters",
+                Map.of("ApiKeyName", "Authorization", "ApiKeyValue", "another")));
+        updateStack(stack, withBrokenDestination(template(second, false)));
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals("first", describeConnection(name).then().statusCode(200).extract().jsonPath()
                 .getString("Description"));
         assertEquals("AUTHORIZED", describeConnection(name).then().statusCode(200).extract().jsonPath()
                 .getString("ConnectionState"));
+        assertEquals("{\"api_key_name\":\"Authorization\",\"api_key_value\":\"Bearer tok-123\"}",
+                secretValue(describeConnection(name).jsonPath().getString("SecretArn")).then().statusCode(200)
+                        .extract().jsonPath().getString("SecretString"));
     }
 
     @Test
@@ -179,11 +185,14 @@ class CloudFormationEventsConnectionIntegrationTest {
         String name = "orders-" + suffix();
         String stack = createStack(template(connection(name, null), false));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
-        describeConnection(name).then().statusCode(200);
+        String secret = describeConnection(name).then().statusCode(200).extract().jsonPath().getString("SecretArn");
+        secretValue(secret).then().statusCode(200);
 
         deleteStack(stack);
 
         assertEquals("ResourceNotFoundException", describeConnection(name).then().statusCode(400)
+                .extract().jsonPath().getString("__type"));
+        assertEquals("ResourceNotFoundException", secretValue(secret).then().statusCode(400)
                 .extract().jsonPath().getString("__type"));
     }
 
@@ -234,6 +243,12 @@ class CloudFormationEventsConnectionIntegrationTest {
     private static Response events(String action, Map<String, ?> body) throws Exception {
         return given().contentType("application/x-amz-json-1.1").header("Authorization", EVENTS_AUTH)
                 .header("X-Amz-Target", "AWSEvents." + action).body(MAPPER.writeValueAsString(body)).post("/");
+    }
+
+    private static Response secretValue(String secretArn) {
+        return given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "secretsmanager.GetSecretValue")
+                .body("{\"SecretId\":\"" + secretArn + "\"}").post("/");
     }
 
     private static Response describeConnection(String name) throws Exception {
