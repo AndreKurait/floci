@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -3089,9 +3090,14 @@ public class NativeDynamoDbJsonHandler {
         return new AwsException("ValidationException", "One or more parameter values were invalid: " + problem, 400);
     }
 
+    private static final List<String> GLOBAL_TABLE_SETTINGS_MODES =
+            List.of("ENABLED", "ENABLED_WITH_OVERRIDES", "DISABLED");
+
     // DynamoDB lists the members in this order, whatever order the request gives them, and reports the first 10.
     private static List<String> createTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
+        addOlderEnumError(request, "GlobalTableSettingsReplicationMode", "globalTableSettingsReplicationMode",
+                GLOBAL_TABLE_SETTINGS_MODES, violations);
         forEachMember(request.path("GlobalSecondaryIndexes"), "globalSecondaryIndexes",
                 (index, member) -> addIndexViolations(index, member, true, violations));
         addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
@@ -3102,13 +3108,15 @@ public class NativeDynamoDbJsonHandler {
         addAttributeDefinitionViolations(request, violations);
         forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
                 (index, member) -> addIndexViolations(index, member, false, violations));
+        forEachMember(request.path("VectorIndexes"), "vectorIndexes",
+                (index, member) -> addVectorIndexViolations(index, member, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
     private static List<String> updateTableViolations(JsonNode request) {
         List<String> violations = new ArrayList<>();
         addOlderEnumError(request, "GlobalTableSettingsReplicationMode", "globalTableSettingsReplicationMode",
-                List.of("ENABLED", "ENABLED_WITH_OVERRIDES", "DISABLED"), violations);
+                GLOBAL_TABLE_SETTINGS_MODES, violations);
         addEmptyListError(request, "ReplicaUpdates", "replicaUpdates", violations);
         forEachMember(request.path("ReplicaUpdates"), "replicaUpdates", (update, member) -> {
             for (String action : REPLICA_SETTING_ACTIONS) {
@@ -4757,8 +4765,10 @@ public class NativeDynamoDbJsonHandler {
         }
         node.set("KeySchema", keySchemaArray);
 
+        // DynamoDB answers them by name, whatever the order they were sent in.
         ArrayNode attrDefsArray = objectMapper.createArrayNode();
-        for (AttributeDefinition ad : table.getAttributeDefinitions()) {
+        for (AttributeDefinition ad : table.getAttributeDefinitions().stream()
+                .sorted(Comparator.comparing(AttributeDefinition::getAttributeName)).toList()) {
             ObjectNode adNode = objectMapper.createObjectNode();
             adNode.put("AttributeName", ad.getAttributeName());
             adNode.put("AttributeType", ad.getAttributeType());
