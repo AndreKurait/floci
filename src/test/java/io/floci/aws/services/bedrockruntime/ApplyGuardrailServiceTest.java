@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -20,11 +22,13 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,24 +38,42 @@ class ApplyGuardrailServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String GUARDRAIL_ARN = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr0000000001";
+    private static final Caller CALLER = Caller.signer(null);
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final BedrockService bedrock = mock(BedrockService.class);
+    private final GuardrailKeyAccess keyAccess = mock(GuardrailKeyAccess.class);
     private final List<ObjectNode> classifierRequests = new ArrayList<>();
     private ApplyGuardrailService service;
 
     @BeforeEach
     void setUp() {
-        service = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks(null, (model, request) -> {
+        service = new ApplyGuardrailService(bedrock, keyAccess, new GuardrailSemanticChecks(null, (model, request) -> {
             throw new AssertionError("The classifier must not be called");
         }));
         // The stored guardrail's ARN is one of the caller's, in its Region; BedrockServiceTest decides which are.
         when(bedrock.namesCallersGuardrail(AwsArnUtils.parse(GUARDRAIL_ARN), REGION)).thenReturn(true);
     }
 
+    /** Neither evaluation reads a text for a caller who may not use the guardrail's key. */
+    @Test
+    void aCallerWhoMayNotUseTheGuardrailsKeyIsRefused() {
+        Guardrail guardrail = new Guardrail();
+        when(bedrock.getGuardrail("gr0000000001", "DRAFT", REGION)).thenReturn(guardrail);
+        AwsException refused = new AwsException("AccessDeniedException", "no key", 403);
+        doThrow(refused).when(keyAccess).require("ApplyGuardrail", CALLER, guardrail);
+        ObjectNode request = mapper.createObjectNode().put("source", "INPUT");
+        request.putArray("content").addObject().putObject("text").put("text", "hi");
+
+        assertSame(refused, assertThrows(AwsException.class,
+                () -> service.apply(REGION, "gr0000000001", "DRAFT", request, CALLER)));
+        assertSame(refused, assertThrows(AwsException.class,
+                () -> service.requireGuardrail(REGION, CALLER, "gr0000000001", "DRAFT", false, false)));
+    }
+
     /** A service whose semantic checks are on, the classifier answering with {@code classify}. */
     private ApplyGuardrailService semanticService(Function<ObjectNode, ObjectNode> classify) {
-        return new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge", (model, request) -> {
+        return new ApplyGuardrailService(bedrock, keyAccess, new GuardrailSemanticChecks("judge", (model, request) -> {
             assertEquals("judge", model);
             classifierRequests.add(request);
             return classify.apply(request);
@@ -422,7 +444,7 @@ class ApplyGuardrailServiceTest {
                 .put("text", "Roast it for an hour.");
         answer.put("stopReason", "end_turn");
 
-        ObjectNode response = new ConverseGuardrail(service, REGION, mapper, converse).converse(converse,
+        ObjectNode response = new ConverseGuardrail(service, REGION, CALLER, mapper, converse).converse(converse,
                 modelRequest -> answer);
 
         assertEquals("end_turn", response.path("stopReason").stringValue());
@@ -442,7 +464,8 @@ class ApplyGuardrailServiceTest {
         });
         // The clock starts two budgets behind and catches up while the classifier answers.
         AtomicLong lag = new AtomicLong(2 * budget);
-        ApplyGuardrailService slow = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
+        ApplyGuardrailService slow = new ApplyGuardrailService(bedrock, keyAccess,
+                new GuardrailSemanticChecks("judge",
                 (model, request) -> {
                     lag.set(0);
                     return classifierAnswer("{\"topics\":[{\"name\":\"Cooking\",\"detected\":false}]}");
@@ -736,11 +759,11 @@ class ApplyGuardrailServiceTest {
         String id = groundingGuardrail();
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.requireGuardrail(REGION, id, "DRAFT", true, false));
+                () -> service.requireGuardrail(REGION, CALLER, id, "DRAFT", true, false));
 
         assertTrue(error.getMessage().startsWith("The provided request does not contain the query."),
                 error.getMessage());
-        service.requireGuardrail(REGION, id, "DRAFT", true, true);
+        service.requireGuardrail(REGION, CALLER, id, "DRAFT", true, true);
     }
 
     @Test
@@ -955,7 +978,8 @@ class ApplyGuardrailServiceTest {
     @Test
     void classifierTextsAreSearchedUnderTheRegexDeadline() {
         String id = guardrailWith(piiPolicy(entity("NAME", "BLOCK")));
-        ApplyGuardrailService semantic = new ApplyGuardrailService(bedrock, new GuardrailSemanticChecks("judge",
+        ApplyGuardrailService semantic = new ApplyGuardrailService(bedrock, keyAccess,
+                new GuardrailSemanticChecks("judge",
                 (model, request) -> classifierAnswer(piiAnswer("NAME=Mary"))), 1L, System::nanoTime);
 
         AwsException error = assertThrows(AwsException.class,

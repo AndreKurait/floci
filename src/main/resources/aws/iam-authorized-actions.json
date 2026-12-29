@@ -12254,6 +12254,176 @@
         }
       ]
     },
+    "bedrock": {
+      "ApplyGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias",
+            "kms:ViaService"
+          ]
+        }
+      ],
+      "CreateGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ],
+      "CreateGuardrailVersion": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "GetGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        }
+      ],
+      "UpdateGuardrail": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:EncryptionContext:*",
+            "kms:EncryptionContextKeys",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias"
+          ]
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "bedrock",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        }
+      ]
+    },
     "dms": {
       "CreateEndpoint": [
         {

@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsEventStreamDecoder;
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -32,6 +33,7 @@ final class ConverseGuardrailFixture {
     static final String MASKED_TERM = "ORDER-123";
     static final String MASK = "{OrderId}";
     static final String REGION = "us-east-1";
+    static final Caller CALLER = Caller.signer("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE");
     /** The input tags of {@code tagSuffix} {@code abc}. */
     static final String OPEN_TAG = "<amazon-bedrock-guardrails-guardContent_abc>";
     static final String CLOSE_TAG = "</amazon-bedrock-guardrails-guardContent_abc>";

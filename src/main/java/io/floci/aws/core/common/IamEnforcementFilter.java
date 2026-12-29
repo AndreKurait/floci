@@ -401,6 +401,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         BedrockApiKeys.ApiKey apiKey = ctx.getProperty(BedrockApiKeys.PROPERTY) instanceof BedrockApiKeys.ApiKey key
                 && apiKeyRoute(ctx) != null ? key : null;
         String akid = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
+        if (apiKey != null) {
+            requestContext.recordApiKey(auth, akid);
+        }
         if (LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return; // root bypass
         }
@@ -3055,8 +3058,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (!enforces() || authorizationHeader == null) {
             return false;
         }
-        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
-        if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid) || extractCredentialScope(authorizationHeader) == null) {
+        String akid = callerKeyId(authorizationHeader);
+        if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid) || !namesCaller(authorizationHeader)) {
             return false;
         }
         String accountId = resolveCredentialAccountId(akid, authorizationHeader);
@@ -3094,10 +3097,26 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * Whether a key other than an account's root key is refused from a signature: an inactive access key, or a
      * long-term API key's credential id, which stands for its user only behind the key's own secret, presented as a
-     * bearer token.
+     * bearer token, as the one this request carries is.
      */
     private boolean revokedSignatureKey(String akid, boolean accountRootKey) {
-        return !accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid));
+        return !accountRootKey && (iamService.isInactiveAccessKey(akid)
+                || iamService.isApiKeyId(akid) && !requestContext.carriesApiKeyOf(akid));
+    }
+
+    /**
+     * The ID of the key {@code authorizationHeader} is signed with, or of the credential an API key in it stands for,
+     * which this request was decided for; null for a header that names neither.
+     */
+    private String callerKeyId(String authorizationHeader) {
+        return requestContext.apiKey(authorizationHeader).map(RequestContext.PresentedApiKey::credentialId)
+                .orElseGet(() -> accountResolver.extractAccessKeyId(authorizationHeader));
+    }
+
+    /** Whether {@code authorizationHeader} says who makes the request: a usable API key, or a signature's scope. */
+    private boolean namesCaller(String authorizationHeader) {
+        return requestContext.apiKey(authorizationHeader).isPresent()
+                || extractCredentialScope(authorizationHeader) != null;
     }
 
     /**
@@ -3370,6 +3389,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     private boolean knowsSigner(String authorizationHeader) {
+        if (requestContext.apiKey(authorizationHeader).isPresent()) {
+            return true;
+        }
         String akid = authorizationHeader == null ? null : accountResolver.extractAccessKeyId(authorizationHeader);
         return LEGACY_ACCESS_KEY_ID.equals(akid) || akid != null && extractCredentialScope(authorizationHeader) != null
                 && (akid.equals(resolveCredentialAccountId(akid, authorizationHeader))
@@ -3405,7 +3427,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         StoredResourceArns service = forwardedService(use);
-        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        String akid = callerKeyId(authorizationHeader);
         if (service == null || akid == null) {
             return Optional.empty();
         }
@@ -3422,8 +3444,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private Map<String, List<String>> forwardedContext(String authorizationHeader, IamAuthorizedActions.Forwarded use,
                                                        String target, String region, JsonNode request) {
         return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(),
-                resolveCredentialAccountId(accountResolver.extractAccessKeyId(authorizationHeader),
-                        authorizationHeader), request, requestContext.getForwardedVia());
+                resolveCredentialAccountId(callerKeyId(authorizationHeader), authorizationHeader), request,
+                requestContext.getForwardedVia());
     }
 
     private void authorizeAdditionalResource(
@@ -3617,11 +3639,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (authorizationHeader == null) {
             return Optional.empty();
         }
-        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        String akid = callerKeyId(authorizationHeader);
         if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
         }
-        if (extractCredentialScope(authorizationHeader) == null) {
+        if (!namesCaller(authorizationHeader)) {
             return Optional.empty();
         }
         // Refused below in the vocabulary of the action's service, the one serving the request: S3 answers a
@@ -4304,7 +4326,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * key for, or its account's root.
      */
     public String signerArn(String authorizationHeader) {
-        String akid = authorizationHeader == null ? null : accountResolver.extractAccessKeyId(authorizationHeader);
+        String akid = authorizationHeader == null ? null : callerKeyId(authorizationHeader);
         return Optional.ofNullable(akid).flatMap(iamService::resolveCallerArn)
                 .orElseGet(() -> accountRootArns(resolveCredentialAccountId(akid, authorizationHeader)).callerArn());
     }
@@ -4613,6 +4635,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * default account when neither resolves.
      */
     private String resolveCredentialAccountId(String akid, String authorizationHeader) {
+        Optional<RequestContext.PresentedApiKey> apiKey = requestContext.apiKey(authorizationHeader);
+        if (apiKey.isPresent()) {
+            return apiKey.get().accountId();
+        }
         if (akid != null && !AccountResolver.isAccountId(akid)) {
             Optional<String> credentialAccount = sessionAccountLookup.resolveAccountId(akid);
             if (credentialAccount.isPresent()) {

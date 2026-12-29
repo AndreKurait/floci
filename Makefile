@@ -1659,6 +1659,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_elasticache_kms_permissions.py \
 	tools/aws/sources/dms-kms-permissions.json tools/aws/fetch_dms_kms_permissions.py \
 	tools/aws/test_fetch_dms_kms_permissions.py \
+	tools/aws/sources/bedrock-kms-permissions.json tools/aws/fetch_bedrock_kms_permissions.py \
+	tools/aws/test_fetch_bedrock_kms_permissions.py \
 	tools/aws/sources/pipes-kms-permissions.json tools/aws/fetch_pipes_kms_permissions.py \
 	tools/aws/test_fetch_pipes_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \

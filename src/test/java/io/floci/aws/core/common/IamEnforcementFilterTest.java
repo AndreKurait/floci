@@ -2146,6 +2146,30 @@ class IamEnforcementFilterTest {
         assertEquals(List.of("SHORT_TERM"), context.getValue().get("bedrock:BearerTokenType"));
     }
 
+    /** What a handler checks later is checked for the key's user too, by the header this request came with alone. */
+    @Test
+    void aHandlersLaterChecksAreThoseOfTheRequestsApiKey() {
+        String header = "Bearer long-term-secret";
+        ContainerRequestContext containerRequest = apiKeyRequest(header);
+        when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
+                "ACCAKEYCREDENTIAL", null, null, "000000000000", false, BedrockApiKeys.SIGNING_NAME));
+        when(iamService.isApiKeyId("ACCAKEYCREDENTIAL")).thenReturn(true);
+        when(iamService.resolveCallerContext(eq("ACCAKEYCREDENTIAL"), any())).thenReturn(CallerContext.of(List.of()));
+        when(iamService.resolveCallerArn("ACCAKEYCREDENTIAL"))
+                .thenReturn(Optional.of("arn:aws:iam::000000000000:user/writer"));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        IamEnforcementFilter filter = newFilter(resourceInfo(BedrockRuntimeController.class));
+
+        assertFalse(filter.checksCaller(header));
+        filter.filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+        assertTrue(filter.checksCaller(header));
+        assertEquals("arn:aws:iam::000000000000:user/writer", filter.signerArn(header));
+        assertFalse(filter.checksCaller("Bearer another-secret"));
+    }
+
     @Test
     void aLongTermApiKeyIsServedAsItsUserWhenAllowedBothActions() {
         ContainerRequestContext containerRequest = apiKeyRequest("Bearer long-term-secret");

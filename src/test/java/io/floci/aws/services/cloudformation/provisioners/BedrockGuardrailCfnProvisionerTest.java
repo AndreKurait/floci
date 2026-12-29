@@ -5,9 +5,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
@@ -26,9 +29,15 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class BedrockGuardrailCfnProvisionerTest {
 
@@ -53,6 +62,8 @@ class BedrockGuardrailCfnProvisionerTest {
 
     private StorageFactory storage;
     private BedrockService bedrock;
+    private final GuardrailKeyAccess keyAccess = mock(GuardrailKeyAccess.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private BedrockGuardrailCfnProvisioner provisioner;
 
     @BeforeEach
@@ -60,7 +71,8 @@ class BedrockGuardrailCfnProvisionerTest {
         storage = StorageFactories.open(StorageFactories.config(directory, "000000000000"), "memory");
         bedrock = new BedrockService(storage, new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper(),
                 mock(KmsService.class));
-        provisioner = new BedrockGuardrailCfnProvisioner(bedrock, CfnResourceAccesses.unchecked());
+        provisioner = new BedrockGuardrailCfnProvisioner(bedrock, CfnResourceAccesses.unchecked(), keyAccess,
+                operationCaller);
     }
 
     @AfterEach
@@ -156,6 +168,29 @@ class BedrockGuardrailCfnProvisionerTest {
         provisioner.delete(guardrail, REGION);
         provisioner.delete(guardrail, REGION);
         assertThrows(AwsException.class, () -> guardrail(guardrail));
+    }
+
+    /** The key is asked for as the stack's caller before anything is made or changed, not for new tags alone. */
+    @Test
+    void aCallerWhoMayNotUseTheKeyMakesAndChangesNothing() {
+        Caller caller = Caller.signer("caller");
+        when(operationCaller.caller(REGION)).thenReturn(caller);
+        AwsException refused = new AwsException("AccessDeniedException", "no key", 403);
+        StackResource resource = created(GUARDRAIL, BEFORE);
+        doThrow(refused).when(keyAccess).requireNamed(any(), eq(caller), any(), eq(REGION));
+        doThrow(refused).when(keyAccess).require(eq("CreateGuardrailVersion"), eq(caller), any());
+
+        assertSame(refused, assertThrows(AwsException.class, () -> created(GUARDRAIL, AFTER)));
+        assertEquals(1, bedrock.listGuardrails(null, null, null, REGION).items().size());
+        assertSame(refused, assertThrows(AwsException.class, () -> created(VERSION,
+                json("{\"GuardrailIdentifier\":\"" + resource.getPhysicalId() + "\"}"))));
+        assertThrows(AwsException.class, () -> bedrock.getGuardrail(resource.getPhysicalId(), "1", REGION));
+
+        StackResource updated = provisionUpdate(provisioner, resource, AFTER,
+                standalone(resource.getPhysicalId(), BEFORE));
+        assertEquals("CREATE_FAILED", updated.getStatus());
+        assertEquals("before", guardrail(resource).getName());
+        verify(keyAccess).requireNamed(eq("UpdateGuardrail"), eq(caller), any(), eq(REGION));
     }
 
     /** A stack from before the types were provisioned names a guardrail that was never made. */

@@ -19,6 +19,7 @@ import java.util.function.Consumer;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_INPUT;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_OUTPUT;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_WORD;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.CALLER;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.CLOSE_TAG;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.GUARDRAIL_ID;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.MASK;
@@ -55,12 +56,13 @@ class InvokeModelGuardTest {
     void refuseTheUnknownGuardrail() {
         doThrow(new AwsException("ValidationException",
                 "The guardrail identifier or version provided in the request does not exist.", 400))
-                .when(guardrails).requireGuardrail(eq(REGION), eq(UNKNOWN_ID), any(), anyBoolean(), anyBoolean());
+                .when(guardrails).requireGuardrail(eq(REGION), eq(CALLER), eq(UNKNOWN_ID), any(), anyBoolean(),
+                        anyBoolean());
     }
 
     private InvokeModelGuard guard(String identifier, String version, String trace) {
         return new InvokeModelGuard(guardrails, REGION, mapper,
-                new InvokeModelGuard.Headers(identifier, version, trace));
+                new InvokeModelGuard.Headers(identifier, version, trace, CALLER));
     }
 
     private InvokeModelGuard guard(String trace) {

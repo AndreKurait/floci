@@ -3,7 +3,9 @@ package io.floci.aws.services.bedrockruntime;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +28,7 @@ import java.util.function.LongSupplier;
 public class ApplyGuardrailService {
 
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+    private static final String OPERATION = "ApplyGuardrail";
     private static final String VALIDATION = "ValidationException";
     private static final String MISSING = "The guardrail identifier or version provided in the request does not exist.";
     private static final String GROUNDING_REQUIRES = " Grounding source, query and content to guard are required for "
@@ -38,41 +41,56 @@ public class ApplyGuardrailService {
     private static final long REGEX_BUDGET_NANOS = 1_000_000_000L;
 
     private final BedrockService bedrockService;
+    private final GuardrailKeyAccess keyAccess;
     private final GuardrailSemanticChecks semanticChecks;
     private final long regexBudgetNanos;
     private final LongSupplier nanoTime;
 
     @Inject
-    public ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks) {
-        this(bedrockService, semanticChecks, REGEX_BUDGET_NANOS, System::nanoTime);
+    public ApplyGuardrailService(BedrockService bedrockService, GuardrailKeyAccess keyAccess,
+            GuardrailSemanticChecks semanticChecks) {
+        this(bedrockService, keyAccess, semanticChecks, REGEX_BUDGET_NANOS, System::nanoTime);
     }
 
     /**
      * {@code regexBudgetNanos} is how long the regexes of one request may run, once the classifier has answered,
      * from the time {@code nanoTime} reads.
      */
-    ApplyGuardrailService(BedrockService bedrockService, GuardrailSemanticChecks semanticChecks,
-            long regexBudgetNanos, LongSupplier nanoTime) {
+    ApplyGuardrailService(BedrockService bedrockService, GuardrailKeyAccess keyAccess,
+            GuardrailSemanticChecks semanticChecks, long regexBudgetNanos, LongSupplier nanoTime) {
         this.bedrockService = bedrockService;
+        this.keyAccess = keyAccess;
         this.semanticChecks = semanticChecks;
         this.regexBudgetNanos = regexBudgetNanos;
         this.nanoTime = nanoTime;
     }
 
     /**
-     * Refuses what ApplyGuardrail would refuse by its path alone, a misshapen guardrail or a version that does not
-     * exist, and, when the guardrail checks grounding, an evaluation that will carry no grounding source, or no query.
+     * Refuses what ApplyGuardrail would refuse {@code caller} by its path alone, a misshapen guardrail, a version that
+     * does not exist or one with a key the caller may not use, and, when the guardrail checks grounding, an evaluation
+     * that will carry no grounding source, or no query.
      */
-    public void requireGuardrail(String region, String identifier, String version, boolean groundingSource,
-            boolean query) {
+    public void requireGuardrail(String region, Caller caller, String identifier, String version,
+            boolean groundingSource, boolean query) {
         ApplyGuardrailRequestShapes.checkPath(region, identifier, version);
         Guardrail guardrail = guardrail(region, identifier, version);
+        keyAccess.require(OPERATION, caller, guardrail);
         if (configured(guardrail.getContextualGroundingPolicy(), "filters")) {
             requireGrounding(groundingSource, query);
         }
     }
 
-    /** Answers {@code request}, an {@code ApplyGuardrail} body, with the {@code ApplyGuardrail} response body. */
+    /** As {@link #apply(String, String, String, JsonNode)}, for the request {@code caller} makes of its own. */
+    public ObjectNode apply(String region, String identifier, String version, JsonNode request, Caller caller) {
+        ApplyGuardrailRequestShapes.check(region, identifier, version, request);
+        keyAccess.require(OPERATION, caller, guardrail(region, identifier, version));
+        return apply(region, identifier, version, request);
+    }
+
+    /**
+     * Answers {@code request}, an {@code ApplyGuardrail} body, with the {@code ApplyGuardrail} response body, for a
+     * caller {@link #requireGuardrail} let use the guardrail.
+     */
     public ObjectNode apply(String region, String identifier, String version, JsonNode request) {
         long started = nanoTime.getAsLong();
         ApplyGuardrailRequestShapes.check(region, identifier, version, request);

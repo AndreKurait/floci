@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
@@ -11,6 +12,7 @@ import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
 import io.floci.aws.services.iam.CallerIdentityArn;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -27,6 +29,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -56,26 +59,37 @@ public class BedrockController {
     private final RequestContext requestContext;
     private final IamService iamService;
     private final BedrockInvocationLoggingService invocationLoggingService;
+    private final GuardrailKeyAccess keyAccess;
 
     @Inject
     public BedrockController(BedrockService bedrockService, RegionResolver regionResolver,
                              ObjectMapper objectMapper, RequestContext requestContext, IamService iamService,
-                             BedrockInvocationLoggingService invocationLoggingService) {
+                             BedrockInvocationLoggingService invocationLoggingService,
+                             GuardrailKeyAccess keyAccess) {
         this.bedrockService = bedrockService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
         this.iamService = iamService;
         this.invocationLoggingService = invocationLoggingService;
+        this.keyAccess = keyAccess;
+    }
+
+    /** Who a request to AWS KMS is made as: whoever made the one being served, with a signature or an API key. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     // Guardrails
 
     @POST
     @Path("/guardrails")
-    public Response createGuardrail(@Context HttpHeaders headers, String body) {
+    public Response createGuardrail(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
-        Guardrail guardrail = bedrockService.createGuardrail(readTree(body), region);
+        JsonNode request = readTree(body);
+        keyAccess.requireNamed("CreateGuardrail", caller(headers, uriInfo), request, region);
+        Guardrail guardrail = bedrockService.createGuardrail(request, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("guardrailId", guardrail.getGuardrailId());
@@ -89,18 +103,21 @@ public class BedrockController {
     @Path("/guardrails/{guardrailIdentifier}")
     public Response getGuardrail(@PathParam("guardrailIdentifier") String guardrailIdentifier,
                                  @QueryParam("guardrailVersion") String guardrailVersion,
-                                 @Context HttpHeaders headers) {
+                                 @Context HttpHeaders headers, @Context UriInfo uriInfo) {
         String region = regionResolver.resolveRegion(headers);
         Guardrail guardrail = bedrockService.getGuardrail(guardrailIdentifier, guardrailVersion, region);
+        keyAccess.require("GetGuardrail", caller(headers, uriInfo), guardrail);
         return Response.ok(guardrailNode(guardrail)).build();
     }
 
     @PUT
     @Path("/guardrails/{guardrailIdentifier}")
     public Response updateGuardrail(@PathParam("guardrailIdentifier") String guardrailIdentifier,
-                                    @Context HttpHeaders headers, String body) {
+                                    @Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
-        Guardrail guardrail = bedrockService.updateGuardrail(guardrailIdentifier, readTree(body), region);
+        JsonNode request = readTree(body);
+        keyAccess.requireNamed("UpdateGuardrail", caller(headers, uriInfo), request, region);
+        Guardrail guardrail = bedrockService.updateGuardrail(guardrailIdentifier, request, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("guardrailId", guardrail.getGuardrailId());
@@ -113,9 +130,11 @@ public class BedrockController {
     @POST
     @Path("/guardrails/{guardrailIdentifier}")
     public Response createGuardrailVersion(@PathParam("guardrailIdentifier") String guardrailIdentifier,
-                                           @Context HttpHeaders headers, String body) {
+                                           @Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         JsonNode request = readTree(body);
+        bedrockService.findGuardrail(guardrailIdentifier, null, region).ifPresent(guardrail ->
+                keyAccess.require("CreateGuardrailVersion", caller(headers, uriInfo), guardrail));
         Guardrail version = bedrockService.createGuardrailVersion(guardrailIdentifier,
                 textOrNull(request, "description"), region);
 

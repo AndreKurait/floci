@@ -636,6 +636,9 @@ ELASTICACHE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elasticache-kms-per
 # What the AWS DMS user guide says whoever has DMS encrypt with a customer managed key needs of AWS KMS, as
 # tools/aws/fetch_dms_kms_permissions.py copies it.
 DMS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dms-kms-permissions.json"
+# What whoever makes or uses an Amazon Bedrock guardrail encrypted with a customer managed key needs of AWS KMS: the
+# user guide's page, as tools/aws/fetch_bedrock_kms_permissions.py copies it.
+BEDROCK_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2721,6 +2724,13 @@ def load_elasticache_kms_permissions(source: Path = ELASTICACHE_KMS_PERMISSIONS)
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_bedrock_kms_permissions(source: Path = BEDROCK_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Bedrock user guide's AWS KMS permissions of whoever creates and manages, and of whoever uses,
+    a guardrail encrypted with a customer managed key. The file is required: without it a caller could have a guardrail
+    encrypted with a key that caller may not use, and use one."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_dms_kms_permissions(source: Path = DMS_KMS_PERMISSIONS) -> dict:
     """The vendored AWS DMS user guide's AWS KMS permissions of whoever uses DMS with a customer managed key, with what
     DMS encrypts with it and the kind of key it takes. The file is required: without it a caller could have DMS encrypt
@@ -3292,6 +3302,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
             **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
+            **bedrock_forwarded(documents, load_bedrock_kms_permissions(), via_services),
             **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
             **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
                                      {"elasticache": load_elasticache_kms_permissions()}),
@@ -9479,6 +9490,88 @@ def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None 
     return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
 
 
+# The CloudFormation types whose handlers make, change and read a guardrail and publish a version of one.
+BEDROCK_GUARDRAIL = "AWS::Bedrock::Guardrail"
+BEDROCK_GUARDRAIL_VERSION = "AWS::Bedrock::GuardrailVersion"
+# The member of a request that has a guardrail encrypted with a customer managed key, and of an answer that says which.
+BEDROCK_KEY_MEMBERS = {"input": "kmsKeyId", "output": "kmsKeyArn"}
+BEDROCK_GUARDRAIL_MEMBER = "guardrailIdentifier"
+
+
+def bedrock_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                      runtime: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon Bedrock makes as the caller on the customer managed key of a guardrail, from the user
+    guide's policies (`source`, `load_bedrock_kms_permissions`).
+
+    One is for whoever is "to create and manage guardrails". AWS's handlers of AWS::Bedrock::Guardrail and
+    AWS::Bedrock::GuardrailVersion (`handlers`, the vendored CloudFormation handler permissions), which call Bedrock as
+    whom the stack acts as, say which of its actions an operation needs: all of them to create a guardrail and to update
+    one, where the request names the key in botocore's `model`, some to publish a version of one, and kms:Decrypt to
+    read one, where the answer names it. The other is for whoever is "to use the guardrail you encrypted during model
+    inference", kms:Decrypt, which ApplyGuardrail needs: the one operation of the `runtime` whose request has to name a
+    guardrail. A Converse or an InvokeModel that names one is checked for bedrock:ApplyGuardrail on it, and applies it.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, and the endpoint
+    of the control plane, which the AWS KMS guide's table of `kms:ViaService` values gives Bedrock (`via_services`,
+    `load_via_services`), if for a copy of a model. AWS's evaluation suite records CreateGuardrail refused for a key
+    whose policy denies grants through `bedrock.*.amazonaws.com`.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/bedrock__kms/check_guardrail_key_denying_bedrock_grants_rejected.py
+    No source says through which endpoint ApplyGuardrail's comes, the runtime having one of its own, so its
+    `undocumented` names that key too. The guide says nothing else of the requests (`_undocumented_uses`). None carries
+    `calledVia`.
+
+    Another endpoint than botocore's, handlers that need something else than the guide's policies give, no such
+    operation, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "bedrock" not in by_name or "kms" not in by_name:
+        return {}
+    model, runtime = model or _botocore_model("bedrock"), runtime or _botocore_model("bedrock-runtime")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    given = {via.group("endpoint") for via in map(XRAY_VIA_SERVICE_RE.fullmatch, via_services.values()) if via}
+    if endpoint not in given:
+        raise ValueError(f"the AWS KMS guide gives no service the ViaService value of {endpoint}, the endpoint of "
+                         f"Bedrock's operations in the Region")
+
+    def needed(kind: str, handler: str) -> list[str]:
+        return [action for action in handlers[kind]["handlers"][handler] if action.startswith("kms:")]
+
+    def called(kind: str, handler: str, side: str | None = None) -> set[str]:
+        names = {action.removeprefix("bedrock:") for action in handlers[kind]["handlers"][handler]
+                 if action.startswith("bedrock:")} & set(model["operations"])
+        return names if side is None else {name for name in names if BEDROCK_KEY_MEMBERS[side]
+                                           in _members_at_any_depth(model, name, side)}
+
+    creators, users = source["creators"]["actions"], source["users"]["actions"]
+    creating, updating, reading = (called(BEDROCK_GUARDRAIL, "create", "input"),
+                                   called(BEDROCK_GUARDRAIL, "update", "input"),
+                                   called(BEDROCK_GUARDRAIL, "read", "output"))
+    publishing = called(BEDROCK_GUARDRAIL_VERSION, "create") - reading
+    applying = {name for name in runtime["operations"] if BEDROCK_GUARDRAIL_MEMBER in _required_members(runtime, name)}
+    versioned = needed(BEDROCK_GUARDRAIL_VERSION, "create")
+    if any(len(names) != 1 for names in (creating, updating, reading, publishing, applying)) or creating == updating:
+        raise ValueError(f"the handlers of {BEDROCK_GUARDRAIL} create one with {sorted(creating)}, update it with "
+                         f"{sorted(updating)} and read it with {sorted(reading)}, {BEDROCK_GUARDRAIL_VERSION}'s make "
+                         f"one with {sorted(publishing)}, and {sorted(applying)} apply one: not an operation each")
+    if any(sorted(needed(BEDROCK_GUARDRAIL, handler)) != sorted(creators) for handler in ("create", "update")) \
+            or needed(BEDROCK_GUARDRAIL, "read") != users or not versioned or not set(versioned) <= set(creators):
+        raise ValueError(f"the Bedrock guide has whoever creates and manages guardrails need {creators} and whoever "
+                         f"uses one {users}, and the handlers of {BEDROCK_GUARDRAIL} and {BEDROCK_GUARDRAIL_VERSION} "
+                         f"need something else")
+
+    def through_either(use: dict) -> dict:
+        via = use.pop("viaService", None)
+        return {**use, **({"undocumented": sorted([*use.get("undocumented", []), via])} if via else {})}
+
+    found = {**{name: _undocumented_uses(by_name, actions, endpoint, name)
+                for names, actions in ((creating | updating, creators), (publishing, versioned), (reading, users))
+                for name in names},
+             **{name: [through_either(use) for use in _undocumented_uses(by_name, users, endpoint, name)]
+                for name in applying}}
+    return {"bedrock": dict(sorted(found.items()))}
+
+
 # How the AWS KMS guide's table of `kms:ViaService` values names DMS, the CloudFormation type whose handlers name AWS
 # KMS's actions, and botocore's names of the key a request names and of the answer for one DMS cannot use.
 DMS_VIA_SERVICE_NAME = "AWS Database Migration Service (AWS DMS)"
@@ -14579,6 +14672,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_appconfig_kms_permissions
                 import fetch_backup_kms_permissions
                 import fetch_codeartifact_kms_permissions
+                import fetch_bedrock_kms_permissions
                 import fetch_dms_kms_permissions
                 import fetch_dsql_kms_permissions
                 import fetch_opensearch_kms_permissions
@@ -14668,6 +14762,8 @@ def main(argv: list[str] | None = None) -> int:
                      "Amazon Verified Permissions user guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (BEDROCK_KMS_PERMISSIONS, load_bedrock_kms_permissions(), fetch_bedrock_kms_permissions,
+                     fetch_bedrock_kms_permissions.fetch_all, "Amazon Bedrock user guide"),
                     (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
                      fetch_dms_kms_permissions.fetch_all, "AWS DMS user guide"),
                     (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,

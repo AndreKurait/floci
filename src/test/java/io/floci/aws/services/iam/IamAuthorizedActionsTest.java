@@ -335,6 +335,22 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("elasticache:ModifyReplicationGroup"));
     }
 
+    /**
+     * The Bedrock user guide lists the permissions of those who create and manage a guardrail under a customer managed
+     * key and of those who use one, and the handlers of the guardrail and its version which of them each needs.
+     */
+    @Test
+    void theOperationsOnAGuardrailUnderAKeyNeedWhatTheGuideListsForThem() {
+        for (String operation : List.of("CreateGuardrail", "UpdateGuardrail")) {
+            assertEquals(List.of("kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:CreateGrant"),
+                    keyActions("bedrock:" + operation));
+        }
+        assertEquals(List.of("kms:CreateGrant", "kms:Decrypt"), keyActions("bedrock:CreateGuardrailVersion"));
+        assertEquals(List.of("kms:Decrypt"), keyActions("bedrock:GetGuardrail"));
+        assertEquals(List.of("kms:Decrypt"), keyActions("bedrock:ApplyGuardrail"));
+        assertEquals(List.of(), keyActions("bedrock:DeleteGuardrail"));
+    }
+
     /** The DMS user guide allows these to whoever uses DMS with a custom KMS key, its wildcard spelled out. */
     @Test
     void theOperationsThatGiveDmsAKeyNeedTheKeyActionsOfItsGuide() {

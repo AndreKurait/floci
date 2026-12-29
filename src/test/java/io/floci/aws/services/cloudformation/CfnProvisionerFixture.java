@@ -37,6 +37,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsJsonHandler;
 import io.floci.aws.services.bcmdataexports.BcmDataExportsService;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.GuardrailKeyAccess;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreCredentialProviderService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreGatewayRuleService;
@@ -1410,7 +1411,8 @@ final class CfnProvisionerFixture {
             }
             if (bedrockService != null) {
                 discovered.add(new BedrockCfnProvisioner(bedrockService));
-                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked()));
+                discovered.add(new BedrockGuardrailCfnProvisioner(bedrockService, CfnResourceAccesses.unchecked(),
+                        mock(GuardrailKeyAccess.class), mock(CfnOperationCaller.class)));
             }
             if (bedrockAgentCoreControlService != null && bedrockAgentCoreMemoryService != null) {
                 discovered.add(new BedrockAgentCoreCfnProvisioner(bedrockAgentCoreControlService,

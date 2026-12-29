@@ -281,7 +281,7 @@ With the [semantic checks](#semantic-checks) on, denied topics, content filters 
 
 The account's enforced guardrails are not applied, on any operation.
 
-With IAM enforcement on, a request naming a guardrail also needs `bedrock:ApplyGuardrail` and `bedrock:GetGuardrail` on it, as the user guide's [inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html) say, whether or not the guardrail is applied, see [IAM](iam.md#amazon-bedrock-guardrails-applied-during-inference).
+With IAM enforcement on, a request naming a guardrail also needs `bedrock:ApplyGuardrail` and `bedrock:GetGuardrail` on it, as the user guide's [inference prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html) say, whether or not the guardrail is applied, see [IAM](iam.md#amazon-bedrock-guardrails-applied-during-inference). One the guardrail is applied to needs `kms:Decrypt` on the customer managed key of the guardrail too, as `ApplyGuardrail` does, see [Guardrail KMS keys](bedrock.md#guardrail-kms-keys).
 
 ## Guardrails on InvokeModel
 

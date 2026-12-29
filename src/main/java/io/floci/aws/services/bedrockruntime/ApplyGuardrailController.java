@@ -1,8 +1,10 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -14,6 +16,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -44,7 +47,8 @@ public class ApplyGuardrailController {
     @Blocking
     @Path("/{guardrailIdentifier:.+}/version/{guardrailVersion}/apply")
     public Response applyGuardrail(@PathParam("guardrailIdentifier") String guardrailIdentifier,
-            @PathParam("guardrailVersion") String guardrailVersion, @Context HttpHeaders headers, String body) {
+            @PathParam("guardrailVersion") String guardrailVersion, @Context HttpHeaders headers,
+            @Context UriInfo uriInfo, String body) {
         JsonNode request;
         try {
             request = body == null || body.isBlank() ? objectMapper.createObjectNode() : strictBodyReader.readTree(body);
@@ -52,6 +56,8 @@ public class ApplyGuardrailController {
             throw new AwsException("ValidationException", "Malformed request body: " + e.getOriginalMessage(), 400);
         }
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(service.apply(region, guardrailIdentifier, guardrailVersion, request)).build();
+        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+        return Response.ok(service.apply(region, guardrailIdentifier, guardrailVersion, request, caller)).build();
     }
 }

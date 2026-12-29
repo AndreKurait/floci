@@ -11129,6 +11129,105 @@ def test_a_dms_guide_the_generator_cannot_read_fails_rather_than_dropping_a_chec
         dms_forwarded(**changed)
 
 
+BEDROCK_KEY_REFERENCE = [
+    {"Name": "bedrock", "Operations": []},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("Decrypt", "kms:EncryptionContext:${EncryptionContextKey}"),
+                                key_action("DescribeKey", "kms:RequestAlias")]}]
+BEDROCK_CREATORS, BEDROCK_USERS = ["kms:Decrypt", "kms:DescribeKey", "kms:CreateGrant"], ["kms:Decrypt"]
+BEDROCK_KEY_SOURCE = {"creators": {"actions": BEDROCK_CREATORS}, "users": {"actions": BEDROCK_USERS}}
+BEDROCK_VIA = {"Amazon Bedrock Model Copy": "bedrock.AWS_region.amazonaws.com"}
+
+
+def bedrock_model(endpoint="bedrock", asked=("CreateGuardrail", "UpdateGuardrail", "CreateAutomatedReasoningPolicy"),
+                  told=("GetGuardrail",)):
+    names = {*asked, *told, "CreateGuardrail", "UpdateGuardrail", "GetGuardrail", "CreateGuardrailVersion",
+             "ListTagsForResource"}
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {name: {"input": {"shape": "Key" if name in asked else "Other"},
+                                  "output": {"shape": "KeyArn" if name in told else "Other"}} for name in names},
+            "shapes": {"Key": {"members": {"kmsKeyId": {"shape": "String"}}}, "Other": {"members": {}}, "String": {},
+                       "KeyArn": {"members": {"kmsKeyArn": {"shape": "String"}}}}}
+
+
+def guardrail_runtime(applying=("ApplyGuardrail",)):
+    names = {"guardrailIdentifier": {"shape": "String"}}
+    return {"operations": {name: {"input": {"shape": "Named" if name in applying else "Naming"}}
+                           for name in (*applying, "Converse")},
+            "shapes": {"Named": {"required": ["guardrailIdentifier"], "members": names}, "Naming": {"members": names},
+                       "String": {}}}
+
+
+def bedrock_handlers(create=BEDROCK_CREATORS, update=BEDROCK_CREATORS, read=BEDROCK_USERS,
+                     version=("bedrock:CreateGuardrailVersion", "kms:CreateGrant")):
+    return {"AWS::Bedrock::Guardrail": {"handlers": {
+                "create": ["bedrock:CreateGuardrail", "bedrock:GetGuardrail", *create],
+                "update": ["bedrock:UpdateGuardrail", "bedrock:GetGuardrail", *update],
+                "read": ["bedrock:GetGuardrail", "bedrock:ListTagsForResource", *read]}},
+            "AWS::Bedrock::GuardrailVersion": {"handlers": {"create": ["bedrock:GetGuardrail", *version]}}}
+
+
+def bedrock_forwarded(documents=BEDROCK_KEY_REFERENCE, source=BEDROCK_KEY_SOURCE, via=None, model=None, runtime=None,
+                      handlers=None):
+    return r.bedrock_forwarded(documents, source, BEDROCK_VIA if via is None else via, model or bedrock_model(),
+                               runtime or guardrail_runtime(), handlers or bedrock_handlers())
+
+
+def test_a_guardrail_operation_needs_what_the_guide_and_its_handler_have_it_need_on_the_key():
+    found = bedrock_forwarded()["bedrock"]
+    assert {name: [use["action"] for use in uses] for name, uses in found.items()} == {
+        "ApplyGuardrail": BEDROCK_USERS, "CreateGuardrail": BEDROCK_CREATORS, "CreateGuardrailVersion":
+        ["kms:CreateGrant"], "GetGuardrail": BEDROCK_USERS, "UpdateGuardrail": BEDROCK_CREATORS}
+    assert found["GetGuardrail"] == [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService",
+                                      "endpoint": "bedrock", "undocumented": ["kms:EncryptionContext:*"]}]
+    assert found["CreateGuardrail"][2] == {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService",
+                                           "endpoint": "bedrock", "request": dict.fromkeys(
+                                               [*r.UNDOCUMENTED_GRANT, "Operations"])}
+    # No source says which endpoint the runtime's request comes through.
+    assert found["ApplyGuardrail"] == [{"action": "kms:Decrypt", "type": "key", "endpoint": "bedrock",
+                                        "undocumented": ["kms:EncryptionContext:*", "kms:ViaService"]}]
+    document = anchored()
+    document["forwarded"] = {"bedrock": found}
+    assert r.validate(document, []) == []
+    assert bedrock_forwarded(BEDROCK_KEY_REFERENCE[1:]) == bedrock_forwarded(BEDROCK_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_table_holds_what_a_guardrail_operation_needs_on_the_key():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]["bedrock"]
+    assert {name: [use["action"].removeprefix("kms:") for use in uses] for name, uses in vendored.items()} == {
+        "ApplyGuardrail": ["Decrypt"], "CreateGuardrail": ["Decrypt", "DescribeKey", "GenerateDataKey", "CreateGrant"],
+        "CreateGuardrailVersion": ["CreateGrant", "Decrypt"], "GetGuardrail": ["Decrypt"],
+        "UpdateGuardrail": ["Decrypt", "DescribeKey", "GenerateDataKey", "CreateGrant"]}
+    assert {name for name, uses in vendored.items() for use in uses if "viaService" not in use} == {"ApplyGuardrail"}
+
+
+def test_the_vendored_guardrail_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_bedrock_kms_permissions(tmp_path / "bedrock-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "gives no service the ViaService value of bedrock"),
+    ({"model": bedrock_model(endpoint="models")}, "gives no service the ViaService value of models"),
+    ({"model": bedrock_model(asked=("CreateGuardrail",))}, "not an operation each"),
+    ({"model": bedrock_model(told=())}, "not an operation each"),
+    ({"runtime": guardrail_runtime(applying=())}, "not an operation each"),
+    ({"runtime": guardrail_runtime(applying=("ApplyGuardrail", "InvokeGuardrailChecks"))}, "not an operation each"),
+    ({"handlers": bedrock_handlers(version=("kms:CreateGrant",))}, "not an operation each"),
+    ({"handlers": bedrock_handlers(create=BEDROCK_CREATORS[1:])}, "need something else"),
+    ({"handlers": bedrock_handlers(update=[*BEDROCK_CREATORS, "kms:Encrypt"])}, "need something else"),
+    ({"handlers": bedrock_handlers(read=())}, "need something else"),
+    ({"handlers": bedrock_handlers(version=("bedrock:CreateGuardrailVersion",))}, "need something else"),
+    ({"handlers": bedrock_handlers(version=("bedrock:CreateGuardrailVersion", "kms:Encrypt"))}, "need something else"),
+    ({"source": {**BEDROCK_KEY_SOURCE, "users": {"actions": ["kms:Encrypt"]}}}, "need something else"),
+    ({"documents": [BEDROCK_KEY_REFERENCE[0], {"Name": "kms", "Actions": BEDROCK_KEY_REFERENCE[1]["Actions"][1:]}]},
+     "does not give a key alone"),
+])
+def test_a_guardrails_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        bedrock_forwarded(**changed)
+
+
 MSK_REFERENCE = [
     {"Name": "kafka", "Operations": [{"Name": name} for name in ("CreateCluster", "CreateClusterV2",
                                                                  "DescribeCluster")]},

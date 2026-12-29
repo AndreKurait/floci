@@ -3980,6 +3980,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   of the key, nor what the grant holds: see [KMS keys](dms.md#kms-keys).
   S3 Tables' for the key of a table bucket comes from the create and update handlers of `AWS::S3Tables::TableBucket`,
   for each operation with an `encryptionConfiguration` they call: see [KMS keys](s3tables.md#kms-keys).
+  Amazon Bedrock's for a guardrail come from its user guide, which lists them for whoever creates and manages one and
+  for whoever uses it. The handlers of `AWS::Bedrock::Guardrail` and `AWS::Bedrock::GuardrailVersion` say which of them
+  a create, an update, a version and a read need: see [Guardrail KMS keys](bedrock.md#guardrail-kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).

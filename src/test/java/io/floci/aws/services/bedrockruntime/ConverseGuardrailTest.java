@@ -19,6 +19,7 @@ import java.util.function.Function;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_INPUT;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_OUTPUT;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.BLOCKED_WORD;
+import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.CALLER;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.GUARDRAIL_ID;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.MASK;
 import static io.floci.aws.services.bedrockruntime.ConverseGuardrailFixture.MASKED_TERM;
@@ -60,7 +61,7 @@ class ConverseGuardrailTest {
     }
 
     private ObjectNode converse(ObjectNode request) {
-        return new ConverseGuardrail(guardrails, REGION, mapper, request).converse(request, fixture::model);
+        return new ConverseGuardrail(guardrails, REGION, CALLER, mapper, request).converse(request, fixture::model);
     }
 
     private static String text(JsonNode response) {
@@ -194,15 +195,15 @@ class ConverseGuardrailTest {
     void aGuardrailThatDoesNotExistIsRefusedBeforeTheModelRuns() {
         AwsException missing = new AwsException("ValidationException",
                 "The guardrail identifier or version provided in the request does not exist.", 400);
-        doThrow(missing).when(guardrails).requireGuardrail(REGION, GUARDRAIL_ID, "DRAFT", false, false);
+        doThrow(missing).when(guardrails).requireGuardrail(REGION, CALLER, GUARDRAIL_ID, "DRAFT", false, false);
         ObjectNode request = request(null);
         ((ArrayNode) request.path("messages").path(0).path("content")).addObject().putObject("image")
                 .put("format", "png").putObject("source").put("bytes", "iVBORw0KGgo=");
 
-        assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converse(request, fixture::model)));
-        assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converseStream(request, sent -> fixture.streamingModel(sent))));
+        assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, CALLER,
+                mapper, request).converse(request, fixture::model)));
+        assertSame(missing, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, CALLER,
+                mapper, request).converseStream(request, sent -> fixture.streamingModel(sent))));
         assertTrue(modelRequests.isEmpty());
     }
 
@@ -216,7 +217,7 @@ class ConverseGuardrailTest {
         }
         converse(request);
 
-        verify(guardrails).requireGuardrail(REGION, GUARDRAIL_ID, "DRAFT", true, true);
+        verify(guardrails).requireGuardrail(REGION, CALLER, GUARDRAIL_ID, "DRAFT", true, true);
         ObjectNode output = evaluated.get(1);
         assertEquals(List.of("A harmless answer.", "grounding_source text", "query text"), texts(output));
         assertEquals("grounding_source", output.path("content").path(1).path("text").path("qualifiers").path(0)
@@ -278,7 +279,7 @@ class ConverseGuardrailTest {
     void aGuardrailConfigWithoutAStringIdentifierRefusesAStreamBeforeTheModelRuns() {
         for (ObjectNode request : withoutAStringIdentifier()) {
             AwsException refused = assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION,
-                    mapper, request).converseStream(request, sent -> fixture.streamingModel(sent)));
+                    CALLER, mapper, request).converseStream(request, sent -> fixture.streamingModel(sent)));
             assertEquals("The guardrail identifier or version provided in the request does not exist.",
                     refused.getMessage());
         }
@@ -315,7 +316,7 @@ class ConverseGuardrailTest {
 
         converse(request);
 
-        verify(guardrails).requireGuardrail(REGION, GUARDRAIL_ID, "DRAFT", true, false);
+        verify(guardrails).requireGuardrail(REGION, CALLER, GUARDRAIL_ID, "DRAFT", true, false);
         assertEquals(List.of("Guarded source."), texts(evaluated.get(0)));
         ObjectNode output = evaluated.get(1);
         assertEquals(List.of("A harmless answer.", "Guarded source."), texts(output));
@@ -341,7 +342,7 @@ class ConverseGuardrailTest {
     void aMaskedAnswerKeepsItsToolCallsInPlace() {
         ObjectNode request = request("enabled", "Find my order.");
 
-        ObjectNode response = new ConverseGuardrail(guardrails, REGION, mapper, request).converse(request,
+        ObjectNode response = new ConverseGuardrail(guardrails, REGION, CALLER, mapper, request).converse(request,
                 sent -> toolCallingModel(sent, "Looking up " + MASKED_TERM + ".", "Then " + MASKED_TERM + " again."));
 
         assertEquals("guardrail_intervened", response.path("stopReason").stringValue(null));
@@ -359,7 +360,7 @@ class ConverseGuardrailTest {
     void aBlockedAnswerIsReplacedWholeToolCallsIncluded() {
         ObjectNode request = request(null, "Find my order.");
 
-        ObjectNode response = new ConverseGuardrail(guardrails, REGION, mapper, request).converse(request,
+        ObjectNode response = new ConverseGuardrail(guardrails, REGION, CALLER, mapper, request).converse(request,
                 sent -> toolCallingModel(sent, "Looking up " + BLOCKED_WORD + ".", "Done."));
 
         assertEquals("guardrail_intervened", response.path("stopReason").stringValue(null));
@@ -374,7 +375,7 @@ class ConverseGuardrailTest {
 
     private List<AwsEventStreamDecoder.Message> converseStream(ObjectNode request,
             Function<ObjectNode, Consumer<OutputStream>> model) {
-        return drain(new ConverseGuardrail(guardrails, REGION, mapper, request).converseStream(request, model));
+        return drain(new ConverseGuardrail(guardrails, REGION, CALLER, mapper, request).converseStream(request, model));
     }
 
     @Test
@@ -467,7 +468,7 @@ class ConverseGuardrailTest {
             "ResourceNotFoundException, 404, internalServerException"})
     void aGuardrailFailureAfterTheStreamStartedIsSentAsAnExceptionEvent(String code, int status, String type) {
         ObjectNode request = request(null, "Hi.");
-        Consumer<OutputStream> stream = new ConverseGuardrail(guardrails, REGION, mapper, request)
+        Consumer<OutputStream> stream = new ConverseGuardrail(guardrails, REGION, CALLER, mapper, request)
                 .converseStream(request, sent -> fixture.streamingModel(sent, "Hello."));
         when(guardrails.apply(any(), any(), any(), any())).thenThrow(new AwsException(code, "failed", status));
 
@@ -490,11 +491,11 @@ class ConverseGuardrailTest {
     void aGroundingGuardrailWithoutItsSourceRefusesAStreamBeforeTheModelRuns() {
         AwsException noSource = new AwsException("ValidationException",
                 "The provided request does not contain the grounding source.", 400);
-        doThrow(noSource).when(guardrails).requireGuardrail(REGION, GUARDRAIL_ID, "DRAFT", false, false);
+        doThrow(noSource).when(guardrails).requireGuardrail(REGION, CALLER, GUARDRAIL_ID, "DRAFT", false, false);
         ObjectNode request = request(null, "Hi.");
 
-        assertSame(noSource, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, mapper,
-                request).converseStream(request, sent -> fixture.streamingModel(sent, "Hello."))));
+        assertSame(noSource, assertThrows(AwsException.class, () -> new ConverseGuardrail(guardrails, REGION, CALLER,
+                mapper, request).converseStream(request, sent -> fixture.streamingModel(sent, "Hello."))));
         assertTrue(modelRequests.isEmpty());
     }
 }
