@@ -107,6 +107,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -482,12 +483,14 @@ public class Ec2ContainerManager {
         InstanceNetworkInterface eni = instance.getNetworkInterfaces().getFirst();
         String logical = instance.getLogicalPrivateIpAddress() != null
                 ? instance.getLogicalPrivateIpAddress() : eni.getPrivateIpAddress();
-        firewallManager.register(new SecurityGroupNftCompiler.Endpoint(instanceAccount(instance), region,
-                instance.getVpcId(), eni.getNetworkInterfaceId(), logical, eni.getIpv6Addresses(), address,
-                namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
-                        .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups,
-                nativePeerDependencies.connections(), true, address.equals(namespace.privateAddress()) ? Set.of() : Set.of(namespace.privateAddress()),
-                CallerRelay.listeners(address), nativePeerDependencies.dependencies()), helperId, prefixLists);
+        enforceHeld(instance, eni, groups, prefixLists, (held, lists) ->
+                firewallManager.register(new SecurityGroupNftCompiler.Endpoint(instanceAccount(instance), region,
+                        instance.getVpcId(), eni.getNetworkInterfaceId(), logical, eni.getIpv6Addresses(), address,
+                        namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
+                                .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), held,
+                        nativePeerDependencies.connections(), true,
+                        address.equals(namespace.privateAddress()) ? Set.of() : Set.of(namespace.privateAddress()),
+                        CallerRelay.listeners(address), nativePeerDependencies.dependencies()), helperId, lists));
     }
 
     /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
@@ -1572,15 +1575,18 @@ public class Ec2ContainerManager {
                     exposeReachablePrivateAddress(instance, containerIp,
                             config.services().ec2().awsFaithfulPrivateIp());
                 } else {
-                    firewallManager.register(new SecurityGroupNftCompiler.Endpoint(accountId,
-                            region, instance.getVpcId(), eniId, instance.getLogicalPrivateIpAddress(),
-                            instance.getNetworkInterfaces().getFirst().getIpv6Addresses(),
-                            namespace.transportAddress(), namespace.transportIpv6Address(),
-                            instance.getSecurityGroups().stream().map(GroupIdentifier::getGroupId)
-                                    .collect(Collectors.toSet()), groups, nativePeerDependencies.connections(), true,
-                            vpcAddress == null ? Set.of() : Set.of(vpcAddress),
-                            CallerRelay.listeners(namespace.transportAddress()), nativePeerDependencies.dependencies()),
-                            helperId, prefixLists, false);
+                    InstanceNetworkInterface primary = instance.getNetworkInterfaces().getFirst();
+                    SecurityGroupFirewallManager.Namespace guarded = namespace;
+                    enforceHeld(instance, primary, groups, prefixLists, (held, lists) ->
+                            firewallManager.register(new SecurityGroupNftCompiler.Endpoint(accountId,
+                                    region, instance.getVpcId(), primary.getNetworkInterfaceId(),
+                                    instance.getLogicalPrivateIpAddress(), primary.getIpv6Addresses(),
+                                    guarded.transportAddress(), guarded.transportIpv6Address(),
+                                    instance.getSecurityGroups().stream().map(GroupIdentifier::getGroupId)
+                                            .collect(Collectors.toSet()), held, nativePeerDependencies.connections(),
+                                    true, vpcAddress == null ? Set.of() : Set.of(vpcAddress),
+                                    CallerRelay.listeners(guarded.transportAddress()),
+                                    nativePeerDependencies.dependencies()), guarded.helperId(), lists, false));
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
@@ -2353,6 +2359,17 @@ public class Ec2ContainerManager {
         this.persister = persister;
     }
 
+    /** Reads the security groups an interface holds, for the policy it is about to get. */
+    interface HeldGroups {
+
+        /**
+         * Runs {@code enforce} with the groups {@code eni} holds and the prefix lists their rules name. No request
+         * changes its groups or IPv6 addresses until that has ended.
+         */
+        void whileHeld(Instance instance, InstanceNetworkInterface eni,
+                       BiConsumer<List<SecurityGroup>, Map<String, List<String>>> enforce);
+    }
+
     /**
      * Told when an instance's network namespace comes up and when it goes, and when a new instance has booted or could
      * not be launched.
@@ -2417,6 +2434,28 @@ public class Ec2ContainerManager {
     /** Outside the EC2 service the domain name of the default DHCP options. */
     private volatile Function<Instance, String> vpcDomainName =
             instance -> AwsRegions.ec2PrivateDnsDomain(instance.getRegion());
+
+    /** Outside the EC2 service nobody changes an interface's groups, and the ones given are taken. */
+    private volatile HeldGroups heldGroups;
+
+    void setHeldGroups(HeldGroups heldGroups) {
+        this.heldGroups = heldGroups;
+    }
+
+    /**
+     * Builds an interface's policy from the security groups it holds by now. The {@code given} ones were read before
+     * Docker made its namespace or its device, which takes seconds, and a change since then found no policy to change.
+     */
+    private void enforceHeld(Instance instance, InstanceNetworkInterface eni, List<SecurityGroup> given,
+                             Map<String, List<String>> prefixLists,
+                             BiConsumer<List<SecurityGroup>, Map<String, List<String>>> enforce) {
+        HeldGroups held = heldGroups;
+        if (held == null) {
+            enforce.accept(given, prefixLists);
+        } else {
+            held.whileHeld(instance, eni, enforce);
+        }
+    }
 
     void setNamespaceListener(NamespaceListener namespaceListener) {
         this.namespaceListener = namespaceListener;
@@ -3335,6 +3374,28 @@ public class Ec2ContainerManager {
      */
     public Optional<String> plugNetworkInterface(Instance instance, InstanceNetworkInterface eni,
                                                  List<SecurityGroup> groups, Map<String, List<String>> prefixLists) {
+        try {
+            return plugNetworkInterfaceOrFail(instance, eni, groups, prefixLists);
+        } catch (RuntimeException failure) {
+            String reason = failure.getMessage() == null || failure.getMessage().isBlank()
+                    ? failure.getClass().getSimpleName() : failure.getMessage();
+            logRecordOnly(instance, eni, reason);
+            return Optional.of(reason);
+        }
+    }
+
+    private static void logRecordOnly(Instance instance, InstanceNetworkInterface eni, String reason) {
+        LOG.infov("Interface {0} attached to EC2 instance {1} is record-only: {2}",
+                eni.getNetworkInterfaceId(), instance.getInstanceId(), reason);
+    }
+
+    /**
+     * {@link #plugNetworkInterface(Instance, InstanceNetworkInterface, List, Map)}, except that a device this backend
+     * should have added and could not is a failure, and not one more reason to be record-only.
+     */
+    public Optional<String> plugNetworkInterfaceOrFail(Instance instance, InstanceNetworkInterface eni,
+                                                       List<SecurityGroup> groups,
+                                                       Map<String, List<String>> prefixLists) {
         String reason = hotAttachBlocker(instance, eni);
         if (reason == null && !vpcNetworkManager.isolatesAddressSpaces()) {
             EmulatorConfig.VpcNetworksConfig networks = config == null ? null : config.services().ec2().vpcNetworks();
@@ -3347,30 +3408,24 @@ public class Ec2ContainerManager {
             reason = "the interface's security groups are unknown";
         }
         if (reason == null) {
-            try {
-                if (isolatedHotAttach()) {
-                    reason = plugProtected(instance, eni, groups, prefixLists);
-                } else {
-                    String helper = networkContainerOf(instance);
-                    OwnedNamespace namespace = ownedNamespace(instance, instance.getDockerContainerId());
-                    if (namespace != null && namespace.securityGroupsEnforced()) {
-                        return Optional.of("retained security-group rules filter the primary interface only");
-                    }
-                    if (vpcNetworkManager.attachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), eni.getSubnetId(),
-                            helper, eni.getPrivateIpAddress(), eni.getMacAddress()).isEmpty()) {
-                        reason = "its address is not on a VPC network Floci created";
-                    } else {
-                        eni.setSharedNetworkContainerId(helper);
-                    }
+            if (isolatedHotAttach()) {
+                reason = plugProtected(instance, eni, groups, prefixLists);
+            } else {
+                String helper = networkContainerOf(instance);
+                OwnedNamespace namespace = ownedNamespace(instance, instance.getDockerContainerId());
+                if (namespace != null && namespace.securityGroupsEnforced()) {
+                    return Optional.of("retained security-group rules filter the primary interface only");
                 }
-            } catch (RuntimeException failure) {
-                reason = failure.getMessage() == null || failure.getMessage().isBlank()
-                        ? failure.getClass().getSimpleName() : failure.getMessage();
+                if (vpcNetworkManager.attachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), eni.getSubnetId(),
+                        helper, eni.getPrivateIpAddress(), eni.getMacAddress()).isEmpty()) {
+                    reason = "its address is not on a VPC network Floci created";
+                } else {
+                    eni.setSharedNetworkContainerId(helper);
+                }
             }
         }
         if (reason != null) {
-            LOG.infov("Interface {0} attached to EC2 instance {1} is record-only: {2}",
-                    eni.getNetworkInterfaceId(), instance.getInstanceId(), reason);
+            logRecordOnly(instance, eni, reason);
         }
         return Optional.ofNullable(reason);
     }
@@ -3421,7 +3476,9 @@ public class Ec2ContainerManager {
                     eni.getVpcId(), eni.getSubnetId(), helper, instanceAccount(instance), eni.getPrivateIpAddress(),
                     eni.getMacAddress(), interfaceAccount(instance, eni));
             if (device.isPresent()) {
-                firewallManager.attachDevice(primary, attachedIdentity(instance, eni, groups), device.get(), prefixLists);
+                String name = device.get();
+                enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
+                        attachedIdentity(instance, eni, held), name, lists));
                 return null;
             }
         } catch (AttachedDeviceUnconfirmedException unconfirmed) {
@@ -3489,7 +3546,8 @@ public class Ec2ContainerManager {
                 plugNetworkInterface(instance, eni, groups, prefixLists);
                 return;
             }
-            firewallManager.attachDevice(primary, attachedIdentity(instance, eni, groups), device.get(), prefixLists);
+            enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
+                    attachedIdentity(instance, eni, held), device.get(), lists));
         } catch (RuntimeException failure) {
             LOG.warnv("Could not restore interface {0} attached to EC2 instance {1}: {2}",
                     eni.getNetworkInterfaceId(), instance.getInstanceId(), failure.getMessage());
@@ -3521,7 +3579,8 @@ public class Ec2ContainerManager {
                                                                List<SecurityGroup> groups) {
         String account = interfaceAccount(instance, eni);
         return new SecurityGroupNftCompiler.Endpoint(account, instance.getRegion(), eni.getVpcId(),
-                eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getPrivateIpAddress(),
+                eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
+                eni.getPrivateIpAddress(), null,
                 groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()), List.copyOf(groups),
                 List.of(), false, Set.of(eni.getPrivateIpAddress()), List.of(), Map.of());
     }

@@ -230,8 +230,19 @@ class SecurityGroupFirewallRuleRefreshTest extends SecurityGroupFirewallPeerFixt
 
         manager.refreshRules(first.accountId(), first.region(), Set.of("sg-a"), () -> rules(first, other));
 
-        assertPolicies(List.of(first, other), Map.of());
+        // A policy written before the instance was found gone may still name it, where that decides nothing.
+        String gone = second.transportAddress();
+        for (int index = 0; index < 2; index++) {
+            List<String> rules = canonical(installed.get(helper(index)));
+            assertTrue(rules.stream().noneMatch(rule -> rule.contains("ingress ip saddr " + gone) && rule.endsWith("accept")),
+                    "Nothing comes in from the address of the ended instance");
+            assertEquals(canonical(SecurityGroupNftCompiler.compile(List.of(first, other).get(index),
+                            List.of(first, other), Map.of(), List.of(), false)),
+                    rules.stream().filter(rule -> !rule.contains(gone + " ")).toList());
+        }
         assertFalse(manager.enforcesAny(first.accountId(), first.region(), Set.of("sg-none")), "Every policy is settled");
+        manager.reconcileAll();
+        assertPolicies(List.of(first, other), Map.of());
     }
 
     @Test

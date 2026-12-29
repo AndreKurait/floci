@@ -2,8 +2,13 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -27,6 +32,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,7 +46,9 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -330,6 +339,306 @@ class SecurityGroupFirewallRetirementTest {
                     "helper " + index + " still enforces the retired instance's address");
         }
         assertTrue(fixture.violations.isEmpty(), () -> String.join("\n", fixture.violations));
+    }
+
+    /**
+     * A container that goes away while policies are written takes only its own namespace with it. Docker says so with
+     * 409 or 404, or the write breaks off without a word of the reason. The other namespaces must not be closed
+     * meanwhile: in each of them every new connection and DNS query would fail until its turn came again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"conflict", "not found", "broken off"})
+    void aHelperThatStopsDuringAPassClosesNoOtherNamespace(String answer) {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 4; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(4);
+        fixture.installs.clear();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(3))) {
+                // The others have their new policies by then, as most have in a pass over many.
+                await().atMost(Duration.ofSeconds(5)).until(() -> fixture.installs.size() >= 3);
+                fixture.stoppedHelpers.add(helper);
+                throw switch (answer) {
+                    case "conflict" -> new ConflictException("container " + helper + " is not running");
+                    case "not found" -> new NotFoundException("No such container: " + helper);
+                    default -> new IllegalStateException("The policy writer ended with 137");
+                };
+            }
+        };
+
+        manager.reconcileAll();
+
+        assertEquals(List.of(), fixture.installs.stream().filter(install -> QUARANTINE.equals(install[1]))
+                .map(install -> install[0]).toList(), "namespaces closed because another one stopped");
+        for (String[] install : List.copyOf(fixture.installs)) {
+            for (int peer = 0; peer < 3; peer++) {
+                assertTrue(install[0].equals(fixture.helper(peer)) || install[1].lines().anyMatch(acceptsFrom(peer)),
+                        install[0] + " refused new connections of helper " + peer + ", which still runs");
+            }
+        }
+        fixture.assertFinal(3);
+        assertTrue(fixture.violations.isEmpty(), () -> String.join("\n", fixture.violations));
+    }
+
+    private static Predicate<String> acceptsFrom(int peer) {
+        return line -> line.startsWith("add rule inet floci_sg ingress ip saddr 172.18.0." + (peer + 2) + " ")
+                && line.endsWith(" accept");
+    }
+
+    /** Docker breaks off a write before it lists the helper as stopped. No peer may be closed for that. */
+    @Test
+    void aDeadHelperThatDockerStillListsAsRunningClosesNoOtherNamespace() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 5; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(5);
+        fixture.installs.clear();
+        // The second one dies when the pass runs again without the first.
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(3))
+                    || helper.equals(fixture.helper(4)) && fixture.stoppedHelpers.contains(fixture.helper(3))) {
+                fixture.deadHelpers.add(helper);
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+        };
+
+        manager.reconcileAll();
+
+        assertEquals(Set.of(fixture.helper(3), fixture.helper(4)), fixture.stoppedHelpers,
+                "only the dead ones are stopped, and Docker says so");
+        assertEquals(List.of(), fixture.installs.stream().filter(install -> QUARANTINE.equals(install[1]))
+                .map(install -> install[0]).toList(), "namespaces closed because another one was stopping");
+        fixture.assertFinal(3);
+        assertTrue(fixture.violations.isEmpty(), () -> String.join("\n", fixture.violations));
+    }
+
+    /** Without Docker's word that it stopped, nobody knows whether it still has its old policy. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeadHelperWhoseStopIsNotConfirmedClosesEveryNamespace(boolean saysStoppedAlready) {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(1))) {
+                fixture.deadHelpers.add(helper);
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+        };
+        fixture.beforeStop = helper -> {
+            throw saysStoppedAlready ? new NotModifiedException("already stopped")
+                    : new IllegalStateException("Docker does not answer");
+        };
+
+        assertThrows(IllegalStateException.class, manager::reconcileAll);
+
+        assertEquals(QUARANTINE, fixture.installed.get(fixture.helper(0)));
+        assertEquals(QUARANTINE, fixture.installed.get(fixture.helper(2)));
+    }
+
+    /** Docker answers the stop with 304 then. */
+    @Test
+    void aDeadHelperThatDockerSeesEndJustBeforeItsStopClosesNoOtherNamespace() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.installs.clear();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(2))) {
+                fixture.deadHelpers.add(helper);
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+        };
+        fixture.beforeStop = helper -> {
+            fixture.stoppedHelpers.add(helper);
+            throw new NotModifiedException("already stopped");
+        };
+
+        manager.reconcileAll();
+
+        assertEquals(Set.of(fixture.helper(2)), fixture.stoppedHelpers);
+        assertEquals(List.of(), fixture.installs.stream().filter(install -> QUARANTINE.equals(install[1]))
+                .map(install -> install[0]).toList(), "namespaces closed because another one was stopping");
+        fixture.assertFinal(2);
+    }
+
+    /** In a shutdown commands fail in helpers that live, too, such as those of nodes that stay. */
+    @Test
+    void aShutdownThatBeginsAfterTheFailureStopsNoHelper() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        AtomicInteger closings = new AtomicInteger();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(1))) {
+                fixture.deadHelpers.add(helper);
+                if (QUARANTINE.equals(script)) {
+                    closings.incrementAndGet();
+                    manager.beginShutdown();
+                }
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+        };
+
+        assertThrows(IllegalStateException.class, manager::reconcileAll);
+
+        assertEquals(1, closings.get());
+        assertEquals(Set.of(), fixture.stoppedHelpers);
+    }
+
+    /** Docker cannot say how the last write in a dead helper ended, so nothing is written to it any more. */
+    @Test
+    void aDeadHelperWithAnUnresolvedWriteClosesNoOtherNamespace() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 5; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(5);
+        fixture.installs.clear();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(3))) {
+                fixture.stoppedHelpers.add(helper);
+                fixture.deadHelpers.add(helper);
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+            if (helper.equals(fixture.helper(4))) {
+                fixture.unresolvedHelpers.add(helper);
+            }
+        };
+
+        manager.reconcileAll();
+
+        assertEquals(Set.of(fixture.helper(3), fixture.helper(4)), fixture.stoppedHelpers);
+        assertEquals(List.of(), fixture.installs.stream().filter(install -> QUARANTINE.equals(install[1]))
+                .map(install -> install[0]).toList(), "namespaces closed because another one was stopping");
+        fixture.assertFinal(3);
+    }
+
+    /** A new helper is prepared while a pass runs. That it lives says nothing about the one the pass failed on. */
+    @Test
+    void aNewHelperThatFailsWhileAnotherDiesClosesNoOtherNamespace() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 4; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(4);
+        fixture.installs.clear();
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        doReturn(new ContainerSpec("example/network-helper:test")).when(builder).build();
+        when(fixture.containers.newContainer(anyString())).thenReturn(builder);
+        when(fixture.lifecycle.createAndStart(any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("helper-new", Map.of()));
+        when(fixture.lifecycle.resolveContainerNetworkIp(any(), any())).thenReturn("172.18.0.99");
+        AtomicInteger refused = new AtomicInteger();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals("helper-new")) {
+                refused.incrementAndGet();
+                throw new IllegalStateException("nft refused the first table");
+            }
+            if (helper.equals(fixture.helper(3))) {
+                if (fixture.deadHelpers.add(helper)) {
+                    assertThrows(IllegalStateException.class, () -> manager.createNamespace("ec2", "i-new",
+                            "000000000000", "us-east-1", Optional.empty(), Map.of(), Map.of(), null));
+                }
+                throw new IllegalStateException("The policy writer ended with 137");
+            }
+        };
+
+        manager.reconcileAll();
+
+        assertEquals(1, refused.get());
+        assertEquals(Set.of(fixture.helper(3)), fixture.stoppedHelpers);
+        assertEquals(List.of(), fixture.installs.stream().filter(install -> QUARANTINE.equals(install[1]))
+                .map(install -> install[0]).toList(), "namespaces closed because another one was stopping");
+        fixture.assertFinal(3);
+    }
+
+    /** No answer is no proof that a helper died. If it can be closed, it lives, and has refused its policy. */
+    @Test
+    void aHelperThatOnlySeemsDeadClosesEveryNamespace() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(3);
+        fixture.beforeInstall = (helper, script) -> {
+            fixture.deadHelpers.clear();
+            if (helper.equals(fixture.helper(1)) && !QUARANTINE.equals(script)) {
+                fixture.deadHelpers.add(helper);
+                throw new IllegalStateException("nft refused the policy");
+            }
+        };
+
+        assertThrows(IllegalStateException.class, manager::reconcileAll);
+
+        assertEquals(Set.of(), fixture.stoppedHelpers);
+        for (int index = 0; index < 3; index++) {
+            assertEquals(QUARANTINE, fixture.installed.get(fixture.helper(index)), "helper " + index);
+        }
+    }
+
+    /** A namespace that runs and takes no policy still closes all, also when another one stopped in the same pass. */
+    @Test
+    void aRunningHelperThatTakesNoPolicyClosesEveryNamespaceThoughAnotherStopped() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 4; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(4);
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(1)) && !QUARANTINE.equals(script)) {
+                fixture.stoppedHelpers.add(fixture.helper(3));
+                throw new IllegalStateException("nft refused the policy");
+            }
+        };
+
+        assertThrows(IllegalStateException.class, manager::reconcileAll);
+
+        for (int index = 0; index < 3; index++) {
+            assertEquals(QUARANTINE, fixture.installed.get(fixture.helper(index)), "helper " + index);
+        }
+    }
+
+    /** Its old rules may no longer hold, so nothing is waited for. */
+    @Test
+    void aRunningHelperThatTakesNoPolicyClosesEveryNamespaceAtOnce() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        fixture.assertFinal(3);
+        AtomicInteger asked = new AtomicInteger();
+        fixture.beforeInstall = (helper, script) -> {
+            if (helper.equals(fixture.helper(1)) && !QUARANTINE.equals(script)) {
+                asked.set(0);
+                throw new IllegalStateException("nft refused the policy");
+            }
+        };
+        fixture.beforeList = helpers -> asked.incrementAndGet();
+
+        assertThrows(IllegalStateException.class, manager::reconcileAll);
+
+        assertEquals(0, asked.get(), "nothing is asked of Docker's list after the refusal");
+        assertEquals(Set.of(), fixture.stoppedHelpers);
+        for (int index = 0; index < 3; index++) {
+            assertEquals(QUARANTINE, fixture.installed.get(fixture.helper(index)), "helper " + index);
+        }
     }
 
     private static List<Throwable> retireTogether(SecurityGroupFirewallPeerFixture fixture,
