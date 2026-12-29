@@ -18,6 +18,12 @@ on. AWS adds new TLS endpoints while a group is `preferred`; Floci serves both k
 endpoint. Serverless Redis/Valkey endpoints take TLS only. Unencrypted caches and Memcached
 retain their existing transport.
 
+A `preferred` group takes no user group and no AUTH token, as in AWS, since its clients could send
+their passwords unencrypted. `CreateReplicationGroup` answers `InvalidParameterCombination`.
+`ModifyReplicationGroup` answers `InvalidParameterValue` for a user group, also when the same call
+sets the mode to `required`: that takes a call of its own first. An update of a stack may do both
+at once; what AWS's CloudFormation does there is not documented.
+
 The cache listener uses a server certificate issued by Floci's shared local CA, including
 the default Floci endpoint names, IPv4 and IPv6 loopback, `host.docker.internal`,
 the `floci.base-url` host, and the configured Floci and cluster-announce hostnames.
@@ -807,6 +813,5 @@ script.
 
 An explicit `TransitEncryptionMode` (`preferred` or `required`) on a replication group is
 persisted and returned by create, modify and describe responses, including the member entries
-in `DescribeCacheClusters`. An unrelated modification preserves it. This is control-plane
-metadata; it does not establish data-plane TLS or plaintext rejection. Legacy records and
+in `DescribeCacheClusters`. An unrelated modification preserves it. Legacy records and
 requests that omit the mode do not acquire an invented value.
