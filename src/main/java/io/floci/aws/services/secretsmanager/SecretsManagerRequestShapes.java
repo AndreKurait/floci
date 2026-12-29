@@ -17,7 +17,6 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -42,7 +41,6 @@ final class SecretsManagerRequestShapes {
                             "BatchFilter".equals(shape) ? "Filter" : shape, value))
             .withQuotedForm(Violations.QUOTED_SHORTENED);
 
-    private static final String SECRET_BINARY = "SecretBinary";
     private static final int LONGEST_KEY_ID = 2048;
     private static final int LONGEST_SECRET_ID = 1024;
     private static final int LONGEST_NAME = 512;
@@ -62,10 +60,7 @@ final class SecretsManagerRequestShapes {
             return;
         }
         JsonNode read = asRead(JsonNodes.asText(MODEL.path("operations").path(operation)), request);
-        List<String> violations = new ArrayList<>(CHECK.violations(operation, read));
-        if (read.path(SECRET_BINARY).isBinary()) {
-            sizeOfBinary(read.path(SECRET_BINARY).binaryValue().length).ifPresent(violations::add);
-        }
+        List<String> violations = CHECK.violations(operation, read);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
@@ -101,12 +96,6 @@ final class SecretsManagerRequestShapes {
     static AwsException invalidName() {
         return new AwsException("ValidationException", "Invalid name. Must be a valid name containing alphanumeric "
                 + "characters, or any of the following: -/_+=.@!", 400);
-    }
-
-    private static Optional<String> sizeOfBinary(int size) {
-        JsonNode shape = MODEL.path("shapes").path("SecretBinaryType");
-        return Optional.ofNullable(Violations.WITHOUT_VALUES.sizeOutOfRange("secretBinary", null, size,
-                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE)));
     }
 
     /**
