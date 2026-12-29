@@ -40,13 +40,20 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
  */
 public final class Ec2LaunchTemplateInputs {
 
+    /** EC2's refusal of security groups by name beside a subnet, word for word. */
+    public static final String GROUP_NAMES_AND_SUBNET =
+            "The parameter groupName cannot be used with the parameter subnet";
+    /** Its refusal of an instance's own security groups beside network interfaces, word for word. */
+    static final String INTERFACES_AND_INSTANCE_GROUPS =
+            "Network interfaces and an instance-level security groups may not be specified on the same request";
+
     private Ec2LaunchTemplateInputs() {
     }
 
     /**
      * The parts of {@code template} a launch whose own parameters are {@code request} takes: the image and key pair
      * where the request gives none that is not blank; the template's security groups (its own, else its primary
-     * interface's) where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing
+     * interface's) where the request gives none ({@link #givesSecurityGroups}) and the launch uses no existing
      * interface; its interfaces where the request sends none, the primary one first, without its groups, which travel
      * as the launch's, and without its subnet where it names an existing interface; its capacity reservation where the
      * request sends none; its block device mappings, as the launch applies them, for each device the request gives no
@@ -67,7 +74,7 @@ public final class Ec2LaunchTemplateInputs {
         boolean templateInterface = primary != null && !suppliesInterfaces(request);
         boolean existingInterface = isSet(request.getFirst("NetworkInterface.1.NetworkInterfaceId"))
                 || templateInterface && isSet(primary.getNetworkInterfaceId());
-        if (requestSecurityGroupIds(request).isEmpty() && !existingInterface) {
+        if (!givesSecurityGroups(request) && !existingInterface) {
             taken.setSecurityGroupIds(new ArrayList<>(template.effectiveSecurityGroupIds()));
         }
         if (templateInterface) {
@@ -151,6 +158,19 @@ public final class Ec2LaunchTemplateInputs {
         }
         return primary(request.getFirst("NetworkInterface.1.DeviceIndex"))
                 ? getList(request, "NetworkInterface.1.SecurityGroupId") : List.of();
+    }
+
+    /**
+     * The security groups a launch request gives by name, its {@code SecurityGroup.N}, which EC2 takes for a launch in
+     * the default VPC alone and beside neither a network interface nor a subnet.
+     */
+    static List<String> requestSecurityGroupNames(MultivaluedMap<String, String> request) {
+        return getList(request, "SecurityGroup");
+    }
+
+    /** Whether a launch request gives security groups of its own, by ID or by name, in place of its template's. */
+    static boolean givesSecurityGroups(MultivaluedMap<String, String> request) {
+        return !requestSecurityGroupIds(request).isEmpty() || !requestSecurityGroupNames(request).isEmpty();
     }
 
     /**

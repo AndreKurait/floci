@@ -446,6 +446,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
                 launchZone, asked, Boolean.TRUE.equals(propagateTags));
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
+        if (props != null && hasGroups(engine.resolveNodeOmittingNoValue(props.get("SecurityGroups")))) {
+            // Read here alone: a change of them replaces the instance.
+            if (request.containsKey("SubnetId")) {
+                throw new AwsException("InvalidParameterCombination",
+                        Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
+            }
+            securityGroupIds = ec2Service.launchSecurityGroupIds(region, request);
+        }
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = ctx.resolveOptionalBoolean(primaryInterface, "DeleteOnTermination");
         LaunchAddresses addresses = LaunchAddresses.of(request);
