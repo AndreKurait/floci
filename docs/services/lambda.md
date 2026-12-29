@@ -12,8 +12,6 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
-| `GetRuntimeManagementConfig` | Read a version's stored runtime update mode and optional pin |
-| `PutRuntimeManagementConfig` | Replace a version's stored runtime update mode and optional pin |
 | `ListFunctions` | List all functions. `FunctionVersion=ALL` also lists each published version, under its qualified ARN, with `$LATEST` as `<function ARN>:$LATEST`; any other value is a `ValidationException`. A marker from one listing is refused by the other |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
@@ -206,41 +204,6 @@ CloudWatch OTel enrichment.
     `UnreservedConcurrentExecutions`, `ClaimedAccountConcurrency`, `DeadLetterErrors`,
     `DestinationDeliveryFailures`, `AsyncEventsReceived`, `AsyncEventAge`, `AsyncEventsDropped` and
     `RecursiveInvocationsDropped` are not published.
-
-### Runtime management configuration
-
-`GetRuntimeManagementConfig` and `PutRuntimeManagementConfig` use the native
-`/2021-07-20/functions/{FunctionName}/runtime-management-config` route. Each function's
-`$LATEST` starts at `Auto`. A newly published version captures its current setting and pin;
-that version's subsequent settings are independent of `$LATEST`.
-`Manual` requires a modeled `RuntimeVersionArn`, which is preserved exactly. `Auto` and
-`FunctionUpdate` clear the stored and returned pin, including when a valid ARN is supplied.
-These settings do not install runtimes, alter invocation environments, or emulate runtime rollout.
-
-A CloudFormation `AWS::Lambda::Function` applies its `RuntimeManagementConfig` through
-`PutRuntimeManagementConfig`, on create and on an in-place update, after checking the same rules
-(an invalid `UpdateRuntimeOn` or a `Manual` setting without a `RuntimeVersionArn` fails the
-resource before anything changes). A template that drops a `RuntimeManagementConfig` it declared
-before puts the function back to `Auto`; a setting made through the API on a function whose
-template never declared one is left alone.
-
-Local compatibility policies: aliases select their primary numeric version and retain the
-requested alias in the response ARN. Restoring a saved version retains its initial captured
-setting, but cannot restore a deleted per-version override. `$LATEST.PUBLISHED` is unresolved and returns
-`ResourceNotFoundException`. Conflicting embedded/query qualifiers are rejected. IAM grants
-match the requested qualified ARN, including an alias or explicit `$LATEST`; unqualified
-requests match the unqualified ARN. Both actions use the function's current resource tags.
-Function references must belong to the caller's account, Region and partition.
-
-Reads and IAM condition lookup do not migrate legacy functions or aliases. An authorized
-first write can migrate a legacy function and persist an internal lifetime identifier before
-committing its settings; these are separate writes. Failed settings writes leave the prior
-visible settings. Immutable settings use the Lambda storage mode, including persistent reload
-and atomic replacement; hybrid mode retains asynchronous durability. Deletion clears settings
-before removing the function/version, so a later parent-store failure can leave that resource
-present with default settings. A settings deletion failure stops parent deletion. New function
-lifetimes and stale-writer checks prevent old settings from returning after name reuse.
-
 
 ### VPC condition keys under IAM enforcement
 
@@ -513,6 +476,25 @@ template declares it, a stack update preserves the setting from `PutFunctionRecu
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.
+
+### Runtime Management Config
+
+`PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
+`$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
+reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
+the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
+which then keeps its own. Floci stores the setting only: every function runs on the image its
+`Runtime` names, whatever the mode.
+
+A CloudFormation `AWS::Lambda::Function` applies its `RuntimeManagementConfig` through
+`PutRuntimeManagementConfig`, on create and on an in-place update, after checking the same rules
+(an invalid `UpdateRuntimeOn` or a `Manual` setting without a `RuntimeVersionArn` fails the
+resource before anything changes). A template that drops a `RuntimeManagementConfig` it declared
+before puts the function back to `Auto`; a setting made through the API on a function whose
+template never declared one is left alone.
+
+A `Qualifier` that names an alias stands for the version the alias points to. IAM policies are matched against the
+function ARN with the version or alias the request names, or without one when it names none.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 

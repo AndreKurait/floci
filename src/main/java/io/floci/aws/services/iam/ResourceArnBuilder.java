@@ -28,7 +28,6 @@ import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaResourceType;
-import io.floci.aws.services.lambda.LambdaRuntimeManagementReference;
 import io.floci.aws.services.s3.S3ControlArnUtils;
 import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.SsmService;
@@ -628,9 +627,12 @@ public class ResourceArnBuilder {
             reference = extractSegmentAfter(IamActionRegistry.decodedPath(ctx), "functions");
         }
         try {
-            return LambdaRuntimeManagementReference.resolve(reference,
-                    ctx.getUriInfo().getQueryParameters().getFirst("Qualifier"), region, accountId)
-                    .authorizationArn();
+            LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveNamespacedFunctionName(reference);
+            String qualifier = LambdaArnUtils.effectiveQualifier(ref.qualifier(),
+                    ctx.getUriInfo().getQueryParameters().getFirst("Qualifier"));
+            return AwsArnUtils.Arn.of("lambda", ref.region() == null ? region : ref.region(),
+                    ref.account() == null ? accountId : ref.account(), LambdaResourceType.FUNCTION.prefix() + ref.name()
+                            + (qualifier == null ? "" : ":" + qualifier)).toString();
         } catch (AwsException expected) {
             // Preserve a malformed or foreign identifier for policy matching; the service refuses it.
             return AwsArnUtils.looksLikeArn(reference) ? reference

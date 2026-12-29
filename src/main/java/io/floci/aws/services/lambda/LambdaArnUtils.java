@@ -273,7 +273,12 @@ public final class LambdaArnUtils {
      */
     public static ResolvedFunctionRef resolveWithQualifier(String input, String queryQualifier) {
         ResolvedFunctionRef ref = resolve(input);
-        String embedded = ref.qualifier();
+        return new ResolvedFunctionRef(ref.name(), effectiveQualifier(ref.qualifier(), queryQualifier), ref.region(),
+                ref.account());
+    }
+
+    /** The qualifier a request names on the function name, as {@code ?Qualifier=} or in both alike, null for none. */
+    public static String effectiveQualifier(String embedded, String queryQualifier) {
         String normalizedQuery = (queryQualifier == null || queryQualifier.isBlank()) ? null : queryQualifier;
 
         if (embedded != null && normalizedQuery != null && !embedded.equals(normalizedQuery)) {
@@ -283,7 +288,7 @@ public final class LambdaArnUtils {
         if (effective != null && !QUALIFIER_PATTERN.matcher(effective).matches()) {
             throw invalid("Invalid qualifier: " + effective);
         }
-        return new ResolvedFunctionRef(ref.name(), effective, ref.region(), ref.account());
+        return effective;
     }
 
     /** Resolves the qualifier and requires a full ARN to name the request region. */

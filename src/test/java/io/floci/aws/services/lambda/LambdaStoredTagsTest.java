@@ -83,11 +83,11 @@ class LambdaStoredTagsTest {
     /** Read in place, as a check that may refuse the request must; a function without an ARN is nobody's by one. */
     @Test
     void aFunctionStoredBeforeAccountsHasItsTagsInTheDefaultAccountAlone() {
-        LambdaFunction legacy = LambdaRuntimeManagementServiceTest.function("legacy", "$LATEST", "000000000000", REGION);
+        LambdaFunction legacy = LambdaRuntimeManagementTest.function("legacy", "$LATEST", "000000000000", REGION);
         legacy.setTags(Map.of("owner", "team", "empty", ""));
         functions.put("lambda::us-east-1::legacy::$LATEST", legacy);
         functions.put("lambda::us-east-1::legacy::1",
-                LambdaRuntimeManagementServiceTest.function("legacy", "1", "000000000000", REGION));
+                LambdaRuntimeManagementTest.function("legacy", "1", "000000000000", REGION));
         Set<String> keys = Set.copyOf(functions.keys());
         String arn = legacy.getFunctionArn();
 
