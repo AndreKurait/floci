@@ -6834,6 +6834,18 @@ floci populates:
   [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
   example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
   the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- The AWS Certificate Manager keys of a certificate request, as their rows in the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscertificatemanager.html)
+  and the [ACM user guide](https://docs.aws.amazon.com/acm/latest/userguide/acm-conditions.html) give them:
+  `acm:DomainNames` is the `DomainName` and each of the `SubjectAlternativeNames` of a `RequestCertificate`,
+  `acm:CertificateAuthority` its `CertificateAuthorityArn`, `acm:CertificateTransparencyLogging` the preference in its
+  `Options`, `ENABLED` where it gives none, and `acm:ValidationMethod` its `ValidationMethod`, or that of the `Options`
+  of an `UpdateCertificateOptions`, "Default 'EMAIL' if no key is present in the request".
+  `acm:CertificateKeyPairOrigin` is `AWS_MANAGED` on a `RequestCertificate`, and what the certificate has,
+  `CUSTOMER_PROVIDED` for an imported one, on `AddTagsToCertificate`, `DeleteCertificate` and `RevokeCertificate`. The
+  reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
+  No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
+  the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
 - The ElastiCache keys, each read from the parameters its row in the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
   names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others

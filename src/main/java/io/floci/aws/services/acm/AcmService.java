@@ -822,20 +822,32 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
      */
     @Override
     public Map<String, String> storedTags(String arn) {
+        return new LinkedHashMap<>(held(arn).map(Certificate::getTags).orElse(Map.of()));
+    }
+
+    /**
+     * What {@code DescribeCertificate} answers as the {@code CertificateKeyPairOrigin} of the certificate whose ARN is
+     * {@code arn}; empty for another member, and where the request's account has no such certificate.
+     */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        return "CertificateKeyPairOrigin".equals(member) ? held(arn).map(Certificate::keyPairOrigin)
+                : Optional.empty();
+    }
+
+    /** The certificate {@code arn} names, as it is stored in the request's account. */
+    private Optional<Certificate> held(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "acm")) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.accountId().equals(regionResolver.getAccountId())
                 || !parsed.resource().startsWith(AcmResourceType.CERTIFICATE.prefix())) {
-            return Map.of();
+            return Optional.empty();
         }
-        Map<String, String> tags = AccountAwareStorageBackend.readInAccount(store, parsed.accountId(),
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(),
                         regionKey(parsed.region(), Certificate.idFromArn(arn)))
-                .filter(cert -> arn.equals(cert.getArn()))
-                .map(Certificate::getTags)
-                .orElse(Map.of());
-        return new LinkedHashMap<>(tags);
+                .filter(cert -> arn.equals(cert.getArn()));
     }
 
     // ============ Account Configuration ============

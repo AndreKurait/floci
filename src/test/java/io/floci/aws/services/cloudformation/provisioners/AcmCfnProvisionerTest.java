@@ -15,6 +15,8 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -147,6 +149,31 @@ class AcmCfnProvisionerTest {
         verify(acm).requestCertificate("api.example.com", List.of("www.example.com"), ValidationMethod.EMAIL,
                 null, KeyAlgorithm.EC_prime256v1, null, new CertificateOptions("ENABLED", "DISABLED"),
                 Map.of("env", "test"), Map.of(), null, REGION);
+    }
+
+    /** acm:KeyAlgorithm holds the name as the template gives it, so no other spelling of it may be made. */
+    @ParameterizedTest
+    @ValueSource(strings = {"RSA-2048", "ec_prime256v1", "RSA_2049"})
+    void anAlgorithmIsRequestedByItsExactNameAlone(String name) {
+        ObjectNode props = mapper.createObjectNode().put("DomainName", "api.example.com").put("KeyAlgorithm", name);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, ctx()));
+
+        assertEquals("AWS::CertificateManager::Certificate has no KeyAlgorithm " + name, refused.getMessage());
+        verifyNoInteractions(acm);
+    }
+
+    @Test
+    void aCertificateMadeEarlierFromAnotherSpellingStays() {
+        when(acm.describeCertificate(ARN, REGION)).thenReturn(storedCertificate("ENABLED", "DISABLED"));
+        StackResource r = resource();
+
+        provisioner.provision(r, mapper.createObjectNode().put("DomainName", "api.example.com")
+                .put("KeyAlgorithm", "RSA-2048"), ctx(ARN));
+
+        assertEquals(ARN, r.getPhysicalId());
+        verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
