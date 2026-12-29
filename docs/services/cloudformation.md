@@ -3959,8 +3959,9 @@ chance when it runs twice. On AWS independent ones all run at the same time.
 
 A public `AWS::EC2::NatGateway` also waits for the `AWS::EC2::VPCGatewayAttachment` that gives its
 VPC an internet gateway, when both are in the template. AWS creates a NAT gateway in the background,
-so a template works there without a `DependsOn` between the two. `AWS::S3::BucketPolicy` resources that
-may be for [one bucket](#several-policies-for-one-bucket) wait for each other, too.
+so a template works there without a `DependsOn` between the two. Policies that may be for
+[one bucket](#several-policies-for-one-bucket) or
+[one queue, topic or principal](#several-policies-for-one-queue-topic-or-principal) wait for each other, too.
 
 When a resource fails, no other starts, and those still being created are cancelled:
 each ends `CREATE_FAILED` with `Resource creation cancelled`, and the reason for the
@@ -4053,6 +4054,21 @@ A policy that a bucket has from outside the stack, or from another stack, fails 
 new resource and for one whose `Bucket` changes. Delete the policy, or drop it from the other stack, first. With
 [IAM enforcement](iam.md) on, [a flow log adds to the policy of its bucket](ec2.md#flow-logs), so give an
 `AWS::EC2::FlowLog` a `DependsOn` on the bucket's `AWS::S3::BucketPolicy`.
+
+### Several policies for one queue, topic or principal
+
+The same goes for several `AWS::SQS::QueuePolicy` for one queue, several `AWS::SNS::TopicPolicy` for one topic, and
+several `AWS::IAM::Policy` of one `PolicyName` for one role, user or group. Such a target has the policy written last,
+and keeps the one it has while another resource of the stack has one for it:
+
+- When the resource whose policy was applied last leaves the template, its other targets lose the policy. The update
+  completes, and an event with `DELETE_FAILED` gives the reason quoted above.
+- A target that leaves the list of one resource, or an `AWS::IAM::Policy` whose `PolicyName` changes, leaves the policy
+  there, too. AWS does not document this case.
+- The policy goes with the last resource that has one for the target, and with the stack.
+- The rollback of a failed update gives the target what it had before that update, one put by hand or none, too, where
+  the update added another policy for it. `RollbackStack` gives it what it had when the stack was last stable, after
+  several failed updates as well.
 
 ## Failed update rollbacks
 

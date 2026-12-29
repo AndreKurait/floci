@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -200,8 +201,9 @@ class IamPolicyCfnProvisionerTest {
         verify(iam).deleteGroupPolicy("devs", "app-policy");
     }
 
+    // Catches: a role that loses a policy put by hand while the stack still has one of the name for it.
     @Test
-    void deleteTakesOffAMovedPolicyThatWasReplacedSinceTheOtherResourceWroteIt() throws Exception {
+    void deleteLeavesAPolicyThatWasReplacedSinceWhileAnotherResourceHasOneForThePrincipal() throws Exception {
         StackResource r = resource();
         provisioner.provision(r, props(EVERY_KIND), ctx(null));
         StackResource replacement = provisionedWithAnotherDocument();
@@ -209,7 +211,7 @@ class IamPolicyCfnProvisionerTest {
 
         provisioner.delete(r, "us-east-1", List.of(replacement));
 
-        verify(iam).deleteRolePolicy("web-role", "app-policy");
+        verify(iam, never()).deleteRolePolicy("web-role", "app-policy");
     }
 
     @Test
@@ -283,7 +285,7 @@ class IamPolicyCfnProvisionerTest {
     }
 
     @Test
-    void aRenameTakesTheOldNameOffAPrincipalThatAPutRolePolicyReplacedMeanwhile() throws Exception {
+    void aRenameLeavesAReplacedPolicyWhileAnotherResourceHasOneOfTheOldName() throws Exception {
         StackResource r = resource();
         provisioner.provision(r, props(EVERY_KIND), ctx(null));
         StackResource replacement = provisionedWithAnotherDocument();
@@ -293,7 +295,7 @@ class IamPolicyCfnProvisionerTest {
 
         provisioner.provision(r, props(EVERY_KIND.replace("app-policy", "renamed-policy")), update);
 
-        verify(iam).deleteRolePolicy("web-role", "app-policy");
+        verify(iam, never()).deleteRolePolicy("web-role", "app-policy");
     }
 
     @Test
@@ -539,6 +541,31 @@ class IamPolicyCfnProvisionerTest {
         // Catches: an undo that puts the earlier document back over the one a third resource of the stack put after
         // the create, as the create is no longer what the principal holds.
         assertEquals(laterDocuments, held);
+    }
+
+    /** A second policy resource of the stack for a role, a user and a group, whose create fails at the group. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Version\":\"by hand\"}", ""})
+    void aFailedCreateLeavesAPrincipalWhatNoResourceWroteWhileThereIsAnotherForIt(String had) throws Exception {
+        Map<String, String> held = principalsHoldWhatIsPut();
+        StackResource earlier = resource();
+        provisioner.provision(earlier, props(EVERY_KIND), ctx(null));
+        held.replaceAll((principal, document) -> had);
+        if (had.isEmpty()) {
+            held.clear();
+        }
+        Map<String, String> before = new HashMap<>(held);
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(iam).putGroupPolicy(anyString(), anyString(), contains("Deny"));
+        StackResource added = resource();
+
+        assertThrows(AwsException.class, () -> provisioner.provision(added,
+                props(EVERY_KIND.replace("\"Statement\": []", "\"Statement\": " + DENY_STATEMENT)), ctx(null, earlier)));
+        assertNotEquals(before, held);
+        UndoneCreates.undo(provisioner, added, earlier);
+
+        // Catches: the policy of the failed create left on a principal, as the earlier resource has one for it.
+        assertEquals(before, held);
     }
 
     @Test

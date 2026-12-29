@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -30,6 +32,9 @@ import java.util.stream.Stream;
  *
  * <p>Two resources that wrote the same document claim the same thing: the delete of the first leaves what the second
  * has, and the delete of the second takes it off.
+ *
+ * <p>The types of which a stack can have several for one target go further ({@link #clearUnlessLastApplied}): while
+ * another resource of the stack claims the target, whatever document it names, the target keeps the policy it has.
  *
  * <p>Other resources that attach something to an entity claim it by its key alone ({@link #isClaimed}), as a second
  * resource can name the same: a security group rule, a subscription, a listener's certificate.
@@ -175,17 +180,42 @@ final class CfnWrittenPolicy {
     static void clearUnlessShared(String what, String target, String key, Map<String, String> own,
                                   Collection<Map<String, String>> peers, Supplier<String> current, Runnable clear,
                                   String... goneCodes) {
+        if (!clearUnlessLastApplied(what, target, key, own, peers, current, clear, goneCodes)) {
+            throw CfnExceptions.lastAppliedPolicy();
+        }
+    }
+
+    /**
+     * As {@link #clearUnlessShared}, but false where that refuses, for a resource with several targets: it goes through
+     * them all, so that none of them keeps a policy the stack has no resource for, and is refused after that.
+     */
+    static boolean clearUnlessLastApplied(String what, String target, String key, Map<String, String> own,
+                                          Collection<Map<String, String>> peers, Supplier<String> current,
+                                          Runnable clear, String... goneCodes) {
         Set<String> claimed = claimed(peers, key);
+        AtomicBoolean lastApplied = new AtomicBoolean();
         CfnDeletes.safeDelete(what, target, () -> {
             if (claimed.isEmpty()) {
                 clear.run();
                 return;
             }
             String held = current.get();
-            if (holdsClaimed(claimed(List.of(own), key), held) && !holdsClaimed(claimed, held)) {
-                throw CfnExceptions.lastAppliedPolicy();
-            }
+            lastApplied.set(holdsClaimed(claimed(List.of(own), key), held) && !holdsClaimed(claimed, held));
             LOG.debugv("{0} {1} is that of another policy of the stack, too, left as it is", what, target);
         }, goneCodes);
+        return !lastApplied.get();
+    }
+
+    /**
+     * Whether every target that {@code resource} shares with one of {@code peers} is also that of one that
+     * {@code goes} later, so the policy goes with that one. False where it shares none.
+     */
+    static boolean goesWithPeers(StackResource resource, Collection<StackResource> peers,
+                                 Predicate<StackResource> goes) {
+        List<Map<String, String>> all = attributesOf(peers);
+        List<Map<String, String>> later = attributesOf(peers.stream().filter(goes).toList());
+        List<String> shared = resource.getAttributes().getOrDefault(CLAIMS_ATTR, "").lines()
+                .map(line -> line.substring(line.indexOf('\t') + 1)).filter(key -> isClaimed(all, key)).toList();
+        return !shared.isEmpty() && shared.stream().allMatch(key -> isClaimed(later, key));
     }
 }
