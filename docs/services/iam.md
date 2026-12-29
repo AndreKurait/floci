@@ -1142,7 +1142,7 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 | Action | Description |
 |--------|-------------|
 | CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional tags echoed back in the response. |
-| GetSAMLProvider | Returns a provider's metadata document, unique ID, creation date and tags. |
+| GetSAMLProvider | Returns a provider's metadata document, the hashes of its signing keys, unique ID, creation date and tags. |
 | ListSAMLProviders | Lists the stored SAML providers of the calling account. |
 | UpdateSAMLProvider | Replaces a provider's metadata document. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
@@ -1158,7 +1158,8 @@ fails without leaving a provider behind, as AWS documents.
 
 `GetSAMLProvider` returns the metadata document as it was uploaded and the provider's `SAMLProviderUUID`. A provider
 stored by an earlier version of Floci has no UUID, and may have a minimal document rebuilt from its entity ID and
-signing certificate. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
+signing certificate. The certificate assertions are verified with is the first that the document's `IDPSSODescriptor`
+gives for signing, or without a `use`. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
 leaves the provider unchanged, since it is optional on the request. AWS's current `UpdateSAMLProvider`
 and `GetSAMLProvider` also manage an `AssertionEncryptionMode` and a private-key list for decrypting
 encrypted assertions; Floci's assertion verifier only checks signatures against a single certificate and
@@ -6920,7 +6921,24 @@ floci populates:
     | `xray:ResourcePolicyName` | `PolicyName` | `PutResourcePolicy`, `DeleteResourcePolicy` |
 
   The same script vendors the rows and botocore's words on each member into
-  `tools/aws/sources/<service>-request-condition-keys.json`.
+  `tools/aws/sources/<service>-request-condition-keys.json`. `iam:RoleTemplateARN` has no value: no request has a member
+  for the ARN of a role template.
+- The keys of an OpenID Connect or SAML identity provider that no one member holds, as the
+  [IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) gives
+  them, on a create, an update or a delete of a provider, made directly or by a stack:
+
+    | Key | Value |
+    |---|---|
+    | `iam:EnableIdentityPropagation` | `true` where the request gives a `ContextProvider`, `false` where it sets `RemoveContextProvider` to `true`, otherwise none |
+    | `iam:EnableIdentityCenterAssociation` | `true` where the request gives an `IdentityCenterInstanceArn`, `false` where it sets `RemoveIdentityCenterInstance` to `true`, otherwise none |
+    | `iam:RequestIdentityProviderIssuers` | The `Url` of an OIDC provider without `https://`, as it is written, or the hash of each signing key of the `SAMLMetadataDocument` |
+    | `iam:ResourceIdentityProviderIssuers` | The same of the provider the request updates or deletes, or creates |
+    | `iam:ResourceIdentityCenterInstanceArn` | The IAM Identity Center instance of that provider |
+
+  A hash is the lowercase hexadecimal SHA-384 of the key's DER `SubjectPublicKeyInfo`, one for each distinct key the
+  document gives for `signing` or without a `use`, and `GetSAMLProvider` returns them as `SAMLKeyHashes`. A certificate
+  that can't be read has no key. The hash of its text stands for it, so that a policy that names the approved issuers
+  does not pass over it.
 - The AWS Glue keys on the network of a job, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html)
   gives them: `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` of a `CreateJob` or `UpdateJob`, made directly

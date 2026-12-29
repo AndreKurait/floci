@@ -24,6 +24,8 @@ gives it for each namespace, with the words botocore's documentation of that mem
 - `ecr`: `ecr:AccountSetting` is the `name` of the setting a GetAccountSetting or PutAccountSetting request is on.
 - `iam`: `iam:RequestSigninSessionDuration` is the `MaxSigninSessionDuration` a request sets on a role or a login
   profile, and `iam:RequestIdentityCenterInstanceArn` the `IdentityCenterInstanceArn` one gives an identity provider.
+  IAM makes its other keys of an identity provider from the whole request and the provider, and no member of a request
+  holds a role template's ARN, `iam:RoleTemplateARN` (`UNREAD`).
 - `logs`: `logs:DeliveryDestinationResourceArn` is the `destinationResourceArn` of a PutDeliveryDestination request and
   `logs:LogGeneratingResourceArns` the `resourceArn` of a PutDeliverySource request.
 - `servicequotas`: `servicequotas:service` is the `ServiceCode` a request names.
@@ -70,7 +72,7 @@ class Reading(NamedTuple):
 
 
 class Unread(NamedTuple):
-    """The row and the actions of a key that no member of a request is said to hold."""
+    """The row and the actions of a key that no one member of a request holds."""
     row: str
     listed: list[str]
 
@@ -169,7 +171,30 @@ READINGS: dict[str, dict[str, Reading]] = {
             "The name of the resource policy"),
     },
 }
+HASHED = ("the issuer URL without the https:// prefix for OIDC providers, or a lowercase hex SHA-384 hash of each signing "
+          "certificate's DER SubjectPublicKeyInfo for SAML providers")
+HELD_PROVIDERS = sorted([*PROVIDERS, "DeleteOpenIDConnectProvider", "DeleteSAMLProvider"])
 UNREAD: dict[str, dict[str, Unread]] = {
+    "iam": {
+        "iam:EnableIdentityCenterAssociation": Unread(
+            "Filters access by whether the request associates an IAM Identity Center instance with an IAM identity "
+            "provider (true) or removes the association (false)", list(PROVIDERS)),
+        "iam:EnableIdentityPropagation": Unread(
+            "Filters access by whether the request adds (true) or removes (false) a context provider on an IAM identity "
+            "provider", list(PROVIDERS)),
+        "iam:RequestIdentityProviderIssuers": Unread(
+            f"Filters access by the issuer values in the request: {HASHED}",
+            ["CreateOpenIDConnectProvider", "CreateSAMLProvider", "UpdateSAMLProvider"]),
+        "iam:ResourceIdentityCenterInstanceArn": Unread(
+            "Filters access by the ARN of the IAM Identity Center instance associated with the existing IAM identity "
+            "provider in the request", HELD_PROVIDERS),
+        "iam:ResourceIdentityProviderIssuers": Unread(
+            f"Filters access by the issuer values of the existing IAM identity provider in the request: {HASHED}",
+            HELD_PROVIDERS),
+        "iam:RoleTemplateARN": Unread(
+            "Filters access by the role template ARN used in the request",
+            ["AttachRolePolicy", "CreateRole", "GetRole", "PutRolePermissionsBoundary", "PutRolePolicy", "TagRole"]),
+    },
     "transfer": {"transfer:RequestConnectorProtocol": Unread(
         "Filters access by the connector protocol that is passed in the request", ["CreateConnector"])},
 }

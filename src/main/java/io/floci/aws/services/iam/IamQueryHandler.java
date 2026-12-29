@@ -781,7 +781,16 @@ public class IamQueryHandler {
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .elem("SAMLProviderUUID", provider.getUuid()).elem("CreateDate", isoDate(provider.getCreateDate()))
                         .elem("ValidUntil", isoDate(provider.getCreateDate().plusSeconds(31536000))).elem("SAMLMetadataDocument", metadata)
+                        .raw(samlKeyHashes(provider))
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
+    }
+
+    /** What a policy names the provider's issuer by: "check the SAMLKeyHashes response element". */
+    private static String samlKeyHashes(SAMLProvider provider) {
+        XmlBuilder xml = new XmlBuilder().start("SAMLKeyHashes").start("member")
+                .elem("IssuerURL", provider.getEntityId()).start("KeyHashes");
+        SAMLProviderService.keyHashes(provider).forEach(hash -> xml.elem("member", hash));
+        return xml.end("KeyHashes").end("member").end("SAMLKeyHashes").build();
     }
 
     private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
@@ -901,8 +910,7 @@ public class IamQueryHandler {
     }
 
     private ContextProvider extractContextProvider(MultivaluedMap<String, String> params) {
-        boolean present = params.keySet().stream().anyMatch(key -> key.startsWith("ContextProvider."));
-        if (!present) {
+        if (!IdentityProviderConditionKeys.givesContextProvider(params.keySet())) {
             return null;
         }
         String subjectSourceKey = getParam(params, "ContextProvider.SubjectSourceKey");

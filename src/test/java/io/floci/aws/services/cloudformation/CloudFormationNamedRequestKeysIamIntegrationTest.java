@@ -1,13 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.SamlMetadata;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.util.Base64;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -27,6 +31,8 @@ class CloudFormationNamedRequestKeysIamIntegrationTest extends CloudFormationEnf
     private static final String LOG_DESTINATION = "wafv2:LogDestinationResource";
     private static final String UPDATE_ROLE = "iam:UpdateRole";
     private static final String SIGN_IN = "iam:RequestSigninSessionDuration";
+    private static final String ISSUERS = "iam:RequestIdentityProviderIssuers";
+    private static final String NOT = "ForAnyValue:StringNotEquals";
 
     /** A resource whose request carries what the key is, with a value the policy names and another. */
     private enum Made {
@@ -137,6 +143,69 @@ class CloudFormationNamedRequestKeysIamIntegrationTest extends CloudFormationEnf
         iam("GetLoginProfile", "UserName", "sign-in-" + suffix).statusCode(200)
                 .body(containsString("<MaxSigninSessionDuration>3600<"));
         deleteStack(root);
+    }
+
+    @Test
+    void anIdentityProviderIsMadeOnlyOfAnApprovedIssuerAndWithoutPropagation() {
+        String issuer = suffix + ".example.com/";
+        String create = "iam:CreateOpenIDConnectProvider";
+        String update = "iam:UpdateOpenIDConnectProvider";
+        String propagation = "iam:EnableIdentityPropagation";
+        String context = ", \"ContextProvider\": {\"SubjectSourceKey\": \"sub\"}";
+        Map<String, String> caller = caller(ALL,
+                on("Deny", create, condition(NOT, ISSUERS, issuer + "own")),
+                on("Deny", "iam:*", condition("Bool", propagation, "true")));
+
+        assertCreateRefused(caller, oidc(issuer + "other", ""), create, issuer + "other");
+        deleteStack(root);
+        assertCreateRefused(caller, oidc(issuer + "own", context), create, issuer + "own");
+        deleteStack(root);
+        deploy("CreateStack", caller, oidc(issuer + "own", ""), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller, oidc(issuer + "own", context), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + update));
+
+        assertUndoRefused(caller(ALL, statement("Deny", "sns:CreateTopic", "*"),
+                on("Deny", update, condition("Bool", propagation, "false"))), oidc(issuer + "own", context), update);
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    @Test
+    void aSamlProviderIsMadeAndKeptOnlyWithAnApprovedKey() throws Exception {
+        ClientCertificates.Identity own = ClientCertificates.root("own");
+        ClientCertificates.Identity other = ClientCertificates.root("other");
+        String update = "iam:UpdateSAMLProvider";
+        Map<String, String> caller = caller(ALL,
+                on("Deny", "iam:*", condition(NOT, ISSUERS, hash(own))));
+
+        assertCreateRefused(caller, saml(other), "iam:CreateSAMLProvider", "saml-provider/idp-" + suffix);
+        deleteStack(root);
+        deploy("CreateStack", caller, saml(own), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller, saml(other), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + update));
+
+        assertUndoRefused(caller(ALL, statement("Deny", "sns:CreateTopic", "*"),
+                on("Deny", "iam:*", condition("ForAnyValue:StringEquals", ISSUERS, hash(own)))), saml(other), update);
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String oidc(String issuer, String more) {
+        return resource("AWS::IAM::OIDCProvider", "\"Url\": \"https://" + issuer
+                + "\", \"ThumbprintList\": [\"" + "a1".repeat(20) + "\"]" + more);
+    }
+
+    private String saml(ClientCertificates.Identity key) throws Exception {
+        String metadata = SamlMetadata.forEntity("https://idp.example.com",
+                Base64.getEncoder().encodeToString(key.certificate().getEncoded()));
+        return resource("AWS::IAM::SAMLProvider", "\"Name\": \"idp-" + suffix + "\", \"SamlMetadataDocument\": \""
+                + metadata.replace("\"", "\\\"") + "\"");
+    }
+
+    private static String hash(ClientCertificates.Identity key) {
+        return Digests.sha384Hex(key.certificate().getPublicKey().getEncoded());
     }
 
     private String webAcl() {

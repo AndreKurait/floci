@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Spells a value a request member carries the way its service spells the member's botocore shape, for the condition
@@ -52,6 +53,14 @@ public interface RequestConditionSpelling {
      * template and its validity decide on besides the signing request. A key a member gives keeps that value.
      */
     default Map<String, List<String>> made(String action, JsonNode body, String partition) {
+        return Map.of();
+    }
+
+    /**
+     * As {@link #made}, for a request sent as a Query form, whose {@code parameters} are read only for an action the
+     * service makes keys for: IAM's of an identity provider say who issues what the provider takes.
+     */
+    default Map<String, List<String>> madeOfForm(String action, Supplier<Map<String, String>> parameters) {
         return Map.of();
     }
 
