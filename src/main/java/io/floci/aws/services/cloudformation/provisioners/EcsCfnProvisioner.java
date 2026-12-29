@@ -510,7 +510,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         definition.setTags(checkedTags(declaredTags(props, ctx),
                 ctx.isUpdate() ? ecsService.storedTags(ctx.priorPhysicalId()) : null, ctx));
         // An earlier version may have taken what the stack goes back to.
-        TaskDefinition td = ctx.restoresPrevious() ? ecsService.restoreTaskDefinition(definition, ctx.region())
+        TaskDefinition td = ctx.takesFormerValues() ? ecsService.restoreTaskDefinition(definition, ctx.region())
                 : ecsService.registerTaskDefinition(definition, ctx.region());
 
         r.setPhysicalId(td.getTaskDefinitionArn());
@@ -651,7 +651,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                             ctx.givenTags(r, tags));
                 }
                 svc = leavesService && prior != null ? prior
-                        : ctx.restoresPrevious() ? ecsService.restoreService(update, ctx.region())
+                        : ctx.takesFormerValues() ? ecsService.restoreService(update, ctx.region())
                         : ecsService.updateService(update, ctx.region());
             } catch (RuntimeException refused) {
                 restoreInPlace(r, ctx, refused, () -> {
@@ -686,7 +686,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             create.setUnparsed(storedMembers);
             create.setTags(tags.isEmpty() ? null : tags);
             ctx.requireCreate(r, props);
-            svc = ctx.restoresPrevious() ? ecsService.recreateService(create, ctx.region())
+            svc = ctx.takesFormerValues() ? ecsService.recreateService(create, ctx.region())
                     : ecsService.createService(create, ctx.region());
         }
 
@@ -1202,7 +1202,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
 
     /** {@code tags}, once ECS would take them; a rollback puts those of the earlier template back as they were. */
     static Map<String, String> checkedTags(Map<String, String> tags, Map<String, String> held, ProvisionContext ctx) {
-        return ctx.restoresPrevious() ? tags : EcsJsonHandler.requireTags(tags, held);
+        return ctx.takesFormerValues() ? tags : EcsJsonHandler.requireTags(tags, held);
     }
 
     /** The {@code Tags} the template declares, as the key and value pairs ECS stores. */

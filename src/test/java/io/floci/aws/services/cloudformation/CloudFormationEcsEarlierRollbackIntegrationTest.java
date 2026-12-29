@@ -8,7 +8,8 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -35,8 +36,9 @@ class CloudFormationEcsEarlierRollbackIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    @Test
-    void aFailedUpdatePutsBackWhatIsRefusedToday() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFailedUpdatePutsBackWhatIsRefusedToday(boolean rollbackStack) {
         String name = "ecs-earlier-" + Long.toString(System.nanoTime(), 36);
         String group = "/" + name;
         logs("CreateLogGroup", Map.of("logGroupName", group)).then().statusCode(200);
@@ -45,14 +47,20 @@ class CloudFormationEcsEarlierRollbackIntegrationTest {
         try {
             doAnswer(call -> ecs.recreateService(call.getArgument(0), call.getArgument(1)))
                     .when(ecs).createService(any(), anyString());
-            submit("CreateStack", name, earlier);
+            submit("CreateStack", name, earlier, false);
             CfnStackWaits.awaitStatus(name, "CREATE_COMPLETE");
             doCallRealMethod().when(ecs).createService(any(), anyString());
 
             submit("UpdateStack", name, template(name, "memory", """
                     , "Name": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "%s"}},
                     "Taken": {"Type": "AWS::Logs::LogGroup", "DependsOn": "Service",
-                      "Properties": {"LogGroupName": {"Fn::GetAtt": ["Name", "Value"]}}}""".formatted(group)));
+                      "Properties": {"LogGroupName": {"Fn::GetAtt": ["Name", "Value"]}}}""".formatted(group)),
+                    rollbackStack);
+            if (rollbackStack) {
+                CfnStackWaits.awaitStatus(name, "UPDATE_FAILED");
+                assertEquals(List.of(Map.of("type", "binpack", "field", "memory")), packedBy(name));
+                CfnRequests.cfn("RollbackStack", name).when().post("/").then().statusCode(200);
+            }
             CfnStackWaits.awaitStatus(name, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(List.of(Map.of("type", "binpack", "field", "instanceId")), packedBy(name));
         } finally {
@@ -67,8 +75,9 @@ class CloudFormationEcsEarlierRollbackIntegrationTest {
                 .get("placementStrategy");
     }
 
-    private static void submit(String action, String stack, String template) {
+    private static void submit(String action, String stack, String template, boolean disableRollback) {
         CfnRequests.cfn(action, stack).formParam("TemplateBody", template)
+                .formParam("DisableRollback", disableRollback)
                 .when().post("/").then().statusCode(200);
     }
 

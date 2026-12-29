@@ -5438,6 +5438,9 @@ public class CloudFormationService implements ResourceProvider {
                             dispatcher.oweUndo(owing);
                             attributes = owing.getAttributes();
                         }
+                        if (goesBack(stack)) {
+                            changes = changes.goingBack();
+                        }
                         String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine, resource);
                         String refused = notUndone != null ? notUndone
                                 : updating && replaces && refusesReplacement ? CfnExceptions.REPLACEMENT_REFUSED : null;

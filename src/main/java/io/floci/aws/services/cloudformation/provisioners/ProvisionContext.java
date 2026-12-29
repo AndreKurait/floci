@@ -527,6 +527,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return passedRoles != null && passedRoles.restores();
     }
 
+    /**
+     * Whether the resource gets values it had before: from a rollback's own provision, or because the stack goes back
+     * to its last stable state. They are taken as they were, also where a new request with them is refused today.
+     */
+    boolean takesFormerValues() {
+        return restoresPrevious() || (changes != null && changes.goesBack());
+    }
+
     /** Whether {@link #passRoles} decides anything. */
     boolean checksPassedRoles() {
         return passedRoles != null && passedRoles.enforced();
