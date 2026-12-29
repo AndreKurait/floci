@@ -22128,6 +22128,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public record LaunchTemplateVersionDeletion(String launchTemplateId, String launchTemplateName,
                                                 int versionNumber, String errorCode, String errorMessage) {}
 
+    /**
+     * Deletes the versions, each answered on its own: one that isn't there leaves the others to be deleted. The
+     * default version refuses the whole request, and none is deleted; AWS's evaluation suite records both answers.
+     */
     public List<LaunchTemplateVersionDeletion> deleteLaunchTemplateVersions(
             String region, String id, String name, List<String> requestedVersions, boolean dryRun) {
         validateLaunchTemplateSelector(id, name);
@@ -22151,6 +22155,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw dryRunOperation();
                 }
                 ensureLaunchTemplateVersions(template);
+                String defaultVersion = template.getDefaultVersionNumber();
+                if (versions.stream().anyMatch(version -> Integer.toString(version).equals(defaultVersion))) {
+                    throw new AwsException("InvalidParameterValue", "The default version cannot be deleted. Either "
+                            + "specify another version as default or delete the launch template.", 400);
+                }
                 int lastIssued = lastIssuedLaunchTemplateVersion(template);
                 List<LaunchTemplateVersionDeletion> results = new ArrayList<>();
                 boolean changed = false;
@@ -22158,12 +22167,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     String number = Integer.toString(version);
                     String errorCode = null;
                     String errorMessage = null;
-                    if (number.equals(template.getDefaultVersionNumber())) {
-                        errorCode = "unexpectedError";
-                        errorMessage = "The default version of a launch template cannot be deleted.";
-                    } else if (!template.getVersions().containsKey(number)) {
+                    if (!template.getVersions().containsKey(number)) {
                         errorCode = "launchTemplateVersionDoesNotExist";
-                        errorMessage = "The specified launch template version does not exist.";
+                        errorMessage = "The launch template version does not exist.";
                     } else if (template.getVersions().size() == 1) {
                         errorCode = "unexpectedError";
                         errorMessage = "The last remaining launch template version cannot be deleted.";

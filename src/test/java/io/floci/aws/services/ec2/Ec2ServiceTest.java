@@ -17890,10 +17890,9 @@ class Ec2ServiceTest {
         Ec2Service service = mockModeService();
         LaunchTemplate template = service.createLaunchTemplate("us-east-1", "default-singleton",
                 new LaunchTemplateData(), List.of());
-        Ec2Service.LaunchTemplateVersionDeletion result = service.deleteLaunchTemplateVersions(
-                "us-east-1", template.getLaunchTemplateId(), null, List.of("1"), false).getFirst();
-        assertEquals("unexpectedError", result.errorCode());
-        assertEquals("The default version of a launch template cannot be deleted.", result.errorMessage());
+        AwsException refused = assertThrows(AwsException.class, () -> service.deleteLaunchTemplateVersions(
+                "us-east-1", template.getLaunchTemplateId(), null, List.of("1"), false));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
         assertEquals(Set.of("1"), template.getVersions().keySet());
     }
 
