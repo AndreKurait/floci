@@ -3335,6 +3335,28 @@ public class Ec2ContainerManager {
      */
     public Optional<String> plugNetworkInterface(Instance instance, InstanceNetworkInterface eni,
                                                  List<SecurityGroup> groups, Map<String, List<String>> prefixLists) {
+        try {
+            return plugNetworkInterfaceOrFail(instance, eni, groups, prefixLists);
+        } catch (RuntimeException failure) {
+            String reason = failure.getMessage() == null || failure.getMessage().isBlank()
+                    ? failure.getClass().getSimpleName() : failure.getMessage();
+            logRecordOnly(instance, eni, reason);
+            return Optional.of(reason);
+        }
+    }
+
+    private static void logRecordOnly(Instance instance, InstanceNetworkInterface eni, String reason) {
+        LOG.infov("Interface {0} attached to EC2 instance {1} is record-only: {2}",
+                eni.getNetworkInterfaceId(), instance.getInstanceId(), reason);
+    }
+
+    /**
+     * {@link #plugNetworkInterface(Instance, InstanceNetworkInterface, List, Map)}, except that a device this backend
+     * should have added and could not is a failure, and not one more reason to be record-only.
+     */
+    public Optional<String> plugNetworkInterfaceOrFail(Instance instance, InstanceNetworkInterface eni,
+                                                       List<SecurityGroup> groups,
+                                                       Map<String, List<String>> prefixLists) {
         String reason = hotAttachBlocker(instance, eni);
         if (reason == null && !vpcNetworkManager.isolatesAddressSpaces()) {
             EmulatorConfig.VpcNetworksConfig networks = config == null ? null : config.services().ec2().vpcNetworks();
@@ -3347,30 +3369,24 @@ public class Ec2ContainerManager {
             reason = "the interface's security groups are unknown";
         }
         if (reason == null) {
-            try {
-                if (isolatedHotAttach()) {
-                    reason = plugProtected(instance, eni, groups, prefixLists);
-                } else {
-                    String helper = networkContainerOf(instance);
-                    OwnedNamespace namespace = ownedNamespace(instance, instance.getDockerContainerId());
-                    if (namespace != null && namespace.securityGroupsEnforced()) {
-                        return Optional.of("retained security-group rules filter the primary interface only");
-                    }
-                    if (vpcNetworkManager.attachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), eni.getSubnetId(),
-                            helper, eni.getPrivateIpAddress(), eni.getMacAddress()).isEmpty()) {
-                        reason = "its address is not on a VPC network Floci created";
-                    } else {
-                        eni.setSharedNetworkContainerId(helper);
-                    }
+            if (isolatedHotAttach()) {
+                reason = plugProtected(instance, eni, groups, prefixLists);
+            } else {
+                String helper = networkContainerOf(instance);
+                OwnedNamespace namespace = ownedNamespace(instance, instance.getDockerContainerId());
+                if (namespace != null && namespace.securityGroupsEnforced()) {
+                    return Optional.of("retained security-group rules filter the primary interface only");
                 }
-            } catch (RuntimeException failure) {
-                reason = failure.getMessage() == null || failure.getMessage().isBlank()
-                        ? failure.getClass().getSimpleName() : failure.getMessage();
+                if (vpcNetworkManager.attachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), eni.getSubnetId(),
+                        helper, eni.getPrivateIpAddress(), eni.getMacAddress()).isEmpty()) {
+                    reason = "its address is not on a VPC network Floci created";
+                } else {
+                    eni.setSharedNetworkContainerId(helper);
+                }
             }
         }
         if (reason != null) {
-            LOG.infov("Interface {0} attached to EC2 instance {1} is record-only: {2}",
-                    eni.getNetworkInterfaceId(), instance.getInstanceId(), reason);
+            logRecordOnly(instance, eni, reason);
         }
         return Optional.ofNullable(reason);
     }

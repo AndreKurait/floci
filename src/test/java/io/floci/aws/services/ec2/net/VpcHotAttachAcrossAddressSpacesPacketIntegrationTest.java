@@ -236,6 +236,10 @@ class VpcHotAttachAcrossAddressSpacesPacketIntegrationTest {
                 customer.client().detachNetworkInterface(request -> request.attachmentId(attachment).force(true));
             }
         });
+        // The call does not wait for the device.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertEquals("attached",
+                customer.client().describeNetworkInterfaces(request -> request.networkInterfaceIds(eni))
+                        .networkInterfaces().getFirst().attachment().statusAsString()));
         String mac = customer.client().describeNetworkInterfaces(request -> request.networkInterfaceIds(eni))
                 .networkInterfaces().getFirst().macAddress();
         String addresses = execute(helper, "ip", "-o", "address").stdout();

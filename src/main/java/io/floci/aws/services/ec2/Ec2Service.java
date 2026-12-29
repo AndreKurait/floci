@@ -4780,6 +4780,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final StripedLocks resourceLocks = new StripedLocks(LOCK_STRIPES);
     /** Separate stripes keep slow Docker calls outside topology locks without reordering device changes. */
     private final StripedLocks interfaceDeviceLocks = new StripedLocks(LOCK_STRIPES);
+    /** The attachments whose instance does not have the device yet. Not stored: a restart restores the devices. */
+    private final Set<String> attachmentsWithoutDevice = ConcurrentHashMap.newKeySet();
+    /** How long a device waits for the end of its instance's stop or start. A guest may take minutes for either. */
+    private static final Duration DEVICE_WAITS_FOR_STATE = Duration.ofMinutes(30);
 
     /**
      * The locks of transit gateway peering attachments, apart from {@link #resourceLocks}: a peering's lock is taken
@@ -9058,7 +9062,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.restoreSecurityGroups(instance, region, attached, policyPrefixLists(region, attached));
         // Hot-attached interfaces of a protected namespace get their devices and policies back, or lose them.
         for (InstanceNetworkInterface eni : List.copyOf(instance.getNetworkInterfaces())) {
-            if (eni.getDeviceIndex() < 1) {
+            // The attachment itself gives the interface its device, now or once the instance has started: a device from
+            // here would be in its way. One whose device failed meanwhile is no longer attached.
+            if (eni.getDeviceIndex() < 1 || "attaching".equals(attachmentStatus(eni.getAttachmentId()))
+                    || !holdsAttachment(instance, eni.getAttachmentId())) {
                 continue;
             }
             String owner = eni.getOwnerId() != null ? eni.getOwnerId() : callerAccountId();
@@ -29922,7 +29929,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
                 case "attachment.device-index" ->
                     matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
-                case "attachment.status" -> matchesAttachment(ni, NetworkInterfaceAttachment::getStatus, values);
+                case "attachment.status" ->
+                    matchesAttachment(ni, held -> attachmentStatus(held.getAttachmentId()), values);
                 case "private-ip-address", "addresses.private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
@@ -34489,6 +34497,95 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex, 0);
     }
 
+    /**
+     * {@link #attachNetworkInterface} as the API answers it: once the attachment is made, which is {@code attaching}
+     * until the instance has the device. A caller that waited for the device could give up before it is there, and
+     * would find the interface in use when it asks again.
+     */
+    public NetworkInterfaceAttachment beginNetworkInterfaceAttachment(String region, String networkInterfaceId,
+                                                                      String instanceId, int deviceIndex,
+                                                                      int networkCardIndex) {
+        if (containerManager == null || config.services().ec2().mock()) {
+            return attachNetworkInterface(region, networkInterfaceId, instanceId, deviceIndex, networkCardIndex);
+        }
+        String account = callerAccountId();
+        String attachmentId = newAttachmentId();
+        attachmentsWithoutDevice.add(attachmentId);
+        NewAttachment made;
+        try {
+            made = makeAttachment(region, networkInterfaceId, instanceId, deviceIndex, networkCardIndex, attachmentId);
+        } catch (RuntimeException refused) {
+            attachmentsWithoutDevice.remove(attachmentId);
+            throw refused;
+        }
+        Thread.ofVirtual().name("interface-attachment-" + attachmentId).start(() -> {
+            try {
+                RequestScopes.runAs(account, region, () -> plugOnceSettled(account, region, made));
+            } catch (RuntimeException failure) {
+                LOG.warnv(failure, "Could not give EC2 instance {0} the device of {1}", instanceId, networkInterfaceId);
+            } finally {
+                attachmentsWithoutDevice.remove(attachmentId);
+            }
+        });
+        return made.attachment();
+    }
+
+    /**
+     * Gives the instance the device of an attachment, unless a detach or a termination comes first. A stop or a start
+     * that comes first is waited for, as it changes the namespace the device goes into. Without the device the
+     * attachment ends, as nobody waits for the reason: the interface is available again, and what is left of the
+     * device goes as with every detach.
+     */
+    private void plugOnceSettled(String account, String region, NewAttachment made) {
+        Instance instance = made.instance();
+        long started = System.nanoTime();
+        while (true) {
+            synchronized (interfaceDeviceLock(account, region, instance.getInstanceId())) {
+                String state = instance.getState().getName();
+                if (!holdsAttachment(instance, made.attachment().getAttachmentId()) || List.of("shutting-down", "terminated").contains(state)) {
+                    return;
+                }
+                try {
+                    if (List.of("running", "stopped").contains(state)) {
+                        plugNetworkInterface(made.owner(), region, instance, made.attached(), true);
+                        return;
+                    }
+                    if (System.nanoTime() - started > DEVICE_WAITS_FOR_STATE.toNanos()) {
+                        throw new IllegalStateException("the instance stays " + state);
+                    }
+                } catch (RuntimeException failure) {
+                    try {
+                        detachNetworkInterfaceAndUnplug(region, made.attachment().getAttachmentId());
+                    } catch (RuntimeException cleanup) {
+                        failure.addSuppressed(cleanup);
+                    }
+                    throw failure;
+                }
+            }
+            // Outside the lock, so that a detach does not have to wait for the state.
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+        }
+    }
+
+    private static boolean holdsAttachment(Instance instance, String attachmentId) {
+        return List.copyOf(instance.getNetworkInterfaces()).stream()
+                .anyMatch(each -> Objects.equals(attachmentId, each.getAttachmentId()));
+    }
+
+    /** {@code attaching} while the instance waits for the device of this attachment, and {@code attached} from then on. */
+    String attachmentStatus(String attachmentId) {
+        return attachmentId != null && attachmentsWithoutDevice.contains(attachmentId) ? "attaching" : "attached";
+    }
+
+    /** An attachment that was just recorded, and {@code owner}, the account that has the interface. */
+    private record NewAttachment(Instance instance, InstanceNetworkInterface attached, String owner,
+                                 NetworkInterfaceAttachment attachment) {}
+
     private Object interfaceDeviceLock(String account, String region, String instanceId) {
         return interfaceDeviceLocks.lockFor(Objects.hash(account, region, instanceId));
     }
@@ -34496,16 +34593,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private NetworkInterfaceAttachment attachNetworkInterfaceAndPlug(String region, String networkInterfaceId,
                                                                      String instanceId, int deviceIndex,
                                                                      int networkCardIndex) {
-        Instance pluggedInstance;
-        InstanceNetworkInterface pluggedInterface;
-        String interfaceOwner;
-        NetworkInterfaceAttachment result;
+        NewAttachment made = makeAttachment(region, networkInterfaceId, instanceId, deviceIndex, networkCardIndex,
+                newAttachmentId());
+        // Outside the allocation lock: the device is a Docker call.
+        plugNetworkInterface(made.owner(), region, made.instance(), made.attached());
+        return made.attachment();
+    }
+
+    private static AwsException deviceIndexTaken(String instanceId, int deviceIndex) {
+        return new AwsException("InvalidParameterValue", "Instance '" + instanceId
+                + "' already has an interface attached at device index '" + deviceIndex + "'.", 400);
+    }
+
+    private static String newAttachmentId() {
+        return "eni-attach-" + randomHex(17);
+    }
+
+    /** Checks and records an attachment. Its instance does not have the device yet. */
+    private NewAttachment makeAttachment(String region, String networkInterfaceId, String instanceId, int deviceIndex,
+                                         int networkCardIndex, String attachmentId) {
         synchronized (attachmentTopologyLock(region)) {
         synchronized (privateIpAllocationLock) {
             AccountAwareStorageBackend.OwnedEntry<NetworkInterface> held =
                     requireAttachableNetworkInterface(region, networkInterfaceId);
             requireNoServiceNetworkInterfaceCleanup(held.account(), region, networkInterfaceId);
             NetworkInterface ni = held.value();
+            // A repeated call, such as one whose first answer was lost, is told of the device index and not of the
+            // interface: its caller then knows that the instance has it.
+            NetworkInterfaceAttachment present = ni.getAttachment();
+            if (present != null && instanceId.equals(present.getInstanceId())
+                    && present.getDeviceIndex() == deviceIndex && present.getNetworkCardIndex() == networkCardIndex) {
+                throw deviceIndexTaken(instanceId, deviceIndex);
+            }
             requireNotTaken(held.account(), region, ni);
             Instance inst = getRequiredInstance(region, instanceId);
             if (!List.of("running", "stopped").contains(inst.getState().getName())) {
@@ -34516,8 +34635,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .anyMatch(eni -> eni.getDeviceIndex() == deviceIndex
                             && eni.getNetworkCardIndex() == networkCardIndex);
             if (indexTaken) {
-                throw new AwsException("InvalidParameterValue",
-                        "Device index " + deviceIndex + " is already in use on instance '" + instanceId + "'", 400);
+                throw deviceIndexTaken(instanceId, deviceIndex);
             }
 
             FurtherInterface.requireZone(ni.getAvailabilityZone(),
@@ -34528,22 +34646,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             });
 
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
-                    networkCardIndex, false);
+                    networkCardIndex, false, attachmentId);
             storeInstance(region, inst);
             instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
             }
-            pluggedInstance = inst;
-            pluggedInterface = attached;
-            interfaceOwner = held.account();
-            result = ni.getAttachment();
+            return new NewAttachment(inst, attached, held.account(), ni.getAttachment());
         }
         }
-        // Outside the allocation lock: the device is a Docker call.
-        plugNetworkInterface(interfaceOwner, region, pluggedInstance, pluggedInterface);
-        return result;
     }
 
     /**
@@ -34553,9 +34665,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private InstanceNetworkInterface recordAttachment(String account, String region, NetworkInterface ni, Instance inst,
                                                       int deviceIndex, int networkCardIndex,
-                                                      boolean deleteOnTermination) {
+                                                      boolean deleteOnTermination, String attachmentId) {
         NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
-        attachment.setAttachmentId("eni-attach-" + randomHex(17));
+        attachment.setAttachmentId(attachmentId);
         attachment.setDeviceIndex(deviceIndex);
         attachment.setNetworkCardIndex(networkCardIndex);
         attachment.setStatus("attached");
@@ -34602,10 +34714,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private void plugNetworkInterface(String owner, String region, Instance instance,
                                       InstanceNetworkInterface attached) {
+        plugNetworkInterface(owner, region, instance, attached, false);
+    }
+
+    private void plugNetworkInterface(String owner, String region, Instance instance,
+                                      InstanceNetworkInterface attached, boolean orFail) {
         if (containerManager != null) {
             List<SecurityGroup> groups = networkInterfacePolicyGroups(owner, region, attached.getGroups());
-            containerManager.plugNetworkInterface(instance, attached, groups, groups.stream().anyMatch(Objects::isNull)
-                    ? Map.of() : policyPrefixLists(owner, region, groups));
+            Map<String, List<String>> prefixLists = groups.stream().anyMatch(Objects::isNull)
+                    ? Map.of() : policyPrefixLists(owner, region, groups);
+            if (orFail) {
+                containerManager.plugNetworkInterfaceOrFail(instance, attached, groups, prefixLists);
+            } else {
+                containerManager.plugNetworkInterface(instance, attached, groups, prefixLists);
+            }
             if (attached.getSharedNetworkContainerId() != null) {
                 instances.persistIfCurrent(key(region, instance.getInstanceId()), instance);
             }
@@ -34705,7 +34827,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         }
                         ni.setPrimaryIpv6(ni.isPrimaryIpv6() || each.addresses().primaryIpv6());
                         recordAttachment(callerAccountId(), region, ni, instance, each.asked().getDeviceIndex(),
-                                each.networkCardIndex(), each.deleteOnTermination());
+                                each.networkCardIndex(), each.deleteOnTermination(), newAttachmentId());
                         persistLaunchResource(instances, key(region, instance.getInstanceId()), instance, attempt);
                     }
                 }
