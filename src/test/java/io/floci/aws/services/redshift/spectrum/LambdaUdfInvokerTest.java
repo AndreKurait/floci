@@ -1,13 +1,8 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServiceCaller;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -26,8 +21,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -37,11 +30,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -51,6 +43,8 @@ import static org.mockito.Mockito.when;
 class LambdaUdfInvokerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/udf";
+    // The permission the Database Developer Guide gives the role of CREATE EXTERNAL FUNCTION, as vendored.
+    private static final String INVOKE_FUNCTION = "lambda:InvokeFunction";
     private static final String ROLE_B = "arn:aws:iam::111111111111:role/data/udf-b";
     private static final String ROLE_C = "arn:aws:iam::222222222222:role/udf-c";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:sum";
@@ -60,10 +54,7 @@ class LambdaUdfInvokerTest {
     private static final String REGION = "us-east-1";
 
     private LambdaService lambda;
-    private ServiceRoleAuthorizer authorizer;
-    private RoleResourceAccessAuthorizer roleAccess;
-    private RoleAssumptionAuthorizer assumptions;
-    private EmulatorConfig config;
+    private RedshiftExternalCallAuthorizer authorizer;
     private AtomicLong now;
     private List<Long> sleeps;
     private LambdaUdfInvoker invoker;
@@ -71,16 +62,7 @@ class LambdaUdfInvokerTest {
     @BeforeEach
     void setUp() {
         lambda = mock(LambdaService.class);
-        authorizer = mock(ServiceRoleAuthorizer.class);
-        when(authorizer.refusal(anyString(), anyString(), any(ServiceCaller.class), anyList()))
-                .thenReturn(Optional.empty());
-        roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(Optional.empty());
-        assumptions = mock(RoleAssumptionAuthorizer.class);
-        when(assumptions.refusal(anyString(), anyString(), anyString(), any(), any())).thenReturn(Optional.empty());
-        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        authorizer = mock(RedshiftExternalCallAuthorizer.class);
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getDefaultRegion()).thenReturn("us-east-1");
         when(regions.partitionForRegion(anyString())).thenReturn("aws");
@@ -102,8 +84,7 @@ class LambdaUdfInvokerTest {
                 return Instant.ofEpochMilli(now.get());
             }
         };
-        invoker = new LambdaUdfInvoker(lambda, authorizer, roleAccess, assumptions,
-                config, regions, clock, millis -> {
+        invoker = new LambdaUdfInvoker(lambda, authorizer, regions, clock, millis -> {
             sleeps.add(millis);
             now.addAndGet(millis);
         });
@@ -277,20 +258,9 @@ class LambdaUdfInvokerTest {
 
     @Test
     void aRoleThatMayNotInvokeTheFunctionIsRefusedBeforeAnyCall() {
-        when(authorizer.refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList()))
-                .thenReturn(Optional.of("The role does not allow lambda:InvokeFunction."));
-
-        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
-
-        assertThat(refused.sqlState(), equalTo("42501"));
-        verify(lambda, never()).invokeArn(anyString(), any(), any());
-    }
-
-    @Test
-    void aDenyOnTheFunctionsTagsIsRefusedBeforeAnyCall() {
-        when(roleAccess.failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(Optional.of("Denied by a condition on the function's tags."));
+        doThrow(new SpectrumSqlException("42501", "The role does not allow lambda:InvokeFunction."))
+                .when(authorizer).requireAuthorized(eq(ROLE), any(), anyString(), eq(INVOKE_FUNCTION), anyString(),
+                        anyString(), any());
 
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
                 () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
@@ -467,23 +437,16 @@ class LambdaUdfInvokerTest {
                 ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
 
         assertThat(invoker.invoke(function, SESSION, REGION, "u", 1, rows(new String[] {"1"})), equalTo(List.of("5")));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList());
-        verify(roleAccess).failClosedResourceRefusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(arn),
-                eq("us-east-1"), any());
+        verifyInvokeChecked(ROLE, arn, "us-east-1");
     }
 
-    @Test
-    void aRoleTheFunctionsAccessPoliciesRefuseIsRefusedBeforeAnyCall() {
-        when(roleAccess.failClosedResourceRefusal(eq(ROLE), eq("lambda:InvokeFunction"), eq(FUNCTION_ARN),
-                anyString(), any()))
-                .thenReturn(Optional.of("not authorized to perform: lambda:InvokeFunction"));
-
-        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})));
-
-        assertThat(refused.sqlState(), equalTo("42501"));
-        assertThat(refused.getMessage(), containsString("not authorized to perform: lambda:InvokeFunction"));
-        verify(lambda, never()).invokeArn(anyString(), any(), any());
+    /**
+     * The role check is asked for the permission the vendored guide gives the role of {@code CREATE EXTERNAL FUNCTION}
+     * on {@code functionArn}, in its Region, the cluster's too.
+     */
+    private void verifyInvokeChecked(String iamRole, String functionArn, String region) {
+        verify(authorizer).requireAuthorized(eq(iamRole), eq(SESSION.roleCaller()), eq(region),
+                eq(INVOKE_FUNCTION), eq(functionArn), eq(region), any());
     }
 
     @Test
@@ -496,77 +459,35 @@ class LambdaUdfInvokerTest {
                 "u", 1, rows(new String[] {"1"}));
 
         assertThat(results, equalTo(List.of("5")));
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), any(ServiceCaller.class), anyList());
-        verify(assumptions).refusal(ROLE, "sts:AssumeRole", ROLE_B, "eu-west-1", Map.of());
-        verify(assumptions).refusal(ROLE_B, "sts:AssumeRole", ROLE_C, "eu-west-1", Map.of());
-        verify(assumptions, times(2)).refusal(anyString(), anyString(), anyString(), any(), any());
-        verify(roleAccess).failClosedResourceRefusal(eq(ROLE_C), eq("lambda:InvokeFunction"), eq(targetArn),
-                eq("eu-west-1"), any());
-        verify(roleAccess, times(1)).failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any());
+        verifyInvokeChecked(ROLE + "," + ROLE_B + "," + ROLE_C, targetArn, "eu-west-1");
     }
 
     @Test
-    void aChainWhoseSecondRoleDoesNotTrustTheFirstIsRefusedBeforeAnyCall() {
-        when(assumptions.refusal(ROLE, "sts:AssumeRole", ROLE_B, REGION, Map.of()))
-                .thenReturn(Optional.of("not authorized to perform: sts:AssumeRole"));
-
-        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> invoker.invoke(withRoles(ROLE + "," + ROLE_B), SESSION, REGION, "u", 1,
-                        rows(new String[] {"1"})));
-
-        assertThat(refused.sqlState(), equalTo("42501"));
-        assertThat(refused.getMessage(), equalTo("IAM Role '" + ROLE_B + "' could not be assumed by '" + ROLE
-                + "': not authorized to perform: sts:AssumeRole"));
-        verify(roleAccess, never()).failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any());
-        verify(lambda, never()).invokeArn(anyString(), any(), any());
-    }
-
-    @Test
-    void aChainWhoseLastRoleDoesNotTrustTheOneBeforeItIsRefusedBeforeAnyCall() {
-        when(assumptions.refusal(ROLE_B, "sts:AssumeRole", ROLE_C, REGION, Map.of()))
-                .thenReturn(Optional.of("not authorized to perform: sts:AssumeRole"));
-
-        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
-                () -> invoker.invoke(withRoles(ROLE + "," + ROLE_B + "," + ROLE_C), SESSION, REGION, "u", 1,
-                        rows(new String[] {"1"})));
-
-        assertThat(refused.sqlState(), equalTo("42501"));
-        assertThat(refused.getMessage(), containsString("'" + ROLE_C + "' could not be assumed by '" + ROLE_B + "'"));
-        verify(lambda, never()).invokeArn(anyString(), any(), any());
-    }
-
-    @Test
-    void aMalformedRoleChainIsRefusedBeforeAnyCall() {
+    void aMalformedRoleChainIsCheckedWholeWithABareNameInTheClustersAccount() {
         for (String chain : List.of(ROLE + ", " + ROLE_B, ROLE + ",", ROLE + ",arn:aws:iam::111111111111:user/u")) {
+            doThrow(new SpectrumSqlException("42501", "malformed ARN")).when(authorizer).requireAuthorized(eq(chain),
+                    any(), anyString(), anyString(), anyString(), anyString(), any());
+
             SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
                     () -> invoker.invoke(withRoles(chain), SESSION, REGION, "u", 1, rows(new String[] {"1"})), chain);
+
             assertThat(chain, refused.sqlState(), equalTo("42501"));
+            verifyInvokeChecked(chain, FUNCTION_ARN, REGION);
         }
         verify(lambda, never()).invokeArn(anyString(), any(), any());
     }
 
     @Test
-    void aBareFunctionNameResolvesInTheLastRolesAccountWhenEnforcementIsOff() {
-        when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        String targetArn = "arn:aws:lambda:us-east-1:111111111111:function:sum";
+    void aFunctionOfAnotherRegionIsCalledThereWithARoleAssumedInTheClustersRegion() {
+        String targetArn = "arn:aws:lambda:eu-west-1:111111111111:function:sum";
+        ExternalFunctionBinding function = new ExternalFunctionBinding(ACCOUNT, SESSION.clusterKey(), "dev",
+                "public", "f", List.of("integer"), "integer", "STABLE", targetArn, ROLE + "," + ROLE_B, 0, 10, 1024);
         when(lambda.invokeArn(eq(targetArn), any(), any())).thenReturn(
                 ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
 
-        assertThat(invoker.invoke(withRoles(ROLE + "," + ROLE_B), SESSION, REGION, "u", 1,
-                rows(new String[] {"1"})), equalTo(List.of("5")));
-        verify(assumptions, never()).refusal(anyString(), anyString(), anyString(), any(), any());
-        verify(roleAccess, never()).failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any());
-    }
-
-    @Test
-    void theFunctionsAccessPoliciesAreNotConsultedWhenEnforcementIsOff() {
-        when(config.services().iam().enforcementEnabled()).thenReturn(false);
-        when(lambda.invokeArn(eq(FUNCTION_ARN), any(), any())).thenReturn(
-                ok("{\"success\":true,\"num_records\":1,\"results\":[5]}"));
-
-        assertThat(invoker.invoke(twoInts(), SESSION, REGION, "u", 1, rows(new String[] {"1", "2"})),
-                equalTo(List.of("5")));
-        verify(roleAccess, never()).failClosedResourceRefusal(anyString(), anyString(), anyString(), any(), any());
+        assertThat(invoker.invoke(function, SESSION, REGION, "u", 1, rows(new String[] {"1"})), equalTo(List.of("5")));
+        verify(authorizer).requireAuthorized(eq(ROLE + "," + ROLE_B), eq(SESSION.roleCaller()), eq(REGION),
+                eq(INVOKE_FUNCTION), eq(targetArn), eq("eu-west-1"), any());
     }
 
     @Test

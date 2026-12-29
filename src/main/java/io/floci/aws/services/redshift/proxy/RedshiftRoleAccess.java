@@ -190,9 +190,51 @@ public final class RedshiftRoleAccess {
     /** As above, with a session lasting {@code sessionTtl}. */
     public static RoleSession resolveRoleSession(String iamRoleArn, IamService iamService, RedshiftRoleCaller caller,
                                                  Duration sessionTtl) {
+        RoleChain chain = RoleChain.parse(iamRoleArn);
+        // The proxy knows no Region the assumptions are called in, so their requests have no aws:RequestedRegion.
+        verifyChain(chain, iamService, caller, null);
+
+        String terminalRoleArn = chain.terminal();
+        AwsArnUtils.Arn terminalParsed = AwsArnUtils.parse(terminalRoleArn);
+        String accessKeyId = "ASIA" + randomString(UPPER_ALPHANUMERIC, 16);
+        // A session token is required: IamService.findSecretKey(accessKeyId, sessionToken) treats a
+        // null token on either side as a non-match, so a tokenless session can never be recognised
+        // as a known access key and every signed authorization call would fail closed.
+        String sessionToken = randomString(SECRET_CHARACTERS, 200);
+        String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
+        iamService.registerSessionForAccount(terminalParsed.accountId(), accessKeyId,
+                secretAccessKey, sessionToken, terminalRoleArn,
+                Instant.now().plus(sessionTtl), null);
+        return new RoleSession(accessKeyId, secretAccessKey, sessionToken, terminalRoleArn);
+    }
+
+    /**
+     * Why Redshift may not use the comma-separated chain {@code iamRoleArn} for {@code caller}, as it checks one
+     * before assuming it ({@link #verifyChain}), or nothing when it may: the chain parses as one Redshift takes, its
+     * first role is attached to the cluster and trusts the caller's service, and each role may assume the next, in
+     * {@code region}.
+     */
+    public static Optional<String> chainRefusal(String iamRoleArn, IamService iamService, RedshiftRoleCaller caller,
+                                                String region) {
+        try {
+            verifyChain(RoleChain.parse(iamRoleArn), iamService, caller, region);
+            return Optional.empty();
+        } catch (S3CopySimulator.S3TransferException e) {
+            return Optional.of(e.getMessage());
+        }
+    }
+
+    /**
+     * Checks {@code chain} as Redshift does before assuming it for {@code caller}: the first role is of the cluster's
+     * account where the guides say it has to be ({@code CHAIN}), attached to the cluster, existing and trusting the
+     * caller's service, and each role may assume the next ({@link #hopRefusal}).
+     *
+     * @param region the one the assumptions are called in, null when it is not known
+     * @throws S3CopySimulator.S3TransferException naming the role Redshift could not assume, and why
+     */
+    private static void verifyChain(RoleChain chain, IamService iamService, RedshiftRoleCaller caller, String region) {
         String clusterAccountId = caller.accountId();
         List<String> associatedRoleArns = caller.associatedRoleArns();
-        RoleChain chain = RoleChain.parse(iamRoleArn);
         String firstRoleArn = chain.first();
         AwsArnUtils.Arn firstParsed = AwsArnUtils.parse(firstRoleArn);
         if (CHAIN.attachedInAccount() && clusterAccountId != null
@@ -221,25 +263,11 @@ public final class RedshiftRoleAccess {
                     null);
         }
 
-        // The proxy knows no Region the assumptions are called in, so their requests have no aws:RequestedRegion.
         Optional<String> refusedHop = chainRefusal(chain.roleArns(),
-                new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR), null);
+                new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR), region);
         if (refusedHop.isPresent()) {
             throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE, refusedHop.get(), null);
         }
-
-        String terminalRoleArn = chain.terminal();
-        AwsArnUtils.Arn terminalParsed = AwsArnUtils.parse(terminalRoleArn);
-        String accessKeyId = "ASIA" + randomString(UPPER_ALPHANUMERIC, 16);
-        // A session token is required: IamService.findSecretKey(accessKeyId, sessionToken) treats a
-        // null token on either side as a non-match, so a tokenless session can never be recognised
-        // as a known access key and every signed authorization call would fail closed.
-        String sessionToken = randomString(SECRET_CHARACTERS, 200);
-        String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
-        iamService.registerSessionForAccount(terminalParsed.accountId(), accessKeyId,
-                secretAccessKey, sessionToken, terminalRoleArn,
-                Instant.now().plus(sessionTtl), null);
-        return new RoleSession(accessKeyId, secretAccessKey, sessionToken, terminalRoleArn);
     }
 
     /**

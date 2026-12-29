@@ -304,7 +304,7 @@ public class SageMakerService {
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
-        ep.endpointArn = arn(region, SageMakerResourceType.ENDPOINT.prefix() + name);
+        ep.endpointArn = endpointArn(regionResolver.getAccountId(), region, name);
         keyUse.requireNamed(ep.endpointArn, volumeKey(config));
         ep.endpointConfigName = cfgName;
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
@@ -861,7 +861,16 @@ public class SageMakerService {
     }
 
     private String arn(String region, String resource) {
-        return AwsArnUtils.Arn.of("sagemaker", region, regionResolver.getAccountId(), resource).toString();
+        return arn(regionResolver.getAccountId(), region, resource);
+    }
+
+    private static String arn(String accountId, String region, String resource) {
+        return AwsArnUtils.Arn.of("sagemaker", region, accountId, resource).toString();
+    }
+
+    /** The ARN CreateEndpoint gives the endpoint {@code name} of an account, for a caller outside any request too. */
+    public static String endpointArn(String accountId, String region, String name) {
+        return arn(accountId, region, SageMakerResourceType.ENDPOINT.prefix() + name);
     }
 
     private long nowMillis() {
