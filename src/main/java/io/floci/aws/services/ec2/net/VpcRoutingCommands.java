@@ -71,7 +71,25 @@ final class VpcRoutingCommands {
             EOF
             """;
 
+    /** Linux takes at most 128 KiB as one argument of a program; a script has ASCII characters only. */
+    static final int ARGUMENT_LENGTH = 64 * 1024;
+
     private VpcRoutingCommands() {}
+
+    /**
+     * The command that runs {@code script}, which grows with the callers and routes of a namespace: a long one goes in
+     * several arguments, which the shell puts together again. It then starts no other program with all of it.
+     */
+    static String[] shell(String script) {
+        if (script.length() <= ARGUMENT_LENGTH) {
+            return new String[]{"sh", "-c", script};
+        }
+        List<String> command = new ArrayList<>(List.of("sh", "-c", "eval \"$(printf %s \"$@\")\"", "sh"));
+        for (int start = 0; start < script.length(); start += ARGUMENT_LENGTH) {
+            command.add(script.substring(start, Math.min(script.length(), start + ARGUMENT_LENGTH)));
+        }
+        return command.toArray(String[]::new);
+    }
 
     record Hop(String destination, String gateway, String device, boolean replyOnly) {
         Hop {

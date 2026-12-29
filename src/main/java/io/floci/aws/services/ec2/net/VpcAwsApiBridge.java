@@ -259,7 +259,7 @@ final class VpcAwsApiBridge {
             // Those that leave are refused at once, and those that stay are answered all the time.
             publicSources.retain(this, admitted);
             try {
-                execute("sh", "-c", script);
+                execute(VpcRoutingCommands.shell(script));
             } catch (RuntimeException failure) {
                 publicSources.revoke(this);
                 throw failure;
