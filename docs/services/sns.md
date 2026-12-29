@@ -323,6 +323,12 @@ before Floci kept the identity, has none. Confirmation state, tokens and the pri
 attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
 the confirmation, allowing recovery after the recipient fixes its queue policy.
 
+A confirmation token belongs to one subscription. As on AWS, `ConfirmSubscription` sent again with it returns the same
+ARN, and the token confirms its own subscription when the request names another topic; in Floci that topic has to be of
+the same account and Region. The first confirmation decides `AuthenticateOnUnsubscribe`, a later one changes nothing.
+Once the subscription is removed the token is refused with `NotFound`, and a token SNS never sent with
+`InvalidParameter`. AWS's tokens are valid for two days, Floci's do not expire.
+
 As on AWS, `Subscribe` and `SetSubscriptionAttributes` refuse with `InvalidParameter` a protocol SNS does not
 have, a queue subscription without an endpoint, a Lambda endpoint that is no ARN, a `RawMessageDelivery` other than
 `true` or `false` or one that is `true` for a Lambda function, and a `FilterPolicy` that is not JSON or compares

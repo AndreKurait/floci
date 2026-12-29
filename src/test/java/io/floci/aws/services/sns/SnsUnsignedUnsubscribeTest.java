@@ -54,6 +54,10 @@ class SnsUnsignedUnsubscribeTest {
         json.handle("ConfirmSubscription", mapper.valueToTree(Map.of("TopicArn", byJson.getTopicArn(), "Token",
                 token(byJson), "AuthenticateOnUnsubscribe", "true")), REGION, SIGNED_FOR_SNS);
 
+        // The link of the confirmation message, opened once more without a signature.
+        assertEquals(200, query.handle("ConfirmSubscription", confirmation(byQuery), REGION, authorization)
+                .getStatus());
+
         for (String arn : List.of(byQuery.getSubscriptionArn(), byJson.getSubscriptionArn())) {
             assertEquals("true", fixture.snsService.getSubscriptionAttributes(arn, REGION)
                     .get("ConfirmationWasAuthenticated"));

@@ -1627,10 +1627,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     subscription.getAttributes().putAll(attributes);
                 }
                 if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
-                    String token = UUID.randomUUID().toString().replace("-", "")
-                            + UUID.randomUUID().toString().replace("-", "");
                     subscription.getAttributes().put("PendingConfirmation", "true");
-                    subscription.getAttributes().put("ConfirmationToken", token);
+                    subscription.getAttributes().put("ConfirmationToken", SnsConfirmationTokens.issue());
                 }
                 subscriptionStore.put(subKey(region, subscriptionArn), subscription);
                 created = true;
@@ -1681,8 +1679,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * Confirms the subscription that holds {@code token}. Measured: a token used before answers with its subscription
+     * again, and {@code topicArn} may name another topic than the subscription's own. Here the two topics have to be of
+     * one account and Region.
+     *
      * @param authenticateOnUnsubscribe whether only a signed {@code Unsubscribe} removes the subscription from then on,
-     *                                  as the request's {@code AuthenticateOnUnsubscribe} says
+     *                                  as the request's {@code AuthenticateOnUnsubscribe} says; the first confirmation
+     *                                  decides it
      */
     public String confirmSubscription(String topicArn, String token, boolean authenticateOnUnsubscribe,
                                       String region) {
@@ -1692,48 +1695,59 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         // The confirmation link is unsigned. Its topic identifies the owner and Region; the
         // emulator's default account and the recipient's identity must not select another store.
         String topicRegion = AwsArnUtils.parse(topicArn).region();
-        return asTopicOwner(topicArn, () -> archive.inOrder(topicArn, () -> {
-            String subscriptionArn = confirmOnTopic(topicArn, token, authenticateOnUnsubscribe, topicRegion);
-            subscriptionStore.get(subKey(topicRegion, subscriptionArn))
-                    .ifPresent(confirmed -> replayArchive(confirmed, topicRegion));
-            return subscriptionArn;
-        }));
-    }
-
-    private String confirmOnTopic(String topicArn, String token, boolean authenticateOnUnsubscribe, String region) {
-        synchronized (this) {
-            if (findTopic(topicArn, region).isEmpty()) {
+        return asTopicOwner(topicArn, () -> {
+            if (findTopic(topicArn, topicRegion).isEmpty()) {
                 throw new AwsException("NotFound", "Topic does not exist", 404);
             }
-            for (AccountEntry<Subscription> entry : subscriptionEntriesByTopic(topicArn, region)) {
-                Subscription sub = entry.value();
-                if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
-                    // A record kept under a pre-multi-account key moves to its account's key first, as its own
-                    // write, so the committing write below is the only one that stores the new attributes.
-                    if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
-                        aware.getForAccountMigratingLegacy(entry.accountId(), entry.key(),
-                                legacy -> sub.getSubscriptionArn().equals(legacy.getSubscriptionArn()));
-                    }
-                    // A store that refuses the write leaves the subscription pending, with its token: delivery and
-                    // authorization read these attributes.
-                    Map<String, String> previous = sub.getAttributes();
-                    sub.setAttributes(changed(previous, next -> {
-                        next.put("PendingConfirmation", "false");
-                        next.put(CONFIRMATION_WAS_AUTHENTICATED, String.valueOf(authenticateOnUnsubscribe));
-                        next.remove("ConfirmationToken");
-                    }));
-                    TagCommits.commit(() -> {
-                        if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
-                            aware.putForAccount(entry.accountId(), entry.key(), sub);
-                        } else {
-                            subscriptionStore.put(entry.key(), sub);
-                        }
-                    }, previous, sub::setAttributes);
-                    LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
-                    return sub.getSubscriptionArn();
+            Subscription held = subscriptionHolding(token, topicArn, topicRegion).value();
+            return archive.inOrder(held.getTopicArn(), () -> {
+                if (confirm(token, held.getTopicArn(), authenticateOnUnsubscribe, topicRegion)) {
+                    subscriptionStore.get(subKey(topicRegion, held.getSubscriptionArn()))
+                            .ifPresent(confirmed -> replayArchive(confirmed, topicRegion));
                 }
+                return held.getSubscriptionArn();
+            });
+        });
+    }
+
+    /** The subscription {@code token} was sent for, to a topic of the account and Region of {@code topicArn}. */
+    private AccountEntry<Subscription> subscriptionHolding(String token, String topicArn, String region) {
+        String account = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
+        return subscriptionEntries(region, sub -> account.equals(AwsArnUtils.accountOrDefault(sub.getTopicArn(), null))
+                && sub.getAttributes() != null && token.equals(sub.getAttributes().get("ConfirmationToken")))
+                .stream().findFirst().orElseThrow(() -> SnsConfirmationTokens.refusal(token));
+    }
+
+    /** Confirms the subscription; false for one that is confirmed already, which stays as it is. */
+    private boolean confirm(String token, String topicArn, boolean authenticateOnUnsubscribe, String region) {
+        synchronized (this) {
+            AccountEntry<Subscription> entry = subscriptionHolding(token, topicArn, region);
+            Subscription sub = entry.value();
+            if (!"true".equals(sub.getAttributes().get("PendingConfirmation"))) {
+                return false;
             }
-            throw new AwsException("InvalidParameter", "Invalid token", 400);
+            // A record kept under a pre-multi-account key moves to its account's key first, as its own
+            // write, so the committing write below is the only one that stores the new attributes.
+            if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                aware.getForAccountMigratingLegacy(entry.accountId(), entry.key(),
+                        legacy -> sub.getSubscriptionArn().equals(legacy.getSubscriptionArn()));
+            }
+            // A store that refuses the write leaves the subscription pending: delivery and authorization read these
+            // attributes. The token stays, for a request sent again.
+            Map<String, String> previous = sub.getAttributes();
+            sub.setAttributes(changed(previous, next -> {
+                next.put("PendingConfirmation", "false");
+                next.put(CONFIRMATION_WAS_AUTHENTICATED, String.valueOf(authenticateOnUnsubscribe));
+            }));
+            TagCommits.commit(() -> {
+                if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                    aware.putForAccount(entry.accountId(), entry.key(), sub);
+                } else {
+                    subscriptionStore.put(entry.key(), sub);
+                }
+            }, previous, sub::setAttributes);
+            LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
+            return true;
         }
     }
 
@@ -3759,16 +3773,20 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private List<AccountEntry<Subscription>> subscriptionEntriesByTopic(String topicArn, String region) {
+        return subscriptionEntries(region, sub -> topicArn.equals(sub.getTopicArn()));
+    }
+
+    private List<AccountEntry<Subscription>> subscriptionEntries(String region, Predicate<Subscription> wanted) {
         String prefix = "sub::" + region + "::";
         if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
             return aware.scanAllAccountEntries(key -> key.startsWith(prefix)).stream()
-                    .filter(entry -> topicArn.equals(entry.value().getTopicArn())).toList();
+                    .filter(entry -> wanted.test(entry.value())).toList();
         }
         List<AccountEntry<Subscription>> result = new ArrayList<>();
         for (String k : subscriptionStore.keys()) {
             if (k.startsWith(prefix)) {
                 subscriptionStore.get(k).ifPresent(sub -> {
-                    if (topicArn.equals(sub.getTopicArn())) {
+                    if (wanted.test(sub)) {
                         result.add(new AccountEntry<>(regionResolver.getAccountId(), k, sub));
                     }
                 });

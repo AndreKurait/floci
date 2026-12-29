@@ -198,10 +198,15 @@ class SnsMessageArchiveIntegrationTest {
         List<JsonNode> sent = notifications(recipient, queue.url());
         assertEquals(List.of("SubscriptionConfirmation"), sent.stream().map(node -> node.path("Type").asString())
                 .toList());
-        sns.confirmSubscription(request -> request.topicArn(topic).token(sent.getFirst().path("Token").asString()));
+        String token = sent.getFirst().path("Token").asString();
+        sns.confirmSubscription(request -> request.topicArn(topic).token(token));
 
         assertEquals(List.of("archived"), texts(notifications(recipient, queue.url())));
         assertEquals("Completed", subscriptionAttributes(subscription).get("ReplayStatus"));
+
+        assertEquals(subscription, sns.confirmSubscription(request -> request.topicArn(topic).token(token))
+                .subscriptionArn());
+        assertEquals(List.of(), texts(notifications(recipient, queue.url())), "replayed once more");
     }
 
     @Test
