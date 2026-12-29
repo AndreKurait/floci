@@ -8,17 +8,17 @@ import io.floci.aws.services.elbv2.model.RuleCondition;
 import java.util.List;
 
 /** Admission and linear-time matching of the regular expressions of a listener rule's conditions. */
-public final class RuleRegexValues {
+public final class PathPatternRegexValues {
 
     private static final int MAX_CONDITION_EVALUATIONS = 3;
     private static final int MAX_RULE_EVALUATIONS = 5;
 
-    private RuleRegexValues() {
+    private PathPatternRegexValues() {
     }
 
     /** Validates regex-bearing rules at both public admission paths before mutation. */
     public static void validateConditions(List<RuleCondition> conditions) {
-        conditions.forEach(RuleRegexValues::requireOwnField);
+        conditions.forEach(PathPatternRegexValues::requireOwnField);
         if (conditions.stream().allMatch(condition -> condition.regexValues().isEmpty())) {
             return;
         }

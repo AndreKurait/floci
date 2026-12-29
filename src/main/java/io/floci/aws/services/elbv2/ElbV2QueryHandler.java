@@ -1535,7 +1535,7 @@ public class ElbV2QueryHandler {
             c.setPathPatternRegexValues(memberList(p, keys, condition + ".PathPatternConfig.RegexValues"));
             c.setHostHeaderRegexValues(memberList(p, keys, condition + ".HostHeaderConfig.RegexValues"));
             c.setHttpHeaderRegexValues(memberList(p, keys, condition + ".HttpHeaderConfig.RegexValues"));
-            RuleRegexValues.useShortForm(c, regexValues);
+            PathPatternRegexValues.useShortForm(c, regexValues);
 
             switch (c.getField()) {
                 case "host-header" -> {
@@ -1574,7 +1574,7 @@ public class ElbV2QueryHandler {
             }
             result.add(c);
         }
-        RuleRegexValues.validateConditions(result);
+        PathPatternRegexValues.validateConditions(result);
         return result;
     }
 
@@ -1600,14 +1600,6 @@ public class ElbV2QueryHandler {
                     p.getFirst(rewrite.prefix() + ".Replace")));
         }
         return rewrites;
-    }
-
-    /**
-     * A path-pattern condition carries either glob {@code Values} or {@code RegexValues}, never both.
-     * Each regular expression is at most 128 characters and must compile.
-     */
-    static void validatePathPatternRegexValues(List<String> regexValues, boolean hasGlobValues) {
-        RuleRegexValues.validate(regexValues, hasGlobValues);
     }
 
     private List<TargetDescription> parseTargets(MultivaluedMap<String, String> p) {
