@@ -431,6 +431,10 @@ aws secretsmanager validate-resource-policy \
 - **A secret has 50 tags at most**, those AWS gives not counted.
 - **A rotation function is named by its ARN.** `RotateSecret` refuses a function's name; a stack's
   `AWS::SecretsManager::RotationSchedule` still takes one.
+- **A rotation that failed can be run again**, as on AWS. Its version stays `AWSPENDING` and refuses another rotation
+  until `RotateSecret` repeats its `ClientRequestToken`, or `CancelRotateSecret` turned rotation off. The next
+  `RotateSecret` then runs all four steps under the token of the one that failed, and answers its `VersionId`. The
+  background sweep does not try it again by itself.
 - **`DeleteSecret` turns rotation off**, and `RestoreSecret` does not turn it on again, as on AWS. The secret keeps its
   rotation function and rules, so a `RotateSecret` that names neither starts it again.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's

@@ -133,6 +133,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     // Entries exist only while a service owner changes backend credentials outside the stripe.
     private final Set<String> managedReleases = ConcurrentHashMap.newKeySet();
     private final Map<String, String> managedRotationTokens = new ConcurrentHashMap<>();
+    /** By secret ARN, the token of the rotation its rotation function is running. */
+    private final Map<String, String> runningRotations = new ConcurrentHashMap<>();
+    /** By secret ARN, the token of the version its rotation function is tested with, which is gone afterwards. */
+    private final Map<String, String> rotationTests = new ConcurrentHashMap<>();
 
     private static Object[] newLockStripes(int count) {
         Object[] stripes = new Object[count];
@@ -2186,6 +2190,22 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     public Secret rotateSecret(String secretId, String clientRequestToken, String rotationLambdaArn, Secret.RotationRules rotationRules,
                                boolean rotateImmediately, String region, Consumer<String> authorizeInvoke) {
+        return startRotation(secretId, clientRequestToken, rotationLambdaArn, rotationRules, rotateImmediately, region,
+                authorizeInvoke).secret();
+    }
+
+    /** A secret whose rotation was turned on, and the version the rotation makes, or goes on with. */
+    record StartedRotation(Secret secret, String versionId) {
+    }
+
+    /**
+     * As {@link #rotateSecret}, which also tells the version. A rotation that failed on the way leaves its version
+     * AWSPENDING, and no other can start beside it: the request that repeats its token, and any once rotation was
+     * turned off, runs all its steps again under its own token.
+     */
+    StartedRotation startRotation(String secretId, String clientRequestToken, String rotationLambdaArn,
+                                  Secret.RotationRules rotationRules, boolean rotateImmediately, String region,
+                                  Consumer<String> authorizeInvoke) {
         Secret secret = resolveSecret(secretId, region);
         throwIfPendingDeletion(secret);
         throwIfReplica(secret);
@@ -2249,15 +2269,14 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 Secret latest = resolveSecret(secret.getArn(), region);
                 SecretVersion existing = latest.getVersions() == null ? null : latest.getVersions().get(managedToken);
                 if (existing != null) {
-                    return latest;
+                    return new StartedRotation(latest, managedToken);
                 }
                 String activeToken = managedRotationTokens.get(secret.getArn());
                 if (activeToken != null) {
                     if (activeToken.equals(managedToken)) {
-                        return latest;
+                        return new StartedRotation(latest, managedToken);
                     }
-                    throw new AwsException("InvalidRequestException",
-                            "A previous rotation isn't complete. That rotation will be reattempted.", 400);
+                    throw previousRotationIncomplete();
                 }
                 throwIfManagedRelease(secret.getArn());
                 managedRotationTokens.put(secret.getArn(), managedToken);
@@ -2266,6 +2285,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         boolean managedReservationAcquired = false;
         boolean rotationPrepared = false;
+        String token = clientRequestToken != null && !clientRequestToken.isEmpty()
+                ? clientRequestToken : UUID.randomUUID().toString();
+        boolean resumed = false;
+        boolean running = false;
         try {
             if (managedToken != null && managedRotator != null) {
                 managedRotator.reserve(secret.getArn(), region);
@@ -2275,17 +2298,24 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 if (managedToken != null && managedRotator != null) {
                     secret = resolveSecret(secret.getArn(), region);
                     if (secret.getVersions() != null && secret.getVersions().containsKey(managedToken)) {
-                        return secret;
+                        return new StartedRotation(secret, managedToken);
                     }
                     managedReleases.add(secret.getArn());
                 }
-                SecretVersion pendingVersion = findVersionByStage(secret, "AWSPENDING");
-                if (pendingVersion != null) {
-                    SecretVersion currentVersion = findVersionByStage(secret, "AWSCURRENT");
-                    if (currentVersion == null || !pendingVersion.getVersionId().equals(currentVersion.getVersionId())) {
-                        throw new AwsException("InvalidRequestException",
-                                "A previous rotation isn't complete. That rotation will be reattempted.", 400);
+                String incomplete = incompleteRotation(secret);
+                if (incomplete != null) {
+                    boolean cancelled = secret.isRotationConfigured() && !secret.isRotationEnabled();
+                    if (serviceManaged || !rotateImmediately || !cancelled && !incomplete.equals(token)
+                            || incomplete.equals(rotationTests.get(secretArn))) {
+                        throw previousRotationIncomplete();
                     }
+                    token = incomplete;
+                    resumed = true;
+                }
+                String runningToken = rotateImmediately ? runningRotations.get(secretArn) : null;
+                running = token.equals(runningToken);
+                if (runningToken != null && !running && !isCurrent(secret, runningToken)) {
+                    throw previousRotationIncomplete();
                 }
 
                 if (rotationLambdaArn != null) {
@@ -2301,6 +2331,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 // on success would leave the background sweep retrying it on every tick forever.
                 secret.setNextRotationDate(computeNextRotationDate(secret.getRotationRules(), clock.instant()));
                 persist(secret, region);
+                // The rotation that runs already may have ended by now, and it alone takes its entry away.
+                if (!serviceManaged && !running) {
+                    (rotateImmediately ? runningRotations : rotationTests).put(secretArn, token);
+                }
                 rotationPrepared = true;
             }
         } finally {
@@ -2316,11 +2350,11 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         if (serviceManaged) {
             if (managedRotator == null) {
-                return secret;
+                return new StartedRotation(secret, token);
             }
             if (!rotateImmediately) {
                 LOG.infov("Enabled service-managed rotation for secret: {0}", secret.getName());
-                return secret;
+                return new StartedRotation(secret, token);
             }
             String arn = secret.getArn();
             try {
@@ -2331,23 +2365,60 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 throw e;
             }
             LOG.infov("Started service-managed rotation for secret: {0}", secret.getName());
-            return secret;
+            return new StartedRotation(secret, token);
+        }
+        if (running) {
+            return new StartedRotation(secret, token);
         }
 
         String arn = secret.getArn();
-        String finalToken = clientRequestToken != null && !clientRequestToken.isEmpty() ? clientRequestToken : UUID.randomUUID().toString();
+        String finalToken = token;
+        boolean allSteps = resumed;
         boolean isExistingVersion = secret.getVersions() != null && secret.getVersions().containsKey(finalToken);
-        
-        rotationExecutor.submit(() -> {
-            try {
-                executeRotationLifecycle(arn, finalToken, functionArn, rotateImmediately, isExistingVersion, region);
-            } catch (Exception e) {
-                LOG.errorv(e, "Rotation lifecycle failed for secret {0}", arn);
-            }
-        });
+
+        try {
+            rotationExecutor.submit(() -> {
+                try {
+                    executeRotationLifecycle(arn, finalToken, functionArn, rotateImmediately, isExistingVersion, allSteps,
+                            region);
+                } catch (Exception e) {
+                    LOG.errorv(e, "Rotation lifecycle failed for secret {0}", arn);
+                } finally {
+                    endRotation(arn, finalToken, rotateImmediately);
+                }
+            });
+        } catch (RuntimeException e) {
+            endRotation(arn, finalToken, rotateImmediately);
+            throw e;
+        }
 
         LOG.infov("Started background rotation for secret: {0}", secret.getName());
-        return secret;
+        return new StartedRotation(secret, token);
+    }
+
+    private void endRotation(String secretArn, String token, boolean rotatedImmediately) {
+        (rotatedImmediately ? runningRotations : rotationTests).remove(secretArn, token);
+    }
+
+    /** Test seam: whether a rotation of the secret is still being run. */
+    boolean isRotating(String secretArn) {
+        return runningRotations.containsKey(secretArn);
+    }
+
+    /** The version an earlier rotation of {@code secret} left AWSPENDING, null when there is none but the current one. */
+    private static String incompleteRotation(Secret secret) {
+        SecretVersion pending = findVersionByStage(secret, "AWSPENDING");
+        return pending == null || isCurrent(secret, pending.getVersionId()) ? null : pending.getVersionId();
+    }
+
+    private static boolean isCurrent(Secret secret, String versionId) {
+        SecretVersion current = findVersionByStage(secret, AWSCURRENT);
+        return current != null && versionId.equals(current.getVersionId());
+    }
+
+    private static AwsException previousRotationIncomplete() {
+        return new AwsException("InvalidRequestException",
+                "A previous rotation isn't complete. That rotation will be reattempted.", 400);
     }
 
     private void executeManagedRotation(String secretArn, String token, String region,
@@ -2515,9 +2586,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      *
      * <p>The staging labels are deliberately left alone, as AWS leaves them: rolling forward or
      * back is the caller's decision, made with UpdateSecretVersionStage. The returned version id
-     * is the only handle on that version, and it matters - a stale AWSPENDING that is not also
-     * AWSCURRENT makes every later {@link #rotateSecret} fail with "a previous rotation isn't
-     * complete", so a caller that cannot find it can never rotate the secret again.
+     * is the handle on that version, and it matters - the next {@link #rotateSecret} goes on with a
+     * stale AWSPENDING that is not also AWSCURRENT rather than making a version of its own.
      *
      * <p>{@code RotationRules} and the Lambda ARN are kept so rotation can be switched back on
      * with a bare RotateSecret, which is what DescribeSecret's "previously had rotation turned on"
@@ -2538,16 +2608,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             secret.setLastChangedDate(clock.instant());
             persist(secret, region);
 
+            LOG.infov("Cancelled rotation for secret: {0}", secret.getName());
             // AWSPENDING sitting on the AWSCURRENT version is the signature of a rotation that
             // finished, not one that was interrupted, so there is nothing partial to report.
-            SecretVersion pending = findVersionByStage(secret, "AWSPENDING");
-            SecretVersion current = findVersionByStage(secret, AWSCURRENT);
-            String pendingVersionId = pending != null
-                    && (current == null || !pending.getVersionId().equals(current.getVersionId()))
-                    ? pending.getVersionId() : null;
-
-            LOG.infov("Cancelled rotation for secret: {0}", secret.getName());
-            return new CancelRotationResult(secret, pendingVersionId);
+            return new CancelRotationResult(secret, incompleteRotation(secret));
         }
     }
 
@@ -2579,7 +2643,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
     }
 
-    private void executeRotationLifecycle(String secretArn, String clientRequestToken, String lambdaArn, boolean rotateImmediately, boolean isExistingVersion, String region) {
+    /** @param allSteps whether a rotation whose version exists runs createSecret and setSecret too, as one resumed does */
+    private void executeRotationLifecycle(String secretArn, String clientRequestToken, String lambdaArn,
+                                          boolean rotateImmediately, boolean isExistingVersion, boolean allSteps,
+                                          String region) {
         if (!rotateImmediately) {
             // AWS tests the configuration against an AWSPENDING version it creates and then removes.
             // Without a Lambda there is no test step, so there is nothing to stage.
@@ -2622,10 +2689,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
 
         try {
-            if (!isExistingVersion) {
-                isExistingVersion = !stagePendingVersion(secretArn, clientRequestToken, region);
-            }
-            if (!isExistingVersion) {
+            if (allSteps || !isExistingVersion && stagePendingVersion(secretArn, clientRequestToken, region)) {
                 invokeRotationLambda(secretArn, clientRequestToken, lambdaArn, "createSecret", region);
                 invokeRotationLambda(secretArn, clientRequestToken, lambdaArn, "setSecret", region);
             }
@@ -3338,7 +3402,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
                 .filter(stage -> !AWS_STAGES.contains(stage)).count();
     }
 
-    private SecretVersion findVersionByStage(Secret secret, String stage) {
+    private static SecretVersion findVersionByStage(Secret secret, String stage) {
         if (secret.getVersions() == null) {
             return null;
         }

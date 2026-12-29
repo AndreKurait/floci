@@ -708,8 +708,10 @@ public class SecretsManagerJsonHandler {
             rotationRules = new Secret.RotationRules(automaticallyAfterDays, duration, scheduleExpression);
         }
 
-        Secret secret = service.rotateSecret(secretId, clientRequestToken, lambdaArn, rotationRules, rotateImmediately,
-                region, functionArn -> authorizeRotationInvoke(caller, functionArn, region));
+        SecretsManagerService.StartedRotation started = service.startRotation(secretId, clientRequestToken, lambdaArn,
+                rotationRules, rotateImmediately, region,
+                functionArn -> authorizeRotationInvoke(caller, functionArn, region));
+        Secret secret = started.secret();
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
@@ -718,7 +720,7 @@ public class SecretsManagerJsonHandler {
         // for the request token, so report the version that exists rather than one that would
         // resolve to nothing.
         boolean serviceManaged = secret.getOwningService() != null && secret.getCurrentVersionId() != null;
-        response.put("VersionId", serviceManaged ? secret.getCurrentVersionId() : clientRequestToken);
+        response.put("VersionId", serviceManaged ? secret.getCurrentVersionId() : started.versionId());
         return Response.ok(response).build();
     }
 

@@ -35,9 +35,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.awaitility.Awaitility.await;
@@ -1362,11 +1365,168 @@ class SecretsManagerServiceTest {
         }
     }
 
+    /** A rotation function that keeps to AWS's protocol, and fails at a step or waits at one when it is told to. */
+    private final class RotatingFunction {
+        private final List<String> steps = new CopyOnWriteArrayList<>();
+        private final SecretsManagerService secrets;
+        private volatile String failingStep;
+        private volatile CountDownLatch held;
+        /** Run before the next write of the secret. */
+        private final AtomicReference<Runnable> beforeWrite = new AtomicReference<>();
+
+        private RotatingFunction() {
+            LambdaService lambda = Mockito.mock(LambdaService.class);
+            Mockito.when(lambda.invoke(Mockito.anyString(), Mockito.anyString(), Mockito.any(byte[].class),
+                    Mockito.any())).thenAnswer(call -> run(JacksonConfig.jsonMapper().readTree(
+                            call.<byte[]>getArgument(2))));
+            InMemoryStorage<String, Secret> store = new InMemoryStorage<>() {
+                @Override
+                public void put(String key, Secret value) {
+                    Runnable before = beforeWrite.getAndSet(null);
+                    if (before != null) {
+                        before.run();
+                    }
+                    super.put(key, value);
+                }
+            };
+            secrets = track(new SecretsManagerService(store, 30,
+                    new RegionResolver("us-east-1", "000000000000"),
+                    new RotationFunctions(lambda, allowServiceCalls()), JacksonConfig.jsonMapper()));
+            secrets.createSecret("my-secret", "old-value", null, null, null, null, REGION);
+        }
+
+        private InvokeResult run(JsonNode event) throws InterruptedException {
+            String step = event.get("Step").asString();
+            String token = event.get("ClientRequestToken").asString();
+            CountDownLatch wait = held;
+            if (wait != null) {
+                wait.await();
+            }
+            InvokeResult result = new InvokeResult();
+            if (step.equals(failingStep)) {
+                result.setFunctionError("Unhandled");
+            } else if ("createSecret".equals(step) && secrets.describeSecret("my-secret", REGION).getVersions()
+                    .get(token).getSecretString() == null) {
+                secrets.putSecretValue("my-secret", "made for " + token, null, token, REGION, List.of("AWSPENDING"));
+            } else if ("finishSecret".equals(step)) {
+                secrets.updateSecretVersionStage("my-secret", token, secrets.getSecretValue("my-secret", null,
+                        "AWSCURRENT", REGION).getVersionId(), "AWSCURRENT", REGION);
+            }
+            steps.add(step + " " + token);
+            return result;
+        }
+
+        private String rotate(String token) {
+            return secrets.startRotation("my-secret", token, ROTATION_LAMBDA_ARN, null, true, REGION, arn -> { })
+                    .versionId();
+        }
+
+        /** Waits for the end of the rotation, which ran the steps {@code expected} under {@code token}. */
+        private void awaitSteps(String token, String... expected) {
+            String arn = secrets.describeSecret("my-secret", REGION).getArn();
+            await().atMost(Duration.ofSeconds(10)).until(() -> !secrets.isRotating(arn));
+            assertEquals(Stream.of(expected).map(step -> step + " " + token).toList(), steps);
+            steps.clear();
+        }
+
+        private void assertRotated(String token) {
+            assertNotNull(secrets.describeSecret("my-secret", REGION).getLastRotatedDate());
+            SecretVersion current = secrets.getSecretValue("my-secret", null, null, REGION);
+            assertEquals(token, current.getVersionId());
+            assertEquals("made for " + token, current.getSecretString());
+            assertEquals(2, secrets.describeSecret("my-secret", REGION).getVersions().size());
+        }
+
+        private void assertIncomplete(String token) {
+            AwsException refused = assertThrows(AwsException.class, () -> rotate(token));
+            assertEquals("InvalidRequestException", refused.getErrorCode());
+            assertEquals("A previous rotation isn't complete. That rotation will be reattempted.",
+                    refused.getMessage());
+        }
+    }
+
+    /** Recorded by AWS: once cancelled, the next rotation goes on with the version of the one that failed. */
+    @Test
+    void aRotationThatFailedIsRunAgainUnderItsTokenOnceCancelled() {
+        RotatingFunction function = new RotatingFunction();
+        function.failingStep = "setSecret";
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret");
+        function.failingStep = null;
+        function.assertIncomplete(OTHER_TOKEN);
+
+        function.secrets.cancelRotateSecret("my-secret", REGION);
+
+        assertEquals(ROTATION_TOKEN, function.rotate(OTHER_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+        assertTrue(function.secrets.describeSecret("my-secret", REGION).isRotationEnabled());
+    }
+
+    /** Recorded by AWS: the request that failed is sent again with its token and finishes. */
+    @Test
+    void aRotationThatFailedIsRunAgainByTheRequestWithItsToken() {
+        RotatingFunction function = new RotatingFunction();
+        function.failingStep = "finishSecret";
+        function.rotate(ROTATION_TOKEN);
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.failingStep = null;
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
+    /** Recorded by AWS: of two rotations in a row one runs. The function has not been called for the first yet. */
+    @Test
+    void aRotationThatRunsIsNotStartedTwice() {
+        RotatingFunction function = new RotatingFunction();
+        function.held = new CountDownLatch(1);
+        function.rotate(ROTATION_TOKEN);
+        function.assertIncomplete(OTHER_TOKEN);
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.secrets.cancelRotateSecret("my-secret", REGION);
+        await().atMost(Duration.ofSeconds(10)).until(() -> function.secrets.describeSecret("my-secret", REGION)
+                .getVersions().containsKey(ROTATION_TOKEN));
+        assertEquals(ROTATION_TOKEN, function.rotate(OTHER_TOKEN));
+
+        function.held.countDown();
+
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
+    /** The rotation a repeated request finds running fails while that request is stored, and can be run again. */
+    @Test
+    void aRotationThatEndsWhileItsRequestIsRepeatedIsOver() {
+        RotatingFunction function = new RotatingFunction();
+        function.held = new CountDownLatch(1);
+        function.failingStep = "createSecret";
+        function.rotate(ROTATION_TOKEN);
+        String arn = function.secrets.describeSecret("my-secret", REGION).getArn();
+        await().atMost(Duration.ofSeconds(10)).until(() -> function.secrets.describeSecret("my-secret", REGION)
+                .getVersions().containsKey(ROTATION_TOKEN));
+        function.beforeWrite.set(() -> {
+            function.held.countDown();
+            await().atMost(Duration.ofSeconds(10)).until(() -> !function.secrets.isRotating(arn));
+        });
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        assertFalse(function.secrets.isRotating(arn));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret");
+        function.failingStep = null;
+
+        assertEquals(ROTATION_TOKEN, function.rotate(ROTATION_TOKEN));
+        function.awaitSteps(ROTATION_TOKEN, "createSecret", "setSecret", "testSecret", "finishSecret");
+        function.assertRotated(ROTATION_TOKEN);
+    }
+
     // ─── CancelRotateSecret ────────────────────────────────────────────────────
 
     private static final String ROTATION_LAMBDA_ARN =
             "arn:aws:lambda:us-east-1:000000000000:function:rotate";
     private static final String ROTATION_TOKEN = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    private static final String OTHER_TOKEN = "b1b2c3d4-e5f6-7890-abcd-ef1234567890";
 
     /**
      * Turns rotation on without leaving a background rotation racing the assertions: this
