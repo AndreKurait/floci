@@ -777,6 +777,9 @@ the list, because the policy leaves it out or the user has not set it up, gets `
 the list, as on AWS; one that names no challenge Cognito supports fails with
 `InvalidParameterException`. A `SELECT_CHALLENGE` answer outside the list fails with
 `InvalidParameterException`. It requires the user pool's tier to be Essentials or higher.
+The session belongs to the user who started the sign-in: a `SELECT_CHALLENGE` answer that names another user fails
+with `CodeMismatchException` and leaves the session to its user, and an answer to the chosen challenge that names
+another user fails with `NotAuthorizedException`.
 
 After a successful email or SMS code confirmation, `ConfirmSignUp` returns a `Session` when the
 client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it as the top-level

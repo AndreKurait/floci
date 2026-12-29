@@ -4282,6 +4282,66 @@ class CognitoServiceTest {
                 "selecting PASSWORD with the password already attached should complete sign-in immediately");
     }
 
+    /** The session outlives an answer for another user: its own user can still give one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"bob", "nobody"})
+    void selectChallengeAnsweredForAnotherUserIsRefusedAndKeepsTheSession(String named) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+
+        AwsRefusals.assertRefused("CodeMismatchException", 400, "Invalid code or auth state for the user.",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", named, "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+        assertNotNull(service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                Map.of("USERNAME", "alice", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!"))
+                .get("AuthenticationResult"));
+    }
+
+    @Test
+    void selectChallengeAnsweredForAnUnconfirmedUserSaysSo() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.signUp(client.getClientId(), "pending", "Perm1234!", Map.of(), Map.of(), Map.of());
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+
+        AwsRefusals.assertRefused("UserNotConfirmedException", 400, "User is not confirmed",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", "pending", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+    }
+
+    @Test
+    void selectChallengeOfAUserDeletedMeanwhileIsRefused() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+        service.adminDeleteUser(pool.getId(), "alice");
+
+        AwsRefusals.assertRefused("CodeMismatchException", 400, "Invalid code or auth state for the user.",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", "alice", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PASSWORD", "PASSWORD_SRP"})
+    void aChosenChallengeIsAnsweredByTheSessionsUserAlone(String challenge) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", challenge)).get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "Session does not match user",
+                () -> service.respondToAuthChallenge(client.getClientId(), challenge, session,
+                        Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!", "SRP_A", "ABCDEF1234567890")));
+    }
+
     @Test
     void selectChallengeResponseDoesNotCarryAvailableChallenges() {
         // Only InitiateAuthResponse and AdminInitiateAuthResponse declare AvailableChallenges;
