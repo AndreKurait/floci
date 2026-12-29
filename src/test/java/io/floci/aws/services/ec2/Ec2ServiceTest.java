@@ -5624,6 +5624,79 @@ class Ec2ServiceTest {
         }
     }
 
+    /**
+     * Catches: a start that gives an interface the device its attachment is about to give it. The attachment then
+     * fails on the device that is there and takes it away again.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStartLeavesTheDeviceToTheAttachment(boolean stoppedFirst) throws Exception {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        EmulatorConfig.NetworkConfig network = mock(EmulatorConfig.NetworkConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network()).thenReturn(network);
+        when(network.securityGroupEnforcement().enabled()).thenReturn(true);
+        AmiImageResolver images = mock(AmiImageResolver.class);
+        when(images.resolveImage(any())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        Ec2Service service = new Ec2Service(config, manager, mock(Ec2PortForwardManager.class), images,
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+        String region = "us-east-1";
+        Instance instance = runningContainerInstance(service, region, publicSubnet(service, region, "10.246.0.0/24"),
+                null);
+        instance.setInstanceType("m5.large");
+        List<String> extras = new ArrayList<>();
+        for (String cidr : List.of("10.247.0.0/24", "10.248.0.0/24")) {
+            extras.add(service.createNetworkInterface(region, publicSubnet(service, region, cidr), null, null,
+                    List.of(), List.of(), List.of()).getNetworkInterfaceId());
+        }
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Set<String> devices = ConcurrentHashMap.newKeySet();
+        doAnswer(call -> {
+            entered.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            if (!devices.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId())) {
+                throw new IllegalStateException("the namespace has this device");
+            }
+            return Optional.empty();
+        }).when(manager).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+        doAnswer(call -> devices.add(call.<InstanceNetworkInterface>getArgument(1).getNetworkInterfaceId()))
+                .when(manager).restoreAttachedInterface(any(), any(), any(), any());
+        doAnswer(call -> {
+            instance.setState(InstanceState.stopped());
+            return null;
+        }).when(manager).stop(any(Instance.class));
+        try {
+            // The first device is being added, and the second one waits for its turn.
+            List<NetworkInterfaceAttachment> made = new ArrayList<>();
+            made.add(service.beginNetworkInterfaceAttachment(region, extras.get(0), instance.getInstanceId(), 1, 0));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            made.add(service.beginNetworkInterfaceAttachment(region, extras.get(1), instance.getInstanceId(), 2, 0));
+            if (stoppedFirst) {
+                service.stopInstances(region, List.of(instance.getInstanceId()));
+            }
+            service.startInstances(region, List.of(instance.getInstanceId()));
+            assertEquals(stoppedFirst ? "pending" : "running", instance.getState().getName());
+            release.countDown();
+            instance.setState(InstanceState.running());
+
+            for (NetworkInterfaceAttachment each : made) {
+                Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                        assertEquals("attached", service.attachmentStatus(each.getAttachmentId())));
+            }
+            assertEquals(Set.copyOf(extras), devices);
+            assertEquals(3, instance.getNetworkInterfaces().size());
+            verify(manager, never()).restoreAttachedInterface(any(), any(), any(), any());
+            verify(manager, never()).unplugNetworkInterface(any(), any());
+
+            // From now on a start restores both, as after every stop.
+            service.startInstances(region, List.of(instance.getInstanceId()));
+            verify(manager, times(2)).restoreAttachedInterface(any(), any(), any(), any());
+        } finally {
+            release.countDown();
+        }
+    }
+
     /** Catches: an attachment that stays without a device, so that every further try finds the interface in use. */
     @Test
     void aDeviceThatCannotBeAddedLeavesTheInterfaceAvailable() {
