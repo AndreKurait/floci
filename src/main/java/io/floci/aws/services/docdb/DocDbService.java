@@ -605,7 +605,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)
                 || key.getKeySpec() != KmsKeySpec.SYMMETRIC_DEFAULT) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
