@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.lambda.LambdaResourceType;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -55,7 +56,12 @@ final class PassedNetworkConnectors {
 
     /** The connectors a request for {@code operation} passes, in the order AWS checks them; empty when it passes none. */
     static List<String> of(String operation, ContainerRequestContext ctx, String region) {
-        return connectors(operation, ctx, region);
+        return table().containsKey(operation) ? ofBody(operation, PassedRoles.jsonBody(ctx), region) : List.of();
+    }
+
+    /** The same for a request made for its sender, such as a stack's, from its JSON {@code body}. */
+    static List<String> ofBody(String operation, JsonNode body, String region) {
+        return connectors(operation, body, region);
     }
 
     /**
@@ -63,23 +69,22 @@ final class PassedNetworkConnectors {
      * connector a member it leaves out passes; empty when it names none.
      */
     static List<String> named(String operation, ContainerRequestContext ctx) {
-        return connectors(operation, ctx, null);
+        return table().containsKey(operation) ? connectors(operation, PassedRoles.jsonBody(ctx), null) : List.of();
     }
 
     /** The connectors a request passes, with the managed ones of {@code managedIn}'s Region; none where it is null. */
-    private static List<String> connectors(String operation, ContainerRequestContext ctx, String managedIn) {
+    private static List<String> connectors(String operation, JsonNode body, String managedIn) {
         List<Member> members = Holder.TABLE.operations().get(operation);
         if (members == null) {
             return List.of();
         }
-        JsonNode body = PassedRoles.jsonBody(ctx);
         List<String> connectors = new ArrayList<>();
         for (Member member : members) {
             List<String> named = new ArrayList<>();
             PassedRoles.collect(body, member.steps(), 0, named);
             if (named.isEmpty() && member.whenAbsent() != null && managedIn != null) {
-                named.add(AwsArnUtils.Arn.of("lambda", managedIn, "aws", "network-connector:" + member.whenAbsent())
-                        .toString());
+                named.add(AwsArnUtils.Arn.of("lambda", managedIn, "aws",
+                        LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent()).toString());
             }
             connectors.addAll(named);
         }

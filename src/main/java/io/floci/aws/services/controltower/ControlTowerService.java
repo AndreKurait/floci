@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.controltower.model.EnabledBaseline;
 import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -189,7 +190,7 @@ public class ControlTowerService {
                     "Updating or deleting the resource can cause an inconsistent state.", 409);
         }
 
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "landingzone/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.LANDING_ZONE.prefix() + shortId()).toString();
         LandingZone landingZone = new LandingZone(
                 arn, version, version, STATUS_ACTIVE, DRIFT_IN_SYNC, manifest, null);
         landingZone.setTags(tags);
@@ -223,16 +224,18 @@ public class ControlTowerService {
         Map<String, String> merged = new LinkedHashMap<>(listLandingZoneTags(accountId, region, arn));
         merged.putAll(tags);
         ControlTowerTags.validate(merged);
+        Map<String, String> previous = landingZone.getTags();
         landingZone.setTags(merged);
-        landingZoneStore.put(region, landingZone);
+        TagCommits.put(landingZoneStore, region, landingZone, previous, landingZone::setTags);
     }
 
     public synchronized void untagLandingZone(String accountId, String region, String arn, List<String> tagKeys) {
         LandingZone landingZone = requireSeededLandingZone(accountId, region, arn);
         Map<String, String> remaining = new LinkedHashMap<>(listLandingZoneTags(accountId, region, arn));
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = landingZone.getTags();
         landingZone.setTags(remaining);
-        landingZoneStore.put(region, landingZone);
+        TagCommits.put(landingZoneStore, region, landingZone, previous, landingZone::setTags);
     }
 
     public synchronized LandingZone getLandingZone(String accountId, String region, JsonNode request) {
@@ -264,6 +267,12 @@ public class ControlTowerService {
         return opId;
     }
 
+    /**
+     * Decommissions the landing zone. Its enabled controls, its registered organizational units and what governs them
+     * go with it: Control Tower "disables each detective control [...] each preventive control by removing service
+     * control policies (SCPs)" and "deletes records related to customer-created OUs" (AWS Control Tower User Guide,
+     * Overview of the decommissioning process). They go first, so that a delete a store refuses can be sent again.
+     */
     public synchronized String deleteLandingZone(String accountId, String region, JsonNode request) {
         requireObject(request, "Request body");
         String landingZoneIdentifier = requireText(request, "landingZoneIdentifier");
@@ -274,6 +283,15 @@ public class ControlTowerService {
             throw new AwsException("ResourceNotFoundException",
                     "Landing zone not found: " + landingZoneIdentifier, 404);
         }
+        migrateLegacyEnabledBaselines(region);
+        for (EnabledBaseline baseline : enabledBaselineStore.scan(key -> key.startsWith(region + "::"))) {
+            if (isControlTowerOuBaseline(baseline.getBaselineIdentifier())) {
+                removeGovernance(accountId, region, baseline.getTargetIdentifier());
+            }
+            enabledBaselineStore.delete(
+                    enabledBaselineKey(region, baseline.getTargetIdentifier(), baseline.getBaselineIdentifier()));
+        }
+        controlService.removeFromRegion(region);
         landingZoneStore.delete(region);
 
         String opId = UUID.randomUUID().toString();
@@ -422,6 +440,48 @@ public class ControlTowerService {
                         "The request references a resource that does not exist.", 404));
     }
 
+    /**
+     * The tags of the enabled baseline whose ARN is {@code arn} in {@code region}, read in place as
+     * {@link #storedLandingZoneTags} reads a landing zone's. {@link ControlTowerStoredResourceArns} asks it.
+     */
+    public Map<String, String> storedEnabledBaselineTags(String accountId, String region, String arn) {
+        return AccountAwareStorageBackend.readAllInAccount(enabledBaselineStore, accountId,
+                        key -> key.startsWith(region + "::"))
+                .stream()
+                .filter(baseline -> arn.equals(baseline.getArn()))
+                .findFirst()
+                .map(EnabledBaseline::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    public synchronized Map<String, String> listEnabledBaselineTags(String accountId, String region, String arn) {
+        Map<String, String> tags = getEnabledBaseline(accountId, region, arn).getTags();
+        return tags == null ? Map.of() : tags;
+    }
+
+    public synchronized void tagEnabledBaseline(String accountId, String region, String arn,
+                                                Map<String, String> tags) {
+        Map<String, String> merged = new LinkedHashMap<>(listEnabledBaselineTags(accountId, region, arn));
+        merged.putAll(tags);
+        ControlTowerTags.validate(merged);
+        commitTags(region, getEnabledBaseline(accountId, region, arn), merged);
+    }
+
+    public synchronized void untagEnabledBaseline(String accountId, String region, String arn, List<String> tagKeys) {
+        Map<String, String> remaining = new LinkedHashMap<>(listEnabledBaselineTags(accountId, region, arn));
+        tagKeys.forEach(remaining::remove);
+        commitTags(region, getEnabledBaseline(accountId, region, arn), remaining);
+    }
+
+    private void commitTags(String region, EnabledBaseline baseline, Map<String, String> tags) {
+        Map<String, String> previous = baseline.getTags();
+        baseline.setTags(tags);
+        TagCommits.put(enabledBaselineStore,
+                enabledBaselineKey(region, baseline.getTargetIdentifier(), baseline.getBaselineIdentifier()),
+                baseline, previous, baseline::setTags);
+    }
+
     private static BaselineCatalogEntry requireBaseline(String region, String baselineIdentifier) {
         return BASELINE_CATALOG.stream()
                 .filter(entry -> entry.arn(region).equals(baselineIdentifier))
@@ -504,6 +564,7 @@ public class ControlTowerService {
         }
         JsonNode parameters = request.get("parameters");
         validateParameters(parameters);
+        Map<String, String> tags = ControlTowerTags.fromRequest(request.get("tags"));
         requireBaseline(region, baselineIdentifier);
         requireSupportedBaselineVersion(region, baselineIdentifier, baselineVersion);
         requireOrganizationalUnitTarget(accountId, targetIdentifier);
@@ -519,11 +580,12 @@ public class ControlTowerService {
             reconcileControlTowerGuardrails(accountId, targetIdentifier);
         }
 
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "enabledbaseline/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.ENABLED_BASELINE.prefix() + shortId()).toString();
         String opId = UUID.randomUUID().toString();
         EnabledBaseline value = new EnabledBaseline(
                 arn, baselineIdentifier, baselineVersion, targetIdentifier, OP_SUCCEEDED, parameters);
         value.setLastOperationIdentifier(opId);
+        value.setTags(tags);
         enabledBaselineStore.put(key, value);
 
         recordOperation(accountId, region, opId, OP_TYPE_BASELINE_ENABLED);
@@ -709,7 +771,7 @@ public class ControlTowerService {
                         .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Landing zone not found.", 404));
         return new EnabledBaseline(
                 AwsArnUtils.Arn.of("controltower", region, accountId,
-                        "enabledbaseline/" + IDENTITY_CENTER_ENABLED_BASELINE_ID).toString(),
+                        ControlTowerResourceType.ENABLED_BASELINE.prefix() + IDENTITY_CENTER_ENABLED_BASELINE_ID).toString(),
                 baselineArn(region, IDENTITY_CENTER_BASELINE_ID),
                 IDENTITY_CENTER_BASELINE_VERSION,
                 lz.getArn(),
@@ -718,7 +780,7 @@ public class ControlTowerService {
     }
 
     private static String baselineArn(String region, String baselineId) {
-        return AwsArnUtils.Arn.of("controltower", region, "", "baseline/" + baselineId).toString();
+        return AwsArnUtils.Arn.of("controltower", region, "", ControlTowerResourceType.BASELINE.resource(baselineId)).toString();
     }
 
     private static String shortId() {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.TrustingPostgres;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
@@ -19,11 +20,14 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
  * The PostgreSQL containers behind the branches, one for each, with a PostgREST next to those whose Data API is used.
+ * Both are on a backend network of their own ({@link BackendNetworks}), whatever network the builds and servers are
+ * on, since the databases trust their connections.
  */
 @ApplicationScoped
 public class Gen3Databases {
@@ -253,8 +257,8 @@ public class Gen3Databases {
 
     private TrustingPostgres.Database database(Gen3Branch branch) {
         return new TrustingPostgres.Database(AmplifyGen3Service.SERVICE, branch.id(), branch.accountId(),
-                branch.region(), config.services().amplifygen3().databaseImage(),
-                config.services().amplify().dockerNetwork(), SUPERUSER, DATABASE);
+                branch.region(), config.services().amplifygen3().databaseImage(), Optional.empty(), Optional.empty(),
+                Optional.empty(), SUPERUSER, DATABASE);
     }
 
     /** Whether a database still runs. One that Docker or someone stopped refuses the connection. */
@@ -268,9 +272,8 @@ public class Gen3Databases {
         }
     }
 
-    /** A connection to the database of the branch as the owner of the tables of the app. */
-    Connection connect(Gen3Branch branch) throws SQLException {
-        EndpointInfo endpoint = wake(branch);
+    /** A connection to a database as the owner of the tables of the app. */
+    static Connection connect(EndpointInfo endpoint) throws SQLException {
         return JdbcConnections.open(JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null),
                 ADMIN, "");
     }
@@ -286,14 +289,24 @@ public class Gen3Databases {
     /** Stops the database of a branch and removes its data. Waits for one that is starting. */
     void remove(Gen3Branch branch) {
         synchronized (lock(branch.id())) {
-            running.remove(branch.id());
             try {
                 stopApi(branch.id());
             } finally {
                 postgres.stop(AmplifyGen3Service.SERVICE, branch.id(), true);
+                running.remove(branch.id());
             }
         }
         locks.remove(branch.id());
+    }
+
+    /**
+     * As {@link #remove}, for a reset, which goes on without a database this process has not started while no Docker
+     * daemon answers.
+     */
+    void removeForReset(Gen3Branch branch) {
+        if (!postgres.givesUpForReset(AmplifyGen3Service.SERVICE, branch.id(), running.containsKey(branch.id()))) {
+            remove(branch);
+        }
     }
 
     private Object lock(String id) {

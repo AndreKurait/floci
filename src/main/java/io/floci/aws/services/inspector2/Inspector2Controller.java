@@ -49,7 +49,7 @@ public class Inspector2Controller {
     @Path("/delegatedadminaccounts/list")
     public Response listDelegatedAdminAccounts(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
-        if (request.has("maxResults")) {
+        if (request.hasNonNull("maxResults")) {
             JsonNode maxResults = request.get("maxResults");
             if (!JsonNodes.canConvertToInt(maxResults)) {
                 throw new AwsException("ValidationException", "maxResults must be between 1 and 5.", 400);

@@ -1,6 +1,8 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.FlociSidecarManager;
@@ -18,21 +20,30 @@ import java.util.Optional;
 /**
  * The sidecar that runs the sign-in of all backends: a Node.js image with the script {@code auth-server.mjs}, which
  * installs Better Auth, the library Amplify's own runs on (Amplify User Guide, "Auth"), from the npm registry.
+ *
+ * <p>A managed sidecar is on the backend network of the databases ({@link BackendNetworks}), which trust their
+ * connections, and never on the one that builds, servers or other workloads share. It answers whoever reaches it, so
+ * Floci alone has its port.
  */
 @ApplicationScoped
 public class Gen3AuthSidecar extends FlociSidecarManager {
 
     private static final String SCRIPT = "amplifygen3/auth-server.mjs";
-    private static final Sidecar SIDECAR = new Sidecar("better-auth", "Better Auth", 3000,
+    static final Sidecar SIDECAR = new Sidecar("better-auth", "Better Auth", 3000,
             "FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE", "FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL");
 
     private final EmulatorConfig config;
+    private final BackendNetworks backendNetworks;
+    private final EmbeddedDnsServer dns;
 
     @Inject
     public Gen3AuthSidecar(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                           EmulatorConfig config, ObjectMapper objectMapper) {
+                           EmulatorConfig config, ObjectMapper objectMapper, BackendNetworks backendNetworks,
+                           EmbeddedDnsServer dns) {
         super(SIDECAR, containerBuilder, lifecycleManager, config, objectMapper);
         this.config = config;
+        this.backendNetworks = backendNetworks;
+        this.dns = dns;
     }
 
     @Override
@@ -45,11 +56,34 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
         return config.services().amplifygen3().authUrl();
     }
 
-    /** On the network of the databases, which it connects to. */
+    /**
+     * On the network of the databases. That is internal when Floci's own container joins it, so the sidecar is then on
+     * the service's publishing network as well, which leads to the npm registry and lets no other container in.
+     */
+    @Override
+    protected ContainerBuilder.Builder place(ContainerBuilder.Builder container, int port) {
+        String service = AmplifyGen3Service.SERVICE;
+        String network = backendNetworks.network(service);
+        container.withNetworkMode(network);
+        if (backendNetworks.joinsBackendNetwork(Optional.empty())) {
+            container.withLabels(BackendNetworks.publisherLabels(service))
+                    .withJoinedNetwork(backendNetworks.publishingNetwork(service));
+            if (dns.getServerIp().isPresent()) {
+                // The address other containers ask Floci's DNS server at is on neither network.
+                container.withResolverOnLocalAddress(backendNetworks.flociAddressOn(network).orElseThrow(
+                        () -> new IllegalStateException("Floci has no address on Amplify Gen 3's backend network "
+                                + network + " for the sign-in of the backends to resolve names at")));
+            }
+        } else {
+            container.withLabels(BackendNetworks.memberLabels(service));
+        }
+        return backendNetworks.exposesOnlyToItsNetwork() ? container.withExposedPort(port)
+                : container.withLoopbackPortBinding(port, 0);
+    }
+
     @Override
     protected ContainerBuilder.Builder customize(ContainerBuilder.Builder container) {
-        return container.withDockerNetwork(config.services().amplify().dockerNetwork())
-                .withWorkingDir("/auth")
+        return container.withWorkingDir("/auth")
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of("--input-type=module", "-e", script()))
                 .withInit();

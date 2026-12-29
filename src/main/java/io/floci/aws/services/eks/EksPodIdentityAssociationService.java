@@ -1,11 +1,14 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Cluster;
@@ -14,6 +17,7 @@ import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.WorkloadIdentityConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -30,6 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 /**
  * Manages EKS Pod Identity association metadata.
@@ -38,24 +43,37 @@ import java.util.function.UnaryOperator;
 @ApplicationScoped
 public class EksPodIdentityAssociationService {
 
+    private static final Pattern WORKLOAD_IDENTITY_TEMPLATE = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
+            + ":iam::[0-9]{12}:" + IamResourceType.WORKLOAD_IDENTITY_TEMPLATE.prefix() + "[^/]+");
+    private static final Pattern WORKLOAD_IDENTITY_PROVIDER = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX
+            + ":iam::([0-9]{12}|o-[a-z0-9]{10,32}):" + IamResourceType.WORKLOAD_IDENTITY_PROVIDER.prefix() + "[^/]+");
     private static final String ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 
     private final StorageBackend<String, StoredAssociation> associations;
     private final IamService iam;
     private final RegionResolver regionResolver;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver) {
+    public EksPodIdentityAssociationService(StorageFactory factory, IamService iam, RegionResolver regionResolver,
+                                            EmulatorConfig config) {
         this(factory.create("eks", "eks-pod-identity-associations.json",
-                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver);
+                new TypeReference<Map<String, StoredAssociation>>() {}), iam, regionResolver, config);
     }
 
     EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
                                      RegionResolver regionResolver) {
+        this(associations, iam, regionResolver, null);
+    }
+
+    EksPodIdentityAssociationService(StorageBackend<String, StoredAssociation> associations, IamService iam,
+                                     RegionResolver regionResolver, EmulatorConfig config) {
         this.associations = associations;
         this.iam = iam;
         this.regionResolver = regionResolver;
+        this.config = config;
     }
 
     @RegisterForReflection
@@ -88,10 +106,16 @@ public class EksPodIdentityAssociationService {
             throw invalid("roleArn is required");
         }
         validateRoleArn(roleArn, "roleArn");
+        requireClusterAccountRole(cluster, roleArn);
 
         if (request.targetRoleArn() != null && !request.targetRoleArn().isBlank()) {
             validateTargetRoleArn(request.targetRoleArn());
         }
+        if (request.workloadIdentityConfig() != null && request.workloadIdentityConfig().enabled() == null) {
+            throw invalid("workloadIdentityConfig.enabled is required");
+        }
+        WorkloadIdentityConfig workloadIdentity = merged(null, request.workloadIdentityConfig());
+        requireWorkloadIdentity(cluster, request.workloadIdentityConfig(), workloadIdentity, request.targetRoleArn());
 
         Map<String, String> tags = request.tags() == null ? Map.of() : request.tags();
         validateTags(tags);
@@ -110,6 +134,7 @@ public class EksPodIdentityAssociationService {
                             && Objects.equals(request.targetRoleArn(), previous.targetRoleArn())
                             && Objects.equals(request.disableSessionTags(), previous.disableSessionTags())
                             && Objects.equals(request.policy(), previous.policy())
+                            && Objects.equals(workloadIdentity, previous.workloadIdentityConfig())
                             && tags.equals(previous.tags())) {
                         return previous;
                     }
@@ -131,7 +156,7 @@ public class EksPodIdentityAssociationService {
         String accountId = AwsArnUtils.accountOrDefault(cluster.getArn(),
                 cluster.getAccountId() != null ? cluster.getAccountId() : regionResolver.getDefaultAccountId());
         String associationArn = AwsArnUtils.Arn.of("eks", region, accountId,
-                "podidentityassociation/" + cluster.getName() + "/" + associationId).toString();
+                EksResourceType.POD_IDENTITY_ASSOCIATION.prefix() + cluster.getName() + "/" + associationId).toString();
         double now = EpochSeconds.fromInstant(Instant.now());
         String externalId = UUID.randomUUID().toString();
 
@@ -149,7 +174,8 @@ public class EksPodIdentityAssociationService {
                 request.targetRoleArn(),
                 request.disableSessionTags(),
                 externalId,
-                request.policy()
+                request.policy(),
+                workloadIdentity
         );
         associations.put(prefix + associationId, new StoredAssociation(association, token));
         return association;
@@ -160,9 +186,29 @@ public class EksPodIdentityAssociationService {
         if (associationId == null || associationId.isBlank()) {
             throw invalid("associationId is required");
         }
-        return associations.get(prefix(cluster) + associationId)
-                .map(StoredAssociation::association)
-                .orElseThrow(() -> notFound(associationId));
+        return find(cluster, associationId).orElseThrow(() -> notFound(associationId));
+    }
+
+    /** The association {@code associationId} of {@code cluster}, whatever the cluster's status. */
+    public synchronized Optional<PodIdentityAssociation> find(Cluster cluster, String associationId) {
+        return associations.get(prefix(cluster) + associationId).map(StoredAssociation::association);
+    }
+
+    /**
+     * Gives an association the roles, session tag setting, policy and workload identity of {@code prior} again, the
+     * ones it did not have among them, which UpdatePodIdentityAssociation leaves alone: what undoes a stack's update of
+     * it.
+     */
+    public synchronized void restore(Cluster cluster, PodIdentityAssociation prior) {
+        PodIdentityAssociation current = describe(cluster, prior.associationId());
+        String key = prefix(cluster) + current.associationId();
+        String token = associations.get(key).map(StoredAssociation::clientRequestToken).orElse(null);
+        associations.put(key, new StoredAssociation(new PodIdentityAssociation(current.clusterName(),
+                current.namespace(), current.serviceAccount(), prior.roleArn(), current.associationArn(),
+                current.associationId(), current.tags(), current.createdAt(),
+                EpochSeconds.fromInstant(Instant.now()), current.ownerArn(), prior.targetRoleArn(),
+                prior.disableSessionTags(), current.externalId(), prior.policy(),
+                prior.workloadIdentityConfig()), token));
     }
 
     public synchronized PodIdentityAssociation update(Cluster cluster, String associationId,
@@ -179,16 +225,20 @@ public class EksPodIdentityAssociationService {
         PodIdentityAssociation current = stored.association();
 
         if (request.roleArn() == null && request.targetRoleArn() == null
-                && request.disableSessionTags() == null && request.policy() == null) {
+                && request.disableSessionTags() == null && request.policy() == null
+                && request.workloadIdentityConfig() == null) {
             throw invalid("At least one parameter must be specified in the update request");
         }
 
+        WorkloadIdentityConfig newWorkloadIdentity = merged(current.workloadIdentityConfig(),
+                request.workloadIdentityConfig());
         String token = request.clientRequestToken();
         if (token != null && !token.isBlank() && token.equals(stored.clientRequestToken())) {
             boolean matches = (request.roleArn() == null || request.roleArn().equals(current.roleArn()))
-                    && Objects.equals(request.targetRoleArn(), current.targetRoleArn())
+                    && Objects.equals(valueOrNull(request.targetRoleArn()), current.targetRoleArn())
                     && Objects.equals(request.disableSessionTags(), current.disableSessionTags())
-                    && Objects.equals(request.policy(), current.policy());
+                    && Objects.equals(request.policy(), current.policy())
+                    && Objects.equals(newWorkloadIdentity, current.workloadIdentityConfig());
             if (matches) {
                 return current;
             }
@@ -198,13 +248,17 @@ public class EksPodIdentityAssociationService {
         String newRoleArn = current.roleArn();
         if (request.roleArn() != null) {
             validateRoleArn(request.roleArn(), "roleArn");
+            requireClusterAccountRole(cluster, request.roleArn());
             newRoleArn = request.roleArn();
         }
         String newTargetRoleArn = current.targetRoleArn();
         if (request.targetRoleArn() != null) {
-            validateTargetRoleArn(request.targetRoleArn());
-            newTargetRoleArn = request.targetRoleArn();
+            newTargetRoleArn = valueOrNull(request.targetRoleArn());
+            if (newTargetRoleArn != null) {
+                validateTargetRoleArn(newTargetRoleArn);
+            }
         }
+        requireWorkloadIdentity(cluster, request.workloadIdentityConfig(), newWorkloadIdentity, newTargetRoleArn);
         Boolean newDisableSessionTags = request.disableSessionTags() != null
                 ? request.disableSessionTags() : current.disableSessionTags();
         String newPolicy = request.policy() != null ? request.policy() : current.policy();
@@ -224,7 +278,8 @@ public class EksPodIdentityAssociationService {
                 newTargetRoleArn,
                 newDisableSessionTags,
                 current.externalId(),
-                newPolicy
+                newPolicy,
+                newWorkloadIdentity
         );
         associations.put(prefix(cluster) + associationId,
                 new StoredAssociation(updated, token != null ? token : stored.clientRequestToken()));
@@ -317,7 +372,8 @@ public class EksPodIdentityAssociationService {
             PodIdentityAssociation retagged = new PodIdentityAssociation(current.clusterName(), current.namespace(),
                     current.serviceAccount(), current.roleArn(), current.associationArn(), current.associationId(),
                     tags, current.createdAt(), current.modifiedAt(), current.ownerArn(), current.targetRoleArn(),
-                    current.disableSessionTags(), current.externalId(), current.policy());
+                    current.disableSessionTags(), current.externalId(), current.policy(),
+                    current.workloadIdentityConfig());
             associations.put(key, new StoredAssociation(retagged, found.get().clientRequestToken()));
         }
         return Optional.of(tags);
@@ -357,29 +413,97 @@ public class EksPodIdentityAssociationService {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || arn.resource().startsWith("role/aws-service-role/")
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || arn.resource().startsWith(IamResourceType.SERVICE_LINKED_ROLE.prefix())
                 || roleArn.endsWith("/")) {
             throw invalid(fieldName + " must identify an IAM role");
         }
-        String roleName = roleArn.substring(roleArn.lastIndexOf('/') + 1);
+        String roleName = AwsArnUtils.afterLastSlash(roleArn);
         iam.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role))
                 .orElseThrow(() -> invalid("IAM role does not exist"));
+    }
+
+    /**
+     * Under IAM enforcement, refuses an association role of another account than the cluster's. EKS Pod Identity
+     * first assumes "the role in the association that is in this account" (CreatePodIdentityAssociation) and reaches
+     * another account only through the target role, and a role can be passed only to a service of its own account.
+     */
+    void requireClusterAccountRole(Cluster cluster, String roleArn) {
+        if (config == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        String clusterAccount = AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getAccountId());
+        if (!AwsArnUtils.parse(roleArn).accountId().equals(clusterAccount)) {
+            throw invalid("roleArn must identify an IAM role in the cluster's account");
+        }
     }
 
     private static void validateTargetRoleArn(String targetRoleArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.isArn(targetRoleArn) ? AwsArnUtils.parse(targetRoleArn) : null;
         if (arn == null || !arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 || !"iam".equals(arn.service()) || !arn.region().isEmpty() || !arn.accountId().matches("[0-9]{12}")
-                || !arn.resource().startsWith("role/") || targetRoleArn.endsWith("/")) {
+                || !arn.resource().startsWith(IamResourceType.ROLE.prefix()) || targetRoleArn.endsWith("/")) {
             throw invalid("targetRoleArn must identify an IAM role");
         }
     }
 
+    private static String valueOrNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    /** What an update leaves: a member it omits keeps its value, and an empty ARN clears the one there is. */
+    private static WorkloadIdentityConfig merged(WorkloadIdentityConfig current, WorkloadIdentityConfig requested) {
+        if (requested == null) {
+            return current;
+        }
+        WorkloadIdentityConfig from = current == null ? new WorkloadIdentityConfig(false, null, null) : current;
+        return new WorkloadIdentityConfig(requested.enabled() == null ? from.enabled() : requested.enabled(),
+                requested.templateArn() == null ? from.templateArn() : valueOrNull(requested.templateArn()),
+                requested.providerArn() == null ? from.providerArn() : valueOrNull(requested.providerArn()));
+    }
+
+    /**
+     * What CreatePodIdentityAssociation and UpdatePodIdentityAssociation ask of {@code requested}, null for a request
+     * without it, and of {@code next}, what the request leaves: the template of the cluster's account and the provider
+     * go together, an enabled workload identity needs both, and it excludes a target role. IAM's templates and
+     * providers aren't kept here, so one that does not exist is not refused.
+     */
+    private static void requireWorkloadIdentity(Cluster cluster, WorkloadIdentityConfig requested,
+                                                WorkloadIdentityConfig next, String targetRoleArn) {
+        if (requested != null) {
+            String template = requested.templateArn();
+            String provider = requested.providerArn();
+            if ((template == null) != (provider == null)
+                    || template != null && template.isEmpty() != provider.isEmpty()) {
+                throw invalid("templateArn and providerArn must be provided together");
+            }
+            if (template != null && !template.isEmpty()) {
+                if (!WORKLOAD_IDENTITY_TEMPLATE.matcher(template).matches() || !AwsArnUtils.parse(template).accountId()
+                        .equals(AwsArnUtils.accountOrDefault(cluster.getArn(), cluster.getAccountId()))) {
+                    throw invalid("templateArn must identify an IAM workload identity template in the cluster's"
+                            + " account");
+                }
+                if (!WORKLOAD_IDENTITY_PROVIDER.matcher(provider).matches()) {
+                    throw invalid("providerArn must identify an IAM Workload Identity Provider");
+                }
+            }
+        }
+        if (next == null || !Boolean.TRUE.equals(next.enabled())) {
+            return;
+        }
+        if (valueOrNull(next.templateArn()) == null) {
+            throw invalid("templateArn and providerArn are required to enable workload identity");
+        }
+        if (targetRoleArn != null && !targetRoleArn.isBlank()) {
+            throw invalid("Workload identity can't be enabled on an association with a targetRoleArn");
+        }
+    }
+
     private static void validateTags(Map<String, String> tags) {
-        if (tags.size() > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
+        if (SystemTags.counted(tags) > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128
-                || tag.getKey().startsWith("aws:") || tag.getKey().startsWith("AWS:")
+                || (tag.getKey().startsWith("aws:") || tag.getKey().startsWith("AWS:"))
+                        && !SystemTags.given(tag.getKey())
                 || tag.getValue() == null || tag.getValue().length() > 256)) {
             throw invalid("Invalid tags");
         }

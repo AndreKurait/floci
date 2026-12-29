@@ -3,7 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.IamUser;
 import org.jboss.logging.Logger;
 
 import java.util.List;
@@ -28,7 +30,7 @@ final class IamManagedPolicyDeletes {
      * reference the policy ARN. A target goes by the name it was given, as the type's schema names
      * its roles, users and groups: one recreated under that name is the one detached.
      */
-    static List<String> roleTargets(IamService iamService, StackResource resource) {
+    static List<String> roleTargets(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
         String targets = resource.getAttributes().get("ManagedPolicyRoleTargets");
         if (targets != null) {
@@ -36,7 +38,7 @@ final class IamManagedPolicyDeletes {
         }
         // Stacks persisted before target metadata was introduced still need to be deletable.
         // The policy is stack-owned, so discover only roles that currently reference this ARN.
-        return iamService.listRoles("/").stream()
+        return iam.listRoles("/").stream()
                 .filter(role -> role.getAttachedPolicyArns().contains(policyArn))
                 .map(IamRole::getRoleName)
                 .toList();
@@ -57,12 +59,35 @@ final class IamManagedPolicyDeletes {
      * (NoSuchEntity) is tolerated, while a permission or service failure propagates so the stack
      * stays DELETE_FAILED.
      */
-    static void detachAndDeletePolicy(IamService iamService, StackResource resource) {
+    static void detachAndDeletePolicy(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
-        detachTargets(policyArn, roleTargets(iamService, resource), iamService::detachRolePolicy);
-        detachTargets(policyArn, userTargets(resource), iamService::detachUserPolicy);
-        detachTargets(policyArn, groupTargets(resource), iamService::detachGroupPolicy);
-        deletePolicyTolerating(iamService, policyArn);
+        detachTargets(policyArn, roleTargets(iam, resource), iam::detachRolePolicy);
+        detachTargets(policyArn, userTargets(resource), iam::detachUserPolicy);
+        detachTargets(policyArn, groupTargets(resource), iam::detachGroupPolicy);
+        deletePolicyTolerating(iam, policyArn);
+    }
+
+    /**
+     * As {@link #detachAndDeletePolicy}, for a policy that an update replaced: CloudFormation's own
+     * delete asks IAM for the policy's entities, too.
+     */
+    static void detachFromAllAndDeletePolicy(CfnIam iam, String policyArn) {
+        IamService.PolicyEntities entities;
+        try {
+            entities = iam.listEntitiesForPolicy(policyArn);
+        } catch (AwsException e) {
+            if (!"NoSuchEntity".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return;
+        }
+        detachTargets(policyArn, entities.roles().stream().map(IamRole::getRoleName).toList(),
+                iam::detachRolePolicy);
+        detachTargets(policyArn, entities.users().stream().map(IamUser::getUserName).toList(),
+                iam::detachUserPolicy);
+        detachTargets(policyArn, entities.groups().stream().map(IamGroup::getGroupName).toList(),
+                iam::detachGroupPolicy);
+        deletePolicyTolerating(iam, policyArn);
     }
 
     /** The names a target attribute holds, one per line. */
@@ -90,10 +115,10 @@ final class IamManagedPolicyDeletes {
      * that still has one, so a delete that cleared nothing would leave a stack able to create and
      * update a policy it could never take down again.
      */
-    static void deletePolicyTolerating(IamService iamService, String policyArn) {
+    static void deletePolicyTolerating(CfnIam iam, String policyArn) {
         try {
-            iamService.clearNonDefaultPolicyVersions(policyArn);
-            iamService.deletePolicy(policyArn);
+            iam.clearNonDefaultPolicyVersions(policyArn);
+            iam.deletePolicy(policyArn);
         } catch (AwsException e) {
             if (!"NoSuchEntity".equals(e.getErrorCode())) {
                 throw e;

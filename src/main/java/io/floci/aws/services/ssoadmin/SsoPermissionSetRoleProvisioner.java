@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** IAM writes for a permission set run in the target account, not the administering account. */
@@ -99,12 +100,16 @@ public class SsoPermissionSetRoleProvisioner {
 
     /**
      * The role a provisioning made, by the name its ARN gives: IAM refuses the account any change to a role Identity
-     * Center made, so the role of that name marked as Identity Center's is the one it made, or none.
+     * Center made, so the role of that name marked as Identity Center's is the one it made, or none. One made before
+     * IAM marked them is told by the ID its provisioning recorded, and marked.
      */
     private IamRole findRole(PermissionSetProvisioning provisioning) {
         String resource = AwsArnUtils.parse(provisioning.roleArn()).resource();
         String roleName = resource.substring(resource.lastIndexOf('/') + 1);
-        return iam.findRole(provisioning.accountId(), roleName).filter(IamRole::isIdentityCenterRole).orElse(null);
+        return iam.findRole(provisioning.accountId(), roleName)
+                .flatMap(role -> role.isIdentityCenterRole() ? Optional.of(role)
+                        : iam.markIdentityCenterRole(roleName, provisioning.roleId()))
+                .orElse(null);
     }
 
     public IamRole forPortal(PermissionSetProvisioning provisioning, String region) {

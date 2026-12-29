@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -39,7 +40,6 @@ import java.util.regex.Pattern;
 public class RumService implements ResourceProvider, TagHandler {
 
     private static final String SERVICE = "rum";
-    private static final String RESOURCE_APP_MONITOR = "appmonitor";
 
     private static final int DEFAULT_MAX_RESULTS = 50;
     private static final int MAX_RESULTS = 100;
@@ -127,7 +127,7 @@ public class RumService implements ResourceProvider, TagHandler {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String prefix = RESOURCE_APP_MONITOR + "/";
+        String prefix = RumResourceType.APP_MONITOR.prefix();
         if (!parsed.resource().startsWith(prefix)) {
             return Map.of();
         }
@@ -151,7 +151,7 @@ public class RumService implements ResourceProvider, TagHandler {
     /** The ARN of the caller's app monitor of the id in the Region; empty when it holds none. */
     public Optional<String> findAppMonitorArn(String region, String id) {
         return findAppMonitorById(region, id).map(monitor -> regionResolver.buildArn(SERVICE, region,
-                RESOURCE_APP_MONITOR + "/" + monitor.getName()));
+                RumResourceType.APP_MONITOR.resource(monitor.getName())));
     }
 
     private Optional<AppMonitor> findAppMonitorById(String region, String id) {
@@ -206,7 +206,7 @@ public class RumService implements ResourceProvider, TagHandler {
         AppMonitor monitor = requireByArn(region, arn);
         Map<String, String> merged = new LinkedHashMap<>(tagsOf(monitor));
         merged.putAll(tags);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw validation("An app monitor can have at most " + MAX_TAGS + " tags.");
         }
         storeTags(region, monitor, merged);
@@ -230,7 +230,7 @@ public class RumService implements ResourceProvider, TagHandler {
     }
 
     private AppMonitor requireByArn(String region, String arn) {
-        String prefix = RESOURCE_APP_MONITOR + "/";
+        String prefix = RumResourceType.APP_MONITOR.prefix();
         String resource = AwsArnUtils.parse(arn).resource();
         String name = resource.startsWith(prefix) ? resource.substring(prefix.length()) : resource;
         return monitorStore.get(storageKey(region, name))
@@ -288,6 +288,21 @@ public class RumService implements ResourceProvider, TagHandler {
         monitorStore.put(key, updated);
     }
 
+    /**
+     * Stores {@code definition} in place of the monitor it is of, for a stack that puts one back or tags it. A monitor
+     * made since under its name is left as it is: that one's ID names its events.
+     *
+     * @throws AwsException {@code ResourceNotFoundException} when the monitor of {@code definition} is gone
+     */
+    public synchronized void replaceAppMonitor(String region, AppMonitor definition) {
+        AppMonitor current = getAppMonitor(region, definition.getName());
+        if (!current.getId().equals(definition.getId())) {
+            throw resourceNotFound(definition.getName());
+        }
+        definition.setOwnerAccountId(current.getOwnerAccountId());
+        monitorStore.put(storageKey(region, definition.getName()), definition);
+    }
+
     /** The account that owns {@code monitor}, the request's own for one stored without it. */
     String accountOf(AppMonitor monitor) {
         return monitor.getOwnerAccountId() != null ? monitor.getOwnerAccountId() : regionResolver.getAccountId();
@@ -330,9 +345,9 @@ public class RumService implements ResourceProvider, TagHandler {
             String region = regionFromKey(key);
             String accountId = accountOf(monitor);
             String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId,
-                    RESOURCE_APP_MONITOR + "/" + monitor.getName()).toString();
+                    RumResourceType.APP_MONITOR.resource(monitor.getName())).toString();
             resources.add(new ExplorerResource(
-                    arn, SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE,
+                    arn, SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE,
                     region, accountId,
                     reportedAt(monitor.getCreated()),
                     tagsOf(monitor)));
@@ -348,7 +363,7 @@ public class RumService implements ResourceProvider, TagHandler {
     @Override
     public Set<SupportedResourceType> getSupportedResourceTypes() {
         return Set.of(new SupportedResourceType(
-                SERVICE + ":" + RESOURCE_APP_MONITOR, SERVICE, true));
+                SERVICE + ":" + RumResourceType.APP_MONITOR.typeName(), SERVICE, true));
     }
 
     private static Instant reportedAt(String created) {
@@ -507,14 +522,15 @@ public class RumService implements ResourceProvider, TagHandler {
             return null;
         }
         JsonNode tagsNode = request.get("Tags");
-        if (tagsNode == null || !tagsNode.isObject() || tagsNode.size() > MAX_TAGS) {
+        if (tagsNode == null || !tagsNode.isObject() || SystemTags.counted(tagsNode) > MAX_TAGS) {
             throw validation("Tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
         tagsNode.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode valueNode = entry.getValue();
-            if (key.length() < 1 || key.length() > 128 || !TAG_KEY_PATTERN.matcher(key).matches()
+            if (key.length() < 1 || key.length() > 128
+                    || !TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)
                     || !valueNode.isString() || valueNode.stringValue(null).length() > 256) {
                 throw validation("Tags contains an invalid key or value.");
             }

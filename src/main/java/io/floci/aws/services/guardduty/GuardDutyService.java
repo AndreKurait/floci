@@ -4,12 +4,16 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.IamResourceType;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
 import io.floci.aws.services.guardduty.model.DetectorAdditionalConfiguration;
@@ -28,6 +32,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -86,8 +91,10 @@ public class GuardDutyService implements StoredResourceArns {
     /** The documented default page size of ListMalwareProtectionPlans. */
     private static final int PLAN_PAGE_SIZE = 100;
     private static final String PLAN_TOKEN_PREFIX = "guardduty:v1:plan:";
-    private static final String PLAN_ARN_RESOURCE_PREFIX = "malware-protection-plan/";
-    private static final String DETECTOR_ARN_RESOURCE_PREFIX = "detector/";
+    private static final String PLAN_ARN_RESOURCE_PREFIX = GuardDutyResourceType.MALWARE_PROTECTION_PLAN.prefix();
+    private static final String DETECTOR_ARN_RESOURCE_PREFIX = GuardDutyResourceType.DETECTOR.prefix();
+    /** What a detector's ARN has before the id of a publishing destination. */
+    private static final String DESTINATION_PATH = "publishingdestination";
     static final String PLAN_NOT_FOUND_MESSAGE =
             "The request is rejected because the input malwareProtectionPlanId is not owned by the current account.";
     private static final Set<String> ORG_AUTO_ENABLE_VALUES = Set.of("NEW", "NONE", "ALL");
@@ -106,6 +113,8 @@ public class GuardDutyService implements StoredResourceArns {
     private final StorageBackend<String, MemberAccount> memberStore;
     private final StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore;
     private final StorageBackend<String, PublishingDestination> destinationStore;
+    /** The filters and lists of {@link GuardDutyListService}, here for their tags and their detector's delete. */
+    private final StorageBackend<String, ObjectNode> itemStore;
     private final RegionResolver regionResolver;
     private final IamService iamService;
 
@@ -135,6 +144,11 @@ public class GuardDutyService implements StoredResourceArns {
                         "guardduty",
                         "guardduty-publishing-destinations.json",
                         new TypeReference<Map<String, PublishingDestination>>() {
+                        }),
+                storageFactory.create(
+                        "guardduty",
+                        "guardduty-filters-and-lists.json",
+                        new TypeReference<Map<String, ObjectNode>>() {
                         }),
                 regionResolver, iamService);
     }
@@ -166,6 +180,7 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, PublishingDestination> destinationStore,
             IamService iamService) {
         this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, destinationStore,
+                new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"), // partition-literal: test-shaped constructor default
                 iamService);
     }
@@ -176,6 +191,7 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, MemberAccount> memberStore,
             StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
             StorageBackend<String, PublishingDestination> destinationStore,
+            StorageBackend<String, ObjectNode> itemStore,
             RegionResolver regionResolver,
             IamService iamService) {
         this.regionResolver = regionResolver;
@@ -185,6 +201,11 @@ public class GuardDutyService implements StoredResourceArns {
         this.memberStore = memberStore;
         this.malwareProtectionPlanStore = malwareProtectionPlanStore;
         this.destinationStore = destinationStore;
+        this.itemStore = itemStore;
+    }
+
+    StorageBackend<String, ObjectNode> items() {
+        return itemStore;
     }
 
     public synchronized Detector createDetector(String region, String accountId, JsonNode request) {
@@ -246,6 +267,16 @@ public class GuardDutyService implements StoredResourceArns {
         detectorStore.put(key, detector);
     }
 
+    /** Puts back the settings {@code earlier} had. An update can add a feature, but not take one away again. */
+    public synchronized void restoreSettings(String region, Detector earlier) {
+        Detector detector = getDetector(region, earlier.getId());
+        detector.setStatus(earlier.getStatus());
+        detector.setFindingPublishingFrequency(earlier.getFindingPublishingFrequency());
+        detector.setFeatures(earlier.getFeatures());
+        detector.setUpdatedAt(isoTimestamp());
+        detectorStore.put(storageKey(region, detector.getId()), detector);
+    }
+
     /**
      * The role "is automatically created when you enable GuardDuty for the first time or enable
      * GuardDuty in a supported Region where you previously didn't have it enabled", so it comes with
@@ -264,6 +295,7 @@ public class GuardDutyService implements StoredResourceArns {
         String prefix = destinationKey(region, detectorId, "");
         destinationStore.scan(k -> k.startsWith(prefix)).forEach(d ->
                 destinationStore.delete(destinationKey(region, detectorId, d.destinationId())));
+        itemStore.keys().stream().filter(item -> item.startsWith(prefix)).toList().forEach(itemStore::delete);
     }
 
     public Page<String> listDetectorIds(String region, String accountId, String maxResultsValue, String nextToken) {
@@ -369,7 +401,7 @@ public class GuardDutyService implements StoredResourceArns {
             if (!validMemberEmail(email)) {
                 throw badRequest("email must be a valid GuardDuty member email address.");
             }
-            String key = region + "::" + detectorId + "::" + accountId;
+            String key = memberKey(region, detectorId, accountId);
             MemberAccount existing = memberStore.get(key).orElse(null);
             writes.add(new MemberWrite(key, new MemberAccount(
                     accountId,
@@ -383,6 +415,23 @@ public class GuardDutyService implements StoredResourceArns {
         for (MemberWrite write : writes) {
             memberStore.put(write.key(), write.member());
         }
+    }
+
+    public Optional<MemberAccount> findMember(String region, String detectorId, String accountId) {
+        return memberStore.get(memberKey(region, detectorId, accountId));
+    }
+
+    /** Stores {@code member} as it is, for a stack that invites a member or puts back an earlier one. */
+    public synchronized void putMember(String region, MemberAccount member) {
+        memberStore.put(memberKey(region, member.detectorId(), member.accountId()), member);
+    }
+
+    public synchronized void deleteMember(String region, String detectorId, String accountId) {
+        memberStore.delete(memberKey(region, detectorId, accountId));
+    }
+
+    private static String memberKey(String region, String detectorId, String accountId) {
+        return region + "::" + detectorId + "::" + accountId;
     }
 
     public Page<MemberAccount> listMembers(String region, String detectorId, String maxResults,
@@ -435,7 +484,8 @@ public class GuardDutyService implements StoredResourceArns {
                 optionalText(properties, "destinationArn"),
                 optionalText(properties, "kmsKeyArn"),
                 "PUBLISHING",
-                clientToken);
+                clientToken,
+                readTags(request));
         destinationStore.put(destinationKey(region, detectorId, destination.destinationId()), destination);
         return destination;
     }
@@ -461,7 +511,8 @@ public class GuardDutyService implements StoredResourceArns {
                 properties.has("destinationArn") ? optionalText(properties, "destinationArn") : current.destinationArn(),
                 properties.has("kmsKeyArn") ? optionalText(properties, "kmsKeyArn") : current.kmsKeyArn(),
                 current.status(),
-                current.clientToken()));
+                current.clientToken(),
+                current.tags()));
     }
 
     public synchronized void deletePublishingDestination(String region, String detectorId, String destinationId) {
@@ -485,7 +536,7 @@ public class GuardDutyService implements StoredResourceArns {
         return region + "::" + detectorId + "::" + destinationId;
     }
 
-    private static String optionalText(JsonNode parent, String field) {
+    static String optionalText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || value.isNull()) {
             return null;
@@ -684,8 +735,8 @@ public class GuardDutyService implements StoredResourceArns {
         boolean iamRole;
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(role);
-            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith("role/")
-                    && arn.resource().length() > "role/".length();
+            iamRole = "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                    && arn.resource().length() > IamResourceType.ROLE.prefix().length();
         } catch (IllegalArgumentException e) {
             iamRole = false;
         }
@@ -739,7 +790,7 @@ public class GuardDutyService implements StoredResourceArns {
             return null;
         }
         JsonNode tagsNode = request.get("tags");
-        if (!tagsNode.isObject() || tagsNode.size() > MAX_PLAN_TAGS) {
+        if (!tagsNode.isObject() || SystemTags.counted(tagsNode) > MAX_PLAN_TAGS) {
             throw badRequest("tags must be an object with at most " + MAX_PLAN_TAGS + " entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
@@ -756,7 +807,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     /** The tag rules of a Malware Protection plan, shared by creation and the tag routes. */
     private static void requireValidPlanTag(String key, String value) {
-        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches()) {
+        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)) {
             throw badRequest("tags contains an invalid key: " + key);
         }
         if (value.length() > 256) {
@@ -804,6 +855,14 @@ public class GuardDutyService implements StoredResourceArns {
             MalwareProtectionPlan plan = planFromArn(arn, parsePlanArn(arn));
             return plan.getTags() == null ? Map.of() : plan.getTags();
         }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            return heldDestination(arn, destination.get()).tags();
+        }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            return tagsOf(item(item.get(), arn));
+        }
         Detector detector = detectorFromArn(arn);
         return detector.getTags() == null ? Map.of() : detector.getTags();
     }
@@ -813,27 +872,32 @@ public class GuardDutyService implements StoredResourceArns {
             DetectorRef ref = parsePlanArn(arn);
             MalwareProtectionPlan plan = planFromArn(arn, ref);
             tags.forEach(GuardDutyService::requireValidPlanTag);
-            Map<String, String> merged = new LinkedHashMap<>();
-            if (plan.getTags() != null) {
-                merged.putAll(plan.getTags());
-            }
-            merged.putAll(tags);
-            if (merged.size() > MAX_PLAN_TAGS) {
+            Map<String, String> previous = plan.getTags();
+            Map<String, String> merged = TagCommits.with(previous, tags);
+            if (SystemTags.counted(merged) > MAX_PLAN_TAGS) {
                 throw badRequest("A Malware Protection plan can have at most " + MAX_PLAN_TAGS + " tags.");
             }
             plan.setTags(merged);
-            malwareProtectionPlanStore.put(ref.key(), plan);
+            TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
+            return;
+        }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            PublishingDestination held = heldDestination(arn, destination.get());
+            putTags(destination.get(), held, TagCommits.with(held.tags(), tags));
+            return;
+        }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            ObjectNode held = item(item.get(), arn);
+            putTags(item.get(), held, TagCommits.with(tagsOf(held), tags));
             return;
         }
         DetectorRef ref = parseDetectorArn(arn);
         Detector detector = detectorStore.get(ref.key()).orElseThrow(GuardDutyService::detectorNotFound);
-        Map<String, String> merged = new LinkedHashMap<>();
-        if (detector.getTags() != null) {
-            merged.putAll(detector.getTags());
-        }
-        merged.putAll(tags);
-        detector.setTags(merged);
-        detectorStore.put(ref.key(), detector);
+        Map<String, String> previous = detector.getTags();
+        detector.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
     }
 
     public synchronized void untagResource(String arn, List<String> tagKeys) {
@@ -843,10 +907,21 @@ public class GuardDutyService implements StoredResourceArns {
             if (plan.getTags() == null) {
                 return;
             }
-            Map<String, String> remaining = new LinkedHashMap<>(plan.getTags());
-            tagKeys.forEach(remaining::remove);
-            plan.setTags(remaining);
-            malwareProtectionPlanStore.put(ref.key(), plan);
+            Map<String, String> previous = plan.getTags();
+            plan.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(malwareProtectionPlanStore, ref.key(), plan, previous, plan::setTags);
+            return;
+        }
+        Optional<DetectorChild> destination = destinationChild(arn);
+        if (destination.isPresent()) {
+            PublishingDestination held = heldDestination(arn, destination.get());
+            putTags(destination.get(), held, TagCommits.without(held.tags(), tagKeys));
+            return;
+        }
+        Optional<String> item = itemKey(arn);
+        if (item.isPresent()) {
+            ObjectNode held = item(item.get(), arn);
+            putTags(item.get(), held, TagCommits.without(tagsOf(held), tagKeys));
             return;
         }
         DetectorRef ref = parseDetectorArn(arn);
@@ -854,10 +929,89 @@ public class GuardDutyService implements StoredResourceArns {
         if (detector.getTags() == null) {
             return;
         }
-        Map<String, String> remaining = new LinkedHashMap<>(detector.getTags());
-        tagKeys.forEach(remaining::remove);
-        detector.setTags(remaining);
-        detectorStore.put(ref.key(), detector);
+        Map<String, String> previous = detector.getTags();
+        detector.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(detectorStore, ref.key(), detector, previous, detector::setTags);
+    }
+
+    /** What an ARN of something a detector has several of names: its Region, its detector, its kind and its id. */
+    private record DetectorChild(String region, String detectorId, String kind, String id) {
+    }
+
+    private static Optional<DetectorChild> detectorChild(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "guardduty")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(DETECTOR_ARN_RESOURCE_PREFIX)) {
+            return Optional.empty();
+        }
+        String[] names = parsed.resource().substring(DETECTOR_ARN_RESOURCE_PREFIX.length()).split("/", -1);
+        return names.length == 3 ? Optional.of(new DetectorChild(parsed.region(), names[0], names[1], names[2]))
+                : Optional.empty();
+    }
+
+    /** The key of a detector's filter or list, when {@code arn} names one. */
+    private static Optional<String> itemKey(String arn) {
+        return detectorChild(arn).filter(child -> !DESTINATION_PATH.equals(child.kind()))
+                .map(child -> itemKey(child.region(), child.detectorId(), child.kind(), child.id()));
+    }
+
+    /** The publishing destination of a detector, when {@code arn} names one. */
+    private static Optional<DetectorChild> destinationChild(String arn) {
+        return detectorChild(arn).filter(child -> DESTINATION_PATH.equals(child.kind()));
+    }
+
+    /** The ARN of a destination of {@code detector}: the account of its service role has it, as it has the detector. */
+    private String destinationArn(DetectorChild child, Detector detector) {
+        return AwsArnUtils.Arn.of("guardduty", child.region(), accountIdFromServiceRole(detector.getServiceRole()),
+                DETECTOR_ARN_RESOURCE_PREFIX + child.detectorId() + "/" + DESTINATION_PATH + "/" + child.id())
+                .toString();
+    }
+
+    /** The ARN of the publishing destination {@code destinationId} of a held detector. */
+    public String publishingDestinationArn(String region, String detectorId, String destinationId) {
+        return destinationArn(new DetectorChild(region, detectorId, DESTINATION_PATH, destinationId),
+                getDetector(region, detectorId));
+    }
+
+    /** The destination {@code arn} names, which is none when its Region, its account or its ids are not a held one's. */
+    private PublishingDestination heldDestination(String arn, DetectorChild child) {
+        Detector detector = getDetector(child.region(), child.detectorId());
+        return destinationStore.get(destinationKey(child.region(), child.detectorId(), child.id()))
+                .filter(held -> arn.equals(destinationArn(child, detector)))
+                .orElseThrow(GuardDutyService::itemNotFound);
+    }
+
+    private void putTags(DetectorChild child, PublishingDestination held, Map<String, String> tags) {
+        destinationStore.put(destinationKey(child.region(), child.detectorId(), child.id()), held.withTags(tags));
+    }
+
+    static String itemKey(String region, String detectorId, String kind, String id) {
+        return destinationKey(region, detectorId, kind + "/" + id);
+    }
+
+    private ObjectNode item(String key, String arn) {
+        return itemStore.get(key).filter(held -> arn.equals(JsonNodes.asText(held.path("arn"))))
+                .orElseThrow(GuardDutyService::itemNotFound);
+    }
+
+    static Map<String, String> tagsOf(ObjectNode item) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        item.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        return tags;
+    }
+
+    private void putTags(String key, ObjectNode held, Map<String, String> tags) {
+        ObjectNode changed = held.deepCopy();
+        ObjectNode stored = changed.putObject("tags");
+        tags.forEach(stored::put);
+        itemStore.put(key, changed);
+    }
+
+    /** Matched verbatim by the Terraform AWS provider to detect a deleted filter or list. */
+    static AwsException itemNotFound() {
+        return badRequest("The request is rejected since no such resource found.");
     }
 
     @Override
@@ -872,11 +1026,12 @@ public class GuardDutyService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the detector or the Malware Protection plan whose ARN is {@code arn}, in the request's account, where
-     * the tag handlers read: an ARN of another account names none. Read in place under the Region the ARN names and the
-     * id, a record stored before storage was account-aware included. A plan is matched on the ARN it records; a
-     * detector, which records none, on the ARN its Region, the account of its service role and its id give. Tags are
-     * only ever replaced by a new, unmodifiable map under this service's lock, so the read is of one whole set.
+     * The tags of the detector, its filter or list, or the Malware Protection plan at {@code arn}, in the request's
+     * account, where the tag handlers read: an ARN of another account names none. Read in place under the Region the
+     * ARN names and the id, a record stored before storage was account-aware included. A plan, a filter and a list are
+     * matched on the ARN they record; a detector, which records none, on the ARN its Region, the account of its service
+     * role and its id give. Tags are only ever replaced by a new, unmodifiable map under this service's lock, so the
+     * read is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -898,6 +1053,16 @@ public class GuardDutyService implements StoredResourceArns {
                     .orElse(Map.of());
         } else if (resource.startsWith(DETECTOR_ARN_RESOURCE_PREFIX)) {
             String detectorId = resource.substring(DETECTOR_ARN_RESOURCE_PREFIX.length());
+            Optional<DetectorChild> destination = destinationChild(arn);
+            if (destination.isPresent()) {
+                return storedDestinationTags(arn, account, destination.get());
+            }
+            Optional<String> item = itemKey(arn);
+            if (item.isPresent()) {
+                return AccountAwareStorageBackend.readInAccount(itemStore, account, item.get())
+                        .filter(held -> arn.equals(JsonNodes.asText(held.path("arn"))))
+                        .map(GuardDutyService::tagsOf).orElse(Map.of());
+            }
             tags = AccountAwareStorageBackend.readInAccount(detectorStore, account,
                             storageKey(parsed.region(), detectorId))
                     .filter(detector -> arn.equals(AwsArnUtils.Arn.of("guardduty", parsed.region(),
@@ -909,6 +1074,17 @@ public class GuardDutyService implements StoredResourceArns {
             return Map.of();
         }
         return new LinkedHashMap<>(tags);
+    }
+
+    /** The tags of the destination at {@code arn}, read in place in {@code account}, where its detector is held too. */
+    private Map<String, String> storedDestinationTags(String arn, String account, DetectorChild child) {
+        return AccountAwareStorageBackend.readInAccount(detectorStore, account,
+                        storageKey(child.region(), child.detectorId()))
+                .flatMap(detector -> AccountAwareStorageBackend.readInAccount(destinationStore, account,
+                                destinationKey(child.region(), child.detectorId(), child.id()))
+                        .filter(held -> arn.equals(destinationArn(child, detector))))
+                .<Map<String, String>>map(held -> new LinkedHashMap<>(held.tags()))
+                .orElse(Map.of());
     }
 
     /** Whether {@code account} is the request's, the one the stores answer for; a store not scoped by account, any. */
@@ -1087,12 +1263,12 @@ public class GuardDutyService implements StoredResourceArns {
         return frequency;
     }
 
-    private static Map<String, String> readTags(JsonNode request) {
+    static Map<String, String> readTags(JsonNode request) {
         if (!request.has("tags")) {
             return null;
         }
         JsonNode tagsNode = request.get("tags");
-        if (!tagsNode.isObject() || tagsNode.size() > 50) {
+        if (!tagsNode.isObject() || SystemTags.counted(tagsNode) > 50) {
             throw badRequest("tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
@@ -1125,7 +1301,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     private static String serviceRoleArn(String region, String accountId) {
         return AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId,
-                "role/aws-service-role/" + ServicePrincipals.of("guardduty") + "/"
+                IamResourceType.SERVICE_LINKED_ROLE.prefix() + ServicePrincipals.of("guardduty") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("guardduty")).orElseThrow())
                 .toString();
     }
@@ -1140,7 +1316,7 @@ public class GuardDutyService implements StoredResourceArns {
         }
     }
 
-    private static String requireText(JsonNode parent, String field) {
+    static String requireText(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || !value.isString()) {
             throw badRequest(field + " must be a string.");
@@ -1148,7 +1324,7 @@ public class GuardDutyService implements StoredResourceArns {
         return value.stringValue(null);
     }
 
-    private static boolean requireBoolean(JsonNode parent, String field) {
+    static boolean requireBoolean(JsonNode parent, String field) {
         JsonNode value = parent.get(field);
         if (value == null || !value.isBoolean()) {
             throw badRequest(field + " must be a boolean.");
@@ -1156,7 +1332,7 @@ public class GuardDutyService implements StoredResourceArns {
         return value.booleanValue(false);
     }
 
-    private static int parseMaxResults(String value) {
+    static int parseMaxResults(String value) {
         if (value == null) {
             return DEFAULT_MAX_RESULTS;
         }
@@ -1170,7 +1346,7 @@ public class GuardDutyService implements StoredResourceArns {
                 "maxResults must be between 1 and " + MAX_RESULTS + ".");
     }
 
-    private static int decodeOffset(String token, int resultSize) {
+    static int decodeOffset(String token, int resultSize) {
         if (token == null) {
             return 0;
         }
@@ -1189,7 +1365,7 @@ public class GuardDutyService implements StoredResourceArns {
         }
     }
 
-    private static String encodeOffset(int offset) {
+    static String encodeOffset(int offset) {
         return Base64Url.encode(TOKEN_PREFIX + offset);
     }
 
@@ -1197,7 +1373,7 @@ public class GuardDutyService implements StoredResourceArns {
         return badRequest(DETECTOR_NOT_FOUND_MESSAGE);
     }
 
-    private static AwsException badRequest(String message) {
+    static AwsException badRequest(String message) {
         return new AwsException("BadRequestException", message, 400);
     }
 

@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.controltower.model.EnabledControl;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -62,7 +64,7 @@ public class ControlTowerControlService {
         }
 
         String operationId = UUID.randomUUID().toString();
-        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, "enabledcontrol/" + shortId()).toString();
+        String arn = AwsArnUtils.Arn.of("controltower", region, accountId, ControlTowerResourceType.ENABLED_CONTROL.prefix() + shortId()).toString();
         EnabledControl control = new EnabledControl(arn, controlIdentifier, targetIdentifier,
                 SUCCEEDED, IN_SYNC, operationId, parameters, tags);
         controls.put(key, control);
@@ -106,11 +108,12 @@ public class ControlTowerControlService {
 
     /**
      * The tags of the enabled control whose ARN is {@code arn} in {@code region}, found as the tag handlers find it, by
-     * the ARN it records among the Region's controls in the request's account. {@link ControlTowerStoredResourceArns}
-     * asks it.
+     * the ARN it records among the Region's controls in {@code accountId}, read in place, a control stored before
+     * storage was account-aware included. {@link ControlTowerStoredResourceArns} asks it.
      */
-    public Map<String, String> storedTags(String region, String arn) {
-        return controls.scan(key -> key.startsWith(region + "::")).stream()
+    public Map<String, String> storedTags(String accountId, String region, String arn) {
+        return AccountAwareStorageBackend.readAllInAccount(controls, accountId, key -> key.startsWith(region + "::"))
+                .stream()
                 .filter(control -> arn.equals(control.getArn()))
                 .findFirst()
                 .map(EnabledControl::getTags)
@@ -128,16 +131,20 @@ public class ControlTowerControlService {
         Map<String, String> merged = new LinkedHashMap<>(listTags(region, arn));
         merged.putAll(tags);
         ControlTowerTags.validate(merged);
+        Map<String, String> previous = control.getTags();
         control.setTags(merged);
-        controls.put(key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control);
+        TagCommits.put(controls, key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control,
+                previous, control::setTags);
     }
 
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
         EnabledControl control = get(region, arn);
         Map<String, String> remaining = new LinkedHashMap<>(listTags(region, arn));
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = control.getTags();
         control.setTags(remaining);
-        controls.put(key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control);
+        TagCommits.put(controls, key(region, control.getTargetIdentifier(), control.getControlIdentifier()), control,
+                previous, control::setTags);
     }
 
     public synchronized String update(String accountId, String region, JsonNode request) {
@@ -195,9 +202,17 @@ public class ControlTowerControlService {
 
     /** Removes every control enabled on a target, as deregistering an organizational unit does. */
     synchronized void removeFromTarget(String region, String targetIdentifier) {
-        String prefix = key(region, targetIdentifier, "");
+        removeAll(region, key(region, targetIdentifier, ""));
+    }
+
+    /** Removes every control enabled in a Region, as decommissioning its landing zone does. */
+    synchronized void removeFromRegion(String region) {
+        removeAll(region, region + "::");
+    }
+
+    private void removeAll(String region, String prefix) {
         for (EnabledControl control : controls.scan(key -> key.startsWith(prefix))) {
-            controls.delete(key(region, targetIdentifier, control.getControlIdentifier()));
+            controls.delete(key(region, control.getTargetIdentifier(), control.getControlIdentifier()));
         }
     }
 

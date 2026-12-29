@@ -2,21 +2,28 @@ package io.floci.aws.services.batch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsArnUtils.Arn;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.batch.model.BatchAttempt;
 import io.floci.aws.services.batch.model.BatchAttemptContainer;
 import io.floci.aws.services.batch.model.BatchComputeEnvironment;
 import io.floci.aws.services.batch.model.BatchComputeEnvironmentOrder;
+import io.floci.aws.services.batch.model.BatchConsumableResource;
 import io.floci.aws.services.batch.model.BatchContainerOverrides;
 import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchJobDefinition;
+import io.floci.aws.services.batch.model.BatchJobDependency;
 import io.floci.aws.services.batch.model.BatchJobQueue;
 import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
@@ -33,6 +40,8 @@ import io.floci.aws.services.batch.model.BatchStatus;
 import io.floci.aws.services.batch.model.BatchTimeout;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.ContextNotActiveException;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -41,7 +50,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -53,6 +64,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -88,17 +101,24 @@ public class BatchService {
     private final StorageBackend<String, BatchComputeEnvironment> computeEnvironmentStore;
     private final StorageBackend<String, BatchJob> jobStore;
     private final StorageBackend<String, BatchSchedulingPolicy> schedulingPolicyStore;
+    private final BatchConsumableResources consumableResources;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
     private final ObjectMapper objectMapper;
     private final BatchDockerRunner dockerRunner;
+    private final Clock clock;
+    private final JobThreads jobThreads;
+
+    @Inject
+    private Instance<BatchJobDefinitionSelections> jobDefinitionSelections;
 
     @Inject
     public BatchService(StorageFactory storageFactory,
                         RegionResolver regionResolver,
                         EmulatorConfig config,
                         ObjectMapper objectMapper,
-                        BatchDockerRunner dockerRunner) {
+                        BatchDockerRunner dockerRunner,
+                        Clock clock) {
         this(
                 storageFactory.create("batch", "batch-job-definitions.json",
                         new TypeReference<Map<String, BatchJobDefinition>>() {}),
@@ -110,11 +130,23 @@ public class BatchService {
                         new TypeReference<Map<String, BatchJob>>() {}),
                 storageFactory.create("batch", "batch-scheduling-policies.json",
                         new TypeReference<Map<String, BatchSchedulingPolicy>>() {}),
+                storageFactory.create("batch", "batch-consumable-resources.json",
+                        new TypeReference<Map<String, BatchConsumableResource>>() {}),
                 regionResolver,
                 config,
                 objectMapper,
-                dockerRunner
+                dockerRunner,
+                clock,
+                JobThreads.SYSTEM
         );
+    }
+
+    public BatchService(StorageFactory storageFactory,
+                        RegionResolver regionResolver,
+                        EmulatorConfig config,
+                        ObjectMapper objectMapper,
+                        BatchDockerRunner dockerRunner) {
+        this(storageFactory, regionResolver, config, objectMapper, dockerRunner, Clock.systemUTC());
     }
 
     BatchService(StorageBackend<String, BatchJobDefinition> jobDefinitionStore,
@@ -126,15 +158,70 @@ public class BatchService {
                  EmulatorConfig config,
                  ObjectMapper objectMapper,
                  BatchDockerRunner dockerRunner) {
+        this(jobDefinitionStore, jobQueueStore, computeEnvironmentStore, jobStore, schedulingPolicyStore,
+                regionResolver, config, objectMapper, dockerRunner, Clock.systemUTC(), JobThreads.SYSTEM);
+    }
+
+    BatchService(StorageBackend<String, BatchJobDefinition> jobDefinitionStore,
+                 StorageBackend<String, BatchJobQueue> jobQueueStore,
+                 StorageBackend<String, BatchComputeEnvironment> computeEnvironmentStore,
+                 StorageBackend<String, BatchJob> jobStore,
+                 StorageBackend<String, BatchSchedulingPolicy> schedulingPolicyStore,
+                 RegionResolver regionResolver,
+                 EmulatorConfig config,
+                 ObjectMapper objectMapper,
+                 BatchDockerRunner dockerRunner,
+                 Clock clock,
+                 JobThreads jobThreads) {
+        this(jobDefinitionStore, jobQueueStore, computeEnvironmentStore, jobStore, schedulingPolicyStore,
+                AccountAwareStorageBackend.inMemory(regionResolver.getDefaultAccountId()), regionResolver, config,
+                objectMapper, dockerRunner, clock, jobThreads);
+    }
+
+    /** Where job runs execute and how they pause between job states. Tests pass a controlled one. */
+    interface JobThreads {
+        JobThreads SYSTEM = new JobThreads() {
+            @Override
+            public void start(Runnable jobRun) {
+                Thread.startVirtualThread(jobRun);
+            }
+
+            @Override
+            public void sleepMillis(long millis) throws InterruptedException {
+                Thread.sleep(millis);
+            }
+        };
+
+        /** Runs {@code jobRun} on a thread of its own. */
+        void start(Runnable jobRun);
+
+        void sleepMillis(long millis) throws InterruptedException;
+    }
+
+    BatchService(StorageBackend<String, BatchJobDefinition> jobDefinitionStore,
+                 StorageBackend<String, BatchJobQueue> jobQueueStore,
+                 StorageBackend<String, BatchComputeEnvironment> computeEnvironmentStore,
+                 StorageBackend<String, BatchJob> jobStore,
+                 StorageBackend<String, BatchSchedulingPolicy> schedulingPolicyStore,
+                 AccountAwareStorageBackend<BatchConsumableResource> consumableResourceStore,
+                 RegionResolver regionResolver,
+                 EmulatorConfig config,
+                 ObjectMapper objectMapper,
+                 BatchDockerRunner dockerRunner,
+                 Clock clock,
+                 JobThreads jobThreads) {
         this.jobDefinitionStore = jobDefinitionStore;
         this.jobQueueStore = jobQueueStore;
         this.computeEnvironmentStore = computeEnvironmentStore;
         this.jobStore = jobStore;
         this.schedulingPolicyStore = schedulingPolicyStore;
+        this.consumableResources = new BatchConsumableResources(consumableResourceStore, regionResolver, clock);
         this.regionResolver = regionResolver;
         this.config = config;
         this.objectMapper = objectMapper;
         this.dockerRunner = dockerRunner;
+        this.clock = clock;
+        this.jobThreads = jobThreads;
     }
 
     public synchronized ObjectNode createComputeEnvironment(JsonNode request, String region) {
@@ -148,13 +235,21 @@ public class BatchService {
         }
         BatchComputeEnvironment env = new BatchComputeEnvironment();
         env.setComputeEnvironmentName(name);
-        env.setComputeEnvironmentArn(arn(region, "compute-environment/" + name));
+        env.setComputeEnvironmentArn(arn(region, BatchResourceType.COMPUTE_ENVIRONMENT.resource(name)));
         env.setType(type);
         env.setState(state);
         env.setStatus("VALID");
         env.setStatusReason("Compute environment is available");
         env.setComputeResources(map(request.path("computeResources")));
         env.setServiceRole(textOrNull(request, "serviceRole"));
+        env.setContext(BatchComputeEnvironmentSettings.context(request.get("context")));
+        env.setUnmanagedvCpus(BatchComputeEnvironmentSettings.unmanagedvCpus(request.get("unmanagedvCpus")));
+        if (request.hasNonNull("ecsSettings")) {
+            env.setEcsSettings(BatchComputeEnvironmentSettings.ecsSettings(request.get("ecsSettings")));
+        }
+        if (request.hasNonNull("eksConfiguration")) {
+            env.setEksConfiguration(BatchComputeEnvironmentSettings.eksConfiguration(request.get("eksConfiguration")));
+        }
         env.setTags(stringMap(request.path("tags")));
         validateTags(env.getTags());
         env.setCreatedAt(now());
@@ -187,7 +282,7 @@ public class BatchService {
                     .toList();
         }
         ArrayNode list = objectMapper.createArrayNode();
-        int end = Math.min(envs.size(), offset + maxResults);
+        int end = (int) Math.min(envs.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             list.add(computeEnvironmentDetail(envs.get(i)));
         }
@@ -201,6 +296,21 @@ public class BatchService {
 
     public synchronized ObjectNode updateComputeEnvironment(JsonNode request) {
         BatchComputeEnvironment env = resolveComputeEnvironment(requiredText(request, "computeEnvironment"));
+        String context = BatchComputeEnvironmentSettings.context(request.get("context"));
+        Integer unmanagedvCpus = BatchComputeEnvironmentSettings.unmanagedvCpus(request.get("unmanagedvCpus"));
+        Map<String, Object> updatePolicy = request.hasNonNull("updatePolicy")
+                ? BatchComputeEnvironmentSettings.updatePolicy(request.get("updatePolicy")) : null;
+        Map<String, Object> ecsSettings = request.hasNonNull("ecsSettings")
+                ? BatchComputeEnvironmentSettings.ecsSettings(request.get("ecsSettings")) : null;
+        Map<String, Object> accessEntry = null;
+        if (request.hasNonNull("eksConfiguration")) {
+            BatchComputeEnvironmentSettings.requireUpdatableEksConfiguration(request.get("eksConfiguration"));
+            accessEntry = BatchComputeEnvironmentSettings.accessEntry(request.get("eksConfiguration"));
+            if (accessEntry != null && env.getEksConfiguration() == null) {
+                throw client("Compute environment has no EKS configuration to update: "
+                        + env.getComputeEnvironmentName());
+            }
+        }
         if (request.hasNonNull("state")) {
             String state = JsonNodes.asText(request.path("state"));
             validateComputeEnvironmentState(state);
@@ -208,6 +318,23 @@ public class BatchService {
         }
         if (request.hasNonNull("serviceRole")) {
             env.setServiceRole(JsonNodes.asText(request.path("serviceRole")));
+        }
+        if (context != null) {
+            env.setContext(context);
+        }
+        if (unmanagedvCpus != null) {
+            env.setUnmanagedvCpus(unmanagedvCpus);
+        }
+        if (updatePolicy != null) {
+            env.setUpdatePolicy(updatePolicy);
+        }
+        if (ecsSettings != null) {
+            env.setEcsSettings(ecsSettings);
+        }
+        if (accessEntry != null) {
+            Map<String, Object> eksConfiguration = new LinkedHashMap<>(env.getEksConfiguration());
+            eksConfiguration.put("accessEntry", accessEntry);
+            env.setEksConfiguration(eksConfiguration);
         }
         if (request.hasNonNull("computeResources")) {
             // Partial update: AWS only overwrites the compute-resource fields the caller sends
@@ -220,6 +347,28 @@ public class BatchService {
         out.put("computeEnvironmentName", env.getComputeEnvironmentName());
         out.put("computeEnvironmentArn", env.getComputeEnvironmentArn());
         return out;
+    }
+
+    /**
+     * Gives a compute environment the settings back that {@link #describeComputeEnvironments} had for it before an
+     * update. One that {@code before} does not have goes, where {@link #updateComputeEnvironment} keeps what it is not
+     * sent.
+     */
+    public synchronized void restoreComputeEnvironment(String ref, JsonNode before) {
+        BatchComputeEnvironment env = resolveComputeEnvironment(ref);
+        env.setState(text(before, "state", env.getState()));
+        env.setServiceRole(textOrNull(before, "serviceRole"));
+        env.setComputeResources(map(before.path("computeResources")));
+        env.setContext(textOrNull(before, "context"));
+        env.setUnmanagedvCpus(before.hasNonNull("unmanagedvCpus") ? before.path("unmanagedvCpus").asInt() : null);
+        env.setUpdatePolicy(mapOrNull(before.path("updatePolicy")));
+        env.setEcsSettings(mapOrNull(before.path("ecsSettings")));
+        env.setEksConfiguration(mapOrNull(before.path("eksConfiguration")));
+        computeEnvironmentStore.put(env.getComputeEnvironmentArn(), env);
+    }
+
+    private Map<String, Object> mapOrNull(JsonNode node) {
+        return node.isObject() ? map(node) : null;
     }
 
     public synchronized ObjectNode deleteComputeEnvironment(JsonNode request) {
@@ -270,9 +419,14 @@ public class BatchService {
             throw client("Quota Management feature is only supported for SageMaker Training job queues.");
         }
 
+        List<Map<String, Object>> timeLimitActions =
+                BatchJobQueueSettings.jobStateTimeLimitActions(request.path("jobStateTimeLimitActions"));
+        List<Map<String, Object>> serviceEnvironmentOrder =
+                BatchJobQueueSettings.serviceEnvironmentOrder(request.path("serviceEnvironmentOrder"));
+
         BatchJobQueue queue = new BatchJobQueue();
         queue.setJobQueueName(name);
-        queue.setJobQueueArn(arn(region, "job-queue/" + name));
+        queue.setJobQueueArn(arn(region, BatchResourceType.JOB_QUEUE.resource(name)));
         queue.setState(text(request, "state", "ENABLED"));
         queue.setStatus("VALID");
         queue.setStatusReason("Job queue is available");
@@ -280,6 +434,8 @@ public class BatchService {
         queue.setJobQueueType(text(request, "jobQueueType", "ECS"));
         queue.setComputeEnvironmentOrder(orders);
         queue.setSchedulingPolicyArn(schedulingPolicyArn);
+        queue.setJobStateTimeLimitActions(timeLimitActions);
+        queue.setServiceEnvironmentOrder(serviceEnvironmentOrder);
         queue.setTags(stringMap(request.path("tags")));
         validateTags(queue.getTags());
         queue.setCreatedAt(now());
@@ -295,34 +451,48 @@ public class BatchService {
 
     public synchronized ObjectNode updateJobQueue(JsonNode request) {
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
+        // Checked before anything is applied: the stored queue is live, so a refused update must not touch it.
         String schedulingPolicyArn = textOrNull(request, "schedulingPolicyArn");
         if (schedulingPolicyArn != null) {
             if (queue.getSchedulingPolicyArn() == null) {
                 throw client("FIFO job queues cannot have a scheduling policy.");
             }
-            if (jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn is allowed.").isQuotaShare()) {
+            if (jobQueueSchedulingPolicy(schedulingPolicyArn, "Only scheduling policy Arn is allowed.")
+                    .isQuotaShare()) {
                 throw client("Cannot change from fairshare to quota management scheduling policy.");
             }
         }
-        if (request.hasNonNull("state")) {
-            queue.setState(JsonNodes.asText(request.path("state")));
-        }
-        if (request.hasNonNull("priority")) {
-            queue.setPriority(JsonNodes.asInt(request.path("priority"), 0));
-        }
+        List<BatchComputeEnvironmentOrder> orders = null;
         if (request.hasNonNull("computeEnvironmentOrder")) {
-            List<BatchComputeEnvironmentOrder> orders =
-                    computeEnvironmentOrder(request.path("computeEnvironmentOrder"));
+            orders = computeEnvironmentOrder(request.path("computeEnvironmentOrder"));
             for (BatchComputeEnvironmentOrder order : orders) {
                 BatchComputeEnvironment env = resolveComputeEnvironment(order.getComputeEnvironment());
                 if (!"VALID".equals(env.getStatus())) {
                     throw client("Compute environment is not VALID: " + order.getComputeEnvironment());
                 }
             }
+        }
+        List<Map<String, Object>> timeLimitActions = request.hasNonNull("jobStateTimeLimitActions")
+                ? BatchJobQueueSettings.jobStateTimeLimitActions(request.path("jobStateTimeLimitActions")) : null;
+        List<Map<String, Object>> serviceEnvironmentOrder = request.hasNonNull("serviceEnvironmentOrder")
+                ? BatchJobQueueSettings.serviceEnvironmentOrder(request.path("serviceEnvironmentOrder")) : null;
+        if (request.hasNonNull("state")) {
+            queue.setState(JsonNodes.asText(request.path("state")));
+        }
+        if (request.hasNonNull("priority")) {
+            queue.setPriority(JsonNodes.asInt(request.path("priority"), 0));
+        }
+        if (orders != null) {
             queue.setComputeEnvironmentOrder(orders);
         }
         if (schedulingPolicyArn != null) {
             queue.setSchedulingPolicyArn(schedulingPolicyArn);
+        }
+        if (timeLimitActions != null) {
+            queue.setJobStateTimeLimitActions(timeLimitActions);
+        }
+        if (serviceEnvironmentOrder != null) {
+            queue.setServiceEnvironmentOrder(serviceEnvironmentOrder);
         }
         jobQueueStore.put(queue.getJobQueueArn(), queue);
 
@@ -412,8 +582,8 @@ public class BatchService {
     /**
      * TagResource merges: tags already on the resource that the request omits are kept, as on
      * AWS. The request map obeys the same rules as create-time tags (reserved {@code aws:} keys,
-     * key and value lengths, at most 50 entries), and so does the merged result: a request that
-     * fits on its own can still push a resource past 50, and nothing is stored when it does.
+     * key and value lengths, at most 50 entries). A request that fits on its own can still push a
+     * resource past 50, and nothing is stored when it does.
      */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
@@ -423,8 +593,9 @@ public class BatchService {
         Taggable target = taggable(resourceArn);
         Map<String, String> merged = new LinkedHashMap<>(target.tags());
         merged.putAll(tags);
-        validateTags(merged);
-        target.store().accept(merged);
+        requireTagCount(merged);
+        // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
+        TagCommits.commit(() -> target.store().accept(merged), target.tags(), target.restore());
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
@@ -434,59 +605,76 @@ public class BatchService {
         Taggable target = taggable(resourceArn);
         Map<String, String> remaining = new LinkedHashMap<>(target.tags());
         tagKeys.forEach(remaining::remove);
-        target.store().accept(remaining);
+        TagCommits.commit(() -> target.store().accept(remaining), target.tags(), target.restore());
     }
 
     /** A resource's current tags and how to write them back, so the three tag actions share one look-up. */
-    private record Taggable(Map<String, String> tags, Consumer<Map<String, String>> store) {
+    private record Taggable(Map<String, String> tags, Consumer<Map<String, String>> store,
+                           Consumer<Map<String, String>> restore) {
     }
 
     private Taggable taggable(String resourceArn) {
-        String resource;
+        Arn arn;
         try {
-            resource = AwsArnUtils.parse(resourceArn).resource();
+            arn = AwsArnUtils.parse(resourceArn);
         } catch (IllegalArgumentException e) {
             throw client("Invalid resource ARN: " + resourceArn);
         }
-        if (resource.startsWith("compute-environment/")) {
-            BatchComputeEnvironment env = resolveComputeEnvironment(resourceArn);
+        String resource = arn.resource();
+        if (resource.startsWith(BatchResourceType.COMPUTE_ENVIRONMENT.prefix())) {
+            BatchComputeEnvironment env = resolveComputeEnvironmentOptional(resourceArn)
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(env.getTags()), tags -> {
                 env.setTags(tags);
                 computeEnvironmentStore.put(env.getComputeEnvironmentArn(), env);
-            });
+            }, env::setTags);
         }
-        if (resource.startsWith("job-queue/")) {
+        if (resource.startsWith(BatchResourceType.JOB_QUEUE.prefix())) {
             BatchJobQueue queue = resolveJobQueueOptional(resourceArn)
-                    .orElseThrow(() -> client("Job queue not found: " + resourceArn));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(queue.getTags()), tags -> {
                 queue.setTags(tags);
                 jobQueueStore.put(queue.getJobQueueArn(), queue);
-            });
+            }, queue::setTags);
         }
-        if (resource.startsWith("scheduling-policy/")) {
+        if (resource.startsWith(BatchResourceType.SCHEDULING_POLICY.prefix())) {
             BatchSchedulingPolicy policy = findSchedulingPolicy(resourceArn)
-                    .orElseThrow(() -> new AwsException("NotFoundException", "Resource was not found", 404));
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(policy.getTags()), tags -> {
                 policy.setTags(tags);
                 schedulingPolicyStore.put(policy.getArn(), policy);
-            });
+            }, policy::setTags);
         }
-        if (resource.startsWith("job-definition/")) {
-            BatchJobDefinition def = resolveJobDefinition(resourceArn, true);
+        if (resource.startsWith(BatchResourceType.CONSUMABLE_RESOURCE.prefix())) {
+            BatchConsumableResource consumable = consumableResources.find(resourceArn)
+                    .orElseThrow(BatchService::taggedResourceNotFound);
+            return new Taggable(consumable.tags(), tags -> consumableResources.putTags(consumable, tags), tags -> { });
+        }
+        if (resource.startsWith(BatchResourceType.JOB_DEFINITION.prefix())) {
+            // A revision's own ARN: without its revision or with :01 it is another resource to the access check.
+            BatchJobDefinition def = resolveJobDefinitionOptional(resourceArn, true)
+                    .filter(revision -> resourceArn.equals(revision.getJobDefinitionArn()))
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(def.getTags()), tags -> {
                 def.setTags(tags);
                 putJobDefinition(def);
-            });
+            }, def::setTags);
         }
-        if (resource.startsWith("job/")) {
-            String jobId = resource.substring("job/".length());
-            BatchJob job = getJob(jobId).orElseThrow(() -> client("Job not found: " + resourceArn));
+        if (resource.startsWith(BatchResourceType.JOB.prefix())) {
+            String jobId = resource.substring(BatchResourceType.JOB.prefix().length());
+            BatchJob job = AccountAwareStorageBackend.readInAccount(jobStore, arn.accountId(), jobId)
+                    .filter(candidate -> resourceArn.equals(candidate.getJobArn()))
+                    .orElseThrow(BatchService::taggedResourceNotFound);
             return new Taggable(tagsOf(job.getTags()), tags -> {
                 job.setTags(tags);
-                jobStore.put(job.getJobId(), job);
-            });
+                putJobForAccount(arn.accountId(), job);
+            }, job::setTags);
         }
-        throw client("Resource not found: " + resourceArn);
+        throw taggedResourceNotFound();
+    }
+
+    private static AwsException taggedResourceNotFound() {
+        return new AwsException("NotFoundException", "Resource was not found", 404);
     }
 
     private static Map<String, String> tagsOf(Map<String, String> tags) {
@@ -494,12 +682,15 @@ public class BatchService {
     }
 
     /**
-     * The tags Batch holds on the compute environment, job queue, job definition revision or job the ARN names; none
-     * for a resource it holds none of. Reads only.
+     * The tags Batch holds on the compute environment, job queue, scheduling policy, consumable resource, job
+     * definition revision or job the ARN names; none for a resource it holds none of. A job definition's ARN without a
+     * revision, which {@link #tagResource} refuses, has the tags of the revision a submitted job runs. Reads only.
      */
     synchronized Map<String, String> storedTags(String resourceArn) {
         try {
-            return Map.copyOf(taggable(resourceArn).tags());
+            String stored = AwsArnUtils.isArnFor(resourceArn, "batch")
+                    ? currentJobDefinitionArn(resourceArn).orElse(resourceArn) : resourceArn;
+            return Map.copyOf(StoredResourceArns.withEmptyValues(taggable(stored).tags()));
         } catch (AwsException expected) {
             // taggable refuses a resource Batch does not hold, which has no stored tags.
             return Map.of();
@@ -512,8 +703,36 @@ public class BatchService {
      * one Batch holds none of. Reads only.
      */
     synchronized Optional<String> jobDefinitionArn(String ref) {
+        try {
+            if (jobDefinitionSelections != null) {
+                return Optional.ofNullable(jobDefinitionSelections.get().resolve(regionResolver.getAccountId(),
+                        regionResolver.getRegion(), ref, () -> currentJobDefinitionArn(ref).orElse(null)).arn());
+            }
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for Batch job definition authorization");
+        }
+        return currentJobDefinitionArn(ref);
+    }
+
+    private Optional<String> currentJobDefinitionArn(String ref) {
         return resolveJobDefinitionOptional(ref, false).or(() -> resolveJobDefinitionOptional(ref, true))
                 .map(BatchJobDefinition::getJobDefinitionArn);
+    }
+
+    private BatchJobDefinition definitionForSubmission(String ref) {
+        try {
+            BatchJobDefinitionSelections.Selection selected = jobDefinitionSelections == null ? null
+                    : jobDefinitionSelections.get().get(regionResolver.getAccountId(), regionResolver.getRegion(), ref);
+            if (selected != null) {
+                if (selected.arn() == null) {
+                    throw client("Job definition not found: " + ref);
+                }
+                return resolveJobDefinition(selected.arn(), false);
+            }
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for Batch job definition dispatch");
+        }
+        return resolveJobDefinition(ref, false);
     }
 
     public ObjectNode describeJobQueues(JsonNode request) {
@@ -535,7 +754,7 @@ public class BatchService {
                     .toList();
         }
         ArrayNode list = objectMapper.createArrayNode();
-        int end = Math.min(queues.size(), offset + maxResults);
+        int end = (int) Math.min(queues.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             list.add(jobQueueDetail(queues.get(i)));
         }
@@ -557,7 +776,7 @@ public class BatchService {
         }
         BatchSchedulingPolicy policy = new BatchSchedulingPolicy();
         validateSchedulingPolicyMembers(request, policy);
-        String arn = arn(region, "scheduling-policy/" + name);
+        String arn = arn(region, BatchResourceType.SCHEDULING_POLICY.resource(name));
         if (schedulingPolicyStore.get(arn).isPresent()) {
             throw new AwsException("ClientException", "Object already exists", 409);
         }
@@ -610,7 +829,7 @@ public class BatchService {
                 .sorted(Comparator.comparing(BatchSchedulingPolicy::getArn))
                 .toList();
         ArrayNode list = objectMapper.createArrayNode();
-        int end = Math.min(policies.size(), offset + maxResults);
+        int end = (int) Math.min(policies.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             list.addObject().put("arn", policies.get(i).getArn());
         }
@@ -832,13 +1051,13 @@ public class BatchService {
 
     // AWS ends this refusal with a period on describe and without one on update and delete.
     private void requireSchedulingPolicyArn(String arn, String refusal) {
-        if (arn == null || !AwsArnUtils.isArnFor(arn, "batch", "scheduling-policy")) {
+        if (arn == null || !AwsArnUtils.isArnFor(arn, "batch", BatchResourceType.SCHEDULING_POLICY.stem())) {
             throw clientEnvelope(refusal);
         }
     }
 
     private BatchSchedulingPolicy jobQueueSchedulingPolicy(String arn, String notAnArn) {
-        if (!AwsArnUtils.isArnFor(arn, "batch", "scheduling-policy")) {
+        if (!AwsArnUtils.isArnFor(arn, "batch", BatchResourceType.SCHEDULING_POLICY.stem())) {
             throw client(notAnArn);
         }
         return findSchedulingPolicy(arn).orElseThrow(() -> client("SchedulingPolicy " + arn + " not found."));
@@ -871,7 +1090,8 @@ public class BatchService {
         return detail;
     }
 
-    public synchronized ObjectNode registerJobDefinition(JsonNode request, String region) {
+    public synchronized ObjectNode registerJobDefinition(JsonNode sent, String region) {
+        JsonNode request = BatchJobDefinitionSettings.withPrivilegedRead(sent);
         String name = requiredText(request, "jobDefinitionName");
         String type = requiredText(request, "type");
         validateJobDefinitionType(type);
@@ -880,9 +1100,16 @@ public class BatchService {
         BatchJobDefinition def = new BatchJobDefinition();
         def.setJobDefinitionName(name);
         def.setRevision(revision);
-        def.setJobDefinitionArn(arn(region, "job-definition/" + name + ":" + revision));
+        def.setJobDefinitionArn(arn(region, BatchResourceType.JOB_DEFINITION.resource(name + ":" + revision)));
         def.setStatus("ACTIVE");
         def.setType(type);
+        boolean ecs = request.hasNonNull("ecsProperties");
+        boolean eks = request.hasNonNull("eksProperties");
+        if ((ecs || eks) && (ecs && eks || request.hasNonNull("containerProperties")
+                || request.hasNonNull("nodeProperties"))) {
+            throw client("ecsProperties and eksProperties can't be combined with each other, "
+                    + "containerProperties or nodeProperties");
+        }
         if ("multinode".equals(type)) {
             if (request.hasNonNull("containerProperties")) {
                 throw client("containerProperties is not supported for multinode job definitions; use nodeProperties");
@@ -890,12 +1117,18 @@ public class BatchService {
             BatchNodeProperties nodeProperties = tree(request.path("nodeProperties"), BatchNodeProperties.class);
             validateNodeProperties(nodeProperties);
             def.setNodeProperties(nodeProperties);
+        } else if (ecs) {
+            def.setEcsProperties(BatchJobDefinitionSettings.ecsProperties(request.get("ecsProperties")));
+        } else if (eks) {
+            def.setEksProperties(BatchJobDefinitionSettings.eksProperties(request.get("eksProperties")));
         } else {
             BatchContainerProperties container = tree(request.path("containerProperties"), BatchContainerProperties.class);
             if (container == null) {
                 throw client("containerProperties is required for container job definitions");
             }
             validateEnvironment(container.getEnvironment());
+            validateSecrets(container.getSecrets());
+            BatchEfsVolumes.require(container);
             def.setContainerProperties(container);
         }
         def.setParameters(stringMap(request.path("parameters")));
@@ -903,6 +1136,12 @@ public class BatchService {
         validateRetryStrategy(def.getRetryStrategy());
         def.setTimeout(tree(request.path("timeout"), BatchTimeout.class));
         validateTimeout(def.getTimeout());
+        if (request.hasNonNull("consumableResourceProperties")) {
+            def.setConsumableResourceProperties(BatchJobDefinitionSettings
+                    .consumableResourceProperties(request.get("consumableResourceProperties")));
+        }
+        def.setSchedulingPriority(BatchJobDefinitionSettings.schedulingPriority(request.get("schedulingPriority")));
+        def.setPropagateTags(BatchJobDefinitionSettings.propagateTags(request.get("propagateTags")));
         def.setPlatformCapabilities(stringList(request.path("platformCapabilities")));
         def.setTags(stringMap(request.path("tags")));
         validateTags(def.getTags());
@@ -947,7 +1186,7 @@ public class BatchService {
                         .thenComparing(BatchJobDefinition::getRevision))
                 .toList();
         ArrayNode list = objectMapper.createArrayNode();
-        int end = Math.min(definitions.size(), offset + maxResults);
+        int end = (int) Math.min(definitions.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             list.add(jobDefinitionDetail(definitions.get(i)));
         }
@@ -960,14 +1199,19 @@ public class BatchService {
     }
 
     public ObjectNode submitJob(JsonNode request, String region) {
-        rejectUnsupportedSubmitFields(request);
+        return submitJob(request, region, null);
+    }
+
+    ObjectNode submitJob(JsonNode request, String region, BatchJobDefinitionSelection selection) {
         String jobName = requiredText(request, "jobName");
         validateJobName(jobName);
         BatchJobQueue queue = resolveJobQueue(requiredText(request, "jobQueue"));
         if (!"ENABLED".equals(queue.getState()) || !"VALID".equals(queue.getStatus())) {
             throw client("Job queue is not enabled and valid: " + queue.getJobQueueName());
         }
-        BatchJobDefinition def = resolveJobDefinition(requiredText(request, "jobDefinition"), false);
+        String reference = requiredText(request, "jobDefinition");
+        BatchJobDefinition def = selection == null ? definitionForSubmission(reference)
+                : resolveJobDefinition(selection.forSubmission(reference, region), false);
         if (!"ACTIVE".equals(def.getStatus())) {
             throw client("Job definition is not ACTIVE: " + def.getJobDefinitionArn());
         }
@@ -977,21 +1221,163 @@ public class BatchService {
         if (arraySize != null && multiNode) {
             throw client("Array jobs are not supported for multi-node parallel job definitions");
         }
+        SubmitSettings settings = submitSettings(request, arraySize, queue, def);
 
         Map<String, String> parameters = new LinkedHashMap<>(def.getParameters());
         parameters.putAll(stringMap(request.path("parameters")));
 
         if (multiNode) {
-            return submitMultiNodeJob(request, region, jobName, queue, def, parameters);
+            return submitMultiNodeJob(request, region, jobName, queue, def, parameters, settings);
         }
         if (arraySize != null) {
-            return submitArrayJob(request, region, jobName, queue, def, parameters, arraySize);
+            return submitArrayJob(request, region, jobName, queue, def, parameters, arraySize, settings);
         }
 
         BatchJob job = buildJob(request, region, jobName, queue, def, parameters, UUID.randomUUID().toString());
+        settings.giveTo(job);
         putJob(job);
         dispatchRun(job);
         return submitJobResponse(job);
+    }
+
+    /** What a request, or the job definition, gives a job, the children of an array and a multi-node job alike. */
+    private record SubmitSettings(List<BatchJobDependency> dependsOn, String shareIdentifier,
+                                  Integer schedulingPriority, Boolean propagateTags,
+                                  List<String> platformCapabilities) {
+
+        void giveTo(BatchJob job) {
+            job.setDependsOn(dependsOn);
+            job.setShareIdentifier(shareIdentifier);
+            job.setSchedulingPriority(schedulingPriority);
+            job.setPropagateTags(propagateTags);
+            job.setPlatformCapabilities(platformCapabilities);
+        }
+    }
+
+    private SubmitSettings submitSettings(JsonNode request, Integer arraySize, BatchJobQueue queue,
+                                          BatchJobDefinition def) {
+        Integer priority = BatchJobDefinitionSettings.schedulingPriority(
+                request.get("schedulingPriorityOverride"), "schedulingPriorityOverride");
+        Boolean propagateTags = BatchJobDefinitionSettings.propagateTags(request.get("propagateTags"));
+        return new SubmitSettings(BatchJobDependencies.read(request.path("dependsOn"), arraySize, this::getJob),
+                shareIdentifier(request, queue), priority != null ? priority : def.getSchedulingPriority(),
+                propagateTags != null ? propagateTags : def.getPropagateTags(), def.getPlatformCapabilities());
+    }
+
+    /**
+     * "Don't specify this parameter if the job queue doesn't have a fair-share scheduling policy. If the job queue has
+     * a fair-share scheduling policy, then this parameter must be specified."
+     */
+    private String shareIdentifier(JsonNode request, BatchJobQueue queue) {
+        String share = textOrNull(request, "shareIdentifier");
+        boolean fairShare = queue.getSchedulingPolicyArn() != null;
+        if (share == null) {
+            if (fairShare) {
+                throw client("shareIdentifier is required for a job queue with a scheduling policy: "
+                        + queue.getJobQueueName());
+            }
+            return null;
+        }
+        if (!fairShare) {
+            throw client("shareIdentifier can't be specified for a job queue without a scheduling policy: "
+                    + queue.getJobQueueName());
+        }
+        if (!SHARE_IDENTIFIER_PATTERN.matcher(share).matches()) {
+            throw client("shareIdentifier must be up to 255 alphanumeric characters, optionally followed by an "
+                    + "asterisk (*)");
+        }
+        return share;
+    }
+
+    // ── Consumable resources ──────────────────────────────────────────────────
+
+    public synchronized ObjectNode createConsumableResource(JsonNode request) {
+        Map<String, String> tags = stringMap(request.path("tags"));
+        validateTags(tags);
+        BatchConsumableResource resource = consumableResources.create(request, tags, arn -> jobStore.scan(id -> true)
+                .stream().map(BatchJob::getTakenResources).filter(Objects::nonNull)
+                .mapToLong(taken -> taken.getOrDefault(arn, 0L)).sum());
+        runWaitingJobsLater();
+        return named(resource);
+    }
+
+    public synchronized ObjectNode updateConsumableResource(JsonNode request) {
+        BatchConsumableResource resource = consumableResources.update(request);
+        runWaitingJobsLater();
+        return named(resource).put("totalQuantity", BatchConsumableResources.total(resource));
+    }
+
+    public synchronized ObjectNode describeConsumableResource(JsonNode request) {
+        BatchConsumableResource resource = consumableResources.require(request);
+        ObjectNode detail = summary(resource)
+                .put("availableQuantity", BatchConsumableResources.available(resource))
+                .put("createdAt", resource.createdAt());
+        detail.set("tags", objectMapper.valueToTree(resource.tags()));
+        return detail;
+    }
+
+    public synchronized ObjectNode listConsumableResources(JsonNode request) {
+        return page("consumableResources", consumableResources.list(request), this::summary);
+    }
+
+    public synchronized void deleteConsumableResource(JsonNode request) {
+        consumableResources.delete(request);
+    }
+
+    /** Whether the caller has the consumable resource with the given ARN in the request's Region. */
+    public synchronized boolean hasConsumableResource(String arn) {
+        return consumableResources.find(arn).isPresent();
+    }
+
+    /** An array job is one entry, as in {@link #listJobs}, with what each of its children needs. */
+    public synchronized ObjectNode listJobsByConsumableResource(JsonNode request) {
+        String arn = consumableResources.require(request).arn();
+        Map<String, List<String>> filters = BatchConsumableResources.filterValues(request,
+                Set.of("JOB_STATUS", "JOB_NAME"));
+        List<BatchJob> jobs = jobsInRegion().stream()
+                .filter(job -> job.getArrayIndex() == null && consumableResources.neededBy(job).containsKey(arn))
+                .filter(job -> !filters.containsKey("JOB_STATUS")
+                        || filters.get("JOB_STATUS").contains(effectiveStatus(job)))
+                .filter(job -> !filters.containsKey("JOB_NAME") || filters.get("JOB_NAME").stream()
+                        .anyMatch(name -> BatchConsumableResources.matchesName(job.getJobName(), name)))
+                .sorted(Comparator.comparing(BatchJob::getJobArn)).toList();
+        return page("jobs", BatchConsumableResources.page(jobs, BatchJob::getJobArn, request), job -> {
+            ObjectNode summary = jobSummary(job);
+            ObjectNode entry = objectMapper.createObjectNode().put("jobArn", job.getJobArn())
+                    .put("jobQueueArn", job.getJobQueue()).put("jobName", job.getJobName())
+                    .put("jobDefinitionArn", job.getJobDefinition())
+                    .put("jobStatus", JsonNodes.asText(summary.path("status")))
+                    .put("quantity", consumableResources.neededBy(job).get(arn)).put("createdAt", job.getCreatedAt());
+            for (String member : List.of("statusReason", "startedAt")) {
+                if (summary.has(member)) {
+                    entry.set(member, summary.get(member));
+                }
+            }
+            ArrayNode needs = entry.putObject("consumableResourceProperties").putArray("consumableResourceList");
+            consumableResources.neededBy(job).forEach((needed, quantity) ->
+                    needs.addObject().put("consumableResource", needed).put("quantity", quantity));
+            return entry;
+        });
+    }
+
+    private ObjectNode named(BatchConsumableResource resource) {
+        return objectMapper.createObjectNode().put("consumableResourceName", resource.name())
+                .put("consumableResourceArn", resource.arn());
+    }
+
+    private ObjectNode summary(BatchConsumableResource resource) {
+        return named(resource).put("totalQuantity", BatchConsumableResources.total(resource))
+                .put("inUseQuantity", resource.inUseQuantity()).put("resourceType", resource.resourceType());
+    }
+
+    private <T> ObjectNode page(String list, PaginatedResult<T> page, Function<T, ObjectNode> entry) {
+        ObjectNode out = objectMapper.createObjectNode();
+        ArrayNode entries = out.putArray(list);
+        page.items().stream().map(entry).forEach(entries::add);
+        if (page.nextToken() != null) {
+            out.put("nextToken", page.nextToken());
+        }
+        return out;
     }
 
     public ObjectNode cancelJob(JsonNode request) {
@@ -1028,6 +1414,7 @@ public class BatchService {
                     }
                 }
                 if (changed) {
+                    markControlled(job, terminate);
                     job.setStatusReason(reason);
                     putJob(job);
                 }
@@ -1041,6 +1428,7 @@ public class BatchService {
         }
 
         jobsToStop.forEach(dockerRunner::stopJob);
+        runWaitingJobsLater();
         return objectMapper.createObjectNode();
     }
 
@@ -1052,18 +1440,32 @@ public class BatchService {
                 || BatchStatus.RUNNING.name().equals(job.getStatus()))) {
             return false;
         }
-        job.setStatus(BatchStatus.FAILED.name());
+        markControlled(job, terminate);
         job.setStatusReason(reason);
-        job.setStoppedAt(now());
+        // "A PENDING job is cancelled after all dependency jobs are completed", which settleDependencies does.
+        if (!waitsForOthers(job)) {
+            job.setStatus(BatchStatus.FAILED.name());
+            job.setStoppedAt(now());
+            releaseResources(job);
+        }
         putJob(job);
         return true;
     }
 
+    private static void markControlled(BatchJob job, boolean terminate) {
+        if (terminate) {
+            job.setTerminated(true);
+        } else {
+            job.setCancelled(true);
+        }
+    }
+
     private ObjectNode submitArrayJob(JsonNode request, String region, String jobName, BatchJobQueue queue,
-                                      BatchJobDefinition def, Map<String, String> parameters, int size) {
+                                      BatchJobDefinition def, Map<String, String> parameters, int size,
+                                      SubmitSettings settings) {
         BatchJob parent = new BatchJob();
         parent.setJobId(UUID.randomUUID().toString());
-        parent.setJobArn(arn(region, "job/" + parent.getJobId()));
+        parent.setJobArn(arn(region, BatchResourceType.JOB.resource(parent.getJobId())));
         parent.setJobName(jobName);
         parent.setJobQueue(queue.getJobQueueArn());
         parent.setJobQueueName(queue.getJobQueueName());
@@ -1074,10 +1476,12 @@ public class BatchService {
         parent.setCreatedAt(now());
         parent.setParameters(parameters);
         parent.setArraySize(size);
+        settings.giveTo(parent);
         parent.setRetryStrategy(treeOrDefault(request.path("retryStrategy"), def.getRetryStrategy(), BatchRetryStrategy.class));
         validateRetryStrategy(parent.getRetryStrategy());
         parent.setTimeout(treeOrDefault(request.path("timeout"), def.getTimeout(), BatchTimeout.class));
         validateTimeout(parent.getTimeout());
+        parent.setConsumableResourceProperties(consumableResourcesFor(request, def));
         parent.setTags(stringMap(request.path("tags")));
         validateTags(parent.getTags());
         parent.setRegion(region);
@@ -1086,7 +1490,9 @@ public class BatchService {
         // Build children outside the lock; write them under one lock so no reader sees a partial array.
         List<BatchJob> children = new ArrayList<>(size);
         for (int index = 0; index < size; index++) {
-            BatchJob child = buildJob(request, region, jobName, queue, def, parameters, parent.getJobId() + ":" + index);
+            BatchJob child = buildJob(request, region, jobName, queue, def, parameters,
+                    BatchJobDependencies.childId(parent.getJobId(), index));
+            settings.giveTo(child);
             child.setArrayJobId(parent.getJobId());
             child.setArrayIndex(index);
             children.add(child);
@@ -1104,7 +1510,8 @@ public class BatchService {
     }
 
     private ObjectNode submitMultiNodeJob(JsonNode request, String region, String jobName, BatchJobQueue queue,
-                                          BatchJobDefinition def, Map<String, String> parameters) {
+                                          BatchJobDefinition def, Map<String, String> parameters,
+                                          SubmitSettings settings) {
         if (request.hasNonNull("containerOverrides")) {
             throw client("containerOverrides is not supported for multi-node parallel jobs; use nodeOverrides");
         }
@@ -1123,7 +1530,7 @@ public class BatchService {
 
         BatchJob job = new BatchJob();
         job.setJobId(UUID.randomUUID().toString());
-        job.setJobArn(arn(region, "job/" + job.getJobId()));
+        job.setJobArn(arn(region, BatchResourceType.JOB.resource(job.getJobId())));
         job.setJobName(jobName);
         job.setJobQueue(queue.getJobQueueArn());
         job.setJobQueueName(queue.getJobQueueName());
@@ -1134,6 +1541,7 @@ public class BatchService {
         job.setCreatedAt(now());
         job.setParameters(parameters);
         job.setNodeProperties(effective);
+        settings.giveTo(job);
         job.setRetryStrategy(treeOrDefault(request.path("retryStrategy"), def.getRetryStrategy(), BatchRetryStrategy.class));
         validateRetryStrategy(job.getRetryStrategy());
         job.setTimeout(treeOrDefault(request.path("timeout"), def.getTimeout(), BatchTimeout.class));
@@ -1143,13 +1551,11 @@ public class BatchService {
         job.setRegion(region);
         job.setAccountId(regionResolver.getAccountId());
         job.setNodeExecutions(resolveNodeExecutions(effective, overrides, parameters, mainNode, numNodes));
+        job.setConsumableResourceProperties(consumableResourcesFor(request, def));
+        fixPullIdentity(job, def, queue);
 
         putJob(job);
-        if (shouldRunDocker()) {
-            Thread.startVirtualThread(() -> runMultiNodeJob(job.getAccountId(), job.getJobId()));
-        } else {
-            runMultiNodeJob(job.getAccountId(), job.getJobId());
-        }
+        dispatchRun(job);
         return submitJobResponse(job);
     }
 
@@ -1159,32 +1565,61 @@ public class BatchService {
                                                             int mainNode, int numNodes) {
         List<BatchNodeExecution> executions = new ArrayList<>(numNodes);
         for (int nodeIndex = 0; nodeIndex < numNodes; nodeIndex++) {
-            BatchContainerProperties nodeContainer = resolveNodeRangeContainer(nodeProperties, nodeIndex, numNodes);
-            if (nodeContainer == null) {
+            BatchNodeRangeProperty range = resolveNodeRange(nodeProperties, nodeIndex, numNodes);
+            if (range == null || range.getContainer() == null) {
                 throw client("No nodeRangeProperties cover node index " + nodeIndex);
             }
-            BatchContainerOverrides nodeOverride = resolveNodeOverrideForIndex(overrides, nodeIndex, numNodes);
+            BatchContainerProperties nodeContainer = range.getContainer();
+            BatchNodePropertyOverride override = resolveNodeOverrideForIndex(overrides, nodeIndex, numNodes);
+            BatchContainerOverrides nodeOverride = override == null ? null : override.getContainerOverrides();
             validateEnvironment(nodeOverride != null ? nodeOverride.getEnvironment() : null);
             List<String> command = nodeOverride != null
                     && nodeOverride.getCommand() != null && !nodeOverride.getCommand().isEmpty()
                     ? nodeOverride.getCommand()
                     : nodeContainer.getCommand();
-            List<BatchResourceRequirement> resourceRequirements = nodeOverride != null
-                    && nodeOverride.getResourceRequirements() != null && !nodeOverride.getResourceRequirements().isEmpty()
-                    ? nodeOverride.getResourceRequirements()
-                    : nodeContainer.getResourceRequirements();
 
             BatchNodeExecution execution = new BatchNodeExecution();
             execution.setNodeIndex(nodeIndex);
             execution.setMainNode(nodeIndex == mainNode);
             execution.setContainerImage(nodeContainer.getImage());
+            execution.setExecutionRoleArn(nodeContainer.getExecutionRoleArn());
             execution.setResolvedCommand(resolveCommand(command, parameters));
             execution.setResolvedEnvironment(resolveEnvironment(nodeContainer.getEnvironment(),
                     nodeOverride != null ? nodeOverride.getEnvironment() : null));
-            execution.setResourceRequirements(resourceRequirements);
+            execution.setOverriddenEnvironment(nodeOverride != null ? nodeOverride.getEnvironment() : null);
+            execution.setResourceRequirements(resolveResourceRequirements(nodeContainer, nodeOverride));
+            execution.setContainerProperties(overriddenContainer(nodeContainer, nodeOverride));
+            execution.setConsumableResourceProperties(
+                    override != null && override.getConsumableResourcePropertiesOverride() != null
+                            ? checkedConsumableResources(override.getConsumableResourcePropertiesOverride())
+                            : range.getConsumableResourceProperties());
             executions.add(execution);
         }
         return executions;
+    }
+
+    /**
+     * Fixes whose role pulls the job's images when it is submitted, so a later change to the job definition or the
+     * compute environment cannot change it: Fargate jobs use the container's execution role, EC2 jobs the instance
+     * profile of the first compute environment of the queue that names one.
+     */
+    private void fixPullIdentity(BatchJob job, BatchJobDefinition def, BatchJobQueue queue) {
+        List<BatchComputeEnvironment> environments = queue.getComputeEnvironmentOrder() == null ? List.of()
+                : queue.getComputeEnvironmentOrder().stream()
+                        .sorted(Comparator.comparingInt(BatchComputeEnvironmentOrder::getOrder))
+                        .map(order -> resolveComputeEnvironmentOptional(order.getComputeEnvironment()))
+                        .flatMap(Optional::stream)
+                        .toList();
+        boolean fargate = def.getPlatformCapabilities().contains("FARGATE")
+                || environments.stream().anyMatch(environment -> String.valueOf(
+                        environment.getComputeResources().get("type")).startsWith("FARGATE"));
+        job.setPullPlatform(fargate ? "FARGATE" : "EC2");
+        environments.stream()
+                .map(environment -> environment.getComputeResources().get("instanceRole"))
+                .filter(role -> role instanceof String text && !text.isBlank())
+                .map(String.class::cast)
+                .findFirst()
+                .ifPresent(job::setInstanceProfile);
     }
 
     private BatchJob buildJob(JsonNode request, String region, String jobName, BatchJobQueue queue,
@@ -1203,7 +1638,7 @@ public class BatchService {
 
         BatchJob job = new BatchJob();
         job.setJobId(jobId);
-        job.setJobArn(arn(region, "job/" + jobId));
+        job.setJobArn(arn(region, BatchResourceType.JOB.resource(jobId)));
         job.setJobName(jobName);
         job.setJobQueue(queue.getJobQueueArn());
         job.setJobQueueName(queue.getJobQueueName());
@@ -1217,6 +1652,7 @@ public class BatchService {
         job.setResolvedCommand(resolveCommand(command, parameters));
         job.setResolvedEnvironment(resolveEnvironment(container.getEnvironment(), overrides.getEnvironment()));
         job.setResourceRequirements(resolveResourceRequirements(container, overrides));
+        job.setContainerProperties(overriddenContainer(container, overrides));
         job.setRetryStrategy(treeOrDefault(request.path("retryStrategy"), def.getRetryStrategy(), BatchRetryStrategy.class));
         validateRetryStrategy(job.getRetryStrategy());
         job.setTimeout(treeOrDefault(request.path("timeout"), def.getTimeout(), BatchTimeout.class));
@@ -1226,14 +1662,187 @@ public class BatchService {
         job.setRegion(region);
         job.setAccountId(regionResolver.getAccountId());
         job.setContainerImage(container.getImage());
+        job.setExecutionRoleArn(container.getExecutionRoleArn());
+        job.setConsumableResourceProperties(consumableResourcesFor(request, def));
+        fixPullIdentity(job, def, queue);
         return job;
+    }
+
+    private Map<String, Object> checkedConsumableResources(Map<String, Object> properties) {
+        return BatchJobDefinitionSettings.consumableResourceProperties(objectMapper.valueToTree(properties));
+    }
+
+    /** The list of the request stands in place of the job definition's. */
+    private static Map<String, Object> consumableResourcesFor(JsonNode request, BatchJobDefinition def) {
+        return request.hasNonNull("consumableResourcePropertiesOverride")
+                ? BatchJobDefinitionSettings.consumableResourceProperties(
+                        request.path("consumableResourcePropertiesOverride"))
+                : def.getConsumableResourceProperties();
     }
 
     private void dispatchRun(BatchJob job) {
         if (shouldRunDocker()) {
-            Thread.startVirtualThread(() -> runJob(job.getAccountId(), job.getJobId()));
+            jobThreads.start(() -> runToEnd(job));
+        } else {
+            runToEnd(job);
+        }
+    }
+
+    /** Runs the job unless it has to wait, and then the jobs that waited for its end or for what it used. */
+    private void runToEnd(BatchJob job) {
+        run(job);
+        runWaitingJobs(job.getAccountId(), job.getRegion());
+    }
+
+    private void run(BatchJob job) {
+        if (job.getNodeProperties() != null) {
+            runMultiNodeJob(job.getAccountId(), job.getJobId());
         } else {
             runJob(job.getAccountId(), job.getJobId());
+        }
+    }
+
+    private boolean needsResources(BatchJob job) {
+        return !consumableResources.neededBy(job).isEmpty();
+    }
+
+    /** After a request that may have ended jobs or made resources available, which doesn't wait for the jobs. */
+    private void runWaitingJobsLater() {
+        String account = regionResolver.getAccountId();
+        String region = regionResolver.getRegion();
+        if (jobsInRegion().stream().anyMatch(job -> waitsForOthers(job) || waitsForResources(job))) {
+            jobThreads.start(() -> runWaitingJobs(account, region));
+        }
+    }
+
+    /** Runs the jobs that wait for other jobs or for consumable resources, for as long as one of them can run. */
+    private void runWaitingJobs(String accountId, String region) {
+        for (List<BatchJob> ready = startWaitingJobs(accountId, region); !ready.isEmpty();
+                ready = startWaitingJobs(accountId, region)) {
+            for (BatchJob job : ready) {
+                if (shouldRunDocker()) {
+                    jobThreads.start(() -> runToEnd(job));
+                } else {
+                    run(job);
+                }
+            }
+        }
+    }
+
+    /**
+     * Gives the waiting jobs what they need and takes them to {@code STARTING}: "Resources are locked once the job
+     * moves to STARTING and are then unlocked when the job moves to SUCCEEDED or FAILED"
+     * (https://docs.aws.amazon.com/batch/latest/userguide/resource-aware-scheduling-how-to-for-jobs.html). A job gets
+     * nothing of a resource for which an earlier job of its queue still waits.
+     */
+    private synchronized List<BatchJob> startWaitingJobs(String accountId, String region) {
+        List<BatchJob> ready = releaseDependentJobs(accountId, region);
+        Map<String, Set<String>> awaited = new HashMap<>();
+        for (BatchJob job : waitingJobs(accountId, region, this::waitsForResources)) {
+            Map<String, Long> needed = consumableResources.neededBy(job);
+            Set<String> ahead = awaited.computeIfAbsent(job.getJobQueue(), queue -> new HashSet<>());
+            if (Collections.disjoint(ahead, needed.keySet()) && consumableResources.take(job, needed)) {
+                job.setTakenResources(needed);
+                job.setStatus(BatchStatus.STARTING.name());
+                putJobForAccount(accountId, job);
+                ready.add(job);
+            } else {
+                ahead.addAll(needed.keySet());
+            }
+        }
+        return ready;
+    }
+
+    /** The jobs that wait, in the order in which they were submitted, an array's by their index. */
+    private List<BatchJob> waitingJobs(String accountId, String region, Predicate<BatchJob> waits) {
+        return jobsForAccount(accountId).stream()
+                .filter(job -> region.equals(job.getRegion()) && waits.test(job))
+                .sorted(Comparator.comparingLong(BatchJob::getCreatedAt)
+                        .thenComparing(job -> job.getArrayJobId() == null ? job.getJobId() : job.getArrayJobId())
+                        .thenComparing(BatchJob::getArrayIndex, Comparator.nullsFirst(Comparator.naturalOrder())))
+                .toList();
+    }
+
+    /**
+     * Decides on the jobs that wait for others, those included that a job which fails here lets fail in turn. Returns
+     * the ones that can run; one that needs consumable resources is {@code RUNNABLE} and waits for these.
+     */
+    private List<BatchJob> releaseDependentJobs(String accountId, String region) {
+        List<BatchJob> released = new ArrayList<>();
+        List<BatchJob> waiting = waitingJobs(accountId, region, BatchService::waitsForOthers);
+        boolean failed = !waiting.isEmpty();
+        while (failed) {
+            failed = false;
+            Map<String, String> statuses = new HashMap<>();
+            for (BatchJob job : waiting) {
+                settleDependencies(accountId, job, id -> statuses.computeIfAbsent(id, key -> statusOf(accountId, key)));
+                failed |= BatchStatus.FAILED.name().equals(job.getStatus());
+                if (BatchStatus.RUNNABLE.name().equals(job.getStatus()) && !needsResources(job)) {
+                    released.add(job);
+                }
+            }
+            waiting = waiting.stream().filter(BatchService::waitsForOthers).toList();
+        }
+        return released;
+    }
+
+    /**
+     * Takes a job that has a {@code dependsOn} to {@code RUNNABLE} once the jobs it names have succeeded, to
+     * {@code FAILED} once one of them has failed, and otherwise to {@code PENDING}. A job that is cancelled while it
+     * waits fails when all of them have ended.
+     */
+    private void settleDependencies(String accountId, BatchJob job, Function<String, String> statusOf) {
+        List<String> awaited = BatchJobDependencies.awaitedBy(job).stream().map(statusOf).toList();
+        boolean ended = awaited.stream().allMatch(this::isTerminalStatus);
+        boolean stopped = job.isCancelled() || job.isTerminated();
+        if (stopped ? ended : awaited.contains(BatchStatus.FAILED.name())) {
+            job.setStatus(BatchStatus.FAILED.name());
+            job.setStoppedAt(now());
+            if (!stopped) {
+                job.setStatusReason("Dependent Job failed");
+            }
+        } else {
+            job.setStatus((ended ? BatchStatus.RUNNABLE : BatchStatus.PENDING).name());
+        }
+        putJobForAccount(accountId, job);
+    }
+
+    /** An array has ended when all of its children have. A job that is gone cannot succeed any more. */
+    private String statusOf(String accountId, String jobId) {
+        return getJobForAccount(accountId, jobId)
+                .map(job -> job.getArraySize() == null ? job.getStatus()
+                        : arrayRollup(jobId, jobsForAccount(accountId)).status())
+                .orElse(BatchStatus.FAILED.name());
+    }
+
+    /**
+     * Whether a job with a {@code dependsOn} may run, asked before its first attempt and every other one. Such a job
+     * is {@code PENDING} only while it waits: {@link #releaseDependentJobs} takes it on from there.
+     */
+    private synchronized boolean dependenciesSucceeded(String accountId, String jobId) {
+        BatchJob job = getJobForAccount(accountId, jobId).orElse(null);
+        if (job == null || isTerminalStatus(job.getStatus())) {
+            return false;
+        }
+        if (BatchStatus.SUBMITTED.name().equals(job.getStatus())) {
+            settleDependencies(accountId, job, id -> statusOf(accountId, id));
+        }
+        return BatchStatus.RUNNABLE.name().equals(job.getStatus());
+    }
+
+    private static boolean waitsForOthers(BatchJob job) {
+        return BatchStatus.PENDING.name().equals(job.getStatus()) && !job.getDependsOn().isEmpty();
+    }
+
+    private boolean waitsForResources(BatchJob job) {
+        return BatchStatus.RUNNABLE.name().equals(job.getStatus()) && job.getTakenResources() == null
+                && needsResources(job);
+    }
+
+    private void releaseResources(BatchJob job) {
+        if (job.getTakenResources() != null) {
+            consumableResources.release(job.getAccountId(), job.getTakenResources());
+            job.setTakenResources(null);
         }
     }
 
@@ -1267,11 +1876,27 @@ public class BatchService {
         }
         ArrayNode list = objectMapper.createArrayNode();
         for (String id : ids) {
-            getJob(id).ifPresent(job -> list.add(jobDetail(job)));
+            describedJob(id).ifPresent(list::add);
         }
         ObjectNode out = objectMapper.createObjectNode();
         out.set("jobs", list);
         return out;
+    }
+
+    /** "You can address nodes using the #N notation (starting with 0)." */
+    private Optional<ObjectNode> describedJob(String id) {
+        int node = id.indexOf('#');
+        if (node < 0) {
+            return getJob(id).map(this::jobDetail);
+        }
+        return getJob(id.substring(0, node)).flatMap(job -> job.getNodeExecutions().stream()
+                .filter(execution -> id.equals(nodeId(job, execution)))
+                .findFirst()
+                .map(execution -> nodeJobDetail(job, execution)));
+    }
+
+    private static String nodeId(BatchJob job, BatchNodeExecution execution) {
+        return job.getJobId() + "#" + execution.getNodeIndex();
     }
 
     public synchronized ObjectNode listJobs(JsonNode request) {
@@ -1318,7 +1943,7 @@ public class BatchService {
                 .toList();
 
         ArrayNode summaries = objectMapper.createArrayNode();
-        int end = Math.min(jobs.size(), offset + maxResults);
+        int end = (int) Math.min(jobs.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             summaries.add(jobSummary(jobs.get(i)));
         }
@@ -1343,7 +1968,7 @@ public class BatchService {
                 .toList();
 
         ArrayNode summaries = objectMapper.createArrayNode();
-        int end = Math.min(children.size(), offset + maxResults);
+        int end = (int) Math.min(children.size(), (long) offset + maxResults);
         for (int i = offset; i < end; i++) {
             summaries.add(jobSummary(children.get(i)));
         }
@@ -1379,6 +2004,14 @@ public class BatchService {
     // Does not forward BatchParameters.ArrayProperties/NodeOverrides: always a plain single job.
     public void submitFromEventBridge(String jobQueueArn, String jobDefinition, String jobName,
                                       Map<String, String> parameters, JsonNode retryStrategy, String region) {
+        ObjectNode request = eventBridgeSubmitJobRequest(jobQueueArn, jobDefinition, jobName, parameters,
+                retryStrategy);
+        RequestScopes.runAs(regionResolver.getAccountId(), region, () -> submitJob(request, region));
+    }
+
+    /** The SubmitJob request {@link #submitFromEventBridge} submits for an EventBridge target. */
+    public ObjectNode eventBridgeSubmitJobRequest(String jobQueueArn, String jobDefinition, String jobName,
+                                                  Map<String, String> parameters, JsonNode retryStrategy) {
         ObjectNode request = objectMapper.createObjectNode();
         request.put("jobQueue", jobQueueArn);
         request.put("jobDefinition", jobDefinition);
@@ -1389,7 +2022,15 @@ public class BatchService {
         if (!retry.isEmpty()) {
             request.set("retryStrategy", retry);
         }
-        RequestScopes.runAs(regionResolver.getAccountId(), region, () -> submitJob(request, region));
+        return request;
+    }
+
+    /**
+     * The ARN of the job definition revision {@code ref} names in {@code region}, as {@link #jobDefinitionArn} gives
+     * it, so an EventBridge target checks and submits the same revision; empty when Batch holds none.
+     */
+    public Optional<String> jobDefinitionArn(String ref, String region) {
+        return RequestScopes.callAs(regionResolver.getAccountId(), region, () -> jobDefinitionArn(ref));
     }
 
     private ObjectNode eventBridgeRetryStrategy(JsonNode retryStrategy) {
@@ -1411,19 +2052,7 @@ public class BatchService {
             }
             int maxAttempts = maxAttempts(job);
             for (int attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber++) {
-                if (!transition(accountId, jobId, BatchStatus.PENDING, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.RUNNABLE, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.STARTING, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.RUNNING, null, true)) {
+                if (!start(accountId, jobId)) {
                     return;
                 }
                 BatchJob attemptJob = getJobForAccount(accountId, jobId).orElse(null);
@@ -1446,27 +2075,72 @@ public class BatchService {
     }
 
     /**
-     * The subnet a job runs in: AWS Batch places it in a subnet of a compute environment of its queue, here the first
-     * subnet of the first, in the queue's order, that names any. Null for a queue of unmanaged compute environments.
-     * Read as the job's account, since jobs run outside the SubmitJob request.
+     * Takes the job to {@code RUNNING}. False when it has ended, or when it has to wait: for other jobs as
+     * {@code PENDING}, or for consumable resources as {@code RUNNABLE}, until {@link #startWaitingJobs} starts it.
      */
-    private String subnetFor(BatchJob job) {
+    private boolean start(String accountId, String jobId) {
+        BatchJob job = getJobForAccount(accountId, jobId).orElse(null);
+        if (job == null) {
+            return false;
+        }
+        // Read before the job is runnable: from then on another thread may start it.
+        boolean waits = job.getTakenResources() == null && needsResources(job);
+        if (!BatchStatus.STARTING.name().equals(job.getStatus())) {
+            if (!job.getDependsOn().isEmpty()) {
+                if (!dependenciesSucceeded(accountId, jobId)) {
+                    return false;
+                }
+                sleepQuietly();
+            } else {
+                for (BatchStatus status : List.of(BatchStatus.PENDING, BatchStatus.RUNNABLE)) {
+                    if (!transition(accountId, jobId, status, null, false)) {
+                        return false;
+                    }
+                    sleepQuietly();
+                }
+            }
+            if (waits || !transition(accountId, jobId, BatchStatus.STARTING, null, false)) {
+                return false;
+            }
+        }
+        sleepQuietly();
+        return transition(accountId, jobId, BatchStatus.RUNNING, null, true);
+    }
+
+    /**
+     * The subnet a job runs in: AWS Batch places it in a subnet of a compute environment of its queue, here the first
+     * subnet of the first, in the queue's order, that names any. {@link JobSubnet#NONE} for a queue of unmanaged
+     * compute environments, and {@link JobSubnet#UNKNOWN} when the queue, or an environment ahead of any that names
+     * one, was deleted since. Read as the job's account, since jobs run outside the SubmitJob request.
+     */
+    private JobSubnet subnetFor(BatchJob job) {
         return RequestScopes.callAs(job.getAccountId(), job.getRegion(), () -> {
             BatchJobQueue queue = resolveJobQueueOptional(job.getJobQueue()).orElse(null);
-            if (queue == null || queue.getComputeEnvironmentOrder() == null) {
-                return null;
+            if (queue == null) {
+                return JobSubnet.UNKNOWN;
+            }
+            if (queue.getComputeEnvironmentOrder() == null) {
+                return JobSubnet.NONE;
             }
             return queue.getComputeEnvironmentOrder().stream()
                     .sorted(Comparator.comparingInt(BatchComputeEnvironmentOrder::getOrder))
-                    .map(order -> resolveComputeEnvironmentOptional(order.getComputeEnvironment()))
-                    .flatMap(Optional::stream)
-                    .map(environment -> environment.getComputeResources().get("subnets"))
-                    .filter(subnets -> subnets instanceof List<?> list && !list.isEmpty()
-                            && list.getFirst() instanceof String)
-                    .map(subnets -> (String) ((List<?>) subnets).getFirst())
+                    .map(order -> resolveComputeEnvironmentOptional(order.getComputeEnvironment())
+                            .map(BatchService::firstSubnetOf).orElse(JobSubnet.UNKNOWN))
+                    .filter(subnet -> !JobSubnet.NONE.equals(subnet))
                     .findFirst()
-                    .orElse(null);
+                    .orElse(JobSubnet.NONE);
         });
+    }
+
+    private static JobSubnet firstSubnetOf(BatchComputeEnvironment environment) {
+        List<String> subnets = strings(environment, "subnets");
+        return subnets.isEmpty() ? JobSubnet.NONE
+                : JobSubnet.in(subnets.getFirst(), strings(environment, "securityGroupIds"));
+    }
+
+    private static List<String> strings(BatchComputeEnvironment environment, String member) {
+        return environment.getComputeResources().get(member) instanceof List<?> values
+                ? values.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
     }
 
     private boolean shouldRunDocker() {
@@ -1494,7 +2168,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(result.startedAt());
         attempt.setStoppedAt(result.stoppedAt());
-        attempt.setStatusReason(result.reason());
+        attempt.setStatusReason(result.statusReason());
         attempt.setContainer(container);
 
         job.getAttempts().add(attempt);
@@ -1504,16 +2178,18 @@ public class BatchService {
             return true;
         }
         if (result.exitCode() == 0) {
+            releaseResources(job);
             job.setStoppedAt(result.stoppedAt());
             job.setStatus(BatchStatus.SUCCEEDED.name());
             job.setStatusReason("Job completed successfully");
             putJobForAccount(accountId, job);
             return true;
         }
-        if (result.timedOut() || finalAttempt) {
+        if (result.timedOut() || finalAttempt || !BatchRetryRules.retries(job.getRetryStrategy(), result)) {
+            releaseResources(job);
             job.setStoppedAt(result.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(result.reason());
+            job.setStatusReason(result.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -1531,19 +2207,7 @@ public class BatchService {
             }
             int maxAttempts = maxAttempts(job);
             for (int attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber++) {
-                if (!transition(accountId, jobId, BatchStatus.PENDING, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.RUNNABLE, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.STARTING, null, false)) {
-                    return;
-                }
-                sleepQuietly();
-                if (!transition(accountId, jobId, BatchStatus.RUNNING, null, true)) {
+                if (!start(accountId, jobId)) {
                     return;
                 }
                 BatchJob attemptJob = getJobForAccount(accountId, jobId).orElse(null);
@@ -1581,11 +2245,11 @@ public class BatchService {
             results.add(null);
         }
         List<Thread> threads = new ArrayList<>(executions.size());
-        String subnetId = subnetFor(job);
+        JobSubnet subnet = subnetFor(job);
         for (int i = 0; i < executions.size(); i++) {
             int nodeIndex = i;
             threads.add(Thread.startVirtualThread(() -> {
-                BatchRunResult result = dockerRunner.run(job, attemptNumber, executions.get(nodeIndex), subnetId);
+                BatchRunResult result = dockerRunner.run(job, attemptNumber, executions.get(nodeIndex), subnet);
                 synchronized (results) {
                     results.set(nodeIndex, result);
                 }
@@ -1629,7 +2293,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(mainResult.startedAt());
         attempt.setStoppedAt(mainResult.stoppedAt());
-        attempt.setStatusReason(mainResult.reason());
+        attempt.setStatusReason(mainResult.statusReason());
         job.getAttempts().add(attempt);
 
         if (controlledTerminal) {
@@ -1638,16 +2302,19 @@ public class BatchService {
         }
 
         if (mainResult.exitCode() == 0) {
+            releaseResources(job);
             job.setStoppedAt(mainResult.stoppedAt());
             job.setStatus(BatchStatus.SUCCEEDED.name());
             job.setStatusReason("Job completed successfully");
             putJobForAccount(accountId, job);
             return true;
         }
-        if (mainResult.timedOut() || finalAttempt) {
+        if (mainResult.timedOut() || finalAttempt
+                || !BatchRetryRules.retries(job.getRetryStrategy(), mainResult)) {
+            releaseResources(job);
             job.setStoppedAt(mainResult.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(mainResult.reason());
+            job.setStatusReason(mainResult.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -1669,6 +2336,7 @@ public class BatchService {
         if (job == null || isTerminalStatus(job.getStatus())) {
             return;
         }
+        releaseResources(job);
         job.setStatus(BatchStatus.FAILED.name());
         job.setStatusReason(reason);
         job.setStoppedAt(now());
@@ -1698,7 +2366,7 @@ public class BatchService {
 
     private void sleepQuietly() {
         try {
-            Thread.sleep(10);
+            jobThreads.sleepMillis(10);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -1755,17 +2423,10 @@ public class BatchService {
         }
         String logical = ref;
         if (AwsArnUtils.looksLikeArn(ref)) {
-            try {
-                String resource = AwsArnUtils.parse(ref).resource();
-                if (!regionResolver.inRequestRegion(ref)) {
-                    return Optional.empty();
-                }
-                if (resource.startsWith("job-definition/")) {
-                    logical = resource.substring("job-definition/".length());
-                }
-            } catch (IllegalArgumentException ignored) {
+            if (!isOwnJobDefinitionArn(ref)) {
                 return Optional.empty();
             }
+            logical = AwsArnUtils.parse(ref).resource().substring(BatchResourceType.JOB_DEFINITION.prefix().length());
         }
         String name = logical;
         Integer revision = null;
@@ -1787,6 +2448,17 @@ public class BatchService {
                 .max(Comparator.comparingInt(BatchJobDefinition::getRevision));
     }
 
+    /** Whether the ARN is of a job definition the caller's account holds in the request's Region, or can hold. */
+    private boolean isOwnJobDefinitionArn(String ref) {
+        if (!AwsArnUtils.isArnFor(ref, "batch")) {
+            return false;
+        }
+        Arn arn = AwsArnUtils.parse(ref);
+        return arn.resource().startsWith(BatchResourceType.JOB_DEFINITION.prefix())
+                && inRequestRegion(arn.region()) && arn.accountId().equals(regionResolver.getAccountId())
+                && regionResolver.inRegionPartition(arn);
+    }
+
     private boolean matchesJobDefinition(BatchJobDefinition def, String ref) {
         if (ref == null || ref.isBlank()) {
             return false;
@@ -1796,15 +2468,10 @@ public class BatchService {
         }
         String logical = ref;
         if (AwsArnUtils.looksLikeArn(ref)) {
-            try {
-                String resource = AwsArnUtils.parse(ref).resource();
-                if (!regionResolver.inRequestRegion(ref) || !resource.startsWith("job-definition/")) {
-                    return false;
-                }
-                logical = resource.substring("job-definition/".length());
-            } catch (IllegalArgumentException ignored) {
+            if (!isOwnJobDefinitionArn(ref)) {
                 return false;
             }
+            logical = AwsArnUtils.parse(ref).resource().substring(BatchResourceType.JOB_DEFINITION.prefix().length());
         }
         int colon = logical.lastIndexOf(':');
         if (colon > 0) {
@@ -1853,12 +2520,30 @@ public class BatchService {
         return merged.entrySet().stream().map(e -> new BatchKeyValue(e.getKey(), e.getValue())).toList();
     }
 
-    private List<BatchResourceRequirement> resolveResourceRequirements(BatchContainerProperties container,
-                                                                       BatchContainerOverrides overrides) {
-        if (overrides.getResourceRequirements() != null && !overrides.getResourceRequirements().isEmpty()) {
-            return overrides.getResourceRequirements();
+    /** The job definition's requirements, of which the job replaces those of the types it names. */
+    private static List<BatchResourceRequirement> resolveResourceRequirements(BatchContainerProperties container,
+                                                                              BatchContainerOverrides overrides) {
+        if (overrides == null || overrides.getResourceRequirements().isEmpty()) {
+            return container.getResourceRequirements();
         }
-        return container.getResourceRequirements();
+        Map<String, BatchResourceRequirement> byType = new LinkedHashMap<>();
+        container.getResourceRequirements().forEach(requirement -> byType.put(requirement.getType(), requirement));
+        overrides.getResourceRequirements().forEach(requirement -> byType.put(requirement.getType(), requirement));
+        return new ArrayList<>(byType.values());
+    }
+
+    /** The container of the job definition, with the vcpus, memory and instance type the job overrides. */
+    private BatchContainerProperties overriddenContainer(BatchContainerProperties container,
+                                                         BatchContainerOverrides overrides) {
+        if (overrides == null || overrides.getVcpus() == null && overrides.getMemory() == null
+                && overrides.getInstanceType() == null) {
+            return container;
+        }
+        BatchContainerProperties own = objectMapper.convertValue(container, BatchContainerProperties.class);
+        own.setVcpus(overrides.getVcpus() != null ? overrides.getVcpus() : own.getVcpus());
+        own.setMemory(overrides.getMemory() != null ? overrides.getMemory() : own.getMemory());
+        own.setInstanceType(overrides.getInstanceType() != null ? overrides.getInstanceType() : own.getInstanceType());
+        return own;
     }
 
     private void validateJobDefinitionType(String type) {
@@ -1884,10 +2569,10 @@ public class BatchService {
         if (AwsArnUtils.looksLikeArn(ref)) {
             try {
                 String resource = AwsArnUtils.parse(ref).resource();
-                if (!resource.startsWith("job-definition/")) {
+                if (!resource.startsWith(BatchResourceType.JOB_DEFINITION.prefix())) {
                     throw client("jobDefinition must be a job definition ARN or name:revision");
                 }
-                logical = resource.substring("job-definition/".length());
+                logical = resource.substring(BatchResourceType.JOB_DEFINITION.prefix().length());
             } catch (IllegalArgumentException e) {
                 throw client("jobDefinition must be a job definition ARN or name:revision");
             }
@@ -1909,18 +2594,22 @@ public class BatchService {
         }
     }
 
+    private void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw client("tags can contain at most 50 entries");
+        }
+    }
+
     private void validateTags(Map<String, String> tags) {
         if (tags == null || tags.isEmpty()) {
             return;
         }
-        if (tags.size() > MAX_TAGS) {
-            throw client("tags can contain at most 50 entries");
-        }
+        requireTagCount(tags);
         tags.forEach((key, value) -> {
             if (key == null || key.isBlank() || key.length() > 128) {
                 throw client("tag keys must be 1-128 characters");
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw client("tag keys must not start with aws:");
             }
             if (value != null && value.length() > 256) {
@@ -1940,6 +2629,16 @@ public class BatchService {
         }
     }
 
+    private void validateSecrets(List<Map<String, Object>> secrets) {
+        for (Map<String, Object> secret : secrets) {
+            for (String member : List.of("name", "valueFrom")) {
+                if (!(secret.get(member) instanceof String text) || text.isBlank()) {
+                    throw client("secrets " + member + " is required.");
+                }
+            }
+        }
+    }
+
     private void validateTimeout(BatchTimeout timeout) {
         if (timeout != null && timeout.getAttemptDurationSeconds() != null
                 && timeout.getAttemptDurationSeconds() < 60) {
@@ -1951,6 +2650,9 @@ public class BatchService {
         if (retryStrategy != null && retryStrategy.getAttempts() != null
                 && (retryStrategy.getAttempts() < 1 || retryStrategy.getAttempts() > 10)) {
             throw client("retryStrategy.attempts must be between 1 and 10");
+        }
+        if (retryStrategy != null) {
+            BatchRetryRules.validate(retryStrategy);
         }
     }
 
@@ -1982,6 +2684,12 @@ public class BatchService {
                         + " must specify a container image");
             }
             validateEnvironment(range.getContainer().getEnvironment());
+            validateSecrets(range.getContainer().getSecrets());
+            BatchEfsVolumes.require(range.getContainer());
+            if (range.getConsumableResourceProperties() != null) {
+                range.setConsumableResourceProperties(
+                        checkedConsumableResources(range.getConsumableResourceProperties()));
+            }
         }
         for (int i = 0; i < numNodes; i++) {
             if (!covered[i]) {
@@ -2019,28 +2727,28 @@ public class BatchService {
     }
 
     // The last range in submission order that covers the index wins (AWS's "nested ranges override").
-    private BatchContainerProperties resolveNodeRangeContainer(BatchNodeProperties nodeProperties,
-                                                                int nodeIndex, int numNodes) {
-        BatchContainerProperties resolved = null;
+    private BatchNodeRangeProperty resolveNodeRange(BatchNodeProperties nodeProperties,
+                                                    int nodeIndex, int numNodes) {
+        BatchNodeRangeProperty resolved = null;
         for (BatchNodeRangeProperty range : nodeProperties.getNodeRangeProperties()) {
             int[] bounds = parseTargetNodes(range.getTargetNodes(), numNodes);
             if (nodeIndex >= bounds[0] && nodeIndex <= bounds[1]) {
-                resolved = range.getContainer();
+                resolved = range;
             }
         }
         return resolved;
     }
 
-    private BatchContainerOverrides resolveNodeOverrideForIndex(BatchNodeOverrides overrides,
-                                                                 int nodeIndex, int numNodes) {
+    private BatchNodePropertyOverride resolveNodeOverrideForIndex(BatchNodeOverrides overrides,
+                                                                   int nodeIndex, int numNodes) {
         if (overrides == null || overrides.getNodePropertyOverrides() == null) {
             return null;
         }
-        BatchContainerOverrides resolved = null;
+        BatchNodePropertyOverride resolved = null;
         for (BatchNodePropertyOverride override : overrides.getNodePropertyOverrides()) {
             int[] bounds = parseTargetNodes(override.getTargetNodes(), numNodes);
             if (nodeIndex >= bounds[0] && nodeIndex <= bounds[1]) {
-                resolved = override.getContainerOverrides();
+                resolved = override;
             }
         }
         return resolved;
@@ -2077,12 +2785,6 @@ public class BatchService {
             return start < limit;
         } catch (NumberFormatException ignored) {
             return false; // malformed range: already registration-time validated, just not a match here
-        }
-    }
-
-    private void rejectUnsupportedSubmitFields(JsonNode request) {
-        if (request.hasNonNull("dependsOn")) {
-            throw client("Job dependencies (dependsOn) are not supported");
         }
     }
 
@@ -2124,6 +2826,7 @@ public class BatchService {
                 summary.putObject("arrayProperties").put("index", job.getArrayIndex());
             }
         }
+        putRequested(summary, job);
         if (job.getContainer() != null) {
             ObjectNode container = objectMapper.createObjectNode();
             if (job.getContainer().getExitCode() != null) {
@@ -2142,7 +2845,7 @@ public class BatchService {
     private ObjectNode nodeJobSummary(BatchJob job, BatchNodeExecution execution) {
         ObjectNode summary = objectMapper.createObjectNode();
         summary.put("jobArn", job.getJobArn());
-        summary.put("jobId", job.getJobId());
+        summary.put("jobId", nodeId(job, execution));
         summary.put("jobName", job.getJobName());
         summary.put("jobDefinition", job.getJobDefinition());
         summary.put("status", job.getStatus());
@@ -2156,6 +2859,7 @@ public class BatchService {
         if (job.getStatusReason() != null) {
             summary.put("statusReason", job.getStatusReason());
         }
+        putRequested(summary, job);
         ObjectNode nodeProperties = summary.putObject("nodeProperties");
         nodeProperties.put("nodeIndex", execution.getNodeIndex());
         nodeProperties.put("isMainNode", execution.isMainNode());
@@ -2175,6 +2879,19 @@ public class BatchService {
         return summary;
     }
 
+    /** What a summary has of the request; each of the last two "is only present when the value is true". */
+    private static void putRequested(ObjectNode summary, BatchJob job) {
+        if (job.getShareIdentifier() != null) {
+            summary.put("shareIdentifier", job.getShareIdentifier());
+        }
+        if (job.isCancelled()) {
+            summary.put("isCancelled", true);
+        }
+        if (job.isTerminated()) {
+            summary.put("isTerminated", true);
+        }
+    }
+
     /** {@code status} is the current status; {@code statusSummary} always reflects live children. */
     private record ArrayRollup(String status, Long startedAt, Long stoppedAt, Map<String, Integer> statusSummary) {
     }
@@ -2185,7 +2902,11 @@ public class BatchService {
 
     // Computed live from children on every read, rather than an incrementally updated counter, to avoid races.
     private ArrayRollup arrayRollup(String parentJobId) {
-        List<BatchJob> children = jobsInRegion().stream()
+        return arrayRollup(parentJobId, jobsInRegion());
+    }
+
+    private ArrayRollup arrayRollup(String parentJobId, List<BatchJob> jobs) {
+        List<BatchJob> children = jobs.stream()
                 .filter(job -> parentJobId.equals(job.getArrayJobId()))
                 .toList();
         Map<String, Integer> statusSummary = new LinkedHashMap<>();
@@ -2231,6 +2952,21 @@ public class BatchService {
         if (env.getServiceRole() != null) {
             detail.put("serviceRole", env.getServiceRole());
         }
+        if (env.getContext() != null) {
+            detail.put("context", env.getContext());
+        }
+        if (env.getUnmanagedvCpus() != null) {
+            detail.put("unmanagedvCpus", env.getUnmanagedvCpus());
+        }
+        if (env.getEcsSettings() != null) {
+            detail.set("ecsSettings", objectMapper.valueToTree(env.getEcsSettings()));
+        }
+        if (env.getEksConfiguration() != null) {
+            detail.set("eksConfiguration", objectMapper.valueToTree(env.getEksConfiguration()));
+        }
+        if (env.getUpdatePolicy() != null) {
+            detail.set("updatePolicy", objectMapper.valueToTree(env.getUpdatePolicy()));
+        }
         if (env.getTags() != null && !env.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(env.getTags()));
         }
@@ -2252,6 +2988,12 @@ public class BatchService {
         if (queue.getSchedulingPolicyArn() != null) {
             detail.put("schedulingPolicyArn", queue.getSchedulingPolicyArn());
         }
+        if (!queue.getJobStateTimeLimitActions().isEmpty()) {
+            detail.set("jobStateTimeLimitActions", objectMapper.valueToTree(queue.getJobStateTimeLimitActions()));
+        }
+        if (!queue.getServiceEnvironmentOrder().isEmpty()) {
+            detail.set("serviceEnvironmentOrder", objectMapper.valueToTree(queue.getServiceEnvironmentOrder()));
+        }
         if (queue.getTags() != null && !queue.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(queue.getTags()));
         }
@@ -2270,6 +3012,22 @@ public class BatchService {
         }
         if (def.getNodeProperties() != null) {
             detail.set("nodeProperties", objectMapper.valueToTree(def.getNodeProperties()));
+        }
+        if (def.getEcsProperties() != null) {
+            detail.set("ecsProperties", objectMapper.valueToTree(def.getEcsProperties()));
+        }
+        if (def.getEksProperties() != null) {
+            detail.set("eksProperties", objectMapper.valueToTree(def.getEksProperties()));
+        }
+        if (def.getConsumableResourceProperties() != null) {
+            detail.set("consumableResourceProperties",
+                    objectMapper.valueToTree(def.getConsumableResourceProperties()));
+        }
+        if (def.getSchedulingPriority() != null) {
+            detail.put("schedulingPriority", def.getSchedulingPriority());
+        }
+        if (def.getPropagateTags() != null) {
+            detail.put("propagateTags", def.getPropagateTags());
         }
         if (def.getParameters() != null && !def.getParameters().isEmpty()) {
             detail.set("parameters", objectMapper.valueToTree(def.getParameters()));
@@ -2297,6 +3055,13 @@ public class BatchService {
         detail.put("jobQueue", job.getJobQueue());
         detail.put("jobDefinition", job.getJobDefinition());
         detail.put("createdAt", job.getCreatedAt());
+        detail.set("dependsOn", objectMapper.valueToTree(job.getDependsOn()));
+        detail.put("isCancelled", job.isCancelled());
+        detail.put("isTerminated", job.isTerminated());
+        // "If no value is specified, it defaults to EC2."
+        detail.set("platformCapabilities", objectMapper.valueToTree(
+                job.getPlatformCapabilities().isEmpty() ? List.of("EC2") : job.getPlatformCapabilities()));
+        putSettings(detail, job);
 
         if (job.getArraySize() != null) {
             ArrayRollup rollup = arrayRollup(job.getJobId());
@@ -2345,28 +3110,73 @@ public class BatchService {
         if (job.getTags() != null && !job.getTags().isEmpty()) {
             detail.set("tags", objectMapper.valueToTree(job.getTags()));
         }
+        if (job.getConsumableResourceProperties() != null) {
+            detail.set("consumableResourceProperties",
+                    objectMapper.valueToTree(job.getConsumableResourceProperties()));
+        }
 
         // MNP and array-parent jobs have no single container of their own.
         if (job.getNodeProperties() == null && job.getArraySize() == null) {
-            ObjectNode container = detail.putObject("container");
-            if (job.getContainerImage() != null) {
-                container.put("image", job.getContainerImage());
-            }
-            container.set("command", objectMapper.valueToTree(job.getResolvedCommand()));
-            container.set("environment", objectMapper.valueToTree(job.getResolvedEnvironment()));
-            if (job.getContainer() != null) {
-                if (job.getContainer().getExitCode() != null) {
-                    container.put("exitCode", job.getContainer().getExitCode());
-                }
-                if (job.getContainer().getReason() != null) {
-                    container.put("reason", job.getContainer().getReason());
-                }
-                if (job.getContainer().getLogStreamName() != null) {
-                    container.put("logStreamName", job.getContainer().getLogStreamName());
-                }
-            }
+            detail.set("container", containerDetail(job.getContainerProperties(), job.getContainerImage(),
+                    job.getResolvedCommand(), job.getResolvedEnvironment(), job.getResourceRequirements(),
+                    job.getContainer()));
         }
         return detail;
+    }
+
+    /** The job with what is one node's: which it is, and its container. */
+    private ObjectNode nodeJobDetail(BatchJob job, BatchNodeExecution execution) {
+        ObjectNode detail = jobDetail(job);
+        detail.remove("nodeProperties");
+        detail.put("jobId", nodeId(job, execution));
+        detail.putObject("nodeDetails").put("nodeIndex", execution.getNodeIndex())
+                .put("isMainNode", execution.isMainNode());
+        detail.set("container", containerDetail(execution.getContainerProperties(), execution.getContainerImage(),
+                execution.getResolvedCommand(), execution.getResolvedEnvironment(),
+                execution.getResourceRequirements(), execution.getContainer()));
+        if (!execution.isMainNode()) {
+            detail.putArray("attempts");
+        }
+        return detail;
+    }
+
+    private void putSettings(ObjectNode detail, BatchJob job) {
+        if (job.getShareIdentifier() != null) {
+            detail.put("shareIdentifier", job.getShareIdentifier());
+        }
+        if (job.getSchedulingPriority() != null) {
+            detail.put("schedulingPriority", job.getSchedulingPriority());
+        }
+        if (job.getPropagateTags() != null) {
+            detail.put("propagateTags", job.getPropagateTags());
+        }
+    }
+
+    private ObjectNode containerDetail(BatchContainerProperties properties, String image, List<String> command,
+                                       List<BatchKeyValue> environment, List<BatchResourceRequirement> requirements,
+                                       BatchAttemptContainer ended) {
+        ObjectNode container = properties == null ? objectMapper.createObjectNode()
+                : objectMapper.valueToTree(properties);
+        if (image != null) {
+            container.put("image", image);
+        }
+        container.set("command", objectMapper.valueToTree(command));
+        container.set("environment", objectMapper.valueToTree(environment));
+        if (!requirements.isEmpty()) {
+            container.set("resourceRequirements", objectMapper.valueToTree(requirements));
+        }
+        if (ended != null) {
+            if (ended.getExitCode() != null) {
+                container.put("exitCode", ended.getExitCode());
+            }
+            if (ended.getReason() != null) {
+                container.put("reason", ended.getReason());
+            }
+            if (ended.getLogStreamName() != null) {
+                container.put("logStreamName", ended.getLogStreamName());
+            }
+        }
+        return container;
     }
 
     private List<BatchComputeEnvironmentOrder> computeEnvironmentOrder(JsonNode node) {
@@ -2425,7 +3235,7 @@ public class BatchService {
                     .anyMatch(value -> job.getCreatedAt() < parseLong(value, "Invalid BEFORE_CREATED_AT filter value"));
             case "AFTER_CREATED_AT" -> filter.values().stream()
                     .anyMatch(value -> job.getCreatedAt() > parseLong(value, "Invalid AFTER_CREATED_AT filter value"));
-            case "SHARE_IDENTIFIER" -> false;
+            case "SHARE_IDENTIFIER" -> filter.values().contains(job.getShareIdentifier());
             default -> true;
         };
     }
@@ -2553,6 +3363,13 @@ public class BatchService {
         return jobStore.get(jobId);
     }
 
+    @SuppressWarnings("unchecked")
+    private List<BatchJob> jobsForAccount(String accountId) {
+        return jobStore instanceof AccountAwareStorageBackend<?> aware
+                ? ((AccountAwareStorageBackend<BatchJob>) aware).scanForAccount(accountId, id -> true)
+                : jobStore.scan(id -> true);
+    }
+
     private void putJob(BatchJob job) {
         jobStore.put(job.getJobId(), job);
     }
@@ -2628,7 +3445,7 @@ public class BatchService {
     }
 
     private long now() {
-        return System.currentTimeMillis();
+        return clock.millis();
     }
 
     private AwsException client(String message) {

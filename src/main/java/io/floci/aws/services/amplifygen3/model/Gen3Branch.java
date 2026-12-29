@@ -1,5 +1,7 @@
 package io.floci.aws.services.amplifygen3.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -17,10 +19,12 @@ import java.util.Map;
  * @param auth      the sign-in settings of the live deployment, a JSON document, or null when none has sent any
  * @param emailTemplates the templates of the emails of the sign-in by their names, empty when none has sent any
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
 public record Gen3Branch(String accountId, String region, String appName, String environmentName, String name,
                          String arn, String id, String gitBranch, double createdAt, String status, JsonNode database,
-                         List<Key> keys, String auth, Map<String, String> emailTemplates) {
+                         List<Key> keys, @JsonInclude(JsonInclude.Include.NON_NULL) String auth,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> emailTemplates) {
 
     public static final String CREATING = "CREATING";
     public static final String READY = "READY";

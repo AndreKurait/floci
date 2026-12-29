@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.docker.BackendNetworks;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -21,11 +22,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * The PostgREST containers that answer the Data API, one next to the database of each branch that is asked. They keep
- * nothing, so one is only ever started anew.
+ * The PostgREST containers that answer the Data API, one next to the database of each branch that is asked, on the
+ * network of the databases, which no build or server is on: a request comes through Floci, which checks who asks. They
+ * keep nothing, so one is only ever started anew.
  */
 @ApplicationScoped
 public class Gen3PostgRest {
@@ -45,16 +49,19 @@ public class Gen3PostgRest {
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
+    private final BackendNetworks backendNetworks;
     private final SiteServerProxy proxy;
     private final EmulatorConfig config;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public Gen3PostgRest(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                         ContainerDetector containerDetector, SiteServerProxy proxy, EmulatorConfig config) {
+                         ContainerDetector containerDetector, BackendNetworks backendNetworks, SiteServerProxy proxy,
+                         EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
+        this.backendNetworks = backendNetworks;
         this.proxy = proxy;
         this.config = config;
     }
@@ -85,7 +92,11 @@ public class Gen3PostgRest {
         random.nextBytes(bytes);
         String secret = HexFormat.of().formatHex(bytes);
         String name = containerName(branch.id());
-        lifecycleManager.removeIfExistsStrict(name);
+        // As the database's, only one that this Floci created goes.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, name, true);
+        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.ownedIdentityLabels(config,
+                AmplifyGen3Service.SERVICE, branch.id(), branch.accountId(), branch.region()));
+        labels.putAll(BackendNetworks.memberLabels(AmplifyGen3Service.SERVICE));
         ContainerBuilder.Builder spec = containerBuilder.newContainer(config.services().amplifygen3().dataApiImage())
                 .withName(name)
                 .withEnv(List.of("PGRST_DB_URI=postgres://" + LOGIN + "@" + databaseHost + ":5432/"
@@ -93,10 +104,9 @@ public class Gen3PostgRest {
                         "PGRST_DB_SCHEMAS=public", "PGRST_DB_EXTRA_SEARCH_PATH=public,extensions",
                         "PGRST_DB_ANON_ROLE=anon", "PGRST_DB_MAX_ROWS=" + MAX_ROWS, "PGRST_JWT_SECRET=" + secret,
                         "PGRST_OPENAPI_MODE=disabled", "PGRST_SERVER_PORT=" + PORT))
-                .withDockerNetwork(config.services().amplify().dockerNetwork())
+                .withNetworkMode(backendNetworks.network(AmplifyGen3Service.SERVICE))
                 .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(AmplifyGen3Service.SERVICE, branch.id(),
-                        branch.accountId(), branch.region()));
+                .withLabels(labels);
         if (containerDetector.isRunningInContainer()) {
             spec.withExposedPort(PORT);
         } else {
@@ -110,7 +120,7 @@ public class Gen3PostgRest {
             return api;
         } catch (IOException | RuntimeException e) {
             try {
-                lifecycleManager.removeIfExistsStrict(name);
+                lifecycleManager.removeIfExistsStrict(containerId, true);
             } catch (RuntimeException removal) {
                 e.addSuppressed(removal);
             }
@@ -119,7 +129,7 @@ public class Gen3PostgRest {
     }
 
     void stop(String branchId) {
-        lifecycleManager.removeIfExistsStrict(containerName(branchId));
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycleManager, containerName(branchId), true);
     }
 
     /** Whether it still runs, whatever it answers. */

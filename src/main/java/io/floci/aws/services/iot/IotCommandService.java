@@ -6,7 +6,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iot.model.IotCommand;
 import io.floci.aws.services.iot.model.IotCommandExecution;
 import io.floci.core.storage.StorageBackend;
@@ -26,11 +28,13 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.iot.IotRequestBody.requireObject;
@@ -97,6 +101,7 @@ public class IotCommandService {
         String displayName = label(request, "displayName", 64);
         String description = label(request, "description", 2028);
         validateDefinition(request, namespace);
+        Map<String, String> tags = IotService.requestTags(request);
         ObjectNode definition = JsonNodeFactory.instance.objectNode();
         DEFINITION.stream()
                 .filter(request::hasNonNull)
@@ -108,16 +113,56 @@ public class IotCommandService {
             Instant now = clock.instant();
             IotCommand command = new IotCommand();
             command.setCommandId(commandId);
-            command.setCommandArn(regionResolver.buildArn("iot", region, "command/" + commandId));
+            command.setCommandArn(regionResolver.buildArn("iot", region, IotResourceType.COMMAND.resource(commandId)));
             command.setNamespace(namespace);
             command.setDisplayName(displayName);
             command.setDescription(description);
             command.setDefinition(definition);
             command.setCreatedAt(now);
             command.setLastUpdatedAt(now);
+            command.setTags(tags);
             commandStore.put(commandKey(region, commandId), command);
             return command;
         }
+    }
+
+    /** Whether an ARN names a command. */
+    static boolean isCommandArn(String arn) {
+        return AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().startsWith(IotResourceType.COMMAND.prefix());
+    }
+
+    public Map<String, String> listTagsForResource(String arn) {
+        return findCommand(commandId(arn), AwsArnUtils.parse(arn).region())
+                .filter(command -> command.getCommandArn().equals(arn))
+                .orElseThrow(() -> notFound("Resource " + arn + " not found"))
+                .getTags();
+    }
+
+    /** Gives the command {@code arn} names the tags {@code change} makes of its own. */
+    void retag(String arn, UnaryOperator<Map<String, String>> change) {
+        synchronized (lock) {
+            Map<String, String> previous = listTagsForResource(arn);
+            String key = commandKey(AwsArnUtils.parse(arn).region(), commandId(arn));
+            IotCommand command = commandStore.get(key).orElseThrow();
+            command.setTags(change.apply(previous));
+            TagCommits.commit(() -> commandStore.put(key, command), previous, command::setTags);
+        }
+    }
+
+    /**
+     * The tags of the command {@code arn} names, read in place in the ARN's account and Region, which IAM's
+     * {@code aws:ResourceTag} keys take; empty for any other ARN.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot") || !isCommandArn(arn)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return AccountAwareStorageBackend.readInAccount(commandStore, parsed.accountId(),
+                        commandKey(parsed.region(), commandId(arn)))
+                .filter(command -> arn.equals(command.getCommandArn()))
+                .<Map<String, String>>map(command -> new LinkedHashMap<>(command.getTags()))
+                .orElse(Map.of());
     }
 
     public IotCommand getCommand(String commandId, String region) {
@@ -171,6 +216,19 @@ public class IotCommandService {
             command.setLastUpdatedAt(now);
             commandStore.put(commandKey(region, commandId), command);
             return command;
+        }
+    }
+
+    /** Gives a command what UpdateCommand sets as {@code earlier} has it, one read before an update. */
+    public void restoreCommand(IotCommand earlier, String region) {
+        synchronized (lock) {
+            IotCommand command = getCommand(earlier.getCommandId(), region);
+            command.setDisplayName(earlier.getDisplayName());
+            command.setDescription(earlier.getDescription());
+            command.setDeprecated(earlier.isDeprecated());
+            command.setDeprecatedAt(earlier.getDeprecatedAt());
+            command.setLastUpdatedAt(clock.instant());
+            commandStore.put(commandKey(region, earlier.getCommandId()), command);
         }
     }
 
@@ -232,7 +290,7 @@ public class IotCommandService {
             if (command.isDeprecated() || command.getDeletesAt() != null) {
                 throw invalid("The command " + command.getCommandId() + " has been deprecated.");
             }
-            requireTarget(targetArn, accountId, region);
+            requireTarget(targetArn, accountId, region, regionResolver.partitionForRegion(region));
             if (isStatic(command) && request.hasNonNull("parameters")) {
                 throw invalid("The parameters option is unsupported for commands with static payloads.");
             }
@@ -352,26 +410,27 @@ public class IotCommandService {
     }
 
     private static String commandId(String commandArn) {
-        if (!AwsArnUtils.isArn(commandArn) || !AwsArnUtils.parse(commandArn).resource().startsWith("command/")) {
+        if (!AwsArnUtils.isArn(commandArn) || !AwsArnUtils.parse(commandArn).resource().startsWith(IotResourceType.COMMAND.prefix())) {
             throw invalid("Invalid commandArn: " + commandArn);
         }
-        return AwsArnUtils.parse(commandArn).resource().substring("command/".length());
+        return AwsArnUtils.parse(commandArn).resource().substring(IotResourceType.COMMAND.prefix().length());
     }
 
     private static boolean isStatic(IotCommand command) {
         return command.getDefinition().has("payload") && !command.getDefinition().has("payloadTemplate");
     }
 
-    /** A target is a thing, registered or not, or an MQTT client id of the caller's account and region. */
-    private static void requireTarget(String targetArn, String accountId, String region) {
+    /** A target is a thing, registered or not, or a client of the caller's account, Region and partition. */
+    private static void requireTarget(String targetArn, String accountId, String region, String partition) {
         if (!AwsArnUtils.isArn(targetArn)) {
             throw unsupportedTarget(targetArn);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
-        if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())) {
+        if (!"iot".equals(arn.service()) || !region.equals(arn.region()) || !accountId.equals(arn.accountId())
+                || !partition.equals(arn.partition())) {
             throw unsupportedTarget(targetArn);
         }
-        if (!namesTarget(arn.resource(), "thing/") && !namesTarget(arn.resource(), "client/")) {
+        if (!namesTarget(arn.resource(), IotResourceType.THING.prefix()) && !namesTarget(arn.resource(), IotResourceType.CLIENT.prefix())) {
             throw unsupportedTarget(targetArn);
         }
     }

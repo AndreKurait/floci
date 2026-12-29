@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,11 +15,13 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
     private static final String TYPE = "AWS::IAM::ServiceLinkedRole";
 
     private static final String PRIOR_DESCRIPTION = "__FlociPriorRoleDescription";
+    /** Written for an image from before the stack went by the role's name, which acts only on the role of this ID. */
+    private static final String ROLE_ID = "__FlociServiceLinkedRoleId:";
 
-    private final IamService iam;
+    private final CfnIam iam;
 
     @Inject
-    public IamServiceLinkedRoleCfnProvisioner(IamService iam) {
+    public IamServiceLinkedRoleCfnProvisioner(CfnIam iam) {
         this.iam = iam;
     }
 
@@ -30,14 +31,21 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
     }
 
     @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         resource.getAttributes().remove(PRIOR_DESCRIPTION);
         if (ctx.isUpdate() && !ctx.changes(TYPE, props).requiresReplacement()
                 && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
             String name = ctx.priorPhysicalId();
-            String prior = iam.getRole(name).getDescription();
+            IamRole role = iam.getRole(name);
+            String prior = role.getDescription();
             iam.updateRole(name, Objects.requireNonNullElse(description, ""), 0);
+            resource.getAttributes().put(ROLE_ID + name, role.getRoleId());
             resource.getAttributes().put(PRIOR_DESCRIPTION, Objects.requireNonNullElse(prior, ""));
             return;
         }
@@ -45,6 +53,7 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
                 ctx.resolveOptional(props, "CustomSuffix"), description);
         resource.setPhysicalId(role.getRoleName());
         resource.getAttributes().put("RoleName", role.getRoleName());
+        resource.getAttributes().put(ROLE_ID + role.getRoleName(), role.getRoleId());
     }
 
     /**

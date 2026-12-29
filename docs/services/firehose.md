@@ -41,6 +41,171 @@ Floci emulates Amazon Data Firehose for streaming data ingestion and delivery to
     - **Record separator.** Floci appends a newline after any record that does not already end with one, so the delivered object is newline-delimited. Real AWS concatenates the record bytes verbatim and inserts no separator. Three records of `abc` are delivered as the 9 bytes `abcabcabc`, not as 12 bytes with separators. Producers that rely on the delimiter therefore work against Floci and not against AWS, which is why AWS's own guidance is to put the delimiter inside the record. The newline also breaks binary records, such as a processor that gzips each record into one member of a multi-member gzip object. Set `floci.services.firehose.append-record-newline` (env: `FLOCI_SERVICES_FIREHOSE_APPEND_RECORD_NEWLINE`) to `false` to concatenate records verbatim, as AWS does.
     - **Optional destination.** Floci accepts a delivery stream with no destination configuration at all, and one whose destination omits `BucketARN` or `RoleARN`; with no destination it delivers to `floci-firehose-results`. AWS requires exactly one complete destination: it answers `InvalidArgumentException` ("Exactly one destination configuration is supported for a Firehose") when none is given, and `ValidationException` ("Member must not be null") for a destination missing `bucketARN` or `roleARN`. The default bucket is a local-development convenience with no AWS equivalent.
 
+### Changing the destination type
+
+`UpdateDestination` can replace a stream's S3, HTTP endpoint or Redshift destination with one of another type, and so can
+an update of a stack's delivery stream. As [on
+AWS](https://docs.aws.amazon.com/firehose/latest/APIReference/API_UpdateDestination.html), nothing of the old destination is
+merged into the new one, so an update that lacks a parameter the new type requires is refused with
+`InvalidArgumentException`; the wording is Floci's. The destination ID stays, and buffered records go to the new
+destination. A batch staged for a Redshift `COPY` that has not succeeded by then stays in the intermediate bucket and is
+not loaded.
+
+### Source record backup
+
+With `S3BackupMode` set to `Enabled`, an extended S3 destination also writes the records as the producers sent them,
+before any transformation or format conversion, to its `S3BackupConfiguration`, under that location's own bucket, prefix
+and compression, as AWS [backs up all untransformed
+records](https://docs.aws.amazon.com/firehose/latest/dev/data-transformation-source-record-backup.html). Records a
+Lambda processor drops are in the backup too. `UpdateDestination` takes the location as `S3BackupUpdate` and can switch the backup on, but [not off
+again](https://docs.aws.amazon.com/firehose/latest/APIReference/API_ExtendedS3DestinationUpdate.html).
+
+Deviations from AWS: the backup has no buffer of its own, so it is written with each delivered batch and its
+`BufferingHints` are only stored; and a backup write that fails is logged, without delivering the batch again, so that
+batch has no backup copy. A mode of `Enabled` with no location is accepted and backs up nothing: the AWS pages do not say
+how AWS answers it.
+
+### Writing as the destination's role
+
+With [IAM enforcement](iam.md) on, Firehose writes to a stream's own S3 destination as that destination's `RoleARN`, as
+on AWS: the role must trust `firehose.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against
+the delivery stream ARN, `aws:SourceAccount` and `sts:ExternalId` against the stream's account, as a [role in AWS's
+evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/firehose/check_update_destination_gzip_applies_to_records_delivered_after_it.py)
+that Firehose delivers with asks for it; and its identity policies, permissions boundary, the account's SCPs and the
+bucket's policy must allow `s3:PutObject` on each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
+of a conversion or a transformation. A refused write delivers nothing, keeps the records buffered and tries again at
+the next flush, as AWS retries a delivery S3 refuses. The [source record backup](#source-record-backup) is written as the
+`RoleARN` of its own location in the same way, but a refused backup write only leaves that batch without a backup copy.
+The destination bucket has to exist: Floci creates none for the
+role. `floci-duck` converts a Parquet batch with a short-lived session that reaches only that batch's objects in the
+staging bucket. A stream with no S3 destination of its own delivers nothing under enforcement: its records stay
+buffered, since Floci's default `floci-firehose-results` is an ordinary bucket of the account that no role governs,
+and AWS requires a destination. With enforcement off, no role is checked and such a stream writes to
+`floci-firehose-results`.
+
+What is delivered to a location, the destination's or the backup's, with a
+[`KMSEncryptionConfig`](https://docs.aws.amazon.com/firehose/latest/APIReference/API_KMSEncryptionConfig.html) in its
+`EncryptionConfiguration` is stored with SSE-KMS under that key, and otherwise as the bucket encrypts by default. A key
+AWS KMS does not hold in the bucket's Region, or that is disabled, fails the delivery, with enforcement off too.
+
+A location with a key, or a bucket whose default encryption is SSE-KMS, needs `kms:GenerateDataKey` on that key for the
+role too, by the role's policies and the key's policy, as [the same
+section](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-iam-s3) of the guide has it for
+the role: a delivery whose role may not use the key is refused as one that may not write the object is.
+
+Not changed yet under enforcement, as a follow-up: the writes to non-S3 destinations (OpenSearch, an HTTP endpoint,
+Redshift's `COPY` itself) are not checked as a role.
+
+### Running the transform and reading the schema as their roles
+
+With [IAM enforcement](iam.md) on, a stream's [Lambda transform](#record-transformation) is invoked as the `RoleArn` of
+its processor, which is the destination's `RoleARN` when the processor names none, and the Glue table of a [format
+conversion](#data-format-conversion) is read as the `RoleARN` of its `SchemaConfiguration`. Each role must trust
+`firehose.amazonaws.com` with the same trust policy conditions as an S3 destination's role, and be a role of the
+stream's account. What it must be allowed is what [Controlling access with Amazon Data
+Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) lists for it, as far as Floci makes
+the call:
+
+| Role | Must be allowed |
+|---|---|
+| The processor's | `lambda:InvokeFunction` on the function, version or alias `LambdaArn` names. A function of another account also has to allow the role in its own policy. |
+| The schema's | `glue:GetTable` on the catalog, the database and the table. For a table whose columns come from the Schema Registry, `glue:GetSchemaVersion` on the registry and the schema. |
+
+A batch whose role is refused is not retried and its records are not lost. The function does not run, or the table is
+not read, and every record goes to the error output, as one that AWS could not transform or convert does, with the
+error code and message of
+[Monitor Amazon Data Firehose using CloudWatch
+Logs](https://docs.aws.amazon.com/firehose/latest/dev/monitoring-with-cloudwatch-logs.html):
+
+| Error output | Code | When |
+|---|---|---|
+| `processing-failed` | `Lambda.InvokeAccessDenied` | the role may not invoke the function |
+| `processing-failed` | `Lambda.AssumeRoleAccessDenied` | Firehose cannot assume the role, or it does not exist |
+| `format-conversion-failed` | `DataFormatConversion.AccessDenied` | Firehose cannot assume the role, or it may not read the table |
+| `format-conversion-failed` | `DataFormatConversion.InvalidGlueRole` | the role does not exist |
+
+The caller of `CreateDeliveryStream` and `UpdateDestination`, a stack's role included, needs `iam:PassRole` for both
+roles, as for the destination's. Not asked, because Floci does not make the calls: the guide's
+`lambda:GetFunctionConfiguration`, `glue:GetTableVersion` and `glue:GetTableVersions`. With enforcement off neither role
+is checked.
+
+### Reading a Kinesis stream source
+
+With [IAM enforcement](iam.md) on, a delivery stream whose source is a Kinesis data stream reads it as the source's
+`RoleARN`, as on AWS. The role must trust `firehose.amazonaws.com` with the same trust policy conditions as an S3
+destination's role, and its identity policies, permissions boundary and the account's SCPs must allow
+`kinesis:DescribeStream`, `kinesis:GetShardIterator` and `kinesis:GetRecords` on the stream, the actions of the
+Kinesis-source role policy in [Controlling access with Amazon Data
+Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) that a poll performs. That policy
+also lists `kinesis:ListShards`, which Floci does not ask for because a poll never lists the stream's shards. A source
+with no role is refused. A stream of another account is refused too, whatever the role allows, unless the stream's
+resource policy allows the role as well (see [Kinesis](kinesis.md)); a Deny in that policy refuses a role of any
+account. A refused
+poll reads nothing and does not move the stream position, so the records wait in the stream and the next poll tries
+again. With enforcement off the role is not checked.
+
+CreateDeliveryStream checks a Kinesis source only for what the API model states: `KinesisStreamARN` and `RoleARN` are
+both required, with the model's length and ARN pattern. It does not check at create that the stream exists or that the
+role may read it, so a delivery stream can be created before the role's policies are; the role is checked when the
+stream is read.
+
+A source stream with a customer managed KMS key is also read as that role on the key: each poll asks whether the role
+may use the stream's key for `kms:Decrypt`, on the role's own policies and the key's policy, as it does for any other
+consumer of an [encrypted stream](kinesis.md#the-streams-kms-key). A refused poll reads nothing and does not move the
+stream position, so the records wait in the stream and the next poll tries again. A key KMS cannot use (disabled, or
+pending deletion) refuses the poll with IAM enforcement off as well. A source whose stream has no customer managed key
+asks nothing of KMS.
+
+The Firehose pages name no KMS permission for the source role: the Kinesis-source role policy in [Controlling access
+with Amazon Data Firehose](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html) lists only
+`kinesis:DescribeStream`, `kinesis:GetShardIterator`, `kinesis:GetRecords` and `kinesis:ListShards`, and the
+[encryption](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html) page says only that Kinesis Data Streams
+first decrypts the data and then sends it to Firehose. `kms:Decrypt` as the source role is inferred from the Kinesis
+developer guide, which says to add the `kms:Decrypt` permission to the roles that a stream's consumers use.
+
+## Server-side encryption
+
+`CreateDeliveryStream` takes a `DeliveryStreamEncryptionConfigurationInput` as `StartDeliveryStreamEncryption` does, and
+so does a stack's delivery stream. `DescribeDeliveryStream` shows it as `DeliveryStreamEncryptionConfiguration`, and
+`Encrypted` in the answer of `PutRecord` and `PutRecordBatch` says whether encryption was on. A `KeyType` of
+`CUSTOMER_MANAGED_CMK` needs the `KeyARN` of a KMS key.
+
+Deviations from AWS: the buffered records are not encrypted; the status is `ENABLED` or `DISABLED` at once, without
+`ENABLING` and `DISABLING`; and Floci takes an encryption for a stream with a Kinesis source too, where [on
+AWS](https://docs.aws.amazon.com/firehose/latest/APIReference/API_StartDeliveryStreamEncryption.html) only a stream that
+uses `DirectPut` can have one.
+
+### KMS keys {#kms-keys}
+
+A stream encrypted with a customer managed key needs an enabled symmetric encryption key, whether or not IAM is
+enforced. `CreateDeliveryStream`, `StartDeliveryStreamEncryption`, `PutRecord` and `PutRecordBatch` answer
+`InvalidKMSResourceException`, with AWS KMS's reason, for a key that is disabled, pending deletion or of another kind.
+Without enforcement a key AWS KMS holds nothing under is taken as it is.
+
+With [IAM enforcement](iam.md) on, the permissions the developer guide gives under [Server-side encryption with Direct
+PUT](https://docs.aws.amazon.com/firehose/latest/dev/encryption.html#sse-with-direct-put) are checked, in the caller's
+policies and the key's:
+
+| Request | Permissions on the key |
+|---|---|
+| `CreateDeliveryStream` and `StartDeliveryStreamEncryption` with `CUSTOMER_MANAGED_CMK` | `kms:CreateGrant` |
+| `PutRecord`, `PutRecordBatch` | `kms:GenerateDataKey` and `kms:Decrypt` |
+
+Each carries `kms:ViaService` `firehose.<region>.amazonaws.com`. The guide says not to assume anything of the encryption
+context Firehose sets, and nothing of what the grant holds, so a policy that limits either allows nothing here. A
+refusal is an `InvalidKMSResourceException` too. A refused `kms:CreateGrant` has the message AWS's emulator evaluation
+suite recorded: "AccessDenied by KMS while using the CMK. ...".
+
+A stack's delivery stream is checked as its service role, or as the caller of the operation without one. A service that
+puts records as a role is checked as that role: [EventBridge](eventbridge.md) rules and
+[Scheduler](scheduler.md), subscription filters of [CloudWatch Logs](cloudwatch.md), [SNS](sns.md) subscriptions,
+[SES](ses.md) event destinations and the `firehose` action of [AWS IoT](iot.md) rules. That the role needs the
+permissions is inferred from what the guide requires of who calls `PutRecord`. With enforcement off the first three ask
+nothing of the key.
+
+Deviations from AWS: Floci creates no grant on the key, so `kms:ListGrants` shows none, and buffered records are still
+delivered while the key cannot be used.
+
 ## Compression
 
 `CompressionFormat` is applied to the delivered object, adding the key extension and `Content-Encoding` AWS pairs with each format:
@@ -86,7 +251,7 @@ An omitted `Enabled` counts as enabled; `Enabled: false` stores and merges the c
 - **The Glue table is not resolved at create or update time.** Real AWS rejects a `SchemaConfiguration` naming a database or table that does not exist, with `InvalidArgumentException` wrapping a Glue `EntityNotFoundException`. Floci accepts it and only discovers the missing table at delivery, routing that batch to the error output as `DataFormatConversion.EntityNotFoundException`. Floci performs no role-assumption check either, where AWS validates the role last.
 - **Two kinds of validation are skipped**: the element constraints AWS puts on `OrcSerDe.BloomFilterColumns` and `HiveJsonSerDe.TimestampFormats` entries (the equivalent ones on `ColumnToJsonKeyMappings` are enforced), and AWS's semantic check of SerDe option values, which answers `InvalidArgumentException` ("Invalid deserializer option(s): ...") for a well-formed but unusable value.
 - A malformed but non-empty `SchemaConfiguration.RoleARN` is accepted. AWS answers `InvalidParameterValueException` ("Invalid role ARN.") before its modeled rules run; Floci validates no ARNs, so it applies only the length and pattern rules, which an empty value trips exactly as on AWS.
-- **Several stored members do not reach the conversion**: `HiveJsonSerDe.TimestampFormats`, `OpenXJsonSerDe.ConvertDotsInJsonKeysToUnderscores`, every `ParquetSerDe` member except `Compression`, and `SchemaConfiguration.Region`, `CatalogId` and `VersionId`, which are not resolved against the Glue store (Floci's catalog is neither region- nor version-partitioned) and only flow into the error-output metadata.
+- **Several stored members do not reach the conversion**: `HiveJsonSerDe.TimestampFormats`, `OpenXJsonSerDe.ConvertDotsInJsonKeysToUnderscores`, every `ParquetSerDe` member except `Compression`, and `SchemaConfiguration.CatalogId` and `VersionId`: the live table of the stream account's own catalog is always the one read, and the two only flow into the error-output metadata.
 - An epoch timestamp outside the range AWS's Parquet writer can hold wraps there into an unrelated instant (probed: `999999999999` seconds arrives as the year 2092, not 33658). Floci keeps such a value as long as it is representable as a `TIMESTAMP`, and fails only a value beyond that, as its own record's `DataFormatConversion.MalformedData` rather than as a silently corrupted row.
 - `binary` and `uniontype` columns are not convertible, nor is a type string Floci cannot parse or one nested past 32 levels; each routes the batch as `DataFormatConversion.UnsupportedSchema`.
 - A map column given an array or a scalar fails its record with Floci's own wording; real AWS fails it with a cast error naming OpenX classes Floci does not use.
@@ -161,8 +326,7 @@ For a local receiver, use a certificate for its host and set `FLOCI_TLS_EXTRA_CA
 of its issuing CA if needed. Floci accepts custom HTTPS ports. AWS requires port 443.
 
 Floci does not implement the AWS retry schedule or S3 backup for HTTP destinations. It keeps records
-buffered if Lambda processing or Secrets Manager credentials are enabled. You cannot change the
-destination type with `UpdateDestination`.
+buffered if Lambda processing or Secrets Manager credentials are enabled.
 
 ## Redshift destination
 
@@ -196,7 +360,9 @@ reports. When IAM does not know the role, which only passes with enforcement off
 The `COPY` goes through the cluster's wire proxy, so it behaves like a `COPY` sent by any
 other client (see [Redshift COPY from S3](redshift.md#copy-from-s3)). Credentials come from `Username` and `Password`,
 or from the secret in `SecretsManagerConfiguration` when `Enabled` is true (the secret JSON needs `username` and
-`password`). An empty `DataTableColumns` omits the column list, so the proxy discovers the table columns.
+`password`). With [IAM enforcement](iam.md) on, the role that loads and the role that reads the secret are assumed with
+the same trust policy conditions as an S3 destination's role. An empty `DataTableColumns` omits the column list, so the
+proxy discovers the table columns.
 
 `DataTableName` and `DataTableColumns` are passed to the `COPY` as written, so Redshift's identifier rules apply
 (an unquoted name is lowercased, a quoted one is kept).
@@ -214,11 +380,19 @@ holding the load back or re-staging the batch, so that batch then has no backup 
 With [IAM enforcement](iam.md) on, a batch is staged and loaded only if the roles involved are allowed to. The role of the
 intermediate `S3Configuration` must trust `firehose.amazonaws.com` (a trust policy condition on `aws:SourceArn` is matched
 against the delivery stream ARN) and allow `s3:PutObject` on the staged object, and the destination `RoleARN` must trust
-the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the intermediate bucket. Identity policies, permissions boundaries and SCPs all count, and a
-role of another account is looked up in that account. A refused staging write keeps the records buffered and tries again at the next
+the same principal and allow `s3:GetObject` on it and `s3:ListBucket` on the intermediate bucket. With a `KMSEncryptionConfig` in the `S3Configuration`, or a
+bucket with a KMS key, the first needs `kms:GenerateDataKey` on the key and the second `kms:Decrypt`. Identity policies, permissions boundaries and SCPs all count, and a
+role of another account is refused. A refused staging write keeps the records buffered and tries again at the next
 flush, exactly like a failed S3 write. A refused load follows the usual retry path against the object already staged,
 so the batch is not staged twice, and once the `RetryOptions` window is over the batch is given up and its staged object
-is kept, as for any failed load. With enforcement off, no role is checked. The S3 backup write is not checked yet.
+is kept, as for any failed load. The secret of a `SecretsManagerConfiguration` is read as that configuration's `RoleARN`,
+which [overrides](https://docs.aws.amazon.com/firehose/latest/APIReference/API_SecretsManagerConfiguration.html) the
+destination's, else as the destination's; the role must trust `firehose.amazonaws.com` and be allowed
+`secretsmanager:GetSecretValue`, by its own policies and by the secret's resource policy, which alone can give it a secret
+of another account, and `kms:Decrypt` on the secret's key when it is a customer managed one. A delivery whose secret the role may not read is retried and given up as a failed load is. With
+enforcement off, no role is checked. The S3 backup write is checked as the
+backup's own `RoleARN`, as a write to an S3 destination is (see [Writing as the destination's
+role](#writing-as-the-destinations-role)).
 
 A JDBC connection that stops answering is dropped after 150 seconds.
 

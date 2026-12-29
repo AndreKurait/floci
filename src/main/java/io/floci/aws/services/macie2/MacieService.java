@@ -27,7 +27,7 @@ import java.util.Objects;
 
 @ApplicationScoped
 public class MacieService implements Resettable {
-    private static final String MEMBER_PREFIX = "member/";
+    private static final String MEMBER_PREFIX = MacieResourceType.MEMBER.prefix();
 
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;
@@ -139,7 +139,7 @@ public class MacieService implements Resettable {
 
         boolean organizationAdministrator = callerAccountId.equals(callerState.getAdminAccountId());
         String now = Instant.now().toString();
-        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, "member/" + memberAccountId).toString();
+        String arn = AwsArnUtils.Arn.of("macie2", region, callerAccountId, MacieResourceType.MEMBER.resource(memberAccountId)).toString();
         MacieMember member = new MacieMember(
                 memberAccountId,
                 callerAccountId,
