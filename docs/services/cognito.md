@@ -837,11 +837,19 @@ the challenge responses and the trigger's session history keep the trigger's nam
 Floci clears the SRP verifier when an administrator resets the password.
 See [AWS's custom SRP sequence](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-challenge.html#user-pool-lambda-challenge-srp-authentication).
 
-The challenge `Session` of a `USER_SRP_AUTH`, `CUSTOM_AUTH` or `USER_AUTH` sign-in is valid for 3 minutes
-from when it was issued, the AWS default for the client's `AuthSessionValidity`. Answering the challenge with
-an older session fails with `NotAuthorizedException` (`Invalid session for the user, session is expired.`)
-and the sign-in has to start again. A per-client `AuthSessionValidity` is not supported yet, and the
-`NEW_PASSWORD_REQUIRED` challenge does not check its session.
+The challenge `Session` of a sign-in is valid for the client's `AuthSessionValidity`, 3 minutes by default,
+from when it was issued. Answering a `USER_SRP_AUTH`, `CUSTOM_AUTH` or `USER_AUTH` challenge with an older
+session fails with `NotAuthorizedException` (`Invalid session for the user, session is expired.`) and the
+sign-in has to start again. A `NEW_PASSWORD_REQUIRED` answer needs the session of its own challenge too.
+
+Wrong passwords lock a user out, [as on AWS](https://docs.aws.amazon.com/cognito/latest/developerguide/authentication-flow-things-to-know.html):
+from the fifth one on for 2^(n-5) seconds after n of them, 15 minutes at most. Until then every password of the
+user, the right one too, is refused with `NotAuthorizedException` (`Password attempts exceeded`), whichever flow
+sends it: `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, `USER_SRP_AUTH`, `USER_AUTH`, the password step of
+`CUSTOM_AUTH`, or managed login. Such an attempt does not count. The first sign-in after the lock starts the count
+anew, and so do 15 minutes without an attempt. Tokens, refreshes and other users are not affected, nor does a
+wrong code or custom challenge answer count. A client with `PreventUserExistenceErrors` `ENABLED` gets the same
+answers for a username that does not exist. A restart of Floci ends every lock.
 
 An app client only accepts the flows in its `ExplicitAuthFlows`: `ALLOW_USER_PASSWORD_AUTH`,
 `ALLOW_USER_SRP_AUTH`, `ALLOW_CUSTOM_AUTH`, `ALLOW_USER_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH` and

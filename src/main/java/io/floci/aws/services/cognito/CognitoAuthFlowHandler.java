@@ -86,6 +86,7 @@ final class CognitoAuthFlowHandler {
     private final CognitoTriggerInvoker triggers;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final CognitoPasswordLockout passwordLockout;
     private final ConcurrentHashMap<String, PasswordChangeSession> passwordChangeSessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SrpSession> srpSessions = new ConcurrentHashMap<>();
     /** The sessions of {@link #simulatedSrpChallenge}: capped, apart from real ones, and guarded by this map. */
@@ -173,6 +174,7 @@ final class CognitoAuthFlowHandler {
         this.triggers = triggers;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.passwordLockout = new CognitoPasswordLockout(clock);
     }
 
     /**
@@ -814,7 +816,7 @@ final class CognitoAuthFlowHandler {
                     "UserMigration_Authentication");
             if (user == null) {
                 if (CognitoErrors.hidesUnknownUser(client, ae)) {
-                    throw CognitoErrors.incorrectCredentials();
+                    throw wrongPasswordOfUnknownUser(pool, username);
                 }
                 throw ae;
             }
@@ -823,14 +825,25 @@ final class CognitoAuthFlowHandler {
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
 
         requireSignInEligible(user);
-        if (user.getPasswordHash() == null || !user.getPasswordHash().equals(service.hashPassword(password))) {
+        AwsException refusal = judgePassword(pool, user, user.getPasswordHash() != null
+                && user.getPasswordHash().equals(service.hashPassword(password)));
+        if (refusal != null) {
             if (recordAuthEvent) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw CognitoErrors.incorrectCredentials();
+            throw refusal;
         }
         service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
+    }
+
+    /** The refusal of a password attempt of {@code user}, or null when the password signs in. */
+    private AwsException judgePassword(UserPool pool, CognitoUser user, boolean right) {
+        return passwordLockout.judge(pool.getId(), CognitoService.subjectOf(user), right);
+    }
+
+    private AwsException wrongPasswordOfUnknownUser(UserPool pool, String username) {
+        return passwordLockout.refuseUnknownUser(pool.getId(), service.signInKey(pool, username));
     }
 
     private Map<String, Object> handleRefreshToken(UserPool pool, UserPoolClient client,
@@ -1193,7 +1206,7 @@ final class CognitoAuthFlowHandler {
         }
         validateSecretHash(client, responses, username);
         if (!srp.userExists()) {
-            throw CognitoErrors.incorrectCredentials();
+            throw wrongPasswordOfUnknownUser(pool, username);
         }
 
         requireSessionOfUser(pool.getId(), srp.username(), srp.subject());
@@ -1207,11 +1220,13 @@ final class CognitoAuthFlowHandler {
         byte[] secretBlock = Base64.getDecoder().decode(srp.secretBlockBase64());
         boolean valid = CognitoSrpHelper.verifySignature(sessionKey, pool.getId(), user.getUsername(),
                 secretBlock, timestamp, claimSignature);
-        if (!valid || !srp.secretBlockBase64().equals(responses.get("PASSWORD_CLAIM_SECRET_BLOCK"))) {
+        AwsException refusal = judgePassword(pool, user,
+                valid && srp.secretBlockBase64().equals(responses.get("PASSWORD_CLAIM_SECRET_BLOCK")));
+        if (refusal != null) {
             if (srp.recordAuthEvent()) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw CognitoErrors.incorrectCredentials();
+            throw refusal;
         }
         service.requireTemporaryPasswordNotExpired(pool, user);
         return user;
@@ -1334,7 +1349,8 @@ final class CognitoAuthFlowHandler {
         if (!isSessionUser(pool, username, state.username()) || user == null && state.userExists()) {
             throw new AwsException("CodeMismatchException", "Invalid code or auth state for the user.", 400);
         }
-        rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"));
+        rejectSimulatedUser(pool, consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"),
+                "PASSWORD".equals(answer) && responses.containsKey("PASSWORD"));
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
     }
 
@@ -1423,7 +1439,7 @@ final class CognitoAuthFlowHandler {
                                                                 Map<String, String> responses,
                                                                 Map<String, String> clientMetadata) {
         UserAuthSession state = consumeUserAuthSession(pool, client, session, "WEB_AUTHN");
-        rejectSimulatedUser(state);
+        rejectSimulatedUser(pool, state, false);
         String username = responses.get("USERNAME");
         String credential = responses.get("CREDENTIAL");
         if (username == null || credential == null) {
@@ -1566,7 +1582,7 @@ final class CognitoAuthFlowHandler {
     private void consumeSessionOfUser(UserPool pool, UserPoolClient client, String session, String challengeName,
                                       Map<String, String> responses) {
         UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
-        rejectSimulatedUser(state);
+        rejectSimulatedUser(pool, state, "PASSWORD".equals(challengeName) && responses.containsKey("PASSWORD"));
         String username = responses.get("USERNAME");
         if (username != null && !isSessionUser(pool, username, state.username())) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
@@ -1604,9 +1620,11 @@ final class CognitoAuthFlowHandler {
         return state;
     }
 
-    private void rejectSimulatedUser(UserAuthSession session) {
+    /** {@code triesPassword}: the answer carries a password, so it counts towards the lockout. */
+    private void rejectSimulatedUser(UserPool pool, UserAuthSession session, boolean triesPassword) {
         if (!session.userExists()) {
-            throw CognitoErrors.incorrectCredentials();
+            throw triesPassword ? wrongPasswordOfUnknownUser(pool, session.username())
+                    : CognitoErrors.incorrectCredentials();
         }
     }
 
@@ -1964,18 +1982,18 @@ final class CognitoAuthFlowHandler {
         }
 
         CognitoUser user = service.adminGetUser(pool.getId(), state.username);
-        boolean passwordOK = user.getPasswordHash() != null
-                && user.getPasswordHash().equals(service.hashPassword(password));
+        AwsException refusal = judgePassword(pool, user, user.getPasswordHash() != null
+                && user.getPasswordHash().equals(service.hashPassword(password)));
         consumeCustomSession(session, state);
         if (clientMetadata != null && !clientMetadata.isEmpty()) {
             state.clientMetadata = clientMetadata;
         }
         if (!state.history.isEmpty()) {
-            state.history.get(state.history.size() - 1).put("challengeResult", passwordOK);
+            state.history.get(state.history.size() - 1).put("challengeResult", refusal == null);
         }
-        if (!passwordOK) {
+        if (refusal != null) {
             customAuthSessions.remove(session);
-            throw CognitoErrors.incorrectCredentials();
+            throw refusal;
         }
         service.requireTemporaryPasswordNotExpired(pool, user);
 
