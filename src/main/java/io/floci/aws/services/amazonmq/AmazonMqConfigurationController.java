@@ -1,10 +1,12 @@
 package io.floci.aws.services.amazonmq;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Configuration;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Revision;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.amazonmq.model.MqConfiguration;
+import io.floci.aws.services.amazonmq.model.MqConfiguration.Revision;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -18,163 +20,193 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
-/** REST JSON configuration operations, routed from the public MQ SDK paths. */
-@Path(AmazonMqConfigurationRouteFilter.INTERNAL_PREFIX + "/v1/configurations")
-@Produces(MediaType.APPLICATION_JSON)
+/** Amazon MQ's configuration operations (REST JSON, camelCase members). */
+@Path(AmazonMqRouteFilter.INTERNAL_PREFIX + AmazonMqRouteFilter.CONFIGURATIONS)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AmazonMqConfigurationController {
 
-    private final AmazonMqConfigurationService service;
+    private final AmazonMqConfigurationService configurations;
+    private final AmazonMqService brokers;
     private final IamEnforcementFilter authorization;
 
     @Inject
-    public AmazonMqConfigurationController(AmazonMqConfigurationService service, IamEnforcementFilter authorization) {
-        this.service = service;
+    public AmazonMqConfigurationController(AmazonMqConfigurationService configurations, AmazonMqService brokers,
+                                           IamEnforcementFilter authorization) {
+        this.configurations = configurations;
+        this.brokers = brokers;
         this.authorization = authorization;
     }
 
     @POST
-    public Map<String, Object> createConfiguration(JsonNode request, @HeaderParam("Authorization") String header,
-                                                   @Context UriInfo uri) {
-        requireObject(request);
-        Map<String, String> tags = AmazonMqConfigurationService.requestTags(request.get("tags"));
+    public Response createConfiguration(JsonNode request, @HeaderParam("Authorization") String header,
+                                        @Context UriInfo uri) {
+        Map<String, String> tags = tags(request);
+        MqConfiguration created = configurations.create(text(request, "name"), text(request, "engineType"),
+                text(request, "engineVersion"), text(request, "authenticationStrategy"), tags,
+                arn -> authorizeTags(arn, tags, header, uri));
+        return Response.ok(summary(created)).build();
+    }
+
+    /** Refuses a caller who is not allowed {@code mq:CreateTags} on the configuration that is being made. */
+    private void authorizeTags(String arn, Map<String, String> tags, String header, UriInfo uri) {
         String credential = IamEnforcementFilter.requestAuthorization(
                 header == null || header.isBlank() ? null : header, uri.getQueryParameters());
-        Configuration created = service.create(new AmazonMqConfigurationService.Create(string(request, "name"),
-                string(request, "engineType"), string(request, "engineVersion"),
-                string(request, "authenticationStrategy"), tags), arn ->
-                IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags).forEach(
-                        keys -> authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn, keys)));
-        return createResponse(created);
+        IamConditionContextResolver.madeTagKeys("mq:CreateConfiguration", "mq:CreateTags", arn, tags).forEach(
+                keys -> authorization.authorizeAdditionalResource(credential, "mq:CreateTags", arn, keys));
     }
 
     @GET
-    @Path("/{configurationId}")
-    public Map<String, Object> describeConfiguration(@PathParam("configurationId") String id) {
-        return configurationResponse(service.describe(id));
+    public Response listConfigurations(@QueryParam("maxResults") String maxResults,
+                                       @QueryParam("nextToken") String nextToken) {
+        int pageSize = pageSize(maxResults);
+        PaginatedResult<MqConfiguration> page = configurations.list(pageSize, nextToken);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("configurations", page.items().stream().map(AmazonMqConfigurationController::details).toList());
+        return paged(body, pageSize, page.nextToken());
+    }
+
+    @GET
+    @Path("/{configuration-id}")
+    public Response describeConfiguration(@PathParam("configuration-id") String id) {
+        return Response.ok(details(configurations.describe(id))).build();
     }
 
     @PUT
-    @Path("/{configurationId}")
-    public Map<String, Object> updateConfiguration(@PathParam("configurationId") String id, JsonNode request) {
-        requireObject(request);
-        Configuration updated = service.update(id, string(request, "data"), string(request, "description"));
-        Map<String, Object> result = createResponse(updated);
-        result.remove("authenticationStrategy");
-        result.put("warnings", List.of());
-        return result;
+    @Path("/{configuration-id}")
+    public Response updateConfiguration(@PathParam("configuration-id") String id, JsonNode request) {
+        String data = text(request, "data");
+        if (data == null) {
+            throw AmazonMqErrors.badRequest("Specify the configuration data.", "data");
+        }
+        AmazonMqConfigurationService.Update update = configurations.update(id, data, text(request, "description"));
+        Map<String, Object> body = summary(update.configuration());
+        body.put("warnings", update.warnings().stream().map(AmazonMqConfigurationController::warning).toList());
+        return Response.ok(body).build();
     }
 
     @DELETE
-    @Path("/{configurationId}")
-    public Map<String, Object> deleteConfiguration(@PathParam("configurationId") String id) {
-        service.delete(id);
-        return Map.of("configurationId", id);
+    @Path("/{configuration-id}")
+    public Response deleteConfiguration(@PathParam("configuration-id") String id) {
+        brokers.deleteConfiguration(id);
+        return Response.ok(Map.of("configurationId", id)).build();
     }
 
     @GET
-    @Path("/{configurationId}/revisions/{configurationRevision}")
-    public Map<String, Object> describeConfigurationRevision(@PathParam("configurationId") String id,
-                                                             @PathParam("configurationRevision") String revision) {
-        Revision value = service.revision(id, revision);
-        Map<String, Object> result = revisionResponse(value);
-        result.remove("revision");
-        result.put("configurationId", id);
-        if (value.data() != null) {
-            result.put("data", value.data());
-        }
-        return result;
+    @Path("/{configuration-id}/revisions")
+    public Response listConfigurationRevisions(@PathParam("configuration-id") String id,
+                                               @QueryParam("maxResults") String maxResults,
+                                               @QueryParam("nextToken") String nextToken) {
+        int pageSize = pageSize(maxResults);
+        PaginatedResult<Revision> page = configurations.listRevisions(id, pageSize, nextToken);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("configurationId", id);
+        body.put("revisions", page.items().stream().map(AmazonMqConfigurationController::revision).toList());
+        return paged(body, pageSize, page.nextToken());
     }
 
     @GET
-    @Path("/{configurationId}/revisions")
-    public Map<String, Object> listConfigurationRevisions(@PathParam("configurationId") String id,
-                                                          @QueryParam("maxResults") String maxResults,
-                                                          @QueryParam("nextToken") String nextToken) {
-        AmazonMqConfigurationService.Page<Revision> page = service.listRevisions(id, maxResults(maxResults), nextToken);
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("configurationId", id);
-        result.put("revisions", page.items().stream().map(AmazonMqConfigurationController::revisionResponse).toList());
-        token(result, page.nextToken());
-        return result;
+    @Path("/{configuration-id}/revisions/{configuration-revision}")
+    public Response describeConfigurationRevision(@PathParam("configuration-id") String id,
+                                                  @PathParam("configuration-revision") String number) {
+        Revision revision = configurations.describeRevision(id, number);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("configurationId", id);
+        body.put("revision", revision.revision());
+        body.put("created", revision.created());
+        body.put("data", revision.data());
+        putIfPresent(body, "description", revision.description());
+        return Response.ok(body).build();
     }
 
-    @GET
-    public Map<String, Object> listConfigurations(@QueryParam("maxResults") String maxResults,
-                                                  @QueryParam("nextToken") String nextToken) {
-        AmazonMqConfigurationService.Page<Configuration> page = service.list(maxResults(maxResults), nextToken);
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("configurations", page.items().stream()
-                .map(AmazonMqConfigurationController::configurationResponse).toList());
-        token(result, page.nextToken());
-        return result;
+    /** The members every answer about one configuration gives. */
+    private static Map<String, Object> summary(MqConfiguration configuration) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", configuration.id());
+        body.put("name", configuration.name());
+        body.put("arn", configuration.arn());
+        body.put("latestRevision", revision(configuration.latest()));
+        body.put("created", configuration.created());
+        body.put("authenticationStrategy", configuration.authenticationStrategy());
+        return body;
     }
 
-    private static Map<String, Object> createResponse(Configuration value) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("id", value.id());
-        result.put("arn", value.arn());
-        result.put("name", value.name());
-        result.put("created", value.created().toString());
-        result.put("authenticationStrategy", value.authenticationStrategy());
-        result.put("latestRevision", revisionResponse(value.latest()));
-        return result;
+    private static Map<String, Object> details(MqConfiguration configuration) {
+        Map<String, Object> body = summary(configuration);
+        body.put("engineType", configuration.engine().displayName());
+        body.put("engineVersion", configuration.engineVersion());
+        body.put("tags", configuration.tags());
+        return body;
     }
 
-    private static Map<String, Object> configurationResponse(Configuration value) {
-        Map<String, Object> result = createResponse(value);
-        result.put("engineType", value.engineType());
-        result.put("engineVersion", value.engineVersion());
-        result.put("description", value.latest().description());
-        result.put("tags", value.tags());
-        return result;
+    private static Map<String, Object> revision(Revision revision) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("revision", revision.revision());
+        body.put("created", revision.created());
+        // Not in the API model, but in every answer AWS gives; data that does not parse makes no revision.
+        body.put("isInvalid", false);
+        putIfPresent(body, "description", revision.description());
+        return body;
     }
 
-    private static Map<String, Object> revisionResponse(Revision value) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("revision", value.revision());
-        result.put("created", value.created().toString());
-        result.put("description", value.description());
-        return result;
+    private static Map<String, Object> warning(ActiveMqConfigurationXml.Warning warning) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("elementName", warning.elementName());
+        putIfPresent(body, "attributeName", warning.attributeName());
+        body.put("reason", warning.reason());
+        return body;
     }
 
-    private static void token(Map<String, Object> result, String nextToken) {
-        if (nextToken != null) {
-            result.put("nextToken", nextToken);
+    private static Response paged(Map<String, Object> body, int pageSize, String nextToken) {
+        putIfPresent(body, "nextToken", nextToken);
+        body.put("maxResults", pageSize);
+        return Response.ok(body).build();
+    }
+
+    private static void putIfPresent(Map<String, Object> body, String member, Object value) {
+        if (value != null) {
+            body.put(member, value);
         }
     }
 
-    private static Integer maxResults(String value) {
-        if (value == null) {
-            return null;
+    private static int pageSize(String maxResults) {
+        try {
+            return AmazonMqConfigurationService.pageSize(maxResults == null ? null : Integer.valueOf(maxResults));
+        } catch (NumberFormatException e) {
+            throw AmazonMqErrors.badRequest("Max results value [" + maxResults + "] is not a number.", "maxResults");
         }
-        if (!value.matches("[0-9]{1,3}")) {
-            throw new AwsException("BadRequestException", "Invalid maxResults", 400);
-        }
-        return Integer.valueOf(value);
     }
 
-    private static String string(JsonNode request, String member) {
-        JsonNode value = request.get(member);
+    /** A string member of a request, null when the request leaves it out. */
+    private static String text(JsonNode request, String member) {
+        JsonNode value = request == null ? null : request.get(member);
         if (value == null || value.isNull()) {
             return null;
         }
         if (!value.isString()) {
-            throw new AwsException("BadRequestException", member + " must be a string", 400);
+            throw AmazonMqErrors.badRequest("The value of [" + member + "] must be a string.", member);
         }
-        return value.textValue();
+        return JsonNodes.asText(value);
     }
 
-    private static void requireObject(JsonNode request) {
-        if (request == null || !request.isObject()) {
-            throw new AwsException("BadRequestException", "Expected a JSON object", 400);
+    /** The {@code tags} of a request, none when it leaves them out. */
+    static Map<String, String> tags(JsonNode request) {
+        JsonNode tags = request == null ? null : request.get("tags");
+        if (tags == null || tags.isNull()) {
+            return Map.of();
         }
+        if (!tags.isObject() || tags.valueStream().anyMatch(value -> !value.isString())) {
+            throw AmazonMqErrors.badRequest("The value of [tags] must map tag keys to strings.", "tags");
+        }
+        return tags.properties().stream().collect(Collectors.toMap(Map.Entry::getKey,
+                tag -> JsonNodes.asText(tag.getValue()), (first, second) -> second, LinkedHashMap::new));
     }
 }

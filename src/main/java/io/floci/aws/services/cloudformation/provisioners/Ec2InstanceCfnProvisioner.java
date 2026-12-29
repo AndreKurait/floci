@@ -322,6 +322,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
+            if (metadataOptionsChange) {
+                // The generated needs read what the template declares, not what one it drops is reset to.
+                String modify = "ec2:ModifyInstanceMetadataOptions";
+                ctx.requireUpdateCall(r, modify,
+                        Ec2CfnMetadataOptions.request(prior.getInstanceId(), metadataOptionsToApply));
+                ctx.undoneBy(r, modify,
+                        Ec2CfnMetadataOptions.request(prior.getInstanceId(), optionsBefore));
+            }
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             // What the template drops is its launch template's again, else the default.
             Boolean writtenMonitoring = ctx.resolveOptionalBoolean(written, "Monitoring");
@@ -1250,6 +1258,23 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, PRIOR_IN_PLACE_ATTR, before -> {
+            Instance instance = requireInstance(CfnRollback.snapshotText(before, "region"), resource.getPhysicalId());
+            if (before.path("settings") instanceof ObjectNode settings) {
+                settings.setAll(settings(instance, settings.has("placement")));
+            }
+            if (before.has("options")) {
+                before.set("options", options(instance.effectiveMetadataOptions()));
+            }
+            if (before.has("hostNames")) {
+                before.set("hostNames", MAPPER.valueToTree(Ec2HostNames.of(instance)));
+            }
+            return before;
+        });
+    }
+
     /**
      * Undoes a replacement through the cleanup record, and puts back the {@code __FlociDeclared}
      * records of the instance it restores, so a retried update compares against what that instance
@@ -1473,12 +1498,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         saved.put("region", region);
         saved.set("settings", settings);
         if (options != null) {
-            ObjectNode members = saved.putObject("options");
-            members.put("HttpTokens", options.getHttpTokens());
-            members.put("HttpPutResponseHopLimit", options.getHttpPutResponseHopLimit());
-            members.put("HttpEndpoint", options.getHttpEndpoint());
-            members.put("HttpProtocolIpv6", options.getHttpProtocolIpv6());
-            members.put("InstanceMetadataTags", options.getInstanceMetadataTags());
+            saved.set("options", options(options));
         }
         if (profileChanged) {
             saved.putObject("profile").put("arn", profileBefore);
@@ -1499,6 +1519,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         });
         return saved.toString();
+    }
+
+    private static ObjectNode options(LaunchTemplateData.MetadataOptions options) {
+        return MAPPER.createObjectNode().put("HttpTokens", options.getHttpTokens())
+                .put("HttpPutResponseHopLimit", options.getHttpPutResponseHopLimit())
+                .put("HttpEndpoint", options.getHttpEndpoint())
+                .put("HttpProtocolIpv6", options.getHttpProtocolIpv6())
+                .put("InstanceMetadataTags", options.getInstanceMetadataTags());
     }
 
     /** The {@code __FlociDeclared} attributes of {@code attributes}, as a JSON object. */

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -7,19 +8,28 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.Deployment;
+import software.amazon.awssdk.services.apigateway.model.GetStageResponse;
+import software.amazon.awssdk.services.apigateway.model.Op;
+import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A changed {@code Description} keeps an {@code AWS::ApiGateway::Deployment}, as AWS documents it: "Update requires: No
- * interruption", where {@code RestApiId} and {@code DeploymentCanarySettings} have "Replacement"
+ * A changed {@code Description} or {@code StageDescription} keeps an {@code AWS::ApiGateway::Deployment}, as AWS
+ * documents them: "Update requires: No interruption", where {@code RestApiId} and {@code DeploymentCanarySettings} have
+ * "Replacement"
  * (docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-apigateway-deployment.html).
  * An update that makes another deployment (one of these two, or another stage) leaves the old deployment to the
  * update's cleanup: deleted once the update commits, kept under {@code UpdateReplacePolicy: Retain}, and left standing
@@ -55,6 +65,52 @@ class CloudFormationApiGatewayDeploymentReplacementIntegrationTest {
                 "UPDATE_COMPLETE");
         assertEquals(List.of(first), deployments(apiA));
         assertNull(description(apiA, first));
+    }
+
+    // Catches: a changed description of the stage making another deployment, which publishes what changed in the API,
+    // what the stage had from elsewhere being lost, and a rollback leaving the stage as the failed update had it.
+    @Test
+    void aNewStageDescriptionChangesTheStageAndKeepsTheDeployment() {
+        String one = "\"Description\": \"stage one\", \"Variables\": {\"env\": \"dev\", \"old\": \"yes\"}";
+        String two = "\"Variables\": {\"env\": \"prod\", \"new\": \"yes\"}";
+        String template = inlineStageTemplate("one", "one", "").replace("\"Description\": \"stage one\"", one);
+        Stack created = stack.create(template);
+        String apiA = output(created, "ApiA");
+        String first = output(created, "Deployment");
+        // The stack's own client goes through URLConnection, which has no PATCH.
+        try (ApiGatewayClient patching = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                Apache5HttpClient.builder())) {
+            patching.updateStage(request -> request.restApiId(apiA).stageName("prod").patchOperations(
+                    PatchOperation.builder().op(Op.REPLACE).path("/variables/mine").value("kept").build(),
+                    PatchOperation.builder().op(Op.REPLACE).path("/tracingEnabled").value("true").build()));
+        }
+
+        stack.update(template.replace(one, two).replace("\n}, \"Outputs\"",
+                CfnStackWaits.failingResourceAfter("Deployment") + "\n}, \"Outputs\""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("stage one", stageDescription(apiA));
+        assertEquals(Map.of("env", "dev", "old", "yes", "mine", "kept"), stage(apiA).variables());
+        assertEquals(List.of(first), deployments(apiA));
+
+        Stack updated = stack.update(template.replace(one, two), "UPDATE_COMPLETE");
+        assertEquals(first, output(updated, "Deployment"));
+        assertEquals(List.of(first), deployments(apiA));
+        assertEquals(first, stageDeployment(apiA));
+        assertNull(stageDescription(apiA));
+        assertEquals(Map.of("env", "prod", "new", "yes", "mine", "kept"), stage(apiA).variables());
+        assertTrue(stage(apiA).tracingEnabled());
+    }
+
+    // Guard, passes without the change too: a stage that is gone is made again, on another deployment.
+    @Test
+    void aNewDescriptionOfAStageThatIsGoneMakesItAgain() {
+        Stack created = stack.create(inlineStageTemplate("one", "one", ""));
+        String apiA = output(created, "ApiA");
+        client().deleteStage(request -> request.restApiId(apiA).stageName("prod"));
+
+        Stack updated = stack.update(inlineStageTemplate("one", "two", ""), "UPDATE_COMPLETE");
+
+        assertEquals(output(updated, "Deployment"), stageDeployment(apiA));
+        assertEquals("stage two", stageDescription(apiA));
     }
 
     // Catches: the old deployment staying on the API after an update made another one, one more
@@ -107,32 +163,39 @@ class CloudFormationApiGatewayDeploymentReplacementIntegrationTest {
     // it moved to the new deployment still served it when the rollback deleted that deployment.
     @Test
     void aRolledBackUpdateOfADeploymentWithAStageNamePutsTheStageBackOnTheOldDeployment() {
-        Stack created = stack.create(inlineStageTemplate("one", "one", ""));
-        String apiA = output(created, "ApiA");
-        String first = output(created, "Deployment");
-        assertEquals(List.of(first), deployments(apiA));
+        String apiA = createAndTakeAnotherStage();
+        String first = stageDeployment(apiA);
+        List<String> before = deployments(apiA);
+        assertEquals(2, before.size());
 
         stack.update(inlineStageTemplate("one", "two", CfnStackWaits.failingResourceAfter("Deployment")),
                 "UPDATE_ROLLBACK_COMPLETE");
 
-        assertEquals(List.of(first), deployments(apiA));
+        assertEquals(before, deployments(apiA));
         assertEquals(first, stageDeployment(apiA));
         assertEquals("stage one", stageDescription(apiA));
     }
 
     // Guard, passes without the change too: a committed update of that deployment still moves the stage on to the
-    // new deployment and deletes the old one.
+    // new deployment.
     @Test
     void aCommittedUpdateOfADeploymentWithAStageNameMovesTheStageToTheNewDeployment() {
-        Stack created = stack.create(inlineStageTemplate("one", "one", ""));
-        String apiA = output(created, "ApiA");
+        String apiA = createAndTakeAnotherStage();
+        String first = stageDeployment(apiA);
 
         Stack updated = stack.update(inlineStageTemplate("one", "two", ""), "UPDATE_COMPLETE");
 
         String second = output(updated, "Deployment");
-        assertEquals(List.of(second), deployments(apiA));
+        assertNotEquals(first, second);
         assertEquals(second, stageDeployment(apiA));
         assertEquals("stage two", stageDescription(apiA));
+    }
+
+    /** Leaves the stage prod on the first deployment, and the stack with another one that made the stage beta. */
+    private String createAndTakeAnotherStage() {
+        Stack created = stack.create(inlineStageTemplate("one", "one", ""));
+        stack.update(inlineStageTemplate("one", "one", "").replace("\"prod\"", "\"beta\""), "UPDATE_COMPLETE");
+        return output(created, "ApiA");
     }
 
     // Catches: UpdateReplacePolicy: Retain being ignored for a replaced deployment, which deleted the old
@@ -168,11 +231,15 @@ class CloudFormationApiGatewayDeploymentReplacementIntegrationTest {
     }
 
     private String stageDeployment(String api) {
-        return client().getStage(request -> request.restApiId(api).stageName("prod")).deploymentId();
+        return stage(api).deploymentId();
     }
 
     private String stageDescription(String api) {
-        return client().getStage(request -> request.restApiId(api).stageName("prod")).description();
+        return stage(api).description();
+    }
+
+    private GetStageResponse stage(String api) {
+        return client().getStage(request -> request.restApiId(api).stageName("prod"));
     }
 
     private ApiGatewayClient client() {

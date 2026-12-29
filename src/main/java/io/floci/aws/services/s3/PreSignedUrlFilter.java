@@ -49,15 +49,6 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(PreSignedUrlFilter.class);
     private static final Set<String> PRESIGNED_AUTH_SIGNALS = SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS;
-    private static final Set<String> CHECKSUM_HEADERS_REQUIRING_SIGNATURE =
-            Set.of(
-                    "x-amz-checksum-algorithm",
-                    "x-amz-checksum-crc32",
-                    "x-amz-checksum-crc32c",
-                    "x-amz-checksum-crc64nvme",
-                    "x-amz-checksum-sha1",
-                    "x-amz-checksum-sha256",
-                    "x-amz-sdk-checksum-algorithm");
 
     private final PreSignedUrlGenerator presignGenerator;
     private final S3Service s3Service;
@@ -227,11 +218,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
                     return;
                 }
 
-                List<String> unsignedHeaders = unsignedHeadersRequiringSignature(
-                        requestContext.getHeaders().keySet(), queryParams.getFirst("X-Amz-SignedHeaders"));
-                if (!unsignedHeaders.isEmpty()) {
-                    requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
-                } else {
+                if (!refusesUnsignedHeaders(requestContext, queryParams)) {
                     requestContext.setProperty(VERIFIED_PRESIGNED_PROPERTY, new VerifiedPresigned(accessKeyId));
                 }
                 return;
@@ -259,8 +246,28 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
             if (!presignGenerator.verifySignature(method, bucket, key, amzDate, expires, signature)) {
                 requestContext.abortWith(errorResponse(403, "SignatureDoesNotMatch",
                         "The request signature we calculated does not match the signature you provided."));
+                return;
             }
+            refusesUnsignedHeaders(requestContext, queryParams);
         }
+    }
+
+    /**
+     * Refuses a request with a header its URL has to sign and did not, and says whether it did. A CloudFront
+     * distribution gives each request it relays an ID after the viewer signed the URL, so that one passes.
+     */
+    private boolean refusesUnsignedHeaders(ContainerRequestContext requestContext,
+                                           MultivaluedMap<String, String> queryParams) {
+        List<String> unsignedHeaders = unsignedHeadersRequiringSignature(
+                requestContext.getHeaders().keySet(), queryParams.getFirst("X-Amz-SignedHeaders"));
+        if (presignRelay.marks(requestContext.getHeaderString(S3PresignRelay.HEADER))) {
+            unsignedHeaders = unsignedHeaders.stream().filter(name -> !"x-amz-cf-id".equals(name)).toList();
+        }
+        if (unsignedHeaders.isEmpty()) {
+            return false;
+        }
+        requestContext.abortWith(headersNotSignedResponse(unsignedHeaders));
+        return true;
     }
 
     /**
@@ -453,6 +460,10 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         return value == null ? "" : value.trim().replaceAll(" +", " ");
     }
 
+    /**
+     * The headers of a presigned request that its URL has to sign and did not: each {@code x-amz-} header asks S3 for
+     * something, an ACL or a storage class for example, that whoever signed the URL did not allow.
+     */
     static List<String> unsignedHeadersRequiringSignature(Set<String> requestHeaderNames, String signedHeaders) {
         Set<String> normalizedSignedHeaders = List.of(signedHeaders.split(";"))
                 .stream()
@@ -461,7 +472,7 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
 
         return requestHeaderNames.stream()
                 .map(name -> name.toLowerCase(Locale.ROOT))
-                .filter(name -> CHECKSUM_HEADERS_REQUIRING_SIGNATURE.contains(name) || name.startsWith("x-amz-meta-")
+                .filter(name -> name.startsWith("x-amz-")
                         // A signed Range makes S3 require the If-Range that qualifies it to be signed too.
                         || ("if-range".equals(name) && normalizedSignedHeaders.contains("range")))
                 .filter(name -> !normalizedSignedHeaders.contains(name))

@@ -182,6 +182,13 @@ final class DynamoDbCfnCapacityScaling {
         return snapshot;
     }
 
+    /** The {@code snapshot} of the same capacities as they are now. */
+    ArrayNode now(String tableName, JsonNode snapshot, String region) {
+        ArrayNode now = MAPPER.createArrayNode();
+        snapshot.forEach(entry -> now.add(snapshot(tableName, capacity(entry), region)));
+        return now;
+    }
+
     private static ObjectNode entry(Capacity capacity) {
         return MAPPER.createObjectNode().put("index", capacity.index()).put("read", capacity.read());
     }

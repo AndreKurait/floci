@@ -304,6 +304,15 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return switch (resource.getResourceType()) {
+            case LISTENER -> listenerSettings.now(resource, false);
+            case LISTENER_RULE -> listenerSettings.now(resource, true);
+            default -> Map.of();
+        };
+    }
+
     /**
      * A replacement is undone through the cleanup record, and a target group's record of its declared
      * targets goes back with it, even when deleting the replacement fails. Without a cleanup record, a

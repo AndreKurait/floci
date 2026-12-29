@@ -48,7 +48,7 @@ class CloudTrailServiceAccountPurgeTest {
         when(factory.create(anyString(), anyString(), any())).thenAnswer(call ->
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), contexts, CLOSED));
         service = new CloudTrailService(factory, resolver, mock(IamService.class), MAPPER,
-                mock(TrailBucketAccess.class));
+                mock(TrailBucketAccess.class), mock(TrailLogGroupAccess.class));
     }
 
     /** The account's logging trail, which holds every event emitted afterwards until a flush delivers it. */

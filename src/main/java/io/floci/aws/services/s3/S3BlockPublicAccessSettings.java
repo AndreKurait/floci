@@ -67,6 +67,15 @@ record S3BlockPublicAccessSettings(
     }
 
     /**
+     * Whether {@code configurationXml} is a whole document with no element but the flags. S3 refuses a misspelled flag
+     * of a bucket, which would otherwise count as off; an access point's configuration may hold other elements.
+     */
+    static boolean holdsOnlyFlags(String configurationXml) {
+        XmlParser.XmlElement root = XmlParser.parseDocumentElementTree(configurationXml);
+        return root != null && root.children().stream().allMatch(child -> FLAGS.contains(child.name()));
+    }
+
+    /**
      * Whether each flag {@code configurationXml} sets holds an XML Schema boolean, S3 refusing a document that does not
      * "validate against our published schema"; a flag holding elements of its own holds none.
      */

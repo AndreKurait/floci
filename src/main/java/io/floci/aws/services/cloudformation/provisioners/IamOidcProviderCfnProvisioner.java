@@ -113,11 +113,7 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         Settings held = Settings.of(current);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managed = ctx.leavesTags(r) ? Set.of() : Ec2Tags.touched(owned, tags);
-        ObjectNode snapshot = MAPPER.createObjectNode().put("accountId", ctx.accountId())
-                .put("instanceArn", held.instanceArn());
-        held.clientIds().forEach(snapshot.putArray("clientIds")::add);
-        held.thumbprints().forEach(snapshot.putArray("thumbprints")::add);
-        snapshot.set("context", MAPPER.valueToTree(held.context()));
+        ObjectNode snapshot = put(MAPPER.createObjectNode().put("accountId", ctx.accountId()), held);
         CfnRollback.putTagSnapshot(snapshot, managed, current.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
@@ -235,6 +231,19 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         if (find(physicalId).isPresent()) {
             CfnDeletes.safeDelete("OIDC provider", physicalId, () -> iam.deleteOidcProvider(physicalId), NOT_FOUND);
         }
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> before.has("clientIds")
+                ? put(before, Settings.of(iam.getOidcProvider(resource.getPhysicalId()))) : before);
+    }
+
+    private static ObjectNode put(ObjectNode snapshot, Settings held) {
+        snapshot.put("instanceArn", held.instanceArn());
+        snapshot.set("clientIds", MAPPER.valueToTree(held.clientIds()));
+        snapshot.set("thumbprints", MAPPER.valueToTree(held.thumbprints()));
+        return snapshot.set("context", MAPPER.valueToTree(held.context()));
     }
 
     @Override

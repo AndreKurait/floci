@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.autoscaling.AutoScalingLaunchAccess;
 import io.floci.aws.services.autoscaling.AutoScalingQueryHandler;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
+import io.floci.aws.services.cloudformation.InstanceIdentityController;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsQueryHandler;
 import io.floci.aws.services.cognito.CognitoJsonHandler;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
@@ -173,6 +174,11 @@ public class AwsQueryController {
     }
 
     private Response dispatch(String authorization, MultivaluedMap<String, String> formParams) {
+        if (InstanceIdentityController.isIdentity(authorization)) {
+            // Only that controller takes it. Here the request would be served as one without a caller.
+            AwsException refusal = InstanceIdentityController.notSigned();
+            return xmlErrorResponse(refusal.getErrorCode(), refusal.getMessage(), refusal.getHttpStatus());
+        }
         String action = AwsQueryServiceResolver.action(formParams);
         if (action == null) {
             return xmlErrorResponse("MissingAction",
@@ -199,6 +205,10 @@ public class AwsQueryController {
             LOG.errorv(e, "Unhandled error dispatching Query action {0} for service {1}", action, service);
             response = xmlErrorResponse("InternalFailure",
                     "Unexpected error: " + AwsErrorMessages.describe(e), 500, "Receiver");
+        }
+        if (response.getMediaType() == null) {
+            // Else the caller's Accept header would name the type of an XML answer.
+            response = Response.fromResponse(response).type(MediaType.APPLICATION_XML).build();
         }
         if ("sts".equals(service)) {
             // Recorded here rather than in the handler: STS answers some refusals by throwing,
@@ -576,7 +586,8 @@ public class AwsQueryController {
 
     @GET
     @Path(QUERY_GET_PATH)
-    @Produces({MediaType.APPLICATION_XML, MediaType.TEXT_HTML})
+    // JSON as well: cfn-init accepts nothing else, and an action without a JSON answer gives its XML.
+    @Produces({MediaType.APPLICATION_XML, MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
     @RunOnVirtualThread
     public Response dispatchQueryGet(@HeaderParam("Authorization") String authorization,
                                                @Context UriInfo uriInfo,

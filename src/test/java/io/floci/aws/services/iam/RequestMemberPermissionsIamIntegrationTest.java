@@ -127,10 +127,16 @@ class RequestMemberPermissionsIamIntegrationTest {
             | {"DatabaseName":"db","TableName":"rows","PartitionValues":["one"],"ColumnNames":["id"]}
             UpdateColumnStatisticsForPartition | glue:UpdatePartition \
             | {"DatabaseName":"db","TableName":"rows","PartitionValues":["one"],"ColumnStatisticsList":[]}
+            DeleteColumnStatisticsForTable | glue:UpdateTable \
+            | {"DatabaseName":"db","TableName":"rows","ColumnName":"id"}
+            DeleteColumnStatisticsForPartition | glue:UpdatePartition \
+            | {"DatabaseName":"db","TableName":"rows","PartitionValues":["one"],"ColumnName":"id"}
             """)
     void anOperationThatNeedsAPermissionOfAnotherNameIsRefusedWithoutIt(String operation, String permission,
                                                                         String body) {
-        String own = EnforcementFixtures.statement("Allow", "glue:" + operation, "*");
+        // Deleting the table or partition is no substitute, though the API reference of the last two names that.
+        String own = EnforcementFixtures.statement("Allow", "glue:" + operation, "*") + ","
+                + EnforcementFixtures.statement("Allow", "glue:Delete*", "*");
         json(user(own), "glue", "AWSGlue." + operation, body).when().post("/").then().statusCode(400)
                 .body(containsString("is not authorized to perform: " + permission));
         json(user(own + "," + EnforcementFixtures.statement("Allow", permission, "*")), "glue",

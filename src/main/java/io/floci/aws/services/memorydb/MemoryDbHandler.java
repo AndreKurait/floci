@@ -8,9 +8,11 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequestShapeCheck;
+import io.floci.aws.services.memorydb.MemoryDbGroupService.ParameterValue;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
+import io.floci.aws.services.memorydb.model.ParameterGroup;
 import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,11 +24,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,6 +45,11 @@ public class MemoryDbHandler {
     private static final Logger LOG = Logger.getLogger(MemoryDbHandler.class);
     private static final String INVALID_PARAMETER = "InvalidParameterValueException";
     private static final int DEFAULT_PAGE_SIZE = 100;
+    private static final int MIN_GROUP_PAGE_SIZE = 20;
+    private static final Set<String> PARAMETER_GROUP_TEXT = Set.of("ParameterGroupName", "Family", "Description",
+            "NextToken", "ResourceArn", "ParameterName", "ParameterValue", "Key", "Value");
+    private static final Set<String> PARAMETER_GROUP_TEXTS = Set.of("ParameterNames", "TagKeys");
+    private static final Set<String> PARAMETER_GROUP_STRUCTURES = Set.of("Tags", "ParameterNameValues");
     /**
      * MemoryDB's request bodies, from the vendored {@code aws/memorydb-request-shapes.json}, generated from
      * botocore's MemoryDB model by {@code tools/aws/regen_memorydb_shapes.py}. MemoryDB's own wording for a boolean
@@ -50,29 +60,19 @@ public class MemoryDbHandler {
             "aws/memorydb-request-shapes.json", "MemoryDB request shapes", RequestShapeCheck.UNMEASURED_WORDING);
 
     private final MemoryDbService service;
+    private final MemoryDbGroupService groups;
     private final ObjectMapper objectMapper;
-    private final MemoryDbParameterGroupHandler parameterGroups;
 
     @Inject
-    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper,
-                           MemoryDbParameterGroupHandler parameterGroups) {
+    public MemoryDbHandler(MemoryDbService service, MemoryDbGroupService groups, ObjectMapper objectMapper) {
         this.service = service;
+        this.groups = groups;
         this.objectMapper = objectMapper;
-        this.parameterGroups = parameterGroups;
-    }
-
-    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper) {
-        this(service, objectMapper, null);
     }
 
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("MemoryDB action: {0}", action);
         try {
-            if (parameterGroups != null && MemoryDbParameterGroupTarget.claims("memorydb:" + action, request)) {
-                // Checked against the same shapes as every other operation served here.
-                SHAPES.checkKnown(action, request);
-                return parameterGroups.handle(action, request, region);
-            }
             Supplier<Response> served = switch (action) {
                 case "CreateCluster" -> () -> handleCreateCluster(request, region);
                 case "DescribeClusters" -> () -> handleDescribeClusters(request, region);
@@ -86,6 +86,13 @@ public class MemoryDbHandler {
                 case "DescribeACLs" -> () -> handleDescribeAcls(request, region);
                 case "UpdateACL" -> () -> handleUpdateAcl(request, region);
                 case "DeleteACL" -> () -> handleDeleteAcl(request, region);
+                case "CreateParameterGroup" -> () -> handleCreateParameterGroup(request, region);
+                case "DescribeParameterGroups" -> () -> handleDescribeParameterGroups(request, region);
+                case "UpdateParameterGroup" -> () -> handleUpdateParameterGroup(request, region);
+                case "ResetParameterGroup" -> () -> handleResetParameterGroup(request, region);
+                case "DeleteParameterGroup" -> () -> parameterGroupResponse(
+                        service.deleteParameterGroup(text(request, "ParameterGroupName"), region));
+                case "DescribeParameters" -> () -> handleDescribeParameters(request, region);
                 case "CreateSubnetGroup" -> () -> handleCreateSubnetGroup(request, region);
                 case "DescribeSubnetGroups" -> () -> handleDescribeSubnetGroups(request, region);
                 case "UpdateSubnetGroup" -> () -> handleUpdateSubnetGroup(request, region);
@@ -103,6 +110,9 @@ public class MemoryDbHandler {
             }
             // A number for a boolean, which IAM gives no condition key, is refused before anything reads it.
             SHAPES.checkKnown(action, request);
+            if (MemoryDbParameterGroupTarget.claims("memorydb:" + action, request)) {
+                requireParameterGroupTypes(request);
+            }
             return served.get();
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
@@ -113,6 +123,37 @@ public class MemoryDbHandler {
             return Response.status(500)
                     .entity(new AwsErrorResponse("InternalFailure", e.getMessage()))
                     .build();
+        }
+    }
+
+    /**
+     * Refuses a parameter group request with another JSON type where MemoryDB has text, a list or a structure: IAM
+     * reads the group's name and the tags of JSON strings alone, so it would decide on another request than the one
+     * served.
+     */
+    private static void requireParameterGroupTypes(JsonNode structure) {
+        for (Map.Entry<String, JsonNode> member : structure.properties()) {
+            String name = member.getKey();
+            JsonNode value = member.getValue();
+            if (value.isNull()) {
+                continue;
+            }
+            if (PARAMETER_GROUP_TEXT.contains(name)) {
+                requireType(value.isString(), name, "a string");
+            } else if (PARAMETER_GROUP_TEXTS.contains(name)) {
+                requireType(value.isArray() && value.valueStream().allMatch(JsonNode::isString), name,
+                        "a list of strings");
+            } else if (PARAMETER_GROUP_STRUCTURES.contains(name)) {
+                requireType(value.isArray() && value.valueStream().allMatch(JsonNode::isObject), name,
+                        "a list of structures");
+                value.forEach(MemoryDbHandler::requireParameterGroupTypes);
+            }
+        }
+    }
+
+    private static void requireType(boolean matches, String member, String type) {
+        if (!matches) {
+            throw new AwsException(INVALID_PARAMETER, member + " must be " + type + ".", 400);
         }
     }
 
@@ -310,39 +351,96 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleCreateParameterGroup(JsonNode request, String region) {
+        return parameterGroupResponse(service.createParameterGroup(text(request, "ParameterGroupName"),
+                text(request, "Family"), text(request, "Description"), parseTags(request.path("Tags")), region));
+    }
+
+    private Response handleDescribeParameterGroups(JsonNode request, String region) {
+        Paging paging = groupPaging(request, "max results");
+        String name = text(request, "ParameterGroupName");
+        PaginatedResult<ParameterGroup> page = page("DescribeParameterGroups", region, name, paging,
+                groups.describeParameterGroups(name, region), ParameterGroup::name);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode described = response.putArray("ParameterGroups");
+        page.items().forEach(group -> described.add(parameterGroupNode(group)));
+        putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateParameterGroup(JsonNode request, String region) {
+        List<Map.Entry<String, String>> values = new ArrayList<>();
+        for (JsonNode value : request.path("ParameterNameValues")) {
+            String name = text(value, "ParameterName");
+            if (name == null) {
+                throw new AwsException(INVALID_PARAMETER, "ParameterName is required.", 400);
+            }
+            values.add(new SimpleImmutableEntry<>(name, text(value, "ParameterValue")));
+        }
+        return parameterGroupResponse(groups.updateParameterGroup(text(request, "ParameterGroupName"), values, region));
+    }
+
+    private Response handleResetParameterGroup(JsonNode request, String region) {
+        boolean all = request.hasNonNull("AllParameters")
+                && JsonBooleanCoercion.checked(request.path("AllParameters"));
+        return parameterGroupResponse(groups.resetParameterGroup(text(request, "ParameterGroupName"), all,
+                parseStringList(request.path("ParameterNames")), region));
+    }
+
+    private Response handleDescribeParameters(JsonNode request, String region) {
+        Paging paging = groupPaging(request, "max results");
+        String name = text(request, "ParameterGroupName");
+        PaginatedResult<ParameterValue> page = page("DescribeParameters", region, name, paging,
+                groups.describeParameters(name, region), value -> value.parameter().name());
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode described = response.putArray("Parameters");
+        page.items().forEach(value -> described.add(parameterNode(value)));
+        putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
     private Response handleCreateSubnetGroup(JsonNode request, String region) {
-        return subnetGroupResponse(service.createSubnetGroup(text(request, "SubnetGroupName"),
-                text(request, "Description"), parseStringList(request.path("SubnetIds")),
-                parseTags(request.path("Tags")), region));
+        SubnetGroup created = service.createSubnetGroup(text(request, "SubnetGroupName"), text(request, "Description"),
+                parseStringList(request.path("SubnetIds")), parseTags(request.path("Tags")), region);
+        return subnetGroupResponse(subnetGroupNode(created, region));
     }
 
     private Response handleDescribeSubnetGroups(JsonNode request, String region) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("SubnetGroups");
-        Paging paging = paging(request);
+        Paging paging = groupPaging(request, "max records");
         String name = text(request, "SubnetGroupName");
         PaginatedResult<SubnetGroup> page = page("DescribeSubnetGroups", region, name, paging,
-                service.describeSubnetGroups(name, region), SubnetGroup::getName);
-        for (SubnetGroup group : page.items()) {
-            arr.add(subnetGroupNode(group));
-        }
+                groups.describeSubnetGroups(name, region), SubnetGroup::name);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode described = response.putArray("SubnetGroups");
+        page.items().forEach(group -> described.add(subnetGroupNode(group, region)));
         putNextToken(response, page);
         return Response.ok(response).build();
     }
 
     private Response handleUpdateSubnetGroup(JsonNode request, String region) {
-        return subnetGroupResponse(service.updateSubnetGroup(text(request, "SubnetGroupName"),
-                text(request, "Description"), parseStringList(request.path("SubnetIds")), region));
+        SubnetGroup updated = groups.updateSubnetGroup(text(request, "SubnetGroupName"), text(request, "Description"),
+                parseStringList(request.path("SubnetIds")), region);
+        return subnetGroupResponse(subnetGroupNode(updated, region));
     }
 
+    /** AWS leaves the network types out of a deleted group. */
     private Response handleDeleteSubnetGroup(JsonNode request, String region) {
-        return subnetGroupResponse(service.deleteSubnetGroup(text(request, "SubnetGroupName"), region));
+        ObjectNode deleted = subnetGroupNode(
+                service.deleteSubnetGroup(text(request, "SubnetGroupName"), region), region);
+        deleted.remove("SupportedNetworkTypes");
+        deleted.path("Subnets").forEach(subnet -> ((ObjectNode) subnet).remove("SupportedNetworkTypes"));
+        return subnetGroupResponse(deleted);
     }
 
-    private Response subnetGroupResponse(SubnetGroup group) {
-        ObjectNode response = objectMapper.createObjectNode();
-        response.set("SubnetGroup", subnetGroupNode(group));
-        return Response.ok(response).build();
+    /** The page of a list of groups or parameters, whose size AWS keeps between 20 and 100. */
+    private static Paging groupPaging(JsonNode request, String named) {
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", INVALID_PARAMETER);
+        if (maxResults != null && (maxResults < MIN_GROUP_PAGE_SIZE || maxResults > DEFAULT_PAGE_SIZE)) {
+            throw new AwsException(INVALID_PARAMETER, "Invalid value for " + named + ". Must be between "
+                    + MIN_GROUP_PAGE_SIZE + " and " + DEFAULT_PAGE_SIZE, 400);
+        }
+        return new Paging(maxResults == null ? DEFAULT_PAGE_SIZE : maxResults,
+                Pagination.parseNextToken(request, "NextToken", INVALID_PARAMETER));
     }
 
     private Response handleListTags(JsonNode request) {
@@ -381,7 +479,10 @@ public class MemoryDbHandler {
             node.put("SubnetGroupName", cluster.getSubnetGroupName());
         }
         node.put("TLSEnabled", cluster.isTlsEnabled());
-        putText(node, "ParameterGroupName", cluster.getParameterGroupName());
+        if (cluster.getParameterGroupName() != null) {
+            node.put("ParameterGroupName", cluster.getParameterGroupName());
+            node.put("ParameterGroupStatus", "in-sync");
+        }
         putText(node, "MaintenanceWindow", cluster.getMaintenanceWindow());
         putText(node, "SnapshotWindow", cluster.getSnapshotWindow());
         putText(node, "SnsTopicArn", cluster.getSnsTopicArn());
@@ -410,6 +511,61 @@ public class MemoryDbHandler {
         if (value != null) {
             node.put(name, value);
         }
+    }
+
+    private Response parameterGroupResponse(ParameterGroup group) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ParameterGroup", parameterGroupNode(group));
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode parameterGroupNode(ParameterGroup group) {
+        return objectMapper.createObjectNode()
+                .put("Name", group.name())
+                .put("Family", group.family())
+                .put("Description", group.description())
+                .put("ARN", group.arn());
+    }
+
+    private ObjectNode parameterNode(ParameterValue value) {
+        ObjectNode node = objectMapper.createObjectNode().put("Name", value.parameter().name());
+        if (value.value() != null) {
+            node.put("Value", value.value());
+        }
+        node.put("Description", value.parameter().description());
+        node.put("Source", value.set() ? "user" : "system");
+        node.put("DataType", value.parameter().dataType());
+        if (value.parameter().allowedValues() != null) {
+            node.put("AllowedValues", value.parameter().allowedValues());
+        }
+        return node.put("MinimumEngineVersion", value.minimumEngineVersion());
+    }
+
+    private Response subnetGroupResponse(ObjectNode group) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("SubnetGroup", group);
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode subnetGroupNode(SubnetGroup group, String region) {
+        ObjectNode node = objectMapper.createObjectNode().put("Name", group.name());
+        if (group.description() != null) {
+            node.put("Description", group.description());
+        }
+        node.put("VpcId", group.vpcId());
+        ArrayNode subnets = node.putArray("Subnets");
+        List<Set<String>> supported = new ArrayList<>();
+        for (SubnetGroup.Member member : group.subnets()) {
+            ObjectNode subnet = subnets.addObject().put("Identifier", member.identifier());
+            subnet.putObject("AvailabilityZone").put("Name", member.availabilityZone());
+            ArrayNode types = subnet.putArray("SupportedNetworkTypes");
+            supported.add(groups.networkTypes(member, region));
+            supported.getLast().forEach(types::add);
+        }
+        node.put("ARN", group.arn());
+        ArrayNode types = node.putArray("SupportedNetworkTypes");
+        new TreeSet<>(MemoryDbGroupService.sharedNetworkTypes(supported)).forEach(types::add);
+        return node;
     }
 
     private ObjectNode userNode(User user) {
@@ -453,23 +609,6 @@ public class MemoryDbHandler {
         if (acl.getArn() != null) {
             node.put("ARN", acl.getArn());
         }
-        return node;
-    }
-
-    private ObjectNode subnetGroupNode(SubnetGroup group) {
-        ObjectNode node = objectMapper.createObjectNode();
-        node.put("Name", group.getName());
-        if (group.getDescription() != null) {
-            node.put("Description", group.getDescription());
-        }
-        node.put("VpcId", group.getVpcId());
-        ArrayNode subnets = node.putArray("Subnets");
-        group.getSubnetAvailabilityZones().forEach((id, zone) -> {
-            ObjectNode subnet = subnets.addObject();
-            subnet.put("Identifier", id);
-            subnet.putObject("AvailabilityZone").put("Name", zone);
-        });
-        node.put("ARN", group.getArn());
         return node;
     }
 

@@ -98,11 +98,13 @@ class CloudFormationRdsGroupsIntegrationTest {
 
     private static String groups(String parameters) {
         String property = parameters == null ? "" : ", \"Parameters\": " + parameters;
+        // A DB cluster parameter group has to have the property.
+        String required = parameters == null ? ", \"Parameters\": {}" : property;
         return """
                   "InstanceGroup": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {
                     "Description": "g", "Family": "postgres16"%s}},
                   "ClusterGroup": {"Type": "AWS::RDS::DBClusterParameterGroup", "Properties": {
-                    "Description": "g", "Family": "aurora-postgresql16"%s}}""".formatted(property, property);
+                    "Description": "g", "Family": "aurora-postgresql16"%s}}""".formatted(property, required);
     }
 
     private Map<String, String> instanceParameters(Stack created) {

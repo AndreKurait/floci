@@ -132,14 +132,7 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
 
     @Test
     void aLaunchPassesTheRoleOfItsTemplatesProfile() {
-        String role = named("launched");
-        EnforcementFixtures.createRole(cleanup, port(), account, "/", role, TRUST_EC2, NOTHING);
-        iam("CreateInstanceProfile", "InstanceProfileName", role).statusCode(200);
-        iam("AddRoleToInstanceProfile", "InstanceProfileName", role, "RoleName", role).statusCode(200);
-        cleanup.register(() -> {
-            iam("RemoveRoleFromInstanceProfile", "InstanceProfileName", role, "RoleName", role);
-            iam("DeleteInstanceProfile", "InstanceProfileName", role);
-        });
+        String role = profile("launched");
         version(data(groups.get(2)).iamInstanceProfile(profile -> profile.name(role)));
 
         String latest = launch("\"LaunchTemplateId\":\"" + template + "\"", "$Latest", "");
@@ -176,6 +169,119 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
                 + "\",\"InstanceType\":\"t3.micro\""), RUN, "");
         deleteStack(root);
         deploy("CreateStack", caller(STACKS_ONLY, fromTemplate), launch(named, "1", ""), "CREATE_COMPLETE");
+    }
+
+    /**
+     * The keys of the metadata options, the market and the public address of a launch, which no member of what it makes
+     * is named as, hold in a stack too, and a change of the options is checked on those it asks for.
+     */
+    @Test
+    void aLaunchIsCheckedOnItsMetadataOptionsItsMarketAndItsPublicAddress() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String tokens = conditional("Deny", "instance/*", "StringNotEquals", "ec2:MetadataHttpTokens", "required");
+        String required = ",\"MetadataOptions\":{\"HttpTokens\":\"required\"}";
+        assertCreateRefused(launcher(tokens), launch(named, "1", ""), RUN, arn("instance/*"));
+        deleteStack(root);
+        deploy("CreateStack", launcher(tokens), launch(named, "1", required), "CREATE_COMPLETE");
+        String change = "ec2:ModifyInstanceMetadataOptions";
+        Map<String, String> keeping = launcher(allow(change), tokens.replace(RUN, change));
+        // Without its options an instance has those of a launch that gives none again.
+        for (String options : List.of(required.replace("required", "optional"), "")) {
+            deploy("UpdateStack", keeping, launch(named, "1", options), "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + change));
+        }
+        deploy("UpdateStack", keeping, launch(named, "1", required.replace("}", ",\"HttpPutResponseHopLimit\":2}")),
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+
+        version(data(groups.getFirst()).instanceMarketOptions(market -> market.marketType("spot")));
+        String onDemand = conditional("Deny", "instance/*", "StringNotEquals", "ec2:InstanceMarketType", "on-demand");
+        assertEquals("UnauthorizedOperation", direct(launcher(onDemand), "4"));
+        assertCreateRefused(launcher(onDemand), launch(named, "4", ""), RUN, arn("instance/*"));
+        deleteStack(root);
+        deploy("CreateStack", launcher(onDemand), launch(named, "1", ""), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String placed = ",\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"SubnetId\":\"" + subnet
+                + "\",\"AssociatePublicIpAddress\":%s}]";
+        String closed = conditional("Deny", "network-interface/*", "Bool", "ec2:AssociatePublicIpAddress", "true");
+        assertCreateRefused(launcher(closed), launch(named, "1", placed.formatted("true")), RUN,
+                arn("network-interface/*"));
+        deleteStack(root);
+        deploy("CreateStack", launcher(closed), launch(named, "1", placed.formatted("false")), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        // An instance without options of its own again takes its template's, not what it has.
+        version(data(groups.getFirst()).metadataOptions(options -> options.httpTokens("required")));
+        deploy("CreateStack", root, launch(named, "5", required.replace("required", "optional")), "CREATE_COMPLETE");
+        deploy("UpdateStack", keeping, launch(named, "5", ""), "UPDATE_COMPLETE");
+    }
+
+    /** By the profile a stack's instance names, or its template does. */
+    @Test
+    void aLaunchIsCheckedOnTheProfileOfItsInstance() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String web = profile("web");
+        String other = profile("other");
+        version(data(groups.getFirst()).iamInstanceProfile(profile -> profile.name(web)));
+        Map<String, String> caller = launcher(allow("iam:PassRole"), conditional("Deny", "instance/*", "ArnNotLike",
+                "ec2:InstanceProfile", "arn:aws:iam::" + account + ":instance-profile/" + web));
+
+        assertCreateRefused(caller, launch(named, "4", ",\"IamInstanceProfile\":\"" + other + "\""), RUN,
+                arn("instance/*"));
+        deleteStack(root);
+        deploy("CreateStack", caller, launch(named, "4", ""), "CREATE_COMPLETE");
+        deleteStack(root);
+        deploy("CreateStack", caller, launch(named, "1", ",\"IamInstanceProfile\":\"" + web + "\""),
+                "CREATE_COMPLETE");
+    }
+
+    /** A stack's key pair by the type it asks for, and its change of an instance's profile by the new one. */
+    @Test
+    void aKeyPairAndANewProfileOfAStackAreCheckedOnWhatTheyAskFor() {
+        String curves = "{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateKeyPair\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"StringEquals\":{\"ec2:KeyPairType\":\"ed25519\"}}}";
+        String others = allow("ec2:DeleteKeyPair", "ssm:PutParameter", "ssm:DeleteParameter", "ssm:GetParameters",
+                "ssm:AddTagsToResource", "ec2:CreateTags");
+        Map<String, String> caller = caller(STACKS_ONLY, curves, others);
+        String pair = "\"KeyName\":\"" + named("pair") + "\"";
+        String curved = resource("AWS::EC2::KeyPair", pair + ",\"KeyType\":\"ed25519\"");
+        assertCreateRefused(caller, resource("AWS::EC2::KeyPair", pair), "ec2:CreateKeyPair", ":key-pair/");
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:CreateKeyPair"), curves.replace("Allow", "Deny"), others),
+                curved, "ec2:CreateKeyPair", ":key-pair/");
+        deleteStack(root);
+        deploy("CreateStack", caller, curved, "CREATE_COMPLETE");
+        deleteStack(root);
+
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String profile = ",\"IamInstanceProfile\":\"%s\"";
+        String web = profile("web");
+        String other = profile("other");
+        String further = profile("further");
+        String replace = "ec2:ReplaceIamInstanceProfileAssociation";
+        deploy("CreateStack", root, launch(named, "1", profile.formatted(web)), "CREATE_COMPLETE");
+        Map<String, String> changer = launcher(allow("iam:PassRole", "iam:GetInstanceProfile"),
+                conditional("Allow", "instance/*", "ArnLike", "ec2:NewInstanceProfile",
+                        "arn:aws:iam::" + account + ":instance-profile/" + other).replace(RUN, replace));
+        deploy("UpdateStack", changer, launch(named, "1", profile.formatted(further)), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + replace));
+        deploy("UpdateStack", changer, launch(named, "1", profile.formatted(other)), "UPDATE_COMPLETE");
+    }
+
+    /** The name of an instance profile holding a role of that name. */
+    private String profile(String stem) {
+        String name = named(stem);
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", name, TRUST_EC2, NOTHING);
+        iam("CreateInstanceProfile", "InstanceProfileName", name).statusCode(200);
+        iam("AddRoleToInstanceProfile", "InstanceProfileName", name, "RoleName", name).statusCode(200);
+        cleanup.register(() -> {
+            iam("RemoveRoleFromInstanceProfile", "InstanceProfileName", name, "RoleName", name);
+            iam("DeleteInstanceProfile", "InstanceProfileName", name);
+        });
+        return name;
     }
 
     /** AWS does not say which tags of a stack its request has, so a condition on one never refuses it. */

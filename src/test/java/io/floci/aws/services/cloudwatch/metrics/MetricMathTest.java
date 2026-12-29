@@ -9,8 +9,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -265,6 +267,59 @@ class MetricMathTest {
                 : value.toString()).collect(Collectors.joining(" ")));
     }
 
+    /** The values of AWS's own examples: first and second are those of the operators, m1 to m3 those of IF. */
+    private static final Map<String, List<Double>> EXAMPLES = Map.of(
+            "first", Arrays.asList(30.0, 20.0, 0.0, 0.0, null), "second", Arrays.asList(20.0, null, 20.0, null, null),
+            "m1", Arrays.asList(1.0, 1.0, 0.0, 0.0, null), "m2", Arrays.asList(30.0, null, 0.0, 0.0, 30.0),
+            "m3", Arrays.asList(0.0, 0.0, 20.0, null, 20.0));
+
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', quoteCharacter = '~', value = {
+            "(first < second) ; 0 0 1 0 -", "(first >= 30) ; 1 0 0 0 -", "(first > 15 AND second > 15) ; 1 0 0 0 -",
+            "first > 15 && second > 15 ; 1 0 0 0 -", "first == 0 OR second == 20 ; 1 0 1 1 -", "first==0||second==20 ; 1 0 1 1 -",
+            "first != 20 ; 1 0 1 1 -", "first <= 20 ; 0 1 1 1 -", "first == 30 OR first == 20 AND second == 20 ; 1 0 0 0 -",
+            "first + 1 > 5 * 5 ; 1 0 0 0 -", "first > (1/0) ; - - - - -", "first * (2 > 1) ; 30 20 0 0 -",
+            "IF(m1, m2, m3) ; 30 0 20 0 -", "IF(m1, 5, m3) ; 5 5 20 - -", "IF(m1, m2, 5) ; 30 0 5 5 -", "IF(m1, m2) ; 30 0 - - -",
+            "IF(m1, 7, 5) ; 7 7 5 5 -", "IF(first < 25, first) ; - 20 0 0 -", "IF(1, m2, m3) ; 30 - 0 0 30",
+            "IF(0, m2, m3) ; 0 0 20 - 20", "IF(0, m2) ; - - - - -", "IF(-1, m2) ; 30 - 0 0 30",
+            "IF(first >= 10, 100 * (second / first), 0) ; 66.66666666666666 0 0 0 -",
+            "IF(first > 0 AND FILL(second, 0) == 0, 0, 1) ; 1 0 1 1 1", "IF(m1, 1, 0) + IF(m1, 0, 1) ; 1 1 1 1 -",
+            "SUM(METRICS()) ; 81 21 40 0 50", "MAX(METRICS(\"m\")) ; 30 1 20 0 30", "SUM(METRICS('first')) ; 30 20 0 0 -",
+            "SUM([METRICS(\"m1\"), METRICS(\"m2\")]) ; 31 1 0 0 30"})
+    void comparesChoosesAndTakesAllMetricsAsAwsDocumentsIt(String expression, String expected) {
+        List<MetricDataQuery> queries = new ArrayList<>();
+        queries.add(expression("answer", expression, true));
+        EXAMPLES.keySet().forEach(id -> queries.add(metric(id, 60)));
+        MetricDataResult result = new MetricMath(queries).evaluate(START, START.plusSeconds(300), metric -> {
+            Map<Instant, Double> samples = new HashMap<>();
+            for (int minute = 0; minute < 5; minute++) {
+                Double value = EXAMPLES.get(metric.metricName()).get(minute);
+                if (value != null) {
+                    samples.put(START.plusSeconds(60L * minute), value);
+                }
+            }
+            return samples;
+        }, metric -> 100).getFirst();
+
+        List<String> actual = new ArrayList<>(Collections.nCopies(5, "-"));
+        for (int i = 0; i < result.timestamps().size(); i++) {
+            double value = result.values().get(i);
+            actual.set((int) Duration.between(START, result.timestamps().get(i)).toMinutes(),
+                    value % 1 == 0 ? String.valueOf((long) value) : String.valueOf(value));
+        }
+        assertEquals(expected, String.join(" ", actual));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"IF(a)", "IF(a, b, c, a)", "IF(1, 2, 3)", "IF(1, a, 2)", "IF([a, b], 1, 0)", "IF(a, [a, b])", "if(a, b)",
+            "IF(a > 1, slow)", "a > slow", "[a, b] > 1", "METRICS(\"a\") > 1", "1 > 2", "a = 1", "a < b < c", "a >", "a AND", "a ANDb",
+            "a and b", "METRICS()", "SUM(METRICS(\"absent\"))", "SUM(METRICS(\"\"))", "SUM(METRICS(a))", "SUM(METRICS(\"a))", "SUM(METRICS())"})
+    void rejectsChoicesAndComparisonsOfTheWrongShape(String expression) {
+        AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(
+                expression("answer", expression, true), metric("a", 60), metric("b", 60), metric("c", 60), metric("slow", 300))));
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
     @Test
     void anAlarmWatchesTheHighestOfSeveralSeries() {
         MetricMath plan = new MetricMath(List.of(expression("failures",
@@ -372,6 +427,40 @@ class MetricMathTest {
         MetricMath plan = new MetricMath(queries);
         AwsException failure = assertThrows(AwsException.class, () -> plan.evaluate(START,
                 START.plusSeconds(100800), metric -> Map.of(), metric -> 100));
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
+    @Test
+    void aMetricOfAnInsightRuleHasThePeriodOfItsQuery() {
+        MetricMath plan = new MetricMath(List.of(
+                new MetricDataQuery("rule", null, "INSIGHT_RULE_METRIC(\"busy-clients\", 'UniqueContributors')", null,
+                        false, 300, null),
+                expression("answer", "rule * 2", true)));
+
+        assertEquals(300, plan.alarmPeriod(null));
+        MetricDataResult result = plan.evaluate(START.plusSeconds(1), START.plusSeconds(600), metric -> Map.of(),
+                metric -> 100, (rule, metric, start, period) -> {
+                    assertEquals(List.of("busy-clients", "UniqueContributors", START, 300),
+                            List.of(rule, metric, start, period));
+                    return Map.of(start, 3.0, start.plusSeconds(period), 0.0);
+                }).getFirst();
+        assertEquals(List.of(START, START.plusSeconds(300)), result.timestamps());
+        assertEquals(List.of(6.0, 0.0), result.values());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") |",
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") | 90",
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") | 0",
+            "INSIGHT_RULE_METRIC(\"rule\", \"Contributors\")       | 60",
+            "INSIGHT_RULE_METRIC(\"rule\")                         | 60",
+            "INSIGHT_RULE_METRIC(rule, \"Sum\")                    | 60"})
+    void anInsightRuleMetricNeedsAPeriodARuleAndOneOfItsMetrics(String expression, Integer period) {
+        MetricDataQuery query = new MetricDataQuery("answer", null, expression, null, true, period, null);
+
+        AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(query)));
+
         assertEquals("InvalidParameterValue", failure.getErrorCode());
     }
 

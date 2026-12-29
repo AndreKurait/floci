@@ -297,11 +297,19 @@ public class RoleResourceAccessAuthorizer {
             }
             List<Set<String>> notTaken = own && !passed.contains(check)
                     ? RequestChecks.tagKeysNotTaken(operation, check.resource(), resources) : List.of(Set.of());
+            // What the request asks for of what EC2 holds; what it makes, or doesn't say, stays open.
+            Map<String, String> asks = operation != null && operation.startsWith("ec2:") && !makes.orElse(false)
+                    && !resource.contains(ANY_RESOURCE) && conditionContext.holds(resource)
+                    ? request.parameters() : Map.of();
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
-                        ? conditionContext.withEc2EntryContext(action, resource, region, accountId, keys) : keys;
+                        ? conditionContext.withEc2EntryContext(action, resource, region, accountId, asks, keys) : keys;
                 Map<String, List<String>> context = new LinkedHashMap<>(
                         conditionContext.withResourceContext(known, action, resource));
+                if (action.startsWith("ec2:")) {
+                    // The request may ask for another value than the resource has, which only the whole of it says.
+                    IamConditionContextResolver.keysNotAskedFor(action, resource, asks).forEach(context::remove);
+                }
                 needed.known().forEach(context::putIfAbsent);
                 // The value a key has on a request without its member is none where the request may have it otherwise.
                 needed.open().stream().filter(key -> IamConditionContextResolver.isDefaulted(
@@ -471,8 +479,8 @@ public class RoleResourceAccessAuthorizer {
             return resource;
         }
         List<String> formats = RequestResources.arnFormatsOf(operation);
-        List<String> meant = held.stream().filter(arn -> IamPolicyEvaluator.matchesOpen(arn, resource, false, false)
-                && formats.stream().anyMatch(format -> RequestResources.describes(format, arn))).toList();
+        List<String> meant = held.stream().filter(arn -> IamPolicyEvaluator.matchesOpen(arn, resource, false, false,
+                true) && formats.stream().anyMatch(format -> RequestResources.describes(format, arn))).toList();
         return meant.size() == 1 ? meant.getFirst() : resource;
     }
 
@@ -617,6 +625,9 @@ public class RoleResourceAccessAuthorizer {
                         operation, check.resource(), request.form(), region, accountId,
                         conditionContext.withEc2EntryContext(operation, check.resource(), region, accountId,
                                 request.form(), requestKeys)));
+            } else if (operation.startsWith("ec2:")) {
+                keys = conditionContext.withEc2EntryContext(check.action(), check.resource(), region, accountId,
+                        request.parameters(), requestKeys);
             } else if (taggingApiWrite || check.action().startsWith("ec2:")) {
                 keys = conditionContext.withEc2EntryContext(check.action(), check.resource(), region, accountId,
                         requestKeys);

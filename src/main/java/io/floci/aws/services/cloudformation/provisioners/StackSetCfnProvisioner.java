@@ -255,6 +255,19 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR, before -> RequestScopes.callAs(
+                CfnRollback.snapshotText(before, "account"), CfnRollback.snapshotText(before, "region"), () -> {
+                    StackSetService stackSets = stackSetService.get();
+                    StackSet held = stackSets.describeStackSet(
+                            CfnRollback.snapshotText(before.path("stackSet"), "stackSetName"));
+                    before.set("targets", MAPPER.valueToTree(deployedTargets(stackSets, held.getStackSetName(),
+                            SERVICE_MANAGED.equals(held.getPermissionModel()))));
+                    return before.set("stackSet", MAPPER.valueToTree(held));
+                }));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }

@@ -1,13 +1,18 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -19,6 +24,9 @@ class S3ObjectLockIntegrationTest {
     private static final String PLAIN_BUCKET = "object-lock-plain";
     private static final String NO_LOCK_BUCKET = "object-lock-disabled";
     private static final String LOCK_BUCKET = "object-lock-enabled";
+
+    @Inject
+    S3Service s3Service;
 
     // --- plain bucket (no object-lock header) ---
 
@@ -267,14 +275,10 @@ class S3ObjectLockIntegrationTest {
     @Test
     @Order(17)
     void putObjectWithExpiredComplianceRetention() {
-        given()
-            .header("x-amz-object-lock-mode", "COMPLIANCE")
-            .header("x-amz-object-lock-retain-until-date", "2020-01-01T00:00:00Z")
-            .body("expired compliance object")
-        .when()
-            .put("/" + LOCK_BUCKET + "/expired-compliance-object.txt")
-        .then()
-            .statusCode(200);
+        // A request can't ask for a date that has passed, so the retention that has run out is stored directly.
+        s3Service.putObject(LOCK_BUCKET, "expired-compliance-object.txt", "expired".getBytes(StandardCharsets.UTF_8),
+                "text/plain", null, new PutObjectOptions().withObjectLockMode("COMPLIANCE")
+                        .withRetainUntilDate(Instant.parse("2020-01-01T00:00:00Z")));
     }
 
     @Test
@@ -450,8 +454,8 @@ class S3ObjectLockIntegrationTest {
     @Test
     @Order(24)
     void objectLockHeadersAreCheckedOnEveryObjectCreation() {
-        // The errors S3 was recorded answering: a mode and a date come together, and the mode is one
-        // S3 knows. The unparseable date was not recorded, and is refused the same way.
+        // The errors S3 was recorded answering: a mode and a date come together, the mode is one S3
+        // knows, and the date is a timestamp in the future.
         String copySource = "/" + LOCK_BUCKET + "/copy-lock-source.txt";
         for (String[] request : new String[][] {{"put", null}, {"copy", copySource}, {"upload", null}}) {
             assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", null,
@@ -461,7 +465,11 @@ class S3ObjectLockIntegrationTest {
             assertInvalidLockHeaders(request[0], request[1], "BAD-VALUE", "2099-01-01T00:00:00Z",
                     "x-amz-object-lock-mode", "BAD-VALUE", "Unknown wormMode directive.");
             assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", "next-week",
-                    "x-amz-object-lock-retain-until-date", "next-week", "ISO 8601");
+                    "x-amz-object-lock-retain-until-date", "next-week",
+                    "The retain until date must be provided in ISO 8601 format");
+            assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", "2020-01-01T00:00:00Z",
+                    "x-amz-object-lock-retain-until-date", "2020-01-01T00:00:00Z",
+                    "The retain until date must be in the future!");
         }
     }
 
@@ -612,6 +620,227 @@ class S3ObjectLockIntegrationTest {
         given().body(versioning("Suspended")).when().put("/" + bucket + "?versioning").then().statusCode(409)
             .body(containsString("<Code>InvalidBucketState</Code>"));
         assertVersioning(bucket, "Enabled");
+    }
+
+    // --- bodies that are not one whole document ---
+
+    @Test
+    @Order(32)
+    void anObjectLockConfigurationThatIsCutOffKeepsTheDefaultRetention() {
+        String bucket = "object-lock-broken-configuration";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String enabled = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>";
+        String rule = "<Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>7</Days></DefaultRetention></Rule>";
+        given().body(enabled + rule + "</ObjectLockConfiguration>")
+                .when().put("/" + bucket + "?object-lock").then().statusCode(200);
+
+        for (String body : new String[] {enabled, enabled + "<Rule><DefaultRetention><Mode>COMPLIANCE</Mode>",
+                enabled + rule.replace("7", "1"), "<Other/>", "Enabled", ""}) {
+            assertMalformed(given().body(body).when().put("/" + bucket + "?object-lock"));
+        }
+
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(200)
+                .body("ObjectLockConfiguration.Rule.DefaultRetention.Mode", equalTo("GOVERNANCE"))
+                .body("ObjectLockConfiguration.Rule.DefaultRetention.Days", equalTo("7"));
+    }
+
+    @Test
+    @Order(33)
+    void anObjectLockConfigurationThatIsCutOffDoesNotTurnObjectLockOn() {
+        String bucket = "object-lock-broken-first-configuration";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body(versioning("Enabled")).when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+        assertMalformed(given().body("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>")
+                .when().put("/" + bucket + "?object-lock"));
+
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(404)
+                .body("Error.Code", equalTo("ObjectLockConfigurationNotFoundError"));
+    }
+
+    @Test
+    @Order(34)
+    void aLegalHoldBodyThatIsCutOffKeepsTheHold() {
+        String bucket = "object-lock-broken-legal-hold";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String path = "/" + bucket + "/held.txt";
+        given().header("x-amz-object-lock-legal-hold", "ON").body("x").when().put(path).then().statusCode(200);
+
+        for (String body : new String[] {"<LegalHold><Status>OFF</Status>",
+                "<LegalHold><Status>OFF</Status></LegalHold>x", "<Other><Status>OFF</Status></Other>", "OFF", ""}) {
+            assertMalformed(given().body(body).when().put(path + "?legal-hold"));
+        }
+
+        given().when().get(path + "?legal-hold").then().statusCode(200).body("LegalHold.Status", equalTo("ON"));
+    }
+
+    // --- values S3 refuses, with the answers it was recorded giving ---
+
+    @Test
+    @Order(35)
+    void aDefaultRetentionThatIsNotWholeKeepsTheOneInPlace() {
+        String bucket = "object-lock-configuration-values";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode><Days>7</Days>").then().statusCode(200);
+
+        for (String retention : new String[] {"", "<Days>1</Days>", "<Years>1</Years>",
+                "<Mode>GOVERNANCE</Mode><Days>1</Days><Years>1</Years>", "<Mode>GOVERNANCE</Mode><Days>abc</Days>",
+                "<Mode>GOVERNANCE</Mode><Period>1</Period>", "<Mode></Mode><Days>1</Days>",
+                "<Mode>FOREVER</Mode><Days>1</Days>", "<Mode>governance</Mode><Days>1</Days>"}) {
+            assertMalformed(putDefaultRetention(bucket, retention));
+        }
+        String enabled = "<ObjectLockEnabled>Enabled</ObjectLockEnabled>";
+        for (String configuration : new String[] {"", enabled + "<Rule></Rule>",
+                "<ObjectLockEnabled>Disabled</ObjectLockEnabled>", "<ObjectLockEnabled>enabled</ObjectLockEnabled>",
+                "<Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>1</Days></DefaultRetention></Rule>",
+                enabled + "<Mode>GOVERNANCE</Mode><Days>1</Days>"}) {
+            assertMalformed(given().body("<ObjectLockConfiguration>" + configuration + "</ObjectLockConfiguration>")
+                    .when().put("/" + bucket + "?object-lock"));
+        }
+        putDefaultRetention(bucket, "<Mode>COMPLIANCE</Mode>").then().statusCode(400)
+                .body("Error.Code", equalTo("InvalidRequest"))
+                .body("Error.Message", equalTo("DefaultRetention must specify a fixed retention (Days or Years) or "
+                        + "a DefaultEventHold."));
+        assertPeriodRefused(putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode><Days>0</Days>"), "Days", "0");
+        assertPeriodRefused(putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode><Days>-1</Days>"), "Days", "-1");
+        assertPeriodRefused(putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode><Years></Years>"), "Years", "0");
+
+        assertDefaultRetention(bucket, "GOVERNANCE", "Days", "7");
+    }
+
+    @Test
+    @Order(36)
+    void aRefusedFirstConfigurationDoesNotTurnObjectLockOn() {
+        String bucket = "object-lock-first-configuration-values";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body(versioning("Enabled")).when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+        assertPeriodRefused(putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode><Days>0</Days>"), "Days", "0");
+        putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode>").then().statusCode(400);
+
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(404)
+                .body("Error.Code", equalTo("ObjectLockConfigurationNotFoundError"));
+    }
+
+    /** S3 takes a default event hold with a period, with a mode alone and on its own. */
+    @Test
+    @Order(37)
+    void aDefaultEventHoldIsNotRefused() {
+        String bucket = "object-lock-event-hold";
+        String eventHold = "<DefaultEventHold><Days>5</Days></DefaultEventHold>";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+
+        putDefaultRetention(bucket, "<Mode>GOVERNANCE</Mode>" + eventHold).then().statusCode(200);
+        assertDefaultRetention(bucket, "GOVERNANCE", "Days", "5");
+        putDefaultRetention(bucket, "<Mode>COMPLIANCE</Mode>" + eventHold + "<Years>1</Years>").then().statusCode(200);
+        assertDefaultRetention(bucket, "COMPLIANCE", "Years", "1");
+        putDefaultRetention(bucket, eventHold).then().statusCode(200);
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(200)
+                .body(not(containsString("DefaultRetention")));
+    }
+
+    @Test
+    @Order(38)
+    void aLegalHoldThatIsNeitherOnNorOffKeepsTheHold() {
+        String bucket = "object-lock-legal-hold-values";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String path = "/" + bucket + "/held.txt";
+        given().header("x-amz-object-lock-legal-hold", "ON").body("x").when().put(path).then().statusCode(200);
+
+        for (String hold : new String[] {"<Status>off</Status>", "<Status>MAYBE</Status>", "<Status></Status>",
+                "<Status>OFF<Note/></Status>", "<Status> OFF </Status>", "<Hold><Status>OFF</Status></Hold>",
+                "<Status>OFF</Status><Note/>", ""}) {
+            assertMalformed(given().body("<LegalHold>" + hold + "</LegalHold>").when().put(path + "?legal-hold"));
+        }
+        given().when().get(path + "?legal-hold").then().statusCode(200).body("LegalHold.Status", equalTo("ON"));
+
+        given().body("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<s3:LegalHold "
+                        + "xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n  <s3:Status>OFF</s3:Status>\n"
+                        + "</s3:LegalHold>\n")
+                .when().put(path + "?legal-hold").then().statusCode(200);
+        given().when().get(path + "?legal-hold").then().statusCode(200).body("LegalHold.Status", equalTo("OFF"));
+    }
+
+    @Test
+    @Order(39)
+    void aLegalHoldHeaderThatIsNeitherOnNorOffCreatesNothing() {
+        String bucket = "object-lock-legal-hold-headers";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String source = "/" + bucket + "/source.txt";
+        given().body("source").when().put(source).then().statusCode(200);
+
+        for (String operation : new String[] {"put", "copy", "upload"}) {
+            String path = "/" + bucket + "/refused-" + operation + ".txt";
+            for (String hold : new String[] {"on", "MAYBE"}) {
+                createObject(operation, path, source, given().header("x-amz-object-lock-legal-hold", hold)).then()
+                        .statusCode(400)
+                        .body("Error.Code", equalTo("InvalidArgument"))
+                        .body("Error.Message", equalTo("Legal Hold must be either of 'ON' or 'OFF'"))
+                        .body("Error.ArgumentName", equalTo("x-amz-object-lock-legal-hold"))
+                        .body("Error.ArgumentValue", equalTo(hold));
+            }
+            given().when().head(path).then().statusCode(404);
+        }
+        given().when().get("/" + bucket + "?uploads").then().statusCode(200)
+                .body(not(containsString("<UploadId>")));
+    }
+
+    @Test
+    @Order(40)
+    void aRetentionThatHoldsNothingKeepsTheOneInPlace() {
+        String bucket = "object-lock-retention-values";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String path = "/" + bucket + "/kept.txt";
+        given().header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2099-01-01T00:00:00Z")
+                .body("x").when().put(path).then().statusCode(200);
+
+        putRetention(path, "<Mode>GOVERNANCE</Mode><RetainUntilDate>2000-01-01T00:00:00.000Z</RetainUntilDate>")
+                .then().statusCode(400)
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", equalTo("The retain until date must be in the future!"))
+                .body("Error.ArgumentName", equalTo("RetainUntilDate"))
+                .body("Error.ArgumentValue", equalTo("Fri Dec 31 16:00:00 PST 1999"));
+        putRetention(path, "<EventHold>ON</EventHold><EventHoldDuration><Days>1</Days></EventHoldDuration>")
+                .then().statusCode(501).body("Error.Code", equalTo("NotImplemented"));
+        assertMalformed(putRetention(path, "<RetainUntilDate>2000-01-01T00:00:00.000Z</RetainUntilDate>"));
+        putRetention("/" + bucket + "/missing.txt", "<EventHold>ON</EventHold>")
+                .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+        given().when().get(path + "?retention").then().statusCode(200)
+                .body("Retention.Mode", equalTo("GOVERNANCE"))
+                .body("Retention.RetainUntilDate", startsWith("2099-01-01"));
+
+        putRetention(path, "").then().statusCode(200);
+        given().when().get(path + "?retention").then().statusCode(404);
+    }
+
+    private static Response putRetention(String path, String retention) {
+        return given().header("x-amz-bypass-governance-retention", "true")
+                .body("<Retention>" + retention + "</Retention>").when().put(path + "?retention");
+    }
+
+    private static Response putDefaultRetention(String bucket, String retention) {
+        return given().body("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule>"
+                        + "<DefaultRetention>" + retention + "</DefaultRetention></Rule></ObjectLockConfiguration>")
+                .when().put("/" + bucket + "?object-lock");
+    }
+
+    private static void assertDefaultRetention(String bucket, String mode, String unit, String value) {
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(200)
+                .body("ObjectLockConfiguration.Rule.DefaultRetention.Mode", equalTo(mode))
+                .body("ObjectLockConfiguration.Rule.DefaultRetention." + unit, equalTo(value));
+    }
+
+    private static void assertPeriodRefused(Response response, String unit, String value) {
+        response.then().statusCode(400)
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", equalTo("Default retention period must be a positive integer value."))
+                .body("Error.ArgumentName", equalTo(unit))
+                .body("Error.ArgumentValue", equalTo(value));
+    }
+
+    private static void assertMalformed(Response response) {
+        response.then().statusCode(400).body("Error.Code", equalTo("MalformedXML"));
     }
 
     private static String versioning(String status) {

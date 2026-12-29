@@ -379,6 +379,15 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, before -> {
+            String region = CfnRollback.snapshotText(before, "region");
+            return apiGatewayService.readUsagePlan(region, CfnRollback.snapshotText(before, "id"),
+                    plan -> MAPPER.readTree(snapshot(plan, region)));
+        });
+    }
+
     /**
      * Undoes a usage plan update from the snapshot on the resource, and is also the in-place undo
      * {@code updateUsagePlan} hands to {@link CfnRollback#guarded}. A plan or key association the

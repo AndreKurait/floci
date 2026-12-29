@@ -597,7 +597,8 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                     e.encryptionType(), emptyToNull(e.kmsKey())));
         }
         if (requested.getResourceTags() != null) {
-            template.setResourceTags(List.copyOf(requested.getResourceTags()));
+            template.setResourceTags(requested.getResourceTags().isEmpty() ? null
+                    : List.copyOf(requested.getResourceTags()));
         }
         if (requested.getImageTagMutability() != null) {
             template.setImageTagMutability(requested.getImageTagMutability());

@@ -2,14 +2,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupService.ParameterValue;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupTarget;
+import io.floci.aws.services.memorydb.MemoryDbGroupService;
 import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
-import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
+import io.floci.aws.services.memorydb.model.ParameterGroup;
 import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,12 +37,12 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
     private static final int PARAMETERS_MAX = 20;
 
     private final MemoryDbService memoryDb;
-    private final MemoryDbParameterGroupService parameterGroups;
+    private final MemoryDbGroupService groups;
 
     @Inject
-    public MemoryDbCfnProvisioner(MemoryDbService memoryDb, MemoryDbParameterGroupService parameterGroups) {
+    public MemoryDbCfnProvisioner(MemoryDbService memoryDb, MemoryDbGroupService groups) {
         this.memoryDb = memoryDb;
-        this.parameterGroups = parameterGroups;
+        this.groups = groups;
     }
 
     @Override
@@ -199,10 +197,10 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             String name = text(values, "SubnetGroupName");
             create(SUBNETS, name, "SubnetGroupAlreadyExistsFault", () -> r.setPhysicalId(memoryDb.createSubnetGroup(
-                    name, description, subnets, new LinkedHashMap<>(tags), region).getName()));
+                    name, description, subnets, new LinkedHashMap<>(tags), region).name()));
         } else {
             change(r, arn(SUBNETS, r.getPhysicalId(), region), tags, ctx,
-                    () -> memoryDb.updateSubnetGroup(r.getPhysicalId(), description, subnets, region));
+                    () -> groups.updateSubnetGroup(r.getPhysicalId(), description, subnets, region));
         }
         r.getAttributes().put("ARN", arn(SUBNETS, r.getPhysicalId(), region));
     }
@@ -215,8 +213,9 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
                 parameters.put(parameter.getKey(), JsonNodes.asText(parameter.getValue())));
         if (creates) {
             String name = text(values, "ParameterGroupName");
-            create(PARAMETERS, name, "ParameterGroupAlreadyExistsFault", () -> r.setPhysicalId(parameterGroups.create(
-                    name, text(values, "Family"), text(values, "Description"), tags, region).name()));
+            create(PARAMETERS, name, "ParameterGroupAlreadyExistsFault", () -> r.setPhysicalId(
+                    memoryDb.createParameterGroup(name, text(values, "Family"), text(values, "Description"), tags,
+                            region).name()));
             setParameters(r.getPhysicalId(), parameters, region);
         } else {
             change(r, arn(PARAMETERS, r.getPhysicalId(), region), tags, ctx,
@@ -226,11 +225,10 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private void setParameters(String group, Map<String, String> parameters, String region) {
-        List<ParameterValue> values = parameters.entrySet().stream()
-                .map(parameter -> new ParameterValue(parameter.getKey(), parameter.getValue())).toList();
+        List<Map.Entry<String, String>> values = List.copyOf(parameters.entrySet());
         for (int from = 0; from < values.size(); from += PARAMETERS_MAX) {
-            parameterGroups.update(group, values.subList(from, Math.min(from + PARAMETERS_MAX, values.size())),
-                    region);
+            groups.updateParameterGroup(group,
+                    values.subList(from, Math.min(from + PARAMETERS_MAX, values.size())), region);
         }
     }
 
@@ -243,11 +241,11 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     private SubnetGroup findSubnetGroup(String name, String region) {
-        return memoryDb.describeSubnetGroups(name, region).iterator().next();
+        return groups.describeSubnetGroups(name, region).getFirst();
     }
 
-    private MemoryDbParameterGroup findParameterGroup(String name, String region) {
-        return parameterGroups.describe(name, null, null, region).values().getFirst();
+    private ParameterGroup findParameterGroup(String name, String region) {
+        return groups.describeParameterGroups(name, region).getFirst();
     }
 
     private String arn(String resourceType, String name, String region) {
@@ -255,35 +253,25 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
             case CLUSTER -> memoryDb.getCluster(name, region).getArn();
             case USER -> findUser(name, region).getArn();
             case ACL -> findAcl(name, region).getArn();
-            case SUBNETS -> findSubnetGroup(name, region).getArn();
+            case SUBNETS -> findSubnetGroup(name, region).arn();
             default -> findParameterGroup(name, region).arn();
         };
     }
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
-        return MemoryDbParameterGroupTarget.isGroupArn(arn)
-                ? parameterGroups.listTags(arn, region) : memoryDb.listTags(arn);
+        return memoryDb.listTags(arn);
     }
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        if (MemoryDbParameterGroupTarget.isGroupArn(arn)) {
-            parameterGroups.tag(arn, tags, region);
-        } else {
-            memoryDb.tagResource(arn, tags);
-        }
+        memoryDb.tagResource(arn, tags);
     }
 
     @Override
     void untag(String arn, List<String> keys, String region) {
-        if (MemoryDbParameterGroupTarget.isGroupArn(arn)) {
-            parameterGroups.untag(arn, keys, region);
-        } else {
-            memoryDb.untagResource(arn, keys);
-        }
+        memoryDb.untagResource(arn, keys);
     }
-
 
     /** A user's passwords are held in memory for the update alone, as the snapshot is saved with the stack. */
     @Override
@@ -302,11 +290,11 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
             case ACL -> held.set("users", MAPPER.valueToTree(findAcl(physicalId, region).getUserNames()));
             case SUBNETS -> {
                 SubnetGroup group = findSubnetGroup(physicalId, region);
-                held.put("description", group.getDescription())
-                        .set("subnets", MAPPER.valueToTree(group.getSubnetAvailabilityZones().keySet()));
+                held.put("description", group.description()).set("subnets", MAPPER.valueToTree(
+                        group.subnets().stream().map(SubnetGroup.Member::identifier).toList()));
             }
             default -> held.set("parameters",
-                    MAPPER.valueToTree(findParameterGroup(physicalId, region).overrides()));
+                    MAPPER.valueToTree(findParameterGroup(physicalId, region).parameters()));
         }
         return held;
     }
@@ -334,23 +322,16 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
                     ? List.of() : texts(held, "users"), region);
             case SUBNETS -> {
                 String description = text(held, "description");
-                memoryDb.updateSubnetGroup(physicalId, description == null ? "" : description,
+                groups.updateSubnetGroup(physicalId, description == null ? "" : description,
                         texts(held, "subnets"), region);
             }
-            default -> restoreParameters(physicalId, held.path("parameters"), region);
+            default -> {
+                Map<String, String> parameters = new LinkedHashMap<>();
+                held.path("parameters").properties().forEach(parameter ->
+                        parameters.put(parameter.getKey(), JsonNodes.asText(parameter.getValue())));
+                groups.restoreParameters(physicalId, parameters, region);
+            }
         }
-    }
-
-    private void restoreParameters(String group, JsonNode held, String region) {
-        Map<String, String> before = new LinkedHashMap<>();
-        held.properties().forEach(parameter ->
-                before.put(parameter.getKey(), JsonNodes.asText(parameter.getValue())));
-        List<String> added = findParameterGroup(group, region).overrides().keySet().stream()
-                .filter(parameter -> !before.containsKey(parameter)).toList();
-        if (!added.isEmpty()) {
-            parameterGroups.reset(group, false, added, region);
-        }
-        setParameters(group, before, region);
     }
 
     @Override
@@ -361,7 +342,7 @@ public class MemoryDbCfnProvisioner extends InPlaceCfnLifecycle {
                 case USER -> memoryDb.deleteUser(physicalId, region);
                 case ACL -> memoryDb.deleteAcl(physicalId, region);
                 case SUBNETS -> memoryDb.deleteSubnetGroup(physicalId, region);
-                default -> parameterGroups.delete(physicalId, region);
+                default -> memoryDb.deleteParameterGroup(physicalId, region);
             }
         }, "ClusterNotFoundFault", "UserNotFoundFault", "ACLNotFoundFault", "SubnetGroupNotFoundFault",
                 "ParameterGroupNotFoundFault");

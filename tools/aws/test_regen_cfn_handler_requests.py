@@ -390,6 +390,10 @@ def test_the_settings_of_a_new_stage_are_on_another_resource_than_the_stages_its
     for setting in ("AccessLogSetting", "ClientCertificateId", "MethodSettings"):
         create, = stage["granting"][setting]["create"]
         assert create["apart"] and create["members"] == update["members"]
+    # The stage that a deployment makes is that resource, too, and not the deployment.
+    deployment = json.loads(r.OUTPUT.read_text())["types"]["AWS::ApiGateway::Deployment"]
+    create, = deployment["granting"]["StageDescription/ClientCertificateId"]["create"]
+    assert create["apart"] and (create["call"], create["members"]) == (update["call"], update["members"])
 
 
 def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():

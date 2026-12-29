@@ -70,6 +70,14 @@ class AwsQueryGetIntegrationTest {
                 .get("/").then().statusCode(200).body(containsString(action + "Response"));
     }
 
+    @Test
+    void aServiceWithoutAJsonAnswerGivesItsXmlToACallerThatAcceptsJson() {
+        given().header("Authorization", auth("test", "iam")).header("Accept", "application/json")
+                .queryParam("Action", "ListUsers").queryParam("Version", "2010-05-08")
+                .get("/").then().statusCode(200).contentType("application/xml")
+                .body(containsString("ListUsersResponse"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"Action", "Operation"})
     void getDescribesAndDeletesTheSameClassicLoadBalancerAsPost(String actionParameter) {

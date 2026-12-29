@@ -1911,7 +1911,8 @@ class IamPolicyEvaluatorTest {
         }
         for (String other : List.of("arn:aws:wafv2:eu-west-1:000000000000:regional/webacl/*",
                 "arn:aws:wafv2:us-east-1:000000000000:regional/ipset/*", WEB_ACL_PREFIX + "shop",
-                "arn:aws:wafv2:us-east-1:111111111111:*")) {
+                "arn:aws:wafv2:us-east-1:111111111111:*", "arn:aws:wafv2:*:*:regional/ipset/*",
+                "arn:aws:wafv2:*:regional/ipset/*")) {
             assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", resource(other))), other);
         }
         for (String some : List.of(WEB_ACL_PREFIX + "prod-*", WEB_ACL_PREFIX + "?*/?*", WEB_ACL_PREFIX + "*/1234",
@@ -1921,6 +1922,36 @@ class IamPolicyEvaluatorTest {
         for (String every : List.of("*", WEB_ACL_PREFIX + "*", WEB_ACL, "arn:aws:wafv2:us-east-?:*")) {
             assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", resource(every))), every);
         }
+    }
+
+    /**
+     * An open name has no colon, so a pattern of another type matches no resource by a name that would have to hold
+     * the type. A log group is named with the {@code :*} its ARN has in a policy too, for the actions that have it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            elasticache:CreateReplicationGroup | elasticache:us-east-1:000000000000:replicationgroup:* \
+            | elasticache:*:*:subnetgroup:* | false | false
+            elasticache:CreateReplicationGroup | elasticache:us-east-1:000000000000:replicationgroup:* \
+            | elasticache:*:*:replicationgroup:team-* | true | false
+            elasticache:CreateReplicationGroup | elasticache:us-east-1:000000000000:replicationgroup:* \
+            | elasticache:*:replicationgroup:* | true | true
+            logs:CreateLogGroup | logs:us-east-1:000000000000:log-group:* | logs:*:*:log-group:/shop/*:* | true | false
+            logs:CreateLogGroup | logs:us-east-1:000000000000:log-group:* | logs:*:*:log-group:*:* | true | true
+            logs:CreateLogGroup | logs:us-east-1:000000000000:log-group:* | logs:*:*:log-group:/shop | true | false
+            logs:CreateLogGroup | logs:us-east-1:000000000000:log-group:* | logs:*:*:log-group:*:log-stream:* \
+            | false | false
+            logs:TagResource | logs:us-east-1:000000000000:log-group:* | logs:*:*:log-group:*:* | false | false
+            """)
+    void anOpenNameHasNoColon(String action, String open, String pattern, boolean some, boolean every) {
+        String statement = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"%s\",\"Action\":\"" + action
+                + "\",\"Resource\":\"arn:aws:" + pattern + "\"}]}";
+        Map<String, List<String>> context = Map.of(IamPolicyEvaluator.OPEN_RESOURCE, List.of());
+
+        assertEquals(some ? Decision.ALLOW : Decision.DENY, evaluator.evaluate(CallerContext.of(
+                List.of(statement.formatted("Allow"))), List.of(), action, "arn:aws:" + open, context));
+        assertEquals(every ? Decision.DENY : Decision.ALLOW, evaluator.evaluate(CallerContext.of(
+                List.of(ALLOW_ALL, statement.formatted("Deny"))), List.of(), action, "arn:aws:" + open, context));
     }
 
     /** NotResource is the other way round: an Allow applies unless it names every one, a Deny if it names none. */

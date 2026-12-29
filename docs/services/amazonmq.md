@@ -8,7 +8,7 @@ backed by a real `rabbitmq:3-management` container, so AMQP clients and the Rabb
 management console work against the published endpoints.
 
 Only the **RabbitMQ** engine and the `SINGLE_INSTANCE` deployment mode are supported;
-`CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes.
+`CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes. Configurations are kept for both engines.
 
 Brokers are Regional, as on AWS: a broker is listed, described, rebooted and deleted only in the
 Region it was created in. Its name is unique in the account, across its Regions, so `CreateBroker`
@@ -19,53 +19,54 @@ refuses a name another Region of the account already uses with a `ConflictExcept
 | Action | Description |
 |---|---|
 | `CreateBroker` | Provisions a RabbitMQ container and seeds the admin user |
-| `DescribeBroker` | Get broker metadata, state, and connection endpoints; echoes the `CreateBroker` settings (security groups, subnets, maintenance window, storage type, authentication strategy, encryption options, and the configuration as `Configurations.Current`), and logs as a `LogsSummary` with the general log group |
+| `DescribeBroker` | Get broker metadata, state, and connection endpoints; echoes the `CreateBroker` settings (security groups, subnets, maintenance window, storage type, authentication strategy, encryption options, and the configuration and revision it took as `Configurations.Current`), and logs as a `LogsSummary` with the general log group |
 | `ListBrokers` | List all emulated brokers |
 | `DeleteBroker` | Stops and removes the RabbitMQ container |
 | `RebootBroker` | Reboots the broker |
 | `DescribeSharedResources` | Returns an empty `sharedResources` list for an existing broker (always empty, since Floci has no `UpdateBroker` to associate a resource share with the broker) |
+| `CreateConfiguration` | Creates a configuration for either engine, with a first revision holding the engine's defaults |
+| `DescribeConfiguration` | Get a configuration with its latest revision and tags |
+| `ListConfigurations` | List the configurations of the Region, 5 to 100 a page |
+| `UpdateConfiguration` | Adds a revision, after checking its data (see [Configurations](#configurations)) |
+| `DeleteConfiguration` | Deletes a configuration, unless a broker holds it |
+| `ListConfigurationRevisions` | List the revisions of a configuration, 5 to 100 a page |
+| `DescribeConfigurationRevision` | Get the data of one revision |
+| `CreateTags` | Adds tags to a broker or a configuration |
+| `DeleteTags` | Removes tags from a broker or a configuration |
+| `ListTags` | List the tags of a broker or a configuration |
 
-### Standalone configurations
+### Configurations
 
-The configuration API stores RabbitMQ configuration revisions without starting a broker:
+Amazon MSK has the same `/v1/configurations` paths, so a request reaches Amazon MQ when it is signed for `mq`, as the
+AWS SDKs and CLI sign it.
 
-| Action | Description |
-|---|---|
-| `CreateConfiguration` | Creates a separate identity and revision 1, whose data is absent |
-| `DescribeConfiguration` | Returns typed engine/authentication metadata, creation tags, and the latest revision |
-| `UpdateConfiguration` | Appends an immutable base64 document and description |
-| `DeleteConfiguration` | Removes the configuration and all its revisions |
-| `DescribeConfigurationRevision` | Reads one retained revision |
-| `ListConfigurationRevisions` | Pages through revision metadata in numeric order |
-| `ListConfigurations` | Pages through configuration metadata in identity order |
+`CreateConfiguration` takes the engine versions Amazon MQ offers: ActiveMQ 5.19 and 5.18, and RabbitMQ 4.3, 4.2 and
+3.13, the newest by default. `UpdateConfiguration` checks the data for the engine and adds a revision, up to 300:
 
-Configuration names may repeat. Requests and responses use `RABBITMQ` and `SIMPLE`.
-The default engine version is `3.13`; a supplied version is stored as metadata. Documents
-are stored after base64 validation and are not sanitized, interpreted, or applied to brokers.
-Existing broker configuration fields remain pass-through metadata; attachment validation
-and protection against deleting an attached configuration are not implemented.
+- **ActiveMQ**: the data is XML with a `broker` root. As on AWS, elements and attributes the developer guide does not
+  permit are left out of the revision, each named in `Warnings`, and so are attribute values that are not static
+  (Spring expressions, placeholders and bean references). The rest is stored laid out anew. Where the guide lists no
+  attributes for an element, every attribute is kept, and where an element stands in the document is not checked.
+- **RabbitMQ**: the data is `key = value` lines with `#` comments. A line that is neither is refused with its number.
+  Sections (`{{m7g.large.3}}`) take the mode 1 or 3 and the resource limits the guide permits in them. The names and
+  values of settings are not checked.
 
-Configuration state is isolated by partition, account, and Region. Each scope mutation is
-published atomically through the configured storage backend. Hybrid storage retains its
-usual asynchronous flush durability. Reset closes admission during storage clearing and
-invalidates paging tokens; an aborted reset reopens admission. Tokens also expire on restart.
+A broker names a configuration in `CreateBroker`, and takes its latest revision unless it names one. A configuration
+that does not exist, is for ActiveMQ, or has sections on a RabbitMQ 3 broker is refused, and one a broker holds cannot
+be deleted. The configuration is recorded only: the RabbitMQ container runs with its image's own settings. A broker
+created without a configuration reports none, where AWS creates a default one for it. The first revision of an ActiveMQ
+configuration holds an empty `broker` element, as AWS does not publish the default it starts one with.
 
-Lists default to 20 results and accept 5 through 100. Tokens bind the operation, scope,
-parent, and page size. They resume after the last returned identity or revision, and do not
-provide a snapshot across mutations.
+IAM decides a request for a configuration by its ARN and by the tags it has. A `CreateConfiguration` with tags also
+needs `mq:CreateTags` on the ARN the configuration gets, before anything is stored. The new configuration has these
+tags as its own where a policy looks at `aws:ResourceTag/<key>`.
 
-IAM checks the dispatched configuration action. Create and list use `*`; the remaining
-five actions use the exact configuration ARN and its tags, which only a stack changes once it is created. Tagged creates
-also require `mq:CreateTags` on the newly allocated ARN before publishing state. Request tag
-conditions apply to the tags that will be stored, as does `aws:ResourceTag/<key>` on `mq:CreateTags`: a new
-configuration has them as its own. Tag mutation/list endpoints are not provided.
+The rollback of a stack's update takes the revision the update added off again. When someone else has added one since,
+every revision stays, and the data from before the update comes back as a new revision.
 
-The revision limit is 300. Additional local limits are 50 active configurations per scope,
-64 KiB decoded per revision, 8 MiB decoded documents per scope, 50 tags (128-byte keys and
-256-byte values), 1,024-byte descriptions, and 64-byte engine version labels. The most recent
-1,000 deleted identities are retained so update returns `ConflictException` (409); older
-retired identities may return `NotFoundException` (404). This bounded retirement behavior is
-a compatibility choice, not a promise of indefinite AWS tombstone retention.
+Configurations stored by an earlier Floci keep their revisions and tags. Their first revision had no data and now holds
+the engine's defaults. If the record of an account and Region can't be read, it stays in `amazonmq-configurations.json`
+as it is, Floci's log names it, and requests for configurations of that account and Region fail with a 500.
 
 ### User management
 

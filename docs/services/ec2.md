@@ -15,6 +15,7 @@ A request acting on an instance, volume, snapshot, VPC, subnet, security group, 
 network ACL, internet gateway, DHCP options set, launch template, Capacity Reservation,
 transit gateway or transit gateway route table carries the same generated keys, read from the
 record Floci holds for it: `StopInstances` on an instance carries its `ec2:InstanceType`,
+`ec2:InstanceMarketType`, `ec2:InstanceProfile` and `ec2:MetadataHttpTokens`,
 `CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
 `AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
 does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
@@ -1299,7 +1300,7 @@ their metadata version or parsers.
 | `GET /latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance` | Instance identity role credentials |
 | `GET /latest/user-data` | Original user-data bytes, including compressed content |
 | `GET /latest/dynamic/instance-identity/document` | [EC2 instance identity document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-identity-documents.html) with the instance launch time in `pendingTime`. Floci uses the cluster creation time for synthetic EMR nodes, including nodes added later. Fields Floci has no value for, such as the billing and product codes, are `null` |
-| `GET /latest/dynamic/instance-identity/signature` | RSA signature of the document (SHA-256, base64). Floci signs with a key of its own that is new after a restart, not with the key of the certificates AWS publishes |
+| `GET /latest/dynamic/instance-identity/signature` | RSA signature of the document (SHA-256, base64). Floci signs with a key of its own that is new after a restart, not with the key of the certificates AWS publishes. CloudFormation takes both from [an instance without credentials](cloudformation.md#instances-without-credentials) |
 
 Service metadata uses the instance's region, so stock agents can construct their partition-specific ARNs and AWS endpoints.
 
@@ -1467,7 +1468,7 @@ naming different VPCs find nothing.
 | RebootInstances | Reboots instances through the local EC2 service model. |
 | CreateReplaceRootVolumeTask | Replaces a running instance's root file system: the guest container is recreated from the image `ImageId` maps to, or from the instance's current image when only `SnapshotId` or the launch state is restored, inside the same network helper. The instance id, interfaces, private and public addresses, SSH port, tags and attached data volumes stay as they are, and the instance reports `running` throughout. A data-volume mount the old guest holds moves to the new guest on the same Docker volume and loop device; a data-volume mount the new image declares is prepared as `RunInstances` prepares it, on the volume attached at that device, and skipped when none is. The task moves `pending`, `in-progress`, then `succeeded`, after which `DescribeInstances` reports the new `ImageId`; a failure is `failed` and leaves the old guest running. `ClientToken` makes the call idempotent and `TagSpecification.N` accepts `replace-root-volume-task`. Not modelled: `VolumeId` (`UnsupportedOperation`), a new root volume id, a snapshot's own file system, a declared data-volume mount at the root device, on a snapshot-backed volume or overlapping another kept mount (the task fails), and a change between the `systemd-v1` runtime and another. |
 | DescribeReplaceRootVolumeTasks | Returns root volume replacement tasks by `ReplaceRootVolumeTaskId.N` and the `instance-id` filter, in task id order, with `MaxResults` 1 through 50 and `NextToken`. An unknown id is `InvalidReplaceRootVolumeTaskId.NotFound`. |
-| DescribeInstanceStatus | Returns status records for running instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list, a tag filter included, is refused with `InvalidParameterValue`. `availability-zone`, `availability-zone-id`, `instance-state-code`, `instance-state-name`, `operator.managed` and `operator.principal` are read from the instance, and the status checks answer `ok` and `passed` for `instance-status.status`, `system-status.status`, `instance-status.reachability` and `system-status.reachability`. `application-status.status`, `attached-ebs-status.status` and the `event.*` names are documented but Floci reports no value for them, so they match nothing, and so does a filter without values. |
+| DescribeInstanceStatus | Returns status records for running instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list, a tag filter included, is refused with `InvalidParameterValue`. `availability-zone`, `availability-zone-id`, `instance-state-code`, `instance-state-name`, `operator.managed` and `operator.principal` are read from the instance, `instance-status.status` and `instance-status.reachability` from its [status check](#instance-status-checks), and `system-status.status` and `system-status.reachability` are always `ok` and `passed`. `application-status.status`, `attached-ebs-status.status` and the `event.*` names are documented but Floci reports no value for them, so they match nothing, and so does a filter without values. |
 | GetConsoleOutput | Returns the last 64 KiB of what the instance's container has written to its standard output and error. While the instance runs, the guest's SSH host keys come first, between the `-----BEGIN SSH HOST KEY KEYS-----` and `-----END SSH HOST KEY KEYS-----` markers cloud-init prints. A [guest VM](#guest-vm-images) returns its real serial console instead. A stopped instance has its console, too, and a terminated one keeps it for as long as `DescribeInstances` lists the instance, until Floci restarts. An instance without a container, or whose container cannot be read, returns an empty log, as a just-launched one does on AWS. An instance in another region is `InvalidInstanceID.NotFound`. `DryRun=true` returns `DryRunOperation` before the instance is looked up, as on AWS. |
 | DescribeInstanceCreditSpecifications | Returns the CPU credit option of burstable performance instances. A named instance id reports the option the instance acquired at launch, either the explicit `CreditSpecification.CpuCredits` or the family default, `standard` for t2 and `unlimited` for t3, t3a and t4g. An id that is not a burstable performance instance reports `standard`, and only an unknown id is an error. Naming no id returns the instances on the unlimited option, including one that kept `unlimited` after a resize onto a non-burstable type. `Filter.N` takes the modeled `instance-id`, with `*` and `?` as wildcards, and narrows whichever set the request selected; any other name is `InvalidParameterValue` ("The filter '<name>' is invalid"), as for `DescribeInstances`. `MaxResults` accepts 5 through 1000 and cannot be combined with instance ids. `DryRun=true` returns `DryRunOperation`. |
 | DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what the launch, or its launch template or launch configuration, set. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
@@ -2828,15 +2829,6 @@ The request retains that resolved ID, so deleting and recreating a template unde
 name cannot redirect an authorized mutation to the replacement. `CreateLaunchTemplate`
 authorizes a new template's ARN and preserves the duplicate-name error for an existing name.
 
-Deleting versions updates `$Latest` to the highest surviving version. New versions receive numbers
-above every previously issued version, including deleted versions, and the counter survives restart.
-
-`ModifyLaunchTemplate` honors `DryRun` for requests by template ID or name. A valid
-dry run returns `DryRunOperation` with HTTP 412 and leaves the default version,
-latest version, and stored launch data unchanged.
-Exactly one of `LaunchTemplateId` and `LaunchTemplateName` is required, including
-on a dry run; missing or conflicting selectors fail before any state changes.
-
 #### Launch template data members
 
 These members of `RequestLaunchTemplateData` are stored and read back unchanged by
@@ -3528,6 +3520,28 @@ CloudFormation creates [`AWS::EC2::ClientVpnEndpoint`](https://docs.aws.amazon.c
 - An endpoint changes in place, except for `AuthenticationOptions`, `ClientCidrBlock`, `TransportProtocol` and `TagSpecifications`, which replace it. A dropped `VpnPort`, `SessionTimeoutHours` or `SplitTunnel` goes back to its default, dropped `DnsServers` are removed, and a `VpcId` without `SecurityGroupIds` gets the VPC's default security group. Other dropped settings stay as they are.
 - Every change replaces an association, a route or a rule. As the new one is made first, an association can't move to another subnet of the same Availability Zone, and a route or rule can't change its `Description` alone.
 - `AuthorizationPolicy`, `DevicePostureOptions`, `TransitGatewayConfiguration`, `EndpointIpAddressType`, `TrafficIpAddressType` and an association's `AvailabilityZone` and `AvailabilityZoneId` are ignored.
+
+### Instance status checks
+
+Floci checks every running instance once a minute,
+[as AWS does](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-system-instance-status-check.html). An
+instance fails while its container is paused, for example with `docker pause`, which stops every process in it.
+
+- `DescribeInstanceStatus` then answers `impaired` and `failed` for the instance status, with `impairedSince`. An
+  instance passes until its first check; Floci never answers `initializing` or `insufficient-data`.
+- `StatusCheckFailed`, `StatusCheckFailed_Instance` and `StatusCheckFailed_System` are published to `AWS/EC2` once a
+  minute with the dimension `InstanceId`. The system status never fails. `StatusCheckFailed_AttachedEBS` is not published.
+  `FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED=false` switches the metrics off, not the checks.
+- A busy instance passes, however slow it answers. So does one with a broken network, a full memory or a stopped
+  service, some of which fail the check on AWS.
+- An instance passes while `CreateImage` captures it, although Docker pauses its container for that. So does one
+  that no check has seen running since Floci started, whether it was paused before the start or in its first minute, as
+  Docker may still capture it for the Floci before.
+- An instance without a container of its own passes, as every instance of the mock mode does.
+- Where Docker does not answer, every instance keeps its last result, and no sample is published for that minute.
+- An Auto Scaling group [replaces](autoscaling.md#replacing-unhealthy-instances) an instance that goes on failing. A
+  minute in which all of several instances fail does not count for that, so all may be paused together, for a snapshot of
+  the machine for example.
 
 ### Volume metrics
 

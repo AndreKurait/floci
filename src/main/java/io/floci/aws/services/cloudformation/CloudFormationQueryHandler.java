@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
@@ -28,13 +29,18 @@ import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -110,6 +116,10 @@ public class CloudFormationQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        if (asksForJson(params)
+                && ("DescribeStackResource".equals(action) || "SignalResource".equals(action))) {
+            return jsonAnswer(action, params, region);
+        }
         return switch (action) {
             case "DetectStackDrift", "DetectStackResourceDrift",
                     "DescribeStackDriftDetectionStatus", "DescribeStackResourceDrifts" ->
@@ -744,7 +754,56 @@ public class CloudFormationQueryHandler {
         }
     }
 
-    private Response describeStackResource(MultivaluedMap<String, String> params, String region) {
+    /**
+     * The answer to {@code ContentType=JSON}, which the instance tools cfn-init, cfn-get-metadata and cfn-signal ask
+     * for and read: the XML answer's elements under the same names, a time as seconds since 1970.
+     */
+    private Response jsonAnswer(String action, MultivaluedMap<String, String> params, String region) {
+        ObjectNode answer = JsonNodeFactory.instance.objectNode();
+        try {
+            ObjectNode content = JsonNodeFactory.instance.objectNode();
+            if ("SignalResource".equals(action)) {
+                signalResource(params, region);
+            } else {
+                StackResourceDetail detail = stackResourceDetail(params, region);
+                ObjectNode json = content.putObject("DescribeStackResourceResult").putObject("StackResourceDetail");
+                detail.elements().forEach((name, value) -> {
+                    if (value != null) {
+                        json.put(name, value);
+                    }
+                });
+                json.put("LastUpdatedTimestamp", detail.updated().toEpochMilli() / 1000.0);
+            }
+            content.putObject("ResponseMetadata").put("RequestId", AwsRequestIds.current());
+            answer.set(action + "Response", content);
+        } catch (AwsException e) {
+            return error(params, e);
+        }
+        return Response.ok(answer.toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** The error {@code e} in the format the request asks for, JSON or XML. */
+    Response error(MultivaluedMap<String, String> params, AwsException e) {
+        int status = e.getHttpStatus();
+        if (!asksForJson(params)) {
+            return xmlError(e.getErrorCode(), e.getMessage(), status);
+        }
+        ObjectNode answer = JsonNodeFactory.instance.objectNode();
+        answer.putObject("Error").put("Code", e.getErrorCode()).put("Message", e.getMessage())
+                .put("Type", status >= 500 ? "Receiver" : "Sender");
+        answer.put("RequestId", AwsRequestIds.current());
+        return Response.status(status).type(MediaType.APPLICATION_JSON).entity(answer.toString()).build();
+    }
+
+    private static boolean asksForJson(MultivaluedMap<String, String> params) {
+        return "JSON".equalsIgnoreCase(params.getFirst("ContentType"));
+    }
+
+    /** A resource as DescribeStackResource answers it: its text elements in their order, and its last change. */
+    private record StackResourceDetail(Map<String, String> elements, Instant updated) {
+    }
+
+    private StackResourceDetail stackResourceDetail(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
         String logicalId = params.getFirst("LogicalResourceId");
         List<String> missing = new ArrayList<>();
@@ -755,35 +814,41 @@ public class CloudFormationQueryHandler {
             missing.add(SmithyValidationErrors.notNull("logicalResourceId"));
         }
         if (!missing.isEmpty()) {
-            return xmlError("ValidationError", SmithyValidationErrors.message(missing), 400);
+            throw new AwsException("ValidationError", SmithyValidationErrors.message(missing), 400);
         }
+        CloudFormationService.StackResourcesView view =
+                cfnService.describeStackResourceView(stackName, region);
+        StackResource res = view.resources().stream()
+                .filter(r -> logicalId.equals(r.getLogicalId()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ValidationError",
+                        "Resource " + logicalId + " does not exist for stack " + stackName, 400));
+        Map<String, String> elements = new LinkedHashMap<>();
+        elements.put("StackName", view.stackName());
+        elements.put("StackId", view.stackId());
+        elements.put("LogicalResourceId", res.getLogicalId());
+        elements.put("PhysicalResourceId", cfnService.publicPhysicalId(res.getResourceType(), res.getPhysicalId()));
+        elements.put("ResourceType", res.getResourceType());
+        elements.put("ResourceStatus", res.getStatus());
+        elements.put("ResourceStatusReason", res.getStatusReason());
+        elements.put("Metadata", res.getMetadata());
+        return new StackResourceDetail(elements, res.getTimestamp());
+    }
+
+    private Response describeStackResource(MultivaluedMap<String, String> params, String region) {
         try {
-            CloudFormationService.StackResourcesView view =
-                    cfnService.describeStackResourceView(stackName, region);
-            StackResource res = view.resources().stream()
-                    .filter(r -> logicalId.equals(r.getLogicalId()))
-                    .findFirst()
-                    .orElseThrow(() -> new AwsException("ValidationError",
-                            "Resource " + logicalId + " does not exist for stack " + stackName, 400));
-            String xml = new XmlBuilder()
+            StackResourceDetail detail = stackResourceDetail(params, region);
+            XmlBuilder xml = new XmlBuilder()
                     .start("DescribeStackResourceResponse", CF_NS)
                     .start("DescribeStackResourceResult")
-                    .start("StackResourceDetail")
-                    .elem("StackName", view.stackName())
-                    .elem("StackId", view.stackId())
-                    .elem("LogicalResourceId", res.getLogicalId())
-                    .elem("PhysicalResourceId", cfnService.publicPhysicalId(res.getResourceType(), res.getPhysicalId()))
-                    .elem("ResourceType", res.getResourceType())
-                    .elem("ResourceStatus", res.getStatus())
-                    .elem("ResourceStatusReason", res.getStatusReason())
-                    .elem("LastUpdatedTimestamp", ISO.format(res.getTimestamp()))
-                    .elem("Metadata", res.getMetadata())
+                    .start("StackResourceDetail");
+            detail.elements().forEach(xml::elem);
+            xml.elem("LastUpdatedTimestamp", ISO.format(detail.updated()))
                     .end("StackResourceDetail")
                     .end("DescribeStackResourceResult")
                     .raw(AwsQueryResponse.responseMetadata())
-                    .end("DescribeStackResourceResponse")
-                    .build();
-            return Response.ok(xml).type("text/xml").build();
+                    .end("DescribeStackResourceResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

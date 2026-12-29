@@ -145,6 +145,9 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     private final List<Consumer<ForcedState>> forcedStateListeners = new CopyOnWriteArrayList<>();
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
     private final VendedMetricsEnrichment vendedEnrichment;
+    /** Null where the service is made without its container: INSIGHT_RULE_METRIC has no data there. */
+    @Inject
+    InsightRuleMetrics insightRuleMetrics;
     private long lastHistorySequence;
     private Instant nextHistoryPrune = Instant.MIN;
     /** How many contributor history items each alarm has, by its ARN, guarded by this service's monitor. */
@@ -689,7 +692,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                                                 List<String> statistics,
                                                 String unit, String region) {
         List<String> percentiles = statistics == null ? List.of()
-                : statistics.stream().filter(stat -> stat != null && stat.startsWith("p")).toList();
+                : statistics.stream().filter(MetricPercentiles::isExtended).toList();
         percentiles.forEach(MetricPercentiles::percentile);
         Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
                 startTime, endTime, periodSeconds, unit, region);
@@ -717,17 +720,6 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         }
         result.sort(Comparator.comparing(Datapoint::timestamp));
         return result;
-    }
-
-    /** A percentile statistic, p0 to p100 with up to ten decimal places. */
-    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
-
-    /** The percentile a {@code pNN} statistic names, or null when the statistic is not a percentile. */
-    public static BigDecimal percentileOf(String statistic) {
-        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
-            return null;
-        }
-        return new BigDecimal(statistic.substring(1));
     }
 
     /**
@@ -868,7 +860,11 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(scanBy, "scanBy", SCAN_BY));
         }
         boolean ascending = "TimestampAscending".equals(scanBy);
-        List<MetricDataResult> results = metricMathData(metricMath(queries), startTime, endTime, region);
+        MetricMath plan = metricMath(queries);
+        if (insightRuleMetrics != null) {
+            plan.insightRules().forEach(rule -> insightRuleMetrics.requireReportAccess(rule, region));
+        }
+        List<MetricDataResult> results = metricMathData(plan, startTime, endTime, region);
         List<ResultDatapoint> datapoints = new ArrayList<>();
         for (int index = 0; index < results.size(); index++) {
             MetricDataResult result = results.get(index);
@@ -1023,7 +1019,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                 values.put(point.timestamp(), resolveStatValue(point, stat.stat()));
             }
             return values;
-        }, stat -> quotaValue(stat, region));
+        }, stat -> quotaValue(stat, region), (rule, metric, from, period) -> insightRuleMetrics == null ? Map.of()
+                : insightRuleMetrics.insightRuleMetric(rule, metric, from, endTime, period, region));
     }
 
     /**
@@ -1065,7 +1062,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
             default -> {
-                if (stat.startsWith("p")) {
+                if (MetricPercentiles.isExtended(stat)) {
                     Double value = dp.extendedStatistics().get(stat);
                     if (value == null) {
                         throw CloudWatchMetricsException.invalidParameterValue(

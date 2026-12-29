@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqResourceType;
 import io.floci.aws.services.amazonmq.AmazonMqService;
@@ -11,14 +12,14 @@ import io.floci.aws.services.amazonmq.CreateBrokerParams;
 import io.floci.aws.services.amazonmq.model.Broker;
 import io.floci.aws.services.amazonmq.model.BrokerInstance;
 import io.floci.aws.services.amazonmq.model.BrokerState;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Configuration;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Revision;
+import io.floci.aws.services.amazonmq.model.MqConfiguration;
 import io.floci.aws.services.amazonmq.model.MqUser;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -27,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * Provisions Amazon MQ brokers and configurations. A broker is there once its container answers. The administrator in
@@ -39,6 +42,8 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String BROKER = "AWS::AmazonMQ::Broker";
     private static final String CONFIGURATION = "AWS::AmazonMQ::Configuration";
+    private static final String LATEST_REVISION = "latestRevision";
+    private static final String ADDED_REVISION = "addedRevisionCreated";
     private static final Duration STARTUP = Duration.ofMinutes(30);
 
     private final AmazonMqService brokers;
@@ -81,7 +86,6 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
 
     private void broker(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
                         ProvisionContext ctx) {
-        requireConfiguration(values);
         if (creates) {
             r.setPhysicalId(createBroker(values, tags).getBrokerId());
             awaitRunning(r.getPhysicalId());
@@ -127,17 +131,6 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
         return values.path("Users").valueStream().map(user -> new MqUser(text(user, "Username"),
                 text(user, "Password"), Boolean.TRUE.equals(flag(user, "ConsoleAccess")), texts(user, "Groups")))
                 .toList();
-    }
-
-    /** A configuration a template names has to be there, with its revision when that is named too. */
-    private void requireConfiguration(JsonNode values) {
-        JsonNode wanted = values.path("Configuration");
-        if (wanted.isObject()) {
-            configurations.describe(text(wanted, "Id"));
-            if (wanted.hasNonNull("Revision")) {
-                configurations.revision(text(wanted, "Id"), text(wanted, "Revision"));
-            }
-        }
     }
 
     /** The structure {@code name} of {@code values} with the names the API has for its members, null without one. */
@@ -187,46 +180,53 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     private void configuration(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
                                ProvisionContext ctx) {
         if (creates) {
-            r.setPhysicalId(configurations.create(new AmazonMqConfigurationService.Create(text(values, "Name"),
-                    text(values, "EngineType"), text(values, "EngineVersion"),
-                    text(values, "AuthenticationStrategy"), tags), arn -> { }).id());
-            revise(r.getPhysicalId(), values);
+            r.setPhysicalId(configurations.create(text(values, "Name"), text(values, "EngineType"),
+                    text(values, "EngineVersion"), text(values, "AuthenticationStrategy"), tags, arn -> { }).id());
+            revise(r, values);
         } else {
             change(r, configurations.describe(r.getPhysicalId()).arn(), tags, ctx,
-                    () -> revise(r.getPhysicalId(), values));
+                    () -> revise(r, values));
         }
-        Configuration configuration = configurations.describe(r.getPhysicalId());
+        MqConfiguration configuration = configurations.describe(r.getPhysicalId());
         r.getAttributes().put("Id", configuration.id());
         r.getAttributes().put("Arn", configuration.arn());
         r.getAttributes().put("Revision", String.valueOf(configuration.latest().revision()));
     }
 
     /** Appends a revision when the template has other data than the last one, or another description of it. */
-    private void revise(String id, JsonNode values) {
+    private void revise(StackResource r, JsonNode values) {
+        String id = r.getPhysicalId();
         String data = text(values, "Data");
-        Revision held = configurations.describe(id).latest();
-        String description = Objects.requireNonNullElse(text(values, "Description"), held.description());
-        if (data != null && !(data.trim().equals(held.data()) && description.equals(held.description()))) {
-            configurations.update(id, data, description);
+        String description = text(values, "Description");
+        if (data != null && !configurations.holds(id, data, description)) {
+            rememberForUndo(r, ADDED_REVISION, StringNode.valueOf(
+                    configurations.update(id, data, description).configuration().latest().created().toString()));
         }
     }
 
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return BROKER.equals(resourceType) ? brokers.brokerSettings(physicalId) : configurations.describe(physicalId);
+        return BROKER.equals(resourceType) ? brokers.brokerSettings(physicalId)
+                : Map.of(LATEST_REVISION, configurations.describe(physicalId).latest().revision());
     }
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (BROKER.equals(resourceType)) {
             brokers.putBrokerSettings(physicalId, MAPPER.convertValue(held, BrokerSettings.class));
-        } else {
-            configurations.restore(MAPPER.convertValue(held, Configuration.class));
+            return;
         }
-    }
-
-    private static String idOf(String arn) {
-        return AwsArnUtils.parse(arn).resourceId();
+        // Floci once kept the whole configuration here, whose revisions are counted from 1, and not what the update
+        // added, and after that the number of the added revision. A snapshot of the later forms without either is of an
+        // update that added none.
+        if (!held.has(LATEST_REVISION)) {
+            configurations.undoUpdate(physicalId, held.path("revisions").size(), null);
+        } else if (held.has(ADDED_REVISION)) {
+            configurations.undoUpdate(physicalId, held.get(LATEST_REVISION).asInt(),
+                    Instant.parse(JsonNodes.asText(held.get(ADDED_REVISION))));
+        } else if (held.has("addedRevision")) {
+            configurations.undoUpdate(physicalId, held.get(LATEST_REVISION).asInt(), null);
+        }
     }
 
     private static boolean isBroker(String arn) {
@@ -235,28 +235,29 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
-        return isBroker(arn) ? brokers.storedTags(arn) : configurations.describe(idOf(arn)).tags();
+        return isBroker(arn) ? brokers.storedTags(arn) : configurations.storedTags(arn);
     }
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        Map<String, String> merged = new HashMap<>(heldTags(arn, region));
-        merged.putAll(tags);
-        putTags(arn, merged);
+        changeTags(arn, held -> held.putAll(tags));
     }
 
     @Override
     void untag(String arn, List<String> keys, String region) {
-        Map<String, String> left = new HashMap<>(heldTags(arn, region));
-        left.keySet().removeAll(Set.copyOf(keys));
-        putTags(arn, left);
+        changeTags(arn, held -> held.keySet().removeAll(Set.copyOf(keys)));
     }
 
-    private void putTags(String arn, Map<String, String> tags) {
+    private void changeTags(String arn, Consumer<Map<String, String>> change) {
+        UnaryOperator<Map<String, String>> changed = held -> {
+            Map<String, String> tags = new HashMap<>(held);
+            change.accept(tags);
+            return tags;
+        };
         if (isBroker(arn)) {
-            brokers.putBrokerTags(idOf(arn), tags);
+            brokers.changeTags(arn, changed);
         } else {
-            configurations.putTags(idOf(arn), tags);
+            configurations.changeTags(arn, changed);
         }
     }
 
@@ -266,7 +267,7 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
             if (BROKER.equals(resourceType)) {
                 brokers.deleteBroker(physicalId);
             } else {
-                configurations.delete(physicalId);
+                brokers.deleteConfiguration(physicalId);
             }
         }, "NotFoundException");
     }

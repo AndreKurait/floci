@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -98,12 +99,25 @@ public class Ec2VolumeCfnProvisioner implements CfnResourceProvisioner {
         List<Tag> volumeTags = Ec2Tags.validatedTags(tags);
         Ec2Service.validateNewResourceTags(volumeTags);
 
+        String zone = zone(props, ctx);
+        String type = ctx.resolveOptional(props, "VolumeType");
+        Boolean encrypted = ctx.resolveOptionalBoolean(props, "Encrypted");
+        Integer iops = ctx.resolveOptionalInt(props, "Iops");
+        Integer throughput = ctx.resolveOptionalInt(props, "Throughput");
+        Map<String, Object> members = new HashMap<>();
+        members.put("AvailabilityZone", zone);
+        members.put("VolumeType", type);
+        members.put("Size", size);
+        members.put("Encrypted", encrypted);
+        members.put("KmsKeyId", kmsKeyId);
+        members.put("Iops", iops);
+        members.put("Throughput", throughput);
+        members.put("SnapshotId", snapshotId);
+        Ec2QueryForm.requireCreate("ec2:CreateVolume", "volume", members, volumeTags, ctx);
         Volume volume;
         try (EbsKeyUser.Scope keys = keyUser(access, region).enter()) {
-            volume = ec2.createVolume(region, zone(props, ctx), ctx.resolveOptional(props, "VolumeType"),
-                    size == null ? 0 : size, ctx.resolveOptionalBoolean(props, "Encrypted"), kmsKeyId,
-                    ctx.resolveOptionalInt(props, "Iops"), ctx.resolveOptionalInt(props, "Throughput"), snapshotId,
-                    volumeTags, null);
+            volume = ec2.createVolume(region, zone, type, size == null ? 0 : size, encrypted, kmsKeyId, iops,
+                    throughput, snapshotId, volumeTags, null);
         }
         String volumeId = volume.getVolumeId();
         r.setPhysicalId(volumeId);

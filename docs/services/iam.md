@@ -3178,9 +3178,10 @@ its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOpt
 the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
 launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
 `ec2:Tenancy`), and on its metadata options, the launch's own over its launch template's over the launch defaults
-(`ec2:InstanceMetadataTags`), the
-interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
-its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
+(`ec2:InstanceMetadataTags`, `ec2:MetadataHttpTokens`, `ec2:MetadataHttpEndpoint`,
+`ec2:MetadataHttpPutResponseHopLimit`), its market (`ec2:InstanceMarketType`) and its instance profile
+(`ec2:InstanceProfile`), the interface on the subnet, VPC and zone it is placed in and the public address the launch
+asks for (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`, `ec2:AssociatePublicIpAddress`), each volume on its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
 `ec2:VolumeSize`, `ec2:VolumeIops`, `ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as
 the snapshot's ARN), a volume made with no IOPS, throughput or snapshot, as `DescribeVolumes` answers it, carrying no
@@ -3201,7 +3202,7 @@ A fleet's instances carry the keys they will hold, as a launch's made instances 
 the override's else its launch template's, of the launches its target capacity reaches in turn (every launch of a
 fleet of type `request` or `maintain`, which launches later, when nobody can be asked), none EBS-optimized, in the zone
 each launch is placed in, its override's subnet's or zone, else its template's, of default tenancy, and of its
-template's metadata options, as Floci's fleet launches them. A fleet is checked as well on the volumes its overrides
+template's metadata options and instance profile, as Floci's fleet launches them. A fleet is checked as well on the volumes its overrides
 define: botocore documents an override's `BlockDeviceMappings` as "The block device mappings, which define the EBS
 volumes and instance store volumes to attach to the instance at launch", from which
 `tools/aws/regen_iam_request_resources.py` marks `volume` used for `CreateFleet`, and EC2 answers that the fleet makes
@@ -3669,7 +3670,10 @@ does one naming a single action of another name: Glue's `GetColumnStatisticsForT
 `UpdateColumnStatisticsForTable`, `GetColumnStatisticsForPartition` and `UpdateColumnStatisticsForPartition` need
 `glue:GetTable`, `glue:UpdateTable`, `glue:GetPartition` and `glue:UpdatePartition` ("The Identity and Access Management
 (IAM) permission required for this operation is GetTable"), and SageMaker's `InvokeEndpointWithResponseStream` needs
-`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). An
+`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). Where the Service
+Reference does not list the action such a sentence names, but one other alone, the operation needs that one: Glue's
+`DeleteColumnStatisticsForTable` and `DeleteColumnStatisticsForPartition` need `glue:UpdateTable` and
+`glue:UpdatePartition`, as AWS answers, and not the `DeleteTable` and `DeletePartition` of their documentation. An
 entry saying none of these is not read ("Permission to retrieve cluster information", `dsql:GetCluster`): the Aurora
 DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such entries
 list beside it. A guide's
@@ -5426,9 +5430,12 @@ floci populates:
   partition, as IAM, Organizations, Route 53 and CloudFront have, is called in the Region of that endpoint whatever
   Region it is signed for: "IAM calls are always made to the us-east-1 Region"
   ([IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)). So a
-  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. An ARN that names a Region,
-  as a Data Exports export's does, is in that Region too. `iam:PassRole` is checked with the Region of the operation
-  that is given the role, and a request on a bucket has the bucket's Region.
+  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. A request to EC2 has the
+  same Region as `ec2:Region`, which "is specific to Amazon EC2 and is supported by all Amazon EC2 API actions"
+  ([EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html)), made directly, by
+  a role or by a stack. An ARN that names a Region, as a Data Exports export's does, is in that Region too.
+  `iam:PassRole` is checked with the Region of the operation that is given the role, and a request on a bucket has the
+  bucket's Region.
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read
@@ -5707,6 +5714,33 @@ floci populates:
   "The ID of the Amazon Web Services account that owns the image", as the row gives the key as the owner of the
   resource), so the EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's
   Amazon images through and refuses one of an image the account registers.
+- EC2 keys whose name gives no member of the resource they are on (`members` in
+  `tools/aws/sources/ec2-condition-keys.json`, which `tools/aws/fetch_ec2_conditions.py` vendors with the Service
+  Authorization Reference's row of each key and botocore's sentence on the member): an instance's
+  `ec2:MetadataHttpTokens`, `ec2:MetadataHttpEndpoint` and `ec2:MetadataHttpPutResponseHopLimit`, its `MetadataOptions`;
+  its `ec2:InstanceMarketType`, its `InstanceLifecycle`, `on-demand` for an instance with none; its
+  `ec2:InstanceProfile`, the ARN of its profile; and the `ec2:AssociatePublicIpAddress` of the network interface a
+  `RunInstances` makes, what the launch says of it, absent where the launch leaves it to its subnet. A launch is checked
+  on what it asks for, else on what its launch template gives, else on the launch defaults, directly, by an Auto Scaling
+  group and by a stack, and any other request on what the instance has. So the EC2 User Guide's policy by which a launch
+  has to "require the use of IMDSv2" refuses a launch that leaves `HttpTokens` `optional`, and one denying Spot
+  Instances refuses a launch from a template that asks for them. The guide says of the three metadata keys that they
+  "control the use of the RunInstances and the ModifyInstanceMetadataOptions APIs", by "a parameter in the API call":
+  a `ModifyInstanceMetadataOptions` is checked on the value it asks for, on the instance's where it asks for none
+  (`asked` in `resourceKeys`). Readings where AWS says less: a launch giving no hop limit has the default one, 1, so the
+  guide's policy on the hop limit, which it says also refuses such a launch, lets it through; the Spot Instances of an
+  Auto Scaling group's mixed instances policy are checked as its launch template's market; and `CreateFleet` has no
+  `ec2:InstanceMarketType` or metadata key, as the Service Reference lists none on its instances.
+  Read in the same way: a key pair's `ec2:KeyPairName` and `ec2:KeyPairType`, a new one's type the `KeyType` its
+  `CreateKeyPair` gives, else `rsa`; a security group's `ec2:SecurityGroupID`, absent for the group a
+  `CreateSecurityGroup` makes, which has no ID yet; an Elastic IP address's `ec2:AllocationId`, `ec2:Domain` and
+  `ec2:PublicIpAddress`, the address it was allocated with also while it is associated; and a placement group's
+  `ec2:PlacementGroupName`. `ec2:NewInstanceProfile`, "the ARN of the instance profile being attached", is the profile
+  an `AssociateIamInstanceProfile` or a `ReplaceIamInstanceProfileAssociation` names, by its ARN or by its name
+  (`requested` in the vendored file). Not read yet, so absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode` and
+  `ec2:ManagedResourceOperator`, and a VPN connection's keys. A stack's instance, volume, key pair, VPC peering
+  connection and placement group is checked on the whole request that makes it, right before it is made, so a policy
+  that asks for `ec2:Encrypted` holds for a stack's volume too.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
@@ -7054,9 +7088,18 @@ floci populates:
   gives them: "the key ARN of the KMS key in the request", "the list of Regions in which to replicate the secret",
   "whether the rotation rules of the secret are to be modified", and the member holding each. The User Guide's policy
   requiring a customer managed key denies both operations by `secretsmanager:KmsKeyArn`. `false` without
-  `RotationRules` is Floci's reading and has not been verified against AWS. The keys describing the stored secret
-  (`secretsmanager:SecretPrimaryRegion`, `secretsmanager:resource/AllowRotationLambdaArn`,
-  `secretsmanager:resource/Type`) are not read.
+  `RotationRules` is Floci's reading and has not been verified against AWS.
+- `secretsmanager:resource/AllowRotationLambdaArn`, `secretsmanager:resource/Type` and
+  `secretsmanager:SecretPrimaryRegion` on every operation acting on a secret: what Secrets Manager holds of it before
+  the request, as DescribeSecret answers it in `RotationLambdaARN`, `Type` and `PrimaryRegion`. So the policy AWS SAM's
+  `AWSSecretsManagerRotationPolicy` gives a rotation function's role reaches the secrets that function rotates, and no
+  other. A secret that no function rotates, one that is not a managed external secret, or one in a single Region has no
+  such key; the last is "if the secret is a multi-Region secret" in the reference. A `RotateSecret` or an
+  `UpdateSecret` giving another function or type is checked with the one the secret has, and what it asks for is
+  `secretsmanager:RotationLambdaARN` and `secretsmanager:Type`. `tools/aws/fetch_secretsmanager_conditions.py` vendors
+  the three rows with what the [API
+  reference](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html) says of each
+  member.
 - `securityhub:TargetAccount`: the `AwsAccountId` of each finding of a `BatchImportFindings`, each finding checked with
   its own. `securityhub:ASFFSyntaxPath/<field>`: what a `BatchUpdateFindings` gives a specific field, as
   `securityhub:ASFFSyntaxPath/Workflow.Status`, every value of a list and of `UserDefinedFields` alike. As the

@@ -27,7 +27,9 @@ CloudWatch's (`monitoring`) `L-8BC498D4` ("Rate of PutMetricData requests", 500 
 the CloudWatch service quotas page lists it) carries its `UsageMetric`. That is the `AWS/Usage`
 `CallCount` metric with dimensions `Service` `CloudWatch`, `Type` `API` and `Resource`
 `PutMetricData`, and statistic recommendation `Sum`. Lambda's `L-B99A9384` carries the
-`AWS/Lambda` `ConcurrentExecutions` metric without dimensions. CloudWatch's `SERVICE_QUOTA()`
+`AWS/Lambda` `ConcurrentExecutions` metric without dimensions. Fargate's (`fargate`) `L-3032A538`
+("Fargate On-Demand vCPU resource count", 6) and SNS's (`sns`) `L-F8E2BA85` ("Messages Published per
+Second", with the documented value of each Region) carry their `AWS/Usage` `ResourceCount` metrics. CloudWatch's `SERVICE_QUOTA()`
 metric math function resolves a quota by this usage metric. A `Class` dimension of `None`, which
 CloudWatch API usage metrics carry, is ignored in that match. See
 [CloudWatch metric math](cloudwatch.md).

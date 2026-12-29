@@ -963,7 +963,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      * the newest), whatever an alias naming it points at since, {@code alias/aws/secretsmanager} for the AWS managed
      * key and the secret's own for a secret without a value; for {@code SecretVersionId} that value's version. Empty
      * for another member, and when there is no such secret or value. For {@code CrossAccountPrimary}, the ARN of the
-     * secret in another account a replica is of.
+     * secret in another account a replica is of. For {@code RotationLambdaARN}, {@code Type} and
+     * {@code PrimaryRegion}, what DescribeSecret answers in the member of that name.
      */
     @Override
     public Optional<String> recorded(String arn, String member) {
@@ -975,8 +976,26 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             case "SecretVersionId" -> current.map(SecretVersion::getVersionId);
             case "CrossAccountPrimary" -> secret.map(Secret::getCrossAccountPrimary)
                     .map(Secret.CrossAccountPrimary::primarySecretArn);
+            case "RotationLambdaARN" -> secret.map(Secret::getRotationLambdaArn);
+            case "Type" -> secret.map(Secret::getType);
+            case "PrimaryRegion" -> secret.flatMap(found -> primaryRegion(found, AwsArnUtils.parse(arn).region()));
             default -> Optional.empty();
         };
+    }
+
+    /**
+     * The Region of the primary of {@code secret}, held in {@code region}: a replica's primary's, and its own for a
+     * secret replicated to other Regions. Empty for a secret in one Region alone: AWS answers only fields "that have a
+     * value", and that one has none.
+     */
+    static Optional<String> primaryRegion(Secret secret, String region) {
+        return secret.isReplica() ? Optional.of(secret.getPrimaryRegion())
+                : isReplicated(secret) ? Optional.of(region) : Optional.empty();
+    }
+
+    /** True when this primary has at least one replica. */
+    static boolean isReplicated(Secret secret) {
+        return secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty();
     }
 
     /**

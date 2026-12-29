@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 
 /**
  * What the RDS types with a provisioner of their own share: the engine records their replacement, an update changes
@@ -30,7 +29,10 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
 
     abstract String type();
 
-    /** Puts back what {@link #updateInPlace} had recorded, the tags aside, and answers the resource's ARN. */
+    /** Puts what {@link #restoreSettings} needs into {@code snapshot}: the settings the resource has now. */
+    abstract void recordSettings(String name, String region, ObjectNode snapshot);
+
+    /** Puts back what {@link #recordSettings} recorded, the tags aside, and answers the resource's ARN. */
     abstract String restoreSettings(String name, String region, JsonNode snapshot);
 
     @Override
@@ -71,17 +73,17 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
     }
 
     /**
-     * Runs {@code change} and moves the stack's tags, after {@code record} wrote what
-     * {@link #restoreSettings} needs. A failure puts both back. As in {@link InPlaceCfnLifecycle#change}, an update
+     * Runs {@code change} and moves the stack's tags, after
+     * {@link #recordSettings}. A failure puts both back. As in {@link InPlaceCfnLifecycle#change}, an update
      * that leaves the tags does not write them, and one that changes nothing else does not run {@code change}.
      */
     void updateInPlace(StackResource r, ProvisionContext ctx, String name, String arn, Map<String, String> current,
-                       Map<String, String> tags, Consumer<ObjectNode> record, Runnable change) {
+                       Map<String, String> tags, Runnable change) {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", ctx.region());
         snapshot.put("name", name);
-        record.accept(snapshot);
+        recordSettings(name, ctx.region(), snapshot);
         boolean tagsAlone = ctx.changesTagsAlone(r);
         if (tagsAlone) {
             snapshot.put(TAGGED_ALONE, arn);
@@ -95,6 +97,14 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
             if (!ctx.leavesTags(r)) {
                 retag(arn, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
+        });
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> {
+            recordSettings(CfnRollback.snapshotText(before, "name"), CfnRollback.snapshotText(before, "region"), before);
+            return before;
         });
     }
 

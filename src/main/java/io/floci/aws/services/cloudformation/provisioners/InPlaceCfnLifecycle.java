@@ -313,6 +313,12 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
                 keys -> untag(arn, keys, region), changed -> tag(arn, changed, region));
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, snapshot -> snapshot.set("held",
+                MAPPER.valueToTree(heldOf(resource, CfnRollback.snapshotText(snapshot, "region")))));
+    }
+
     /** What a provisioner's {@code rollbackUpdate} does: undoes a replacement, or puts back what an update found. */
     boolean undoUpdate(StackResource resource) {
         SettledValues.forget(resource);

@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -224,6 +225,60 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         assertEquals(120, rotationPeriod(account, keyId));
     }
 
+    /** A new name replaces the queue, whose ARN the key policy reads with the same text as before. */
+    @Test
+    void updateWritesAKeyPolicyThatNamesAReplacedQueueAlthoughItsTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-queue-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String template = """
+                {"Resources": {
+                  "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "kms-queue-one"}},
+                  "Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"},
+                    {"Effect": "Deny", "Principal": "*", "Action": "kms:Decrypt", "Resource": "*",
+                     "Condition": {"ArnEquals": {"aws:SourceArn": {"Fn::GetAtt": ["Queue", "Arn"]}}}}]}}}}}""";
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        assertTrue(kms(account, "GetKeyPolicy", key).getString("Policy").contains(":kms-queue-one"));
+
+        CfnRequests.deploy("UpdateStack", stack, template.replace("queue-one", "queue-two"), auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertTrue(policy.contains(":kms-queue-two"), policy);
+    }
+
+    /** The template is the same, and the parameter that the policy reads has another value in Parameter Store. */
+    @Test
+    void updateWritesAKeyPolicyWhoseStoredParameterMovedAlthoughItsTextIsTheSame() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-stored-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String template = """
+                {"Parameters": {"Id": {"Type": "AWS::SSM::Parameter::Value<String>", "Default": "/kms/policy-id"}},
+                 "Resources": {"Key": {"Type": "AWS::KMS::Key", "Properties": {"KeyPolicy": {"Version": "2012-10-17",
+                   "Id": {"Ref": "Id"}, "Statement": [
+                     {"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:*", "Resource": "*"}]}}}}}""";
+        putParameter(account, "IdOne");
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        assertTrue(kms(account, "GetKeyPolicy", key).getString("Policy").contains("IdOne"));
+
+        putParameter(account, "IdTwo");
+        CfnRequests.deploy("UpdateStack", stack, template, auth, "UPDATE_COMPLETE");
+
+        String policy = kms(account, "GetKeyPolicy", key).getString("Policy");
+        assertTrue(policy.contains("IdTwo"), policy);
+    }
+
+    private static void putParameter(String account, String value) {
+        given().header("Authorization", EnforcementFixtures.auth(account, "ssm"))
+                .header("X-Amz-Target", "AmazonSSM.PutParameter").contentType("application/x-amz-json-1.1")
+                .body("{\"Name\":\"/kms/policy-id\",\"Type\":\"String\",\"Overwrite\":true,\"Value\":\"%s\"}"
+                        .formatted(value))
+                .post("/").then().statusCode(200);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {89, 2561})
     void aRotationPeriodOutsideTheRangeFailsBeforeAKeyIsCreated(int period) {
@@ -237,6 +292,38 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         CfnRequests.deploy("CreateStack", stack, template(rotation(period)), auth, "ROLLBACK_COMPLETE");
 
         assertEquals(keysBefore, kms(account, "ListKeys", everyKey).getList("Keys"));
+    }
+
+    @Test
+    void deletingTheStackSchedulesTheKeyForDeletionAfterItsPendingWindow() {
+        assertEquals(30, deletionWindowAfter(template("")));
+        assertEquals(7, deletionWindowAfter(template(pendingWindow(7))));
+        assertEquals(10, deletionWindowAfter(template(pendingWindow(7)), template(pendingWindow(10))));
+        assertEquals(30, deletionWindowAfter(template(pendingWindow(7)), template("")));
+        assertEquals(7, deletionWindowAfter(template(pendingWindow(7)), failing(template(pendingWindow(10)))));
+    }
+
+    /** Creates a stack, updates it with each of {@code updates}, deletes it, and returns the key's waiting days. */
+    private static long deletionWindowAfter(String template, String... updates) {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-window-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        CfnRequests.deploy("CreateStack", stack, template, auth, "CREATE_COMPLETE");
+        String keyId = CfnRequests.physicalId(stack, KEY_RESOURCE, auth);
+        for (String update : updates) {
+            CfnRequests.deploy("UpdateStack", stack, update, auth,
+                    update.contains("BadSecret") ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_COMPLETE");
+        }
+
+        CfnStackWaits.deleteStack(stack, auth);
+
+        JsonPath key = kms(account, "DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyId));
+        assertEquals("PendingDeletion", key.getString("KeyMetadata.KeyState"));
+        return Math.round((key.getDouble("KeyMetadata.DeletionDate") - Instant.now().getEpochSecond()) / 86400);
+    }
+
+    private static String pendingWindow(int days) {
+        return "\"PendingWindowInDays\": " + days;
     }
 
     private static int rotationPeriod(String account, String keyId) {

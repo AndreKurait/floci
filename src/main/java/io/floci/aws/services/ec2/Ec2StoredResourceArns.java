@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -356,7 +357,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         List<LaunchTemplateData.NetworkInterface> further = launch.template().furtherNetworkInterfaces().stream()
                 .filter(networkInterface -> !networkInterface.existing()).toList();
         used.put("network-interface", List.of(Used.made()));
-        made.put("network-interface", madeInterfaces(placement, further, region));
+        made.put("network-interface", madeInterfaces(placement, launch.template().effectiveAssociatePublicIpAddress(),
+                further, region));
         Set<String> defaults = new LinkedHashSet<>(furtherDefaultGroups(further, placement, region));
         if (Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override()).getSecurityGroupIds().isEmpty()) {
             ec2.launchDefaultSecurityGroupId(region, placed.subnetId(), placed.availabilityZone(), null)
@@ -459,34 +461,51 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                 : placement.map(Ec2Service.LaunchPlacement::subnetId);
     }
 
-    /** The interfaces a launch makes, as EC2 will hold them: the primary one, which {@code primary} places, first. */
-    private List<Object> madeInterfaces(Optional<Ec2Service.LaunchPlacement> primary,
+    /**
+     * The interfaces a launch makes, as IAM reads them ({@link Ec2Service#launchInterface}): the primary one, which
+     * {@code primary} places and {@code publicAddress} gives a public address or not, null for neither, first.
+     */
+    private List<Object> madeInterfaces(Optional<Ec2Service.LaunchPlacement> primary, Boolean publicAddress,
                                         List<LaunchTemplateData.NetworkInterface> further, String region) {
         List<Object> made = new ArrayList<>();
-        primary.map(Ec2Service::launchInterface).ifPresent(made::add);
+        primary.map(placed -> Ec2Service.launchInterface(placed, publicAddress)).ifPresent(made::add);
         made.addAll(furtherMade(primary, further, region));
         return List.copyOf(made);
     }
 
     private List<Object> furtherMade(Optional<Ec2Service.LaunchPlacement> placement,
                                      List<LaunchTemplateData.NetworkInterface> further, String region) {
-        return further.stream().flatMap(networkInterface -> furtherSubnetId(networkInterface, placement).stream())
+        return further.stream().flatMap(networkInterface -> furtherSubnetId(networkInterface, placement).stream()
                 .flatMap(subnetId -> ec2.launchPlacement(region, subnetId, null, null).stream())
-                .<Object>map(Ec2Service::launchInterface).toList();
+                .<Object>map(placed -> Ec2Service.launchInterface(placed,
+                        networkInterface.getAssociatePublicIpAddress()))).toList();
     }
 
     /**
      * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
-     * instances, of the type and the options the request gives, else its launch template's, as the handler applies
-     * them ({@link Ec2InstanceLaunchSettings#ofLaunch}), in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
-     * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
-     * interfaces it makes, the primary one, where it is placed on none, in the subnet, VPC and zone it is placed in;
-     * and each volume its image and block device mappings give it, in that zone ({@link Ec2Service#launchVolumes}); the
-     * volume a CreateVolume makes; and the instances a CreateFleet request launches ({@link #fleetInstances}) and the
-     * volumes its overrides define ({@link #fleetVolumes}). None for another operation, or another type.
+     * instances, of the type, the options, the market and the instance profile the request gives, else its launch
+     * template's, as the handler applies them ({@link Ec2InstanceLaunchSettings#ofLaunch}), in the zone it is placed in
+     * ({@link Ec2Service#launchPlacement}), of the tenancy it names ({@link Ec2Service#launchInstance}), one standing
+     * for them all as each holds the same keys; the network interfaces it makes, the primary one, where it is placed
+     * on none, in the subnet, VPC and zone it is placed in; and each volume its image and block device mappings give
+     * it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume makes; and the instances a
+     * CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides define
+     * ({@link #fleetVolumes}); and the key pair a CreateKeyPair makes, of the type it gives, else {@code rsa}, as its
+     * handler makes it ({@link Ec2Service#createKeyPair}), and the placement group a CreatePlacementGroup does. None
+     * for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateKeyPair".equals(operation) && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            // One without a name is refused; a stack's request, known by some of its members alone, gives none here.
+            return !isSet(request.get("KeyName")) ? List.of()
+                    : List.of(Ec2Service.iamReadKeyPair(request.get("KeyName"),
+                            request.getOrDefault("KeyType", Ec2Service.DEFAULT_KEY_TYPE)));
+        }
+        if ("ec2:CreatePlacementGroup".equals(operation) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type)) {
+            return !isSet(request.get("GroupName")) ? List.of() : List.of(JsonNodeFactory.instance.objectNode()
+                    .put("GroupName", request.get("GroupName")).put("Strategy", request.get("Strategy")));
+        }
         if ("ec2:CreateVolume".equals(operation) && Ec2ResourceType.VOLUME.stem().equals(type)) {
             return createdVolume(request, region);
         }
@@ -509,20 +528,22 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             // A launch onto a host it names is of host tenancy unless it names its tenancy (Ec2Service#runInstances).
             String tenancy = isSet(request.get("Placement.Tenancy")) ? request.get("Placement.Tenancy")
                     : isSet(request.get("Placement.HostId")) ? "host" : null;
-            return List.of(Ec2Service.launchInstance(
-                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
-                    Ec2InstanceLaunchSettings.ofLaunch(launch.sent(), null, launch.template()),
+            Ec2InstanceLaunchSettings settings = Ec2InstanceLaunchSettings.ofLaunch(launch.sent(), null,
+                    launch.template());
+            return List.of(Ec2Service.iamReadInstance(Ec2Service.launchInstance(
+                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()), settings,
                     Ec2Service.instancePlacement(region, placement.map(Ec2Service.LaunchPlacement::availabilityZone)
                             .orElse(null), tenancy, null),
                     Ec2LaunchTemplateInputs.launchMetadataOptions(launch.template(),
-                            Ec2LaunchTemplateInputs.metadataOptions(launch.sent(), "MetadataOptions."))));
+                            Ec2LaunchTemplateInputs.metadataOptions(launch.sent(), "MetadataOptions."))),
+                    launch.marketType(), profileArn(launch.sent(), launch.template())));
         }
         if (refused) {
             return List.of();
         }
         if (Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return launch.existingInterface() != null ? furtherMade(placement, launch.further(), region)
-                    : madeInterfaces(placement, launch.further(), region);
+                    : madeInterfaces(placement, launch.publicAddress(), launch.further(), region);
         }
         Optional<List<LaunchTemplateData.BlockDeviceMapping>> mappings = Ec2LaunchTemplateInputs.appliedMappings(
                 launch.template(), Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
@@ -578,15 +599,43 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * launch, of the type its override gives, else its launch template's
      * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), of its template's options
      * ({@link Ec2InstanceLaunchSettings#ofTemplate}), in the zone it is placed in ({@link #fleetZone}), of default
-     * tenancy, which is all a fleet's launch gives, and of its template's metadata options. None where the fleet
-     * launches nothing.
+     * tenancy, which is all a fleet's launch gives, and of its template's metadata options and instance profile. The
+     * Service Reference lists {@code ec2:InstanceMarketType} on no fleet's instance, so none says whether it is a Spot
+     * Instance. None where the fleet launches nothing.
      */
     private List<Object> fleetInstances(Map<String, String> request, String region) {
-        return fleetLaunches(request, region).values().stream().<Object>map(launch -> Ec2Service.launchInstance(
-                Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()),
-                Ec2InstanceLaunchSettings.ofTemplate(launch.template()),
-                Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
-                launch.template().getMetadataOptions())).toList();
+        return fleetLaunches(request, region).values().stream().<Object>map(launch -> Ec2Service.iamReadInstance(
+                Ec2Service.launchInstance(
+                        Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()),
+                        Ec2InstanceLaunchSettings.ofTemplate(launch.template()),
+                        Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
+                        launch.template().getMetadataOptions()), null,
+                profileArn(new MultivaluedHashMap<>(), launch.template()))).toList();
+    }
+
+    /**
+     * The ARN of the instance profile a launch of the parameters {@code sent} from {@code template}, null for none,
+     * gives its instances, as its handler reads it: the one the request names, else its template's, by the ARN it
+     * gives or by a name the caller's account holds one under. Null where neither names one, and where the handler
+     * refuses what they name ({@link Ec2Service#resolveLaunchIamInstanceProfileArn}), which then launches nothing.
+     */
+    private String profileArn(MultivaluedMap<String, String> sent, LaunchTemplateData template) {
+        String name = sent.getFirst("IamInstanceProfile.Name");
+        String arn = sent.getFirst("IamInstanceProfile.Arn");
+        LaunchTemplateData.IamInstanceProfile given = template == null ? null : template.getIamInstanceProfile();
+        if (!isSet(name) && !isSet(arn) && given != null) {
+            name = given.getName();
+            arn = given.getArn();
+        }
+        if (isSet(arn)) {
+            return isSet(name) ? null : arn;
+        }
+        try {
+            return ec2.resolveLaunchIamInstanceProfileArn(name, null);
+        } catch (AwsException refused) {
+            // The launch refuses the name the same, making no instance.
+            return null;
+        }
     }
 
     /**
@@ -713,11 +762,19 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * A launch request as the handler reads it: its own parameters ({@code sent}), its launch template's data and what
      * it takes from them ({@link Ec2LaunchTemplateInputs#taken}), null for none, the existing interface it is placed
      * on, its own or its template's, null for none, the subnet it names, its own else its template's primary
-     * interface's, and the interfaces it makes beside the primary one.
+     * interface's, whether its primary interface takes a public address, read the same way, null where neither says,
+     * and the interfaces it makes beside the primary one.
      */
     private record Launch(MultivaluedMap<String, String> sent, LaunchTemplateData template, LaunchTemplateData taken,
-                          String existingInterface, String subnetId,
+                          String existingInterface, String subnetId, Boolean publicAddress,
                           List<LaunchTemplateData.NetworkInterface> further) {
+
+        /** The market the launch is from: the request's, an empty one its too, else its template's; null for none. */
+        private String marketType() {
+            String own = sent.getFirst("InstanceMarketOptions.MarketType");
+            return own != null || template == null || template.getInstanceMarketOptions() == null ? own
+                    : template.getInstanceMarketOptions().getMarketType();
+        }
     }
 
     private Launch launch(Map<String, String> request, String region) {
@@ -734,7 +791,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                 : placed != null && isSet(placed.getNetworkInterfaceId()) ? placed.getNetworkInterfaceId() : null;
         List<LaunchTemplateData.NetworkInterface> further = placed == null
                 ? Ec2LaunchTemplateInputs.furtherInterfaces(sent) : taken.furtherNetworkInterfaces();
+        Boolean own = Ec2LaunchTemplateInputs.requestPublicAddress(sent);
         return new Launch(sent, template, taken, existingInterface, launchSubnetId(sent, placed),
+                own == null && placed != null ? placed.getAssociatePublicIpAddress() : own,
                 further.stream().filter(networkInterface -> !networkInterface.existing()).toList());
     }
 

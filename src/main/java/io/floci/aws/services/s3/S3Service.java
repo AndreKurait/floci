@@ -3830,6 +3830,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private static final String OBJECT_LOCK_DENIED = "Access Denied because object protected by object lock.";
 
     private void checkLockProtection(S3Object obj, boolean bypassGovernance) {
+        warnOfALockThatHoldsNothing(obj);
         if ("ON".equals(obj.getLegalHoldStatus())) {
             throw new AwsException("AccessDenied", OBJECT_LOCK_DENIED, 403);
         }
@@ -3840,6 +3841,20 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             if ("GOVERNANCE".equals(obj.getObjectLockMode()) && !bypassGovernance) {
                 throw new AwsException("AccessDenied", OBJECT_LOCK_DENIED, 403);
             }
+        }
+    }
+
+    /**
+     * An earlier Floci stored a legal hold or a mode as sent, {@code on} too, and such a lock never held the object.
+     * It is still read so, and shown as stored, but the delete it does not stop is logged.
+     */
+    private static void warnOfALockThatHoldsNothing(S3Object obj) {
+        String hold = obj.getLegalHoldStatus();
+        String mode = obj.getObjectLockMode();
+        if (hold != null && !S3ObjectLockSettings.isLegalHoldStatus(hold)
+                || mode != null && !S3ObjectLockSettings.isRetentionMode(mode)) {
+            LOG.warnv("S3 does not know the legal hold or the Object Lock mode stored for {0}, so that setting does"
+                    + " not protect it. Send it again to lock the object", obj.getKey());
         }
     }
 
@@ -7145,6 +7160,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     public void putObjectLockConfiguration(String bucketName, String mode, String unit, int value) {
         Bucket bucket = requireBucket(bucketName);
+        ObjectLockRetention retention = S3ObjectLockSettings.checkedDefaultRetention(mode, unit, value);
         synchronized (bucket) {
             requireSameRecord(bucketName, bucket);
             if (!bucket.isVersioningEnabled()) {
@@ -7152,11 +7168,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         "Versioning must be 'Enabled' on the bucket to apply a Object Lock configuration", 409);
             }
             bucket.setBucketObjectLockEnabled();
-            if (mode != null && unit != null && value > 0) {
-                bucket.setDefaultRetention(new ObjectLockRetention(mode, unit, value));
-            } else {
-                bucket.setDefaultRetention(null);
-            }
+            bucket.setDefaultRetention(retention);
             bucketStore.put(bucketName, bucket);
         }
         LOG.infov("Set Object Lock configuration for bucket: {0}, mode={1}, unit={2}, value={3}",
@@ -7220,7 +7232,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             // answering; a date without a mode is refused the same way, since GetObjectRetention reads a
             // retention by its mode. A retention naming neither removes it.
             if ((mode == null) != (retainUntil == null)
-                    || (mode != null && !"GOVERNANCE".equals(mode) && !"COMPLIANCE".equals(mode))) {
+                    || (mode != null && !S3ObjectLockSettings.isRetentionMode(mode))) {
                 throw new AwsException("MalformedXML",
                         "The XML you provided was not well-formed or did not validate against our published schema", 400);
             }
@@ -9617,7 +9629,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         mutateBucketUndoable(bucketName, false, bucket -> {
             String resolvedAcl = resolveObjectAclXml(
                     cannedAcl, grantRead, grantWrite, grantFullControl, grantReadAcp, grantWriteAcp);
-            String newAcl = resolvedAcl != null ? resolvedAcl : (bodyAcl.isBlank() ? null : bodyAcl);
+            String newAcl = resolvedAcl != null ? resolvedAcl : bodyAcl(bodyAcl);
             // Block Public Access is consulted before the bucket's Object Ownership: on a bucket whose ACLs are
             // disabled a public ACL is refused AccessDenied, any other AccessControlListNotSupported
             // (aws-emulator-evaluation-suite, bucket-acl-write-blocked-by-ownership-enforced,
@@ -9661,7 +9673,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             String resolvedAcl = resolveObjectAclXml(effectiveObjectOwnerAccount(obj, ownedObject.account(), false),
                     ownedObject.account(), cannedAcl, grantRead,
                     grantWrite, grantFullControl, grantReadAcp, grantWriteAcp);
-            String newAcl = resolvedAcl != null ? resolvedAcl : (bodyAcl.isBlank() ? null : bodyAcl);
+            String newAcl = resolvedAcl != null ? resolvedAcl : bodyAcl(bodyAcl);
             // As for a bucket's ACL, Block Public Access is consulted before the bucket's Object Ownership
             // (aws-emulator-evaluation-suite, acl-disabled-bucket-rejects-put-object-acl).
             rejectPublicAclWhenBlocked("PutObjectAcl", bucketName, key, newAcl);
@@ -9670,6 +9682,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             replicateChange(ownedObject.account(), bucket, obj, S3Replication.Change.ACL);
         }
+    }
+
+    /** The ACL a request has in its body, null for a request without one; it has to be one whole document. */
+    private static String bodyAcl(String body) {
+        if (body.isBlank()) {
+            return null;
+        }
+        if (!"AccessControlPolicy".equals(XmlParser.rootElementName(body))) {
+            throw new AwsException("MalformedACLError",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
+        return body;
     }
 
     private static void rejectAclWhenOwnershipEnforced(Bucket bucket) {

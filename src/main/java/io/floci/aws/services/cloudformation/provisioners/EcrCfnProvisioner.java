@@ -107,6 +107,25 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, before -> {
+            putSettings(before, ecrService.describeRepositories(List.of(resource.getPhysicalId()), null,
+                    CfnRollback.snapshotText(before, "region")).getFirst());
+            return before;
+        });
+    }
+
+    private static void putSettings(ObjectNode snapshot, Repository repository) {
+        synchronized (repository) {
+            snapshot.put("mutability", repository.getImageTagMutability());
+            snapshot.set("filters", MAPPER.valueToTree(repository.getImageTagMutabilityExclusionFilters()));
+        }
+        snapshot.put("scanOnPush", repository.isScanOnPush());
+        snapshot.put("lifecyclePolicy", repository.getLifecyclePolicyText());
+        snapshot.put("repositoryPolicy", repository.getRepositoryPolicyText());
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
@@ -278,13 +297,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         Repository current = ecrService.describeRepositories(List.of(repoName), null, region).getFirst();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
-        synchronized (current) {
-            snapshot.put("mutability", current.getImageTagMutability());
-            snapshot.set("filters", MAPPER.valueToTree(current.getImageTagMutabilityExclusionFilters()));
-        }
-        snapshot.put("scanOnPush", current.isScanOnPush());
-        snapshot.put("lifecyclePolicy", current.getLifecyclePolicyText());
-        snapshot.put("repositoryPolicy", current.getRepositoryPolicyText());
+        putSettings(snapshot, current);
         snapshot.put("emptyOnDelete", Boolean.parseBoolean(r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)));
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());

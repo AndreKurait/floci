@@ -109,14 +109,7 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
         };
         if (keeps) {
             updateInPlace(r, ctx, proxyName, before.getTargetGroupArn(), new HashMap<>(before.getTags()), tags,
-                    snapshot -> {
-                        snapshot.set("targets", MAPPER.valueToTree(before.getTargets()));
-                        snapshot.put("maxConnections", before.getMaxConnectionsPercent());
-                        snapshot.put("maxIdle", before.getMaxIdleConnectionsPercent());
-                        snapshot.put("borrowTimeout", before.getConnectionBorrowTimeout());
-                        snapshot.put("initQuery", before.getInitQuery());
-                        snapshot.set("pinningFilters", MAPPER.valueToTree(before.getSessionPinningFilters()));
-                    }, reconcile);
+                    reconcile);
         } else {
             create(r, ctx, stub, () -> {
                 reconcile.run();
@@ -155,6 +148,17 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
     private static List<String> targets(DbProxyTargetGroup group, String type) {
         return group.getTargets().stream().filter(target -> type.equals(target.getType()))
                 .map(DbProxyTarget::getRdsResourceId).toList();
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        DbProxyTargetGroup held = rds.describeDbProxyTargetGroups(name, GROUP_NAME, region).iterator()
+                .next();
+        snapshot.put("maxConnections", held.getMaxConnectionsPercent())
+                .put("maxIdle", held.getMaxIdleConnectionsPercent())
+                .put("borrowTimeout", held.getConnectionBorrowTimeout()).put("initQuery", held.getInitQuery());
+        snapshot.set("targets", MAPPER.valueToTree(held.getTargets()));
+        snapshot.set("pinningFilters", MAPPER.valueToTree(held.getSessionPinningFilters()));
     }
 
     @Override

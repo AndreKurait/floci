@@ -324,8 +324,8 @@
     },
     "memorydb": {
       "code": "InvalidParameterValueException",
-      "message": "Tag keys must contain 1-128 characters and cannot start with aws:.",
-      "own": "MemoryDbParameterGroupService"
+      "message": "Tag keys cannot start with the reserved prefix \"aws:\".",
+      "own": "MemoryDbService"
     },
     "oam": {
       "code": "BadRequestException",

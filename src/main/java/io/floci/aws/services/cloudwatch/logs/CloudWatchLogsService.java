@@ -448,7 +448,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
         return groupStore.get(groupKey(region, name)).isPresent();
     }
 
-    boolean logGroupExistsForAccount(String accountId, String name, String region) {
+    public boolean logGroupExistsForAccount(String accountId, String name, String region) {
         return getForAccount(groupStore, accountId, groupKey(region, name)).isPresent();
     }
 

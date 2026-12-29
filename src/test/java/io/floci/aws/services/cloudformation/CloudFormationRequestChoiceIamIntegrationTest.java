@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -12,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -116,6 +119,25 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
         deploy("UpdateStack", caller(allow("*")), template(type, properties, before), "UPDATE_COMPLETE");
         deploy("UpdateStack", caller(allow("*")), changed, "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** The update makes the alarm again that was deleted outside the stack, and its rollback puts the former one. */
+    @Test
+    void theRollbackOfAnAlarmMadeAgainNeedsTheRequestItMakes() {
+        String type = "AWS::CloudWatch::Alarm";
+        String properties = """
+                "AlarmName": "NAME", "Namespace": "App", "MetricName": "Errors", "Statistic": "Sum", "Period": 60,
+                "EvaluationPeriods": 1, "Threshold": 1, "ComparisonOperator": "GreaterThanThreshold"
+                """;
+        String propagates = "\"ActionConfiguration\": {\"AlarmTagsPropagation\": {\"Enabled\": true}}";
+        deploy("CreateStack", root, template(type, properties, propagates), "CREATE_COMPLETE");
+        EnforcementFixtures.query(port(), auth(account, "monitoring"), "DeleteAlarms", "AlarmNames.member.1", stack)
+                .statusCode(200);
+
+        assertUndoRefused(caller(STACKS_ONLY, allow("cloudwatch:PutMetricAlarm")), template(type, properties, null),
+                "cloudwatch:ListTagsForResource");
+        continueRollback(caller(STACKS_ONLY, allow("cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource")),
+                "UPDATE_ROLLBACK_COMPLETE");
     }
 
     @ParameterizedTest

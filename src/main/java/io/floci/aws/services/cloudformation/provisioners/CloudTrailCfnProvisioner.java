@@ -19,6 +19,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -197,6 +198,12 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
         return resource.getAttributes().containsKey(SNAPSHOT);
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> before.set("trail", MAPPER.valueToTree(
+                trailService.storedTrail(CfnRollback.snapshotText(before, "region"), resource.getPhysicalId()))));
     }
 
     /**

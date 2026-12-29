@@ -189,6 +189,29 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return PREFIX_LIST.equals(resource.getResourceType())
+                ? ChangedMembers.now(resource, IN_PLACE_PRIOR_ATTR, before -> !before.has("prefixList") ? before
+                        : before.set("prefixList", settings(ec2Service.describeManagedPrefixLists(
+                                CfnRollback.snapshotText(before, "region"),
+                                List.of(CfnRollback.snapshotText(before, "entityId")), Map.of()).getFirst())))
+                : Map.of();
+    }
+
+    private static ObjectNode settings(ManagedPrefixList list) {
+        ObjectNode settings = MAPPER.createObjectNode().put("name", list.getPrefixListName())
+                .put("maxEntries", list.getMaxEntries());
+        ArrayNode entries = settings.putArray("entries");
+        for (PrefixListEntry entry : list.currentEntries()) {
+            ObjectNode row = entries.addObject().put("cidr", entry.getCidr());
+            if (entry.getDescription() != null) {
+                row.put("description", entry.getDescription());
+            }
+        }
+        return settings;
+    }
+
     /**
      * A replacement is undone through the cleanup record: the displaced entity was never touched,
      * but for an Elastic IP whose instance the replacement took, which goes back from its snapshot.
@@ -1473,16 +1496,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String prefixListId = existing.getPrefixListId();
         if (!changes.isEmpty() || resized || !name.equals(existing.getPrefixListName())) {
             ObjectNode prior = inPlacePrior(r, prefixListId, ctx);
-            ObjectNode before = prior.putObject("prefixList");
-            before.put("name", existing.getPrefixListName());
-            before.put("maxEntries", existing.getMaxEntries());
-            ArrayNode saved = before.putArray("entries");
-            for (PrefixListEntry entry : existing.currentEntries()) {
-                ObjectNode row = saved.addObject().put("cidr", entry.getCidr());
-                if (entry.getDescription() != null) {
-                    row.put("description", entry.getDescription());
-                }
-            }
+            prior.set("prefixList", settings(existing));
             writeInPlacePrior(r, prior);
         }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {

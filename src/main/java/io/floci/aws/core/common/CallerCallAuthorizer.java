@@ -315,7 +315,7 @@ public class CallerCallAuthorizer {
                 ? scpProvider.get().effectiveScpLevels(account) : null;
         Map<String, List<String>> context = new HashMap<>(requestContext);
         arns.putPrincipalKeys(context);
-        context = IamConditionContextResolver.withGlobalContext(context, resourceArn, region, account, owner);
+        context = IamConditionContextResolver.withGlobalContext(context, resourceArn, region, account, owner, action);
         putRequestTime(context, now);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(account, owner);
         // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own

@@ -221,6 +221,15 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> {
+            Target target = Target.of(resource.getPhysicalId(), CfnRollback.snapshotText(before, "region"));
+            return before.set("permissionSet",
+                    MAPPER.valueToTree(sso.getPermissionSet(target.instanceArn(), target.arn())));
+        });
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         SettledValues.forget(resource);
         if (!ReplacementCleanup.rollback(resource, this::delete)) {

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerHandle;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -16,6 +17,7 @@ import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.aws.testing.StateResets;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,8 +68,13 @@ class MemoryDbRuntimeRestoreTest {
         when(storage.create(eq("memorydb"), eq("memorydb-clusters.json"), any())).thenAnswer(inv -> clusters);
         when(storage.create(eq("memorydb"), eq("memorydb-users.json"), any())).thenAnswer(inv -> users);
         when(storage.create(eq("memorydb"), eq("memorydb-acls.json"), any())).thenAnswer(inv -> acls);
+        when(storage.create(eq("memorydb"), eq("memorydb-parameter-groups.json"), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT));
+        when(storage.create(eq("memorydb"), eq("memorydb-subnet-groups.json"), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(DEFAULT_ACCOUNT));
+        RegionResolver regionResolver = new RegionResolver("us-east-1", DEFAULT_ACCOUNT);
         service = new MemoryDbService(containers, proxies, mock(SigV4Validator.class), storage, config,
-                new RegionResolver("us-east-1", DEFAULT_ACCOUNT));
+                regionResolver, new MemoryDbGroupService(storage, regionResolver, mock(Ec2Service.class), new NamedVpcs()));
     }
 
     @Test

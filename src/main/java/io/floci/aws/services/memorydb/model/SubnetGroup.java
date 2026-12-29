@@ -1,47 +1,42 @@
 package io.floci.aws.services.memorydb.model;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
-/** The subnets a cluster's nodes may be placed in, all in one VPC. */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class SubnetGroup {
+public record SubnetGroup(String name, String description, String vpcId, List<Member> subnets, String arn,
+                          Map<String, String> tags) {
 
-    private String name;
-    private String arn;
-    private String description;
-    /** Taken from the subnets, as the request names none. */
-    private String vpcId;
-    /** Subnet id to Availability Zone name, in the order the subnets were given. */
-    private Map<String, String> subnetAvailabilityZones = new LinkedHashMap<>();
-    private Map<String, String> tags = new LinkedHashMap<>();
-
-    public SubnetGroup() {}
-
-    public String getName() { return name; }
-    public void setName(String name) { this.name = name; }
-
-    public String getArn() { return arn; }
-    public void setArn(String arn) { this.arn = arn; }
-
-    public String getDescription() { return description; }
-    public void setDescription(String description) { this.description = description; }
-
-    public String getVpcId() { return vpcId; }
-    public void setVpcId(String vpcId) { this.vpcId = vpcId; }
-
-    public Map<String, String> getSubnetAvailabilityZones() { return subnetAvailabilityZones; }
-    public void setSubnetAvailabilityZones(Map<String, String> subnetAvailabilityZones) {
-        this.subnetAvailabilityZones = subnetAvailabilityZones != null
-                ? new LinkedHashMap<>(subnetAvailabilityZones) : new LinkedHashMap<>();
+    /** A subnet of the group, with its Availability Zone when the group took it. */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Member(String identifier, String availabilityZone) {
     }
 
-    public Map<String, String> getTags() { return tags; }
-    public void setTags(Map<String, String> tags) {
-        this.tags = tags != null ? tags : new LinkedHashMap<>();
+    public SubnetGroup {
+        subnets = subnets == null ? List.of() : List.copyOf(subnets);
+        tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
+    }
+
+    /** Reads a stored group: an earlier Floci kept the subnets as a map from each to its Availability Zone. */
+    @JsonCreator
+    static SubnetGroup stored(@JsonProperty("name") String name, @JsonProperty("description") String description,
+                              @JsonProperty("vpcId") String vpcId, @JsonProperty("subnets") List<Member> subnets,
+                              @JsonProperty("subnetAvailabilityZones") Map<String, String> earlier,
+                              @JsonProperty("arn") String arn, @JsonProperty("tags") Map<String, String> tags) {
+        return new SubnetGroup(name, description, vpcId, subnets != null || earlier == null ? subnets
+                : earlier.entrySet().stream().map(zone -> new Member(zone.getKey(), zone.getValue())).toList(),
+                arn, tags);
+    }
+
+    public SubnetGroup withTags(Map<String, String> changed) {
+        return new SubnetGroup(name, description, vpcId, subnets, arn, changed);
     }
 }

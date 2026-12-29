@@ -23,8 +23,6 @@ import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.account.AccountRegionActions;
 import io.floci.aws.services.account.AccountResourceType;
 import io.floci.aws.services.account.AccountService;
-import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
-import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
 import io.floci.aws.services.apigateway.ApiGatewayResourceType;
 import io.floci.aws.services.batch.BatchSchedulingPolicyTarget;
 import io.floci.aws.services.cloudformation.CloudFormationDriftService;
@@ -411,14 +409,6 @@ public class ResourceArnBuilder {
             return List.of(jobId == null ? "*"
                     : AwsArnUtils.Arn.of("iot", region, accountId, IotResourceType.JOB.prefix() + jobId).toString());
         }
-        if ("mq".equals(credentialScope) && operation != null && switch (operation) {
-            case "mq:DescribeConfiguration", "mq:UpdateConfiguration", "mq:DeleteConfiguration",
-                    "mq:DescribeConfigurationRevision", "mq:ListConfigurationRevisions" -> true;
-            default -> false;
-        }) {
-            String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
-            return List.of(AmazonMqConfigurationService.configurationArn(new Scope(partition, accountId, region), id));
-        }
         // A cursor names the stream a call reads, which the table, reading only the members a request names, does not see.
         if ("kinesis".equals(credentialScope) && ("kinesis:GetRecords".equals(operation)
                 || "kinesis:ListShards".equals(operation))) {
@@ -515,9 +505,6 @@ public class ResourceArnBuilder {
             String resource = body == null || stepFunctionsService == null || stepFunctionsService.isUnsatisfied()
                     ? null : stepFunctionsService.get().callbackResourceArn(JsonNodes.asText(body.path("taskToken"), null), accountId);
             return List.of(resource == null ? "*" : resource);
-        }
-        if ("mq:CreateConfiguration".equals(operation) || "mq:ListConfigurations".equals(operation)) {
-            return List.of("*");
         }
         if ("cloudformation".equals(credentialScope) && CloudFormationDriftService.handles(operation)) {
             if ("cloudformation:DescribeStackDriftDetectionStatus".equals(operation)) {

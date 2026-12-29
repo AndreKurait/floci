@@ -6988,6 +6988,25 @@ def test_the_one_permission_an_operations_documentation_requires_is_needed_on_ev
         {"action": "glue:GetTable", "always": True, "callerPolicyWhenChained": False}]}}
 
 
+@pytest.mark.parametrize("listed, needed", [
+    (("UpdateTable",), ["glue:UpdateTable"]),
+    (("UpdateTable", "TagResource"), ["glue:UpdateTable"]),
+    (("UpdateTable", "GetTable"), []),
+    (("TagResource",), [])])
+def test_a_required_permission_the_reference_does_not_list_is_the_one_other_it_does(listed, needed):
+    operation = "DeleteColumnStatisticsForTable"
+    document, models = copy_document(operation, listed)
+    model = json.loads(json.dumps(models["cloudfront"]).replace("cloudfront", "glue"))
+    model["operations"][operation]["documentation"] = (
+        "<p>Retrieves table statistics of columns.</p> <p>The Identity and Access Management (IAM) permission required "
+        "for this operation is <code>DeleteTable</code>.</p>")
+    document = json.loads(json.dumps(document).replace("cloudfront", "glue"))
+    for action in document["Actions"]:
+        action["Annotations"] = {"Properties": {"IsTaggingOnly": action["Name"] == "TagResource"}}
+    found = r.documented_companions([document], {"glue": model})
+    assert [each["action"] for each in found.get("glue", {}).get(operation, [])] == needed
+
+
 def test_a_required_permission_of_another_service_is_not_read():
     document, models = copy_document(items=("GetDistribution",))
     models["cloudfront"]["operations"]["CopyDistribution"]["documentation"] = (

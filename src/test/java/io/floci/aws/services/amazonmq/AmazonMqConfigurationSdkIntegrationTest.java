@@ -17,7 +17,6 @@ import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
 import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.mq.MqClient;
-import software.amazon.awssdk.services.mq.model.AuthenticationStrategy;
 import software.amazon.awssdk.services.mq.model.Configuration;
 import software.amazon.awssdk.services.mq.model.ConfigurationRevision;
 import software.amazon.awssdk.services.mq.model.CreateConfigurationRequest;
@@ -104,8 +103,13 @@ class AmazonMqConfigurationSdkIntegrationTest {
         Reservation b = create("lineage-b");
         DescribeConfigurationRevisionResponse a1 = revision(a, 1);
         DescribeConfigurationRevisionResponse b1 = revision(b, 1);
-        assertNull(a1.data());
-        assertNull(b1.data());
+        assertEquals(a1.data(), b1.data());
+        assertDocument(a1, """
+                # Management header is set to true to enable Content-Type-Options, Frame-Options, and HSTS headers by default
+                secure.management.http.headers.enabled = true
+                # Default RabbitMQ delivery acknowledgement timeout is 30 minutes
+                consumer_timeout = 1800000
+                """, "Auto-generated default for " + a.name + " on RabbitMQ " + VERSION);
 
         append(a, "consumer_timeout = 3600000\n", "a-second", 2);
         DescribeConfigurationRevisionResponse a2 = revision(a, 2);
@@ -141,10 +145,12 @@ class AmazonMqConfigurationSdkIntegrationTest {
     void describeUsesTypedEnumsAndPreservesCreationIdentity() {
         Reservation owned = create("metadata");
         DescribeConfigurationResponse first = describe(owned);
-        assertEquals(EngineType.RABBITMQ, first.engineType());
-        assertEquals(AuthenticationStrategy.SIMPLE, first.authenticationStrategy());
+        // AWS spells both unlike the SDK's own values.
+        assertEquals("RabbitMQ", first.engineTypeAsString());
+        assertEquals("simple", first.authenticationStrategyAsString());
         assertEquals(VERSION, first.engineVersion());
-        assertEquals("", first.description());
+        assertEquals("Auto-generated default for " + owned.name + " on RabbitMQ " + VERSION,
+                first.latestRevision().description());
         assertEquals(1, first.latestRevision().revision());
         assertNotNull(first.latestRevision().created());
         append(owned, "heartbeat = 120\n", "stored-description", 2);
@@ -153,7 +159,7 @@ class AmazonMqConfigurationSdkIntegrationTest {
         assertEquals(first.arn(), second.arn());
         assertEquals(first.id(), second.id());
         assertEquals(first.tags(), second.tags());
-        assertEquals("stored-description", second.description());
+        assertEquals("stored-description", second.latestRevision().description());
         assertEquals(2, second.latestRevision().revision());
     }
 
@@ -247,7 +253,7 @@ class AmazonMqConfigurationSdkIntegrationTest {
         assertTrue(response.arn().endsWith(":configuration:" + response.id()));
         assertEquals(name, response.name());
         assertNotNull(response.created());
-        assertEquals(AuthenticationStrategy.SIMPLE, response.authenticationStrategy());
+        assertEquals("simple", response.authenticationStrategyAsString());
         assertEquals(1, response.latestRevision().revision());
         describe(reservation);
         return reservation;

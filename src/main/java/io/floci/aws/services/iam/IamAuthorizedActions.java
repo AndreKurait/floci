@@ -1802,6 +1802,19 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The action AWS checks for {@code operation}, as {@code <namespace>:<Operation>}, where the request comes by no
+     * route: for a name that two APIs of the namespace have, the action of the API the namespace is named for, which
+     * is API Gateway's {@code apigateway:PATCH} for an UpdateStage and S3's {@code s3:GetBucketPublicAccessBlock} for a
+     * GetPublicAccessBlock, or else {@link #actionFor(String, String)}'s.
+     */
+    public static String actionOf(String operation) {
+        int colon = operation.indexOf(':');
+        String namespace = operation.substring(0, colon);
+        String byModel = Holder.TABLE.byModel().get(operation + "@" + namespace);
+        return byModel != null ? byModel : actionFor(namespace, operation.substring(colon + 1));
+    }
+
+    /**
      * As {@link #actionFor(String, String, String)}, for a request of the route of {@code model}'s operation carrying
      * {@code query}: the action the file gives the operation for that model's requests (S3 Control's account-level
      * GetPublicAccessBlock is {@code s3:GetAccountPublicAccessBlock}, S3's {@code s3:GetBucketPublicAccessBlock}), or

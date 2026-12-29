@@ -35,7 +35,8 @@ class MemoryDbParameterGroupValidationIntegrationTest {
             "\"ParameterGroupName\":5", "\"ParameterGroupName\":true", "\"ParameterGroupName\":[]",
             "\"ParameterGroupName\":{}", "\"Family\":7", "\"Family\":false", "\"Description\":9",
             "\"Tags\":{}", "\"Tags\":[\"tag\"]", "\"Tags\":[{\"Key\":4,\"Value\":\"value\"}]",
-            "\"Tags\":[{\"Key\":\"key\",\"Value\":7}]", "\"Tags\":[{\"Key\":\"key\",\"Value\":[]}]"
+            "\"Tags\":[{\"Key\":\"key\",\"Value\":7}]", "\"Tags\":[{\"Key\":\"key\",\"Value\":[]}]",
+            "\"Tags\":[{\"Key\":\"key\",\"Value\":\"value\"},{\"Key\":\"key\",\"Value\":[]}]"
     })
     void createRejectsWrongMemberTypesWithoutPublishing(String malformed) {
         String name = fresh();
@@ -86,7 +87,7 @@ class MemoryDbParameterGroupValidationIntegrationTest {
                     .then().using().defaultParser(JSON).statusCode(200);
             String updated = post("DescribeParameters", Map.of("ParameterGroupName", name))
                     .then().using().defaultParser(JSON).statusCode(200).extract().body().asString();
-            post("ResetParameterGroup", Map.of("ParameterGroupName", name, "AllParameters", "true"))
+            post("ResetParameterGroup", Map.of("ParameterGroupName", name, "AllParameters", 1))
                     .then().using().defaultParser(JSON).statusCode(400);
             assertEquals(updated, post("DescribeParameters", Map.of("ParameterGroupName", name))
                     .then().using().defaultParser(JSON).statusCode(200).extract().body().asString());

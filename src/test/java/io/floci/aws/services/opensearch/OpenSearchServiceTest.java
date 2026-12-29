@@ -216,6 +216,56 @@ class OpenSearchServiceTest {
     }
 
     @Test
+    void aDomainWithAChosenIdAnswersAtTheAddressThatAClientKnows() {
+        OpenSearchService chosen = withDomainIds(ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz",
+                OTHER_ACCOUNT + "/us-east-1/logs=zyxwvutsrqponmlkjihgfedcba");
+        Domain own = chosen.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        String address = "search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com";
+        OpenSearchDomainHost host = OpenSearchDomainHost.parse(address).orElseThrow();
+        OpenSearchDomainHost another = OpenSearchDomainHost
+                .parse("search-logs-zyxwvutsrqponmlkjihgfedcba.us-east-1.es.amazonaws.com").orElseThrow();
+
+        assertEquals(address, OpenSearchDomainHost.of(own));
+        assertEquals(own.getArn(), chosen.findDomainByHost(host).orElseThrow().getArn());
+        assertTrue(chosen.findDomainByHost(another).isEmpty(), "the address of a domain that is not there yet");
+
+        Domain foreign = new Domain();
+        foreign.setDomainName("logs");
+        foreign.setArn("arn:aws:es:us-east-1:" + OTHER_ACCOUNT + ":domain/logs");
+        foreign.setHostId(another.id());
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        assertEquals(own.getArn(), chosen.findDomainByHost(host).orElseThrow().getArn());
+        assertEquals(foreign.getArn(), chosen.findDomainByHost(another).orElseThrow().getArn());
+    }
+
+    // Catches: a client of one account's domain that reaches the domain another account has under the same name.
+    @Test
+    void anIdChosenForAnotherAccountsDomainNeverLeadsToTheOnlyOneOfItsName() {
+        OpenSearchService chosen = withDomainIds(OTHER_ACCOUNT + "/us-east-1/logs=zyxwvutsrqponmlkjihgfedcba");
+        Domain own = chosen.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+
+        assertTrue(chosen.findDomainByHost(OpenSearchDomainHost
+                .parse("search-logs-zyxwvutsrqponmlkjihgfedcba.us-east-1.es.amazonaws.com").orElseThrow()).isEmpty());
+        assertEquals(own.getArn(), chosen.findDomainByHost(OpenSearchDomainHost
+                .parse("search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com").orElseThrow())
+                .orElseThrow().getArn());
+    }
+
+    @Test
+    void anIdThatAwsWouldNotGiveOrThatTwoDomainsWouldHaveIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> withDomainIds(ACCOUNT + "/us-east-1/logs=00short"));
+        assertThrows(IllegalArgumentException.class, () -> withDomainIds(
+                ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz",
+                OTHER_ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz"));
+    }
+
+    private OpenSearchService withDomainIds(String... entries) {
+        when(osConfig.domainIds()).thenReturn(Optional.of(List.of(entries)));
+        return new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager,
+                settingAccess);
+    }
+
+    @Test
     void withoutTheOptInADomainKeepsNoTraceOfItsMasterPassword() {
         Domain domain = service.createDomain("open", "OpenSearch_2.19", null, null, null, null,
                 new OpenSearchService.DomainOptions(null, fineGrained("Master-Pass1!"), null, null, null), US_EAST_1);

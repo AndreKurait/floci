@@ -213,6 +213,10 @@ class CloudFormationInsightRuleEvaluationSdkIntegrationTest {
         put(group, 6000, "after-rollback", "400");
         assertEquals(Set.of(List.of("before"), List.of("after"), List.of("reenabled"), List.of("after-rollback")),
                 report(rule).contributors().stream().map(InsightRuleContributor::keys).collect(Collectors.toSet()));
+        assertEquals(List.of(4.0), cloudWatch.getMetricData(request -> request.startTime(base)
+                .endTime(base.plusSeconds(60)).metricDataQueries(query -> query.id("clients").period(60)
+                        .expression("INSIGHT_RULE_METRIC(\"" + rule + "\", \"UniqueContributors\")")))
+                .metricDataResults().getFirst().values());
         deleteStack(id);
         assertFalse(rules().containsKey(rule));
         assertFalse(groups().containsKey(group));

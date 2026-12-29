@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
@@ -27,6 +28,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -193,6 +196,44 @@ class RedshiftServerlessCfnIntegrationTest {
         } finally {
             cloudFormation("DeleteStack", null);
             CfnStackWaits.awaitStackDeleted(STACK);
+        }
+    }
+
+    /** The password and the secret that manages it are written by one request, so they go back together. */
+    @Test
+    void theRollbackOfAPasswordEndsTheSecretThatManagesItSince() {
+        String stack = "redshift-serverless-cfn-managed-since-it";
+        String namespace = "rs-cfn-managed-since-ns";
+        String template = """
+                {"Resources": {
+                  "Ns": {"Type": "AWS::RedshiftServerless::Namespace", "Properties": {"NamespaceName": "%s",
+                    "AdminUsername": "admin", "AdminUserPassword": "%s"}},
+                  "Later": {"Type": "AWS::SQS::Queue", "DependsOn": "Ns", "Properties": {"VisibilityTimeout": %d}}}}""";
+        submit(stack, "CreateStack", template.formatted(namespace, "Secret123", 30));
+        CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE");
+        try {
+            given().contentType("application/x-www-form-urlencoded").header("Authorization", CFN_AUTH)
+                    .formParam("Action", "UpdateStack").formParam("StackName", stack)
+                    .formParam("TemplateBody", template.formatted(namespace, "Changed123", 99999))
+                    .formParam("DisableRollback", "true")
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_FAILED");
+            assertEquals("Changed123", serverless.getNamespace(namespace, "us-east-1").getAdminUserPassword());
+            call("UpdateNamespace", "{\"namespaceName\":\"" + namespace + "\",\"manageAdminPassword\":true}")
+                    .statusCode(200);
+            String secret = serverless.getNamespace(namespace, "us-east-1").getAdminPasswordSecretArn();
+            assertEquals(secret, secrets.describeSecret(secret, "us-east-1").getArn());
+
+            submit(stack, "RollbackStack", null);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+            Namespace restored = serverless.getNamespace(namespace, "us-east-1");
+            assertEquals("Secret123", restored.getAdminUserPassword());
+            assertNull(restored.getAdminPasswordSecretArn());
+            assertThrows(AwsException.class, () -> secrets.describeSecret(secret, "us-east-1"));
+        } finally {
+            submit(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
         }
     }
 

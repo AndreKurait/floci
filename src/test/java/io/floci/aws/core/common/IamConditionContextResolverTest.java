@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupTagTarget;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -61,6 +60,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -1210,83 +1210,6 @@ class IamConditionContextResolverTest {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"mq:DescribeConfiguration", "mq:UpdateConfiguration", "mq:DeleteConfiguration",
-            "mq:DescribeConfigurationRevision", "mq:ListConfigurationRevisions"})
-    @SuppressWarnings("unchecked")
-    void mqStoredTagCaseVariantsRetainEveryValueForPolicyEvaluation(String action) {
-        AmazonMqConfigurationService configurations = mock(AmazonMqConfigurationService.class);
-        Instance<AmazonMqConfigurationService> instance = mock(Instance.class);
-        when(instance.isResolvable()).thenReturn(true);
-        when(instance.get()).thenReturn(configurations);
-        IamConditionContextResolver mqResolver = new IamConditionContextResolver(null, null, null, null, null, null,
-                requestContext, config, null, serviceCatalog, null, null, instance, null, null, null, null, null,
-                null, null, null, null, null, spellings(new ShapeNamingSpelling()), mock(Instance.class),
-                new RegionResolver("us-east-1", "123456789012"));
-        ContainerRequestContext request = mock(ContainerRequestContext.class);
-        UriInfo uri = mock(UriInfo.class);
-        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        parameters.putSingle("configurationId", "owned-configuration");
-        when(request.getUriInfo()).thenReturn(uri);
-        when(uri.getPathParameters()).thenReturn(parameters);
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("Owner", "one");
-        tags.put("owner", "two");
-        when(configurations.tagsForAuthorization("owned-configuration")).thenReturn(tags);
-
-        Map<String, List<String>> conditions = mqResolver.resolve("mq", action, request);
-        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("one", "two")), conditions);
-        for (String value : List.of("one", "two")) {
-            String policy = """
-                    {"Statement":[{"Effect":"Allow","Action":"mq:*","Resource":"*"},
-                    {"Effect":"Deny","Action":"mq:*","Resource":"*",
-                    "Condition":{"ForAnyValue:StringEquals":{"aws:ResourceTag/owner":"%s"}}}]}
-                    """.formatted(value);
-            assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), action, "*", conditions));
-        }
-        when(configurations.tagsForAuthorization("owned-configuration")).thenReturn(Map.of("Owner", "one"));
-        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("one")), mqResolver.resolve("mq", action, request));
-        when(configurations.tagsForAuthorization("owned-configuration")).thenReturn(Map.of());
-        assertNull(mqResolver.resolve("mq", action, request));
-    }
-
-    @Test
-    void mqCreateReadsUncachedWireTagsAndRestoresTheBody() throws Exception {
-        byte[] wire = "{\"name\":\"owned\",\"tags\":{\"owner\":\"one\"}}".getBytes(StandardCharsets.UTF_8);
-        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
-        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(wire));
-        when(ctx.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
-        assertNull(ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY));
-
-        Map<String, List<String>> actual = resolver.resolve("mq", "mq:CreateConfiguration", ctx);
-        assertEquals(Map.of("aws:RequestTag/owner", List.of("one"), "aws:TagKeys", List.of("owner")), actual);
-        ArgumentCaptor<InputStream> restored = ArgumentCaptor.forClass(InputStream.class);
-        verify(ctx).setEntityStream(restored.capture());
-        assertArrayEquals(wire, restored.getValue().readAllBytes());
-        ArgumentCaptor<JsonNode> cached = ArgumentCaptor.forClass(JsonNode.class);
-        verify(ctx).setProperty(eq(IamConditionContextResolver.BUFFERED_JSON_BODY), cached.capture());
-        assertEquals(mapper.readTree(wire), cached.getValue());
-
-        when(ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY)).thenReturn(cached.getValue());
-        doThrow(new AssertionError("A cached body must not be consumed again")).when(ctx).getEntityStream();
-        assertEquals(actual, resolver.resolve("mq", "mq:CreateConfiguration", ctx));
-    }
-
-    @Test
-    void mqCreateRejectsNonStringTagsFromAnUncachedBodyBeforeAuthorization() throws Exception {
-        byte[] wire = "{\"name\":\"owned\",\"tags\":{\"owner\":1}}".getBytes(StandardCharsets.UTF_8);
-        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
-        when(ctx.getEntityStream()).thenReturn(new ByteArrayInputStream(wire));
-        when(ctx.getMediaType()).thenReturn(MediaType.APPLICATION_JSON_TYPE);
-        AwsException refused = assertThrows(AwsException.class,
-                () -> resolver.resolve("mq", "mq:CreateConfiguration", ctx));
-        assertEquals("BadRequestException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-        ArgumentCaptor<InputStream> restored = ArgumentCaptor.forClass(InputStream.class);
-        verify(ctx).setEntityStream(restored.capture());
-        assertArrayEquals(wire, restored.getValue().readAllBytes());
-    }
-
     @Test
     void accountTargetRegionReadsAndRestoresAnUncachedRequestBody() throws Exception {
         for (String action : List.of("EnableRegion", "DisableRegion", "GetRegionOptStatus")) {
@@ -2006,7 +1929,8 @@ class IamConditionContextResolverTest {
                 .when(request).setProperty(anyString(), any());
         when(ec2Service.heldResources(eq("us-east-1"), eq("network-interface"), anyCollection())).thenReturn(Map.of(
                 "eni-1", networkInterface("eni-1", "vpc-a"), "eni-2", networkInterface("eni-2", "vpc-b")));
-        assertEquals(Set.of("ec2:AvailabilityZone", "ec2:NetworkInterfaceID", "ec2:Subnet", "ec2:Vpc"),
+        assertEquals(Set.of("ec2:AssociatePublicIpAddress", "ec2:AvailabilityZone", "ec2:NetworkInterfaceID",
+                        "ec2:Subnet", "ec2:Vpc"),
                 RequestResourceMembers.table().unlistedResourceKeys().get("ec2:DeleteTags").get("network-interface"));
 
         Map<String, List<String>> first = resolver.resolve("ec2", "ec2:DeleteTags", request);
@@ -3386,6 +3310,105 @@ class IamConditionContextResolverTest {
         }
     }
 
+    /**
+     * The keys an instance has of members none of their names gives: its market, on demand where it has no lifecycle,
+     * its profile and its metadata options.
+     */
+    @Test
+    void anInstanceHasTheKeysOfItsMarketItsProfileAndItsMetadataOptions() {
+        String profile = "arn:aws:iam::123456789012:instance-profile/web";
+        ObjectNode spot = instance("required");
+        spot.put("instanceLifecycle", "spot").putObject("iamInstanceProfile").put("arn", profile);
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("optional")));
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-2")))).thenReturn(Map.of("i-2", spot));
+
+        Map<String, List<String>> first = instanceKeys("ec2:AttachVolume", "i-1", Map.of());
+        assertEquals(List.of("on-demand"), first.get("ec2:InstanceMarketType"));
+        assertEquals(List.of("optional"), first.get("ec2:MetadataHttpTokens"));
+        assertEquals(List.of("enabled"), first.get("ec2:MetadataHttpEndpoint"));
+        assertEquals(List.of("2"), first.get("ec2:MetadataHttpPutResponseHopLimit"));
+        assertFalse(first.containsKey("ec2:InstanceProfile"), first.toString());
+        Map<String, List<String>> second = instanceKeys("ec2:AttachVolume", "i-2", Map.of());
+        assertEquals(List.of("spot"), second.get("ec2:InstanceMarketType"));
+        assertEquals(List.of(profile), second.get("ec2:InstanceProfile"));
+        // One EC2 holds nothing under has none of them, which its request fails on.
+        assertFalse(instanceKeys("ec2:AttachVolume", "i-3", Map.of()).containsKey("ec2:InstanceMarketType"));
+    }
+
+    /** What a request changing the metadata options asks for is read before what the instance has. */
+    @Test
+    void theMetadataOptionsARequestAsksForAreReadBeforeThoseTheInstanceHas() {
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("required")));
+        Map<String, String> asks = Map.of("InstanceId", "i-1", "HttpTokens", "optional", "HttpEndpoint", "");
+
+        Map<String, List<String>> changed = instanceKeys("ec2:ModifyInstanceMetadataOptions", "i-1", asks);
+        assertEquals(List.of("optional"), changed.get("ec2:MetadataHttpTokens"));
+        assertEquals(List.of("enabled"), changed.get("ec2:MetadataHttpEndpoint"));
+        assertEquals(List.of("2"), changed.get("ec2:MetadataHttpPutResponseHopLimit"));
+        // Another action has no such parameter.
+        assertEquals(List.of("required"), instanceKeys("ec2:AttachVolume", "i-1", asks)
+                .get("ec2:MetadataHttpTokens"));
+    }
+
+    /**
+     * The profile a request gives an instance is {@code ec2:NewInstanceProfile} for the actions giving one alone, and
+     * absent where its handler would find none.
+     */
+    @Test
+    void theProfileARequestGivesAnInstanceIsItsNewOne() {
+        String profile = "arn:aws:iam::123456789012:instance-profile/web";
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("required")));
+        when(ec2Service.iamReadProfileArn("web", null)).thenReturn(profile);
+        when(ec2Service.iamReadProfileArn(null, profile)).thenReturn(profile);
+        String key = "ec2:NewInstanceProfile";
+
+        for (String action : List.of("ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation")) {
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                    .get(key), action);
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Arn", profile))
+                    .get(key), action);
+            assertFalse(instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "gone")).containsKey(key));
+        }
+        assertFalse(instanceKeys("ec2:AttachVolume", "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                .containsKey(key));
+    }
+
+    /** A key pair EC2 holds has the keys of its record, and one a create names those of what the create makes. */
+    @Test
+    void aKeyPairHasItsOwnKeysOrThoseOfTheRequestMakingIt() {
+        when(ec2Service.heldResources(anyString(), eq("key-pair"), eq(List.of("held")))).thenReturn(Map.of("held",
+                JsonNodeFactory.instance.objectNode().put("KeyName", "held").put("KeyType", "ed25519")));
+
+        Map<String, List<String>> held = keyPairKeys("ec2:RunInstances", "held");
+        assertEquals(List.of("held"), held.get("ec2:KeyPairName"));
+        assertEquals(List.of("ed25519"), held.get("ec2:KeyPairType"));
+        // The Service Reference lists the type alone on the key pair of a create, and neither on that of an import.
+        assertEquals(List.of("ec2:KeyPairType"), List.copyOf(keyPairKeys("ec2:CreateKeyPair", "held").keySet()));
+        assertEquals(Map.of(), keyPairKeys("ec2:ImportKeyPair", "held"));
+        assertEquals(Map.of(), keyPairKeys("ec2:RunInstances", "gone"));
+    }
+
+    private Map<String, List<String>> keyPairKeys(String action, String name) {
+        return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:key-pair/" + name,
+                "us-east-1", "123456789012", Map.of(), Map.of());
+    }
+
+    private Map<String, List<String>> instanceKeys(String action, String id, Map<String, String> form) {
+        return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:instance/" + id,
+                "us-east-1", "123456789012", form, Map.of());
+    }
+
+    /** An instance as EC2 answers it for IAM, whose metadata service takes {@code tokens}. */
+    private static ObjectNode instance(String tokens) {
+        ObjectNode instance = JsonNodeFactory.instance.objectNode().put("instanceType", "t3.micro");
+        instance.putObject("metadataOptions").put("httpTokens", tokens).put("httpEndpoint", "enabled")
+                .put("httpPutResponseHopLimit", 2);
+        return instance;
+    }
+
     /** A gp3 volume in us-east-1a, encrypted or not, without the id it is given when made. */
     /**
      * A resource key the Service Reference does not list on a type for an action is not in that action's context,
@@ -4123,6 +4146,12 @@ class IamConditionContextResolverTest {
             assertEquals(requested, resolver.withEc2ResourceContext("ec2", action, group, "us-east-1",
                     "123456789012", Map.of("GroupName", "pg-1", "Strategy", "cluster"), requested), action);
         }
+        // A stack's delete is no request that the strategy was read for, so its group gives it.
+        when(ec2Service.heldResources(anyString(), eq("placement-group"), eq(List.of("pg-1")))).thenReturn(Map.of(
+                "pg-1", JsonNodeFactory.instance.objectNode().put("GroupName", "pg-1").put("Strategy", "spread")));
+        assertEquals(Map.of("ec2:PlacementGroupStrategy", List.of("spread"), "ec2:PlacementGroupName",
+                List.of("pg-1")), resolver.withEc2ResourceContext("ec2", "ec2:DeletePlacementGroup", group,
+                "us-east-1", "123456789012", Map.of(), Map.of()));
     }
 
     private static VpcPeeringConnection peeringConnection(String id, VpcPeeringConnectionVpcInfo requester,
@@ -5378,6 +5407,21 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("eu-west-2"), conditions.get("aws:RequestedRegion"));
         assertEquals(List.of("false"), conditions.get("aws:PrincipalIsAWSService"));
         assertFalse(conditions.containsKey("s3:ResourceAccount"));
+    }
+
+    /** A key of EC2's own beside {@code aws:RequestedRegion}, which its user guide says each of its actions has. */
+    @Test
+    void anEc2RequestHasTheRegionCalledUnderItsOwnKeyToo() {
+        String group = "arn:aws:ec2:eu-west-2:000000000000:security-group/sg-1";
+        for (String action : List.of("ec2:DescribeInstances", "ec2:DeleteSecurityGroup")) {
+            assertEquals(List.of("eu-west-2"), IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2",
+                    "000000000000", "000000000000", action).get("ec2:Region"), action);
+        }
+        assertEquals(List.of("eu-north-1"), IamConditionContextResolver.withGlobalContext(
+                IamConditionContextResolver.invokedIn(null, "eu-north-1"), group, "eu-west-2", "000000000000",
+                "000000000000", "ec2:CreateTags").get("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2", "000000000000",
+                "000000000000", "tag:TagResources").containsKey("ec2:Region"));
     }
 
     @Test

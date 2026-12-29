@@ -3,7 +3,6 @@ package io.floci.aws.services.amazonmq;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.amazonmq.model.ConfigurationState;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -59,6 +58,9 @@ class AmazonMqConfigurationIamIntegrationTest {
     private static final String CONFIG_ACTIONS = "[\"mq:DescribeConfiguration\",\"mq:UpdateConfiguration\","
             + "\"mq:DeleteConfiguration\",\"mq:DescribeConfigurationRevision\",\"mq:ListConfigurationRevisions\"]";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    /** {@code heartbeat = 60} and {@code heartbeat = 120}. */
+    private static final String DATA = "aGVhcnRiZWF0ID0gNjA=";
+    private static final String OTHER_DATA = "aGVhcnRiZWF0ID0gMTIw";
     @Inject
     StorageFactory storageFactory;
     @Inject
@@ -79,8 +81,7 @@ class AmazonMqConfigurationIamIntegrationTest {
         marker = "mq-iam-" + UUID.randomUUID().toString().substring(0, 8);
         sequence = new AtomicLong(UUID.randomUUID().getLeastSignificantBits() & Long.MAX_VALUE);
         AmazonMqConfigurationService deterministic = new AmazonMqConfigurationService(
-                storageFactory.create("amazonmq", "amazonmq-configurations.json",
-                        new TypeReference<Map<String, ConfigurationState>>() {}), regionResolver, Clock.systemUTC(),
+                new AmazonMqConfigurationStore(storageFactory), regionResolver, Clock.systemUTC(),
                 () -> "c-" + new UUID(0, sequence.incrementAndGet()));
         QuarkusMock.installMockForType(deterministic, AmazonMqConfigurationService.class);
         root = AwsTestClients.create(MqClient.builder(), "test", Region.US_EAST_1, endpoint);
@@ -164,7 +165,7 @@ class AmazonMqConfigurationIamIntegrationTest {
             denied(() -> create(caller, "denied", Map.of()));
             denied(() -> caller.listConfigurations(request -> request.maxResults(100)));
             denied(() -> caller.describeConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data("eA==")));
+            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA)));
             denied(() -> caller.deleteConfiguration(request -> request.configurationId(a.id())));
             denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(a.id())
                     .configurationRevision("1")));
@@ -225,14 +226,14 @@ class AmazonMqConfigurationIamIntegrationTest {
             policy(user, allowWithCondition(CONFIG_ACTIONS, a.arn(),
                     "\"StringEquals\":{\"aws:ResourceTag/owner\":\"" + marker + "\"}"));
             assertEquals(a.id(), describe(caller, a).id());
-            caller.updateConfiguration(request -> request.configurationId(a.id()).data("eA==").description("second"));
+            caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA).description("second"));
             assertEquals(2, caller.listConfigurationRevisions(request -> request.configurationId(a.id())).revisions().size());
-            assertEquals("eA==", caller.describeConfigurationRevision(request -> request.configurationId(a.id())
+            assertEquals(DATA, caller.describeConfigurationRevision(request -> request.configurationId(a.id())
                     .configurationRevision("2")).data());
             DescribeConfigurationResponse before = describe(root, a);
             policy(user, allowWithCondition(CONFIG_ACTIONS, a.arn(),
                     "\"StringEquals\":{\"aws:ResourceTag/owner\":\"wrong\"}"));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data("eQ==")));
+            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(OTHER_DATA)));
             assertTrue(before.equalsBySdkFields(describe(root, a)));
         }
     }
@@ -285,7 +286,7 @@ class AmazonMqConfigurationIamIntegrationTest {
                 + ",\"Resource\":\"" + a.arn() + "\"}"); MqClient caller = client(user)) {
             assertEquals(a.id(), describe(caller, a).id());
             denied(() -> caller.describeConfiguration(request -> request.configurationId(b.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(b.id()).data("eA==")));
+            denied(() -> caller.updateConfiguration(request -> request.configurationId(b.id()).data(DATA)));
             denied(() -> caller.deleteConfiguration(request -> request.configurationId(b.id())));
             denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(b.id())
                     .configurationRevision("1")));
@@ -401,7 +402,7 @@ class AmazonMqConfigurationIamIntegrationTest {
         Owned a = create(root, "path", Map.of("owner", marker));
         DescribeConfigurationResponse before = describe(root, a);
         List<String> paths = List.of("v1/configurations/%63" + a.id().substring(1),
-                "v1/configurations/" + a.id() + "/", "_amazonmq-config/v1/configurations/" + a.id());
+                "v1/configurations/" + a.id() + "/", "_amazonmq/v1/configurations/" + a.id());
         try (User user = user(allow("mq:DescribeConfiguration", a.arn()))) {
             for (String path : paths) {
                 HttpResponse<String> accepted = signedGet(user, "mq", path);
@@ -426,7 +427,7 @@ class AmazonMqConfigurationIamIntegrationTest {
         DescribeConfigurationResponse before = describe(root, a);
         try (User user = user(allow("*", "*"))) {
             for (String scope : List.of("kafka", "s3", "unknown")) {
-                HttpResponse<String> refused = signedGet(user, scope, "_amazonmq-config/v1/configurations/" + a.id());
+                HttpResponse<String> refused = signedGet(user, scope, "_amazonmq/v1/configurations/" + a.id());
                 assertEquals(400, refused.statusCode(), scope + ": " + refused.body());
                 assertTrue(refused.body().contains("InvalidBucketName"), refused.body());
                 assertFalse(refused.body().contains(a.arn()), refused.body());
@@ -445,7 +446,7 @@ class AmazonMqConfigurationIamIntegrationTest {
             denied(() -> create(caller, "explicit-all-denied", Map.of()));
             denied(() -> caller.listConfigurations(request -> request.maxResults(100)));
             denied(() -> caller.describeConfiguration(request -> request.configurationId(a.id())));
-            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data("eA==")));
+            denied(() -> caller.updateConfiguration(request -> request.configurationId(a.id()).data(DATA)));
             denied(() -> caller.deleteConfiguration(request -> request.configurationId(a.id())));
             denied(() -> caller.describeConfigurationRevision(request -> request.configurationId(a.id())
                     .configurationRevision("1")));
