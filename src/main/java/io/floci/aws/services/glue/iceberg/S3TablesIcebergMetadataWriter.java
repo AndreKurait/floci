@@ -2,6 +2,8 @@ package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.model.ServiceWriter;
 import io.floci.aws.services.s3tables.IcebergTableMetadataWriter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -66,7 +68,7 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
     }
 
     @Override
-    public String writeInitialMetadata(String warehouseLocation, Map<?, ?> iceberg) {
+    public String writeInitialMetadata(ServiceWriter writer, String warehouseLocation, Map<?, ?> iceberg) {
         ObjectNode request = createRequest(iceberg);
         if (request.path("properties").path(FORMAT_VERSION).asInt() == UNWRITTEN_FORMAT_VERSION) {
             return null;
@@ -83,7 +85,8 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
             throw new AwsException("InternalServerErrorException", "Cannot serialize table metadata: "
                     + e.getMessage(), 500);
         }
-        s3.putObject(target.bucket(), target.key(), json, "application/json", null);
+        s3.putObject(target.bucket(), target.key(), json, "application/json", null,
+                new PutObjectOptions().withServiceWriter(writer));
         return metadataLocation;
     }
 

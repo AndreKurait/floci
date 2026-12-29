@@ -9,6 +9,8 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.s3.model.ServiceWriter;
+import io.floci.aws.services.s3tables.model.S3Table;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -106,6 +108,11 @@ public class S3TablesKeys {
                     + " cannot use the KMS key " + key + ". The key has to be enabled, symmetric and in the table "
                     + "bucket's Region, and its policy has to allow the principal " + actions(uses) + ".");
         }
+    }
+
+    /** The service principal that maintains {@code table}, writing one of its files. */
+    static ServiceWriter maintenanceOf(S3Table table) {
+        return new ServiceWriter(MAINTENANCE, table.getArn(), AwsArnUtils.parse(table.getArn()).accountId());
     }
 
     /** Whether AWS KMS has the key in the Region of {@code holderArn}, the only one S3 Tables asks there. */

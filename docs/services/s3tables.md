@@ -35,7 +35,7 @@ without a schema, with only a `schemaV2`, or in format version 1 has no metadata
 client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
-snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
+snapshot expiry, replication, and publishing metrics to CloudWatch are outside
 this implementation.
 
 A table's ARN ends in an id Floci mints when it creates the table
@@ -165,8 +165,20 @@ key policy: `<table-or-table-bucket-arn>/*` allows them. The guide gives neither
 for them, so a statement that needs one allows nothing here. The default policy of a new key does not name the
 principal, so it needs the guide's statement first.
 
-The caller's own permissions on the key of a table are not checked, neither for `CreateTable` nor for the objects in the
-table's warehouse, and neither is that the key is a customer managed one.
+The files in the warehouse of a table with a key are encrypted with it, and those of any other table with `AES256`. The
+S3 API reference says that a file's encryption
+[can't be changed](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html), so
+`x-amz-server-side-encryption` and the key ID beside it change nothing on a write there; the answer names what the file
+is encrypted with. Floci still takes a write with a customer-provided key (SSE-C) there, whose file is encrypted with
+that key and not the table's. As for any bucket, S3 asks AWS KMS for the caller: a write to a table with a key needs
+`kms:GenerateDataKey` on the key and a read `kms:Decrypt`, the two permissions the guide asks for to access such a table.
+The Iceberg REST endpoint reads and writes the metadata file as its caller too. The requests carry the encryption context
+`aws:s3:arn` `<table-arn>/<object key>`, so a policy can name the table or its table bucket. Whether or not IAM is
+enforced, a file can't be read or written while its key is disabled or pending deletion.
+
+`CreateTable` does not ask for the caller's own permissions on the key: the first metadata file is written as the
+maintenance principal. That the key is a customer managed one is not checked. A table created by a version of Floci that
+did not encrypt its files keeps writing them with S3's own encryption.
 
 Storage classes support `STANDARD` (the default) and `INTELLIGENT_TIERING`.
 `PutTableBucketStorageClass` changes the default for new tables. Each table

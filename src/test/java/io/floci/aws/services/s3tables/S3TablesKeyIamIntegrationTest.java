@@ -12,12 +12,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
+import software.amazon.awssdk.services.s3tables.model.GetTableResponse;
 import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -25,6 +30,9 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -47,6 +55,8 @@ class S3TablesKeyIamIntegrationTest {
     private final S3TablesClient root = AwsTestClients.create(S3TablesClient.builder(), account, Region.US_EAST_1);
     private final KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
     private S3TablesClient caller;
+    private S3Client files;
+    private String accessKey;
     private String key;
 
     @BeforeEach
@@ -55,6 +65,9 @@ class S3TablesKeyIamIntegrationTest {
                 auth(account, "iam"), user);
         caller = AwsTestClients.create(S3TablesClient.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1);
+        files = AwsTestClients.create(S3Client.builder().forcePathStyle(true), credentials.accessKeyId(),
+                credentials.secretAccessKey(), Region.US_EAST_1);
+        accessKey = credentials.accessKeyId();
         key = kms.createKey().keyMetadata().arn();
     }
 
@@ -104,6 +117,85 @@ class S3TablesKeyIamIntegrationTest {
         table(encrypted, "taken", null);
         assertEquals(key, root.getTableEncryption(get -> get.tableBucketARN(encrypted).namespace("sales").name("taken"))
                 .encryptionConfiguration().kmsKeyArn());
+    }
+
+    // Catches: a table's files read or written with the right to the table alone, through S3 or the Iceberg endpoint,
+    // or a right to the key that names the table, as the guide's key policy does, that doesn't open them, or the key a
+    // write names, which has no effect, asked for in its place.
+    @Test
+    void whoeverReadsOrWritesATablesFilesHasToBeAllowedItsKey() {
+        String bucket = bucket(root, null);
+        keyPolicy(maintenance("\"kms:GenerateDataKey\", \"kms:Decrypt\"", bucket + "/*"));
+        userMay(statement("Allow", "s3tables:*", "*"));
+        GetTableResponse table = tableWithASchema(bucket, "orders", key);
+        String warehouse = table.warehouseLocation().substring("s3://".length());
+        String metadata = table.metadataLocation().substring(table.warehouseLocation().length() + 1);
+        assertNoRight("kms:GenerateDataKey", () -> write(warehouse));
+        assertNoRight("kms:GenerateDataKey", () -> files.putObject(put -> put.bucket(warehouse).key("data/own")
+                .serverSideEncryption("AES256"), RequestBody.fromString("rows")));
+        assertNoRight("kms:GenerateDataKey", () -> files.createMultipartUpload(create -> create.bucket(warehouse)
+                .key("data/own").serverSideEncryption("AES256")));
+        assertNoRight("kms:Decrypt", () -> read(warehouse, metadata));
+        assertEquals(403, load(bucket, "orders"));
+
+        userMay(statement("Allow", "s3tables:*", "*"), within("kms:*", bucket + "/table/other/*"));
+        assertNoRight("kms:GenerateDataKey", () -> write(warehouse));
+        assertNoRight("kms:Decrypt", () -> read(warehouse, metadata));
+        userMay(statement("Allow", "s3tables:*", "*"), within("kms:GenerateDataKey", table.tableARN() + "/*"));
+        write(warehouse);
+        String named = kms.createKey().keyMetadata().arn();
+        files.putObject(put -> put.bucket(warehouse).key("data/named").serverSideEncryption("aws:kms")
+                .ssekmsKeyId(named), RequestBody.fromString("rows"));
+        assertEquals(key, AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1)
+                .headObject(head -> head.bucket(warehouse).key("data/named")).ssekmsKeyId());
+        assertNoRight("kms:Decrypt", () -> read(warehouse, "data/part-0.parquet"));
+        userMay(statement("Allow", "s3tables:*", "*"), within("kms:Decrypt", bucket + "/*"));
+        assertEquals("rows", read(warehouse, "data/part-0.parquet"));
+        assertThat(read(warehouse, metadata), containsString("\"format-version\""));
+        assertEquals(200, load(bucket, "orders"));
+        assertNoRight("kms:GenerateDataKey", () -> write(warehouse));
+
+        userMay(statement("Allow", "s3tables:*", "*"));
+        String open = tableWithASchema(bucket, "open", null).warehouseLocation().substring("s3://".length());
+        write(open);
+        assertEquals("rows", read(open, "data/part-0.parquet"));
+        assertEquals(200, load(bucket, "open"));
+    }
+
+    /** A table the user makes, whose first metadata file S3 Tables writes. */
+    private GetTableResponse tableWithASchema(String bucket, String name, String kmsKey) {
+        caller.createTable(create -> create.tableBucketARN(bucket).namespace("sales").name(name)
+                .format(OpenTableFormat.ICEBERG).encryptionConfiguration(kmsKey == null ? null : managed(kmsKey))
+                .metadata(with -> with.iceberg(iceberg -> iceberg.schema(schema -> schema
+                        .fields(field -> field.name("id").type("long"))))));
+        return caller.getTable(get -> get.tableBucketARN(bucket).namespace("sales").name(name));
+    }
+
+    private void write(String warehouse) {
+        files.putObject(put -> put.bucket(warehouse).key("data/part-0.parquet"), RequestBody.fromString("rows"));
+    }
+
+    private String read(String warehouse, String file) {
+        return files.getObjectAsBytes(get -> get.bucket(warehouse).key(file)).asUtf8String();
+    }
+
+    /** The status the Iceberg endpoint's LoadTable answers the user with. */
+    private int load(String bucket, String name) {
+        return given().urlEncodingEnabled(false).header("Authorization", auth(accessKey, "s3tables"))
+                .get("/iceberg/v1/" + URLEncoder.encode(bucket, StandardCharsets.UTF_8) + "/namespaces/sales/tables/"
+                        + name).statusCode();
+    }
+
+    private void assertNoRight(String action, Executable request) {
+        AwsServiceException refused = assertThrows(AwsServiceException.class, request);
+        assertEquals("AccessDenied", refused.awsErrorDetails().errorCode());
+        assertThat(refused.awsErrorDetails().errorMessage(), containsString(action));
+    }
+
+    /** {@code action} on the key for what S3 encrypts under {@code place}. */
+    private String within(String action, String place) {
+        return "{\"Effect\": \"Allow\", \"Action\": \"" + action + "\", \"Resource\": \"" + key
+                + "\", \"Condition\": {\"StringLike\": {\"kms:EncryptionContext:aws:s3:arn\": \"" + place + "\"}}}";
     }
 
     /** A new table bucket with a namespace. */
