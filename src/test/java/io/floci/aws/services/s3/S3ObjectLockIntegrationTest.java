@@ -614,6 +614,62 @@ class S3ObjectLockIntegrationTest {
         assertVersioning(bucket, "Enabled");
     }
 
+    // --- bodies that are not one whole document ---
+
+    @Test
+    @Order(32)
+    void anObjectLockConfigurationThatIsCutOffKeepsTheDefaultRetention() {
+        String bucket = "object-lock-broken-configuration";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String enabled = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>";
+        String rule = "<Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>7</Days></DefaultRetention></Rule>";
+        given().body(enabled + rule + "</ObjectLockConfiguration>")
+                .when().put("/" + bucket + "?object-lock").then().statusCode(200);
+
+        for (String body : new String[] {enabled, enabled + "<Rule><DefaultRetention><Mode>COMPLIANCE</Mode>",
+                enabled + rule.replace("7", "1"), "<Other/>", "Enabled", ""}) {
+            assertMalformed(given().body(body).when().put("/" + bucket + "?object-lock"));
+        }
+
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(200)
+                .body("ObjectLockConfiguration.Rule.DefaultRetention.Mode", equalTo("GOVERNANCE"))
+                .body("ObjectLockConfiguration.Rule.DefaultRetention.Days", equalTo("7"));
+    }
+
+    @Test
+    @Order(33)
+    void anObjectLockConfigurationThatIsCutOffDoesNotTurnObjectLockOn() {
+        String bucket = "object-lock-broken-first-configuration";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body(versioning("Enabled")).when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+        assertMalformed(given().body("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>")
+                .when().put("/" + bucket + "?object-lock"));
+
+        given().when().get("/" + bucket + "?object-lock").then().statusCode(404)
+                .body("Error.Code", equalTo("ObjectLockConfigurationNotFoundError"));
+    }
+
+    @Test
+    @Order(34)
+    void aLegalHoldBodyThatIsCutOffKeepsTheHold() {
+        String bucket = "object-lock-broken-legal-hold";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String path = "/" + bucket + "/held.txt";
+        given().header("x-amz-object-lock-legal-hold", "ON").body("x").when().put(path).then().statusCode(200);
+
+        for (String body : new String[] {"<LegalHold><Status>OFF</Status>",
+                "<LegalHold><Status>OFF</Status></LegalHold>x", "<Other><Status>OFF</Status></Other>", "OFF", ""}) {
+            assertMalformed(given().body(body).when().put(path + "?legal-hold"));
+        }
+
+        given().when().get(path + "?legal-hold").then().statusCode(200).body("LegalHold.Status", equalTo("ON"));
+    }
+
+    private static void assertMalformed(Response response) {
+        response.then().statusCode(400).body("Error.Code", equalTo("MalformedXML"));
+    }
+
     private static String versioning(String status) {
         return "<VersioningConfiguration><Status>" + status + "</Status></VersioningConfiguration>";
     }
