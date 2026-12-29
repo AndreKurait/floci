@@ -1,8 +1,8 @@
 package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -13,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.AutoRollbackConfiguration;
@@ -23,7 +22,6 @@ import software.amazon.awssdk.services.codedeploy.model.RevisionLocation;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.iam.IamClient;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -53,8 +51,6 @@ class CodeDeployAgentRollbackIntegrationTest {
     private final Deque<Executable> cleanup = new ArrayDeque<>();
 
     @Inject CodeDeployAgentCommands commands;
-    @TestHTTPResource URI endpoint;
-
     @AfterEach
     void deleteOwnedResources() {
         assertAll("CodeDeploy rollback resources", cleanup);
@@ -275,12 +271,9 @@ class CodeDeployAgentRollbackIntegrationTest {
 
     private Fixture fixture(String account, String region, String name) {
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test"));
-        Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.of(region))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        CodeDeployClient client = CodeDeployClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.of(region));
+        IamClient iam = AwsTestClients.create(IamClient.builder(), account, Region.of(region));
+        CodeDeployClient client = AwsTestClients.create(CodeDeployClient.builder(), account, Region.of(region));
         cleanup.addFirst(ec2::close);
         cleanup.addFirst(iam::close);
         cleanup.addFirst(client::close);

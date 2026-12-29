@@ -856,7 +856,7 @@ class IamEnforcementFilterTest {
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
         when(catalog.servicesOf(PromQlController.class)).thenReturn(List.of(descriptor("cloudwatch",
                 ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
-        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any(), eq(containerRequest)))
+        when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any()))
                 .thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
@@ -2703,7 +2703,6 @@ class IamEnforcementFilterTest {
                 "us-east-1", "222233334444", "aws")).thenReturn(List.of(resource));
         when(conditionContextResolver.resolve("ec2", "ec2:TerminateInstances", containerRequest))
                 .thenReturn(conditions);
-        when(conditionContextResolver.ec2TerminationContext(resource, conditions)).thenReturn(conditions);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
                 eq(ResourcePolicyDecision.NEUTRAL),
@@ -2722,7 +2721,6 @@ class IamEnforcementFilterTest {
                 eq("ec2:TerminateInstances"),
                 eq(resource),
                 sameContext(globalContext(conditions, resource, "222233334444", "ec2:TerminateInstances")));
-        verify(conditionContextResolver).ec2TerminationContext(resource, conditions);
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2909,8 +2907,6 @@ class IamEnforcementFilterTest {
                 eq("ec2:TerminateInstances"),
                 eq(resources.getLast()),
                 sameContext(globalContext(second, resources.getLast(), "222233334444", "ec2:TerminateInstances")));
-        verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
-        verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2939,8 +2935,6 @@ class IamEnforcementFilterTest {
                 any(), eq(ResourcePolicyDecision.NEUTRAL), eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"), eq(resources.getLast()),
                 sameContext(globalContext(second, resources.getLast(), "222233334444", "ec2:TerminateInstances")));
-        verify(conditionContextResolver).ec2TerminationContext(resources.getFirst(), first);
-        verify(conditionContextResolver).ec2TerminationContext(resources.getLast(), first);
         verify(containerRequest, never()).abortWith(any());
     }
 
@@ -2994,18 +2988,18 @@ class IamEnforcementFilterTest {
                         ]}""")));
         when(conditionContextResolver.resolve("ec2", "ec2:TerminateInstances", containerRequest))
                 .thenReturn(first);
+        when(conditionContextResolver.resolveRemainingTargets("ec2", "ec2:TerminateInstances", containerRequest))
+                .thenReturn(List.of(second));
         List<String> resources = List.of(
                 "arn:aws:ec2:us-east-1:222233334444:instance/i-11111111111111111",
                 "arn:aws:ec2:us-east-1:222233334444:instance/i-22222222222222222");
         when(arnBuilder.buildResources("ec2", "ec2:TerminateInstances", containerRequest,
                 "us-east-1", "222233334444", "aws")).thenReturn(resources);
-        when(conditionContextResolver.ec2TerminationContext(resources.getFirst(), first)).thenReturn(first);
-        when(conditionContextResolver.ec2TerminationContext(resources.getLast(), first)).thenReturn(second);
         return resources;
     }
 
     @Test
-    void filterChecksEachSendCommandTargetWithItsOwnContextAndNeverTheEc2TerminationContext() {
+    void filterChecksEachSendCommandTargetWithItsOwnContext() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         String auth = "AWS4-HMAC-SHA256 Credential=AKIACOMMAND/20260907/us-east-1/ssm/aws4_request, "
                 + "SignedHeaders=host, Signature=abc";
@@ -3028,10 +3022,8 @@ class IamEnforcementFilterTest {
         when(conditionContextResolver.resolve("ssm", "ssm:SendCommand", containerRequest)).thenReturn(request);
         when(arnBuilder.buildResources("ssm", "ssm:SendCommand", containerRequest,
                 "us-east-1", "222233334444", "aws")).thenReturn(resources);
-        when(conditionContextResolver.ssmCommandResourceContext(resources.getFirst(), request,
-                "us-east-1", "222233334444")).thenReturn(document);
-        when(conditionContextResolver.ssmCommandResourceContext(resources.getLast(), request,
-                "us-east-1", "222233334444")).thenReturn(instance);
+        doReturn(document).when(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getFirst());
+        doReturn(instance).when(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getLast());
         when(evaluator.evaluateResolvedResourcePolicy(any(), eq(ResourcePolicyDecision.NEUTRAL),
                 eq(ResourceAccountRelationship.SAME_ACCOUNT), eq("ssm:SendCommand"), eq(resources.getFirst()),
                 sameContext(globalContext(document, resources.getFirst(), "222233334444"))))
@@ -3043,11 +3035,8 @@ class IamEnforcementFilterTest {
 
         newFilter().filter(containerRequest);
 
-        verify(conditionContextResolver).ssmCommandResourceContext(resources.getFirst(), request,
-                "us-east-1", "222233334444");
-        verify(conditionContextResolver).ssmCommandResourceContext(resources.getLast(), request,
-                "us-east-1", "222233334444");
-        verify(conditionContextResolver, never()).ec2TerminationContext(any(), any());
+        verify(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getFirst());
+        verify(conditionContextResolver).withResourceContext(request, "ssm:SendCommand", resources.getLast());
         verify(containerRequest).abortWith(any(Response.class));
     }
 

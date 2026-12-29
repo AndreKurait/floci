@@ -7,15 +7,23 @@ import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.core.SdkClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
+import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A CloudFormation stack a test creates and updates through the SDK, and the SDK clients the test
@@ -32,14 +40,24 @@ import java.util.stream.Collectors;
  */
 public final class CfnTestStack implements AfterEachCallback {
 
+    private static final String DEFAULT_ACCOUNT = "test";
+
     private final String name;
+    private final String account;
     private final Map<Class<?>, SdkClient> clients = new LinkedHashMap<>();
     private Region region = Region.US_EAST_1;
     private boolean created;
+    private String changeSet;
 
     /** A stack named {@code namePrefix} plus a suffix unique to the test. */
     public CfnTestStack(String namePrefix) {
+        this(namePrefix, DEFAULT_ACCOUNT);
+    }
+
+    /** The same in {@code account}, whose root credentials the clients have. */
+    public CfnTestStack(String namePrefix, String account) {
         this.name = namePrefix + "-" + Long.toString(System.nanoTime(), 36);
+        this.account = account;
     }
 
     public String name() {
@@ -111,6 +129,43 @@ public final class CfnTestStack implements AfterEachCallback {
         return CfnStackWaits.awaitStatus(client, name, "UPDATE_ROLLBACK_COMPLETE");
     }
 
+    /** What a change set that updates the stack to {@code template} does to the resource; {@link #execute} runs it. */
+    public ResourceChange preview(String template, String logicalId) {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        changeSet = client.createChangeSet(request -> request.stackName(name).changeSetType("UPDATE")
+                .changeSetName("preview-" + UUID.randomUUID()).templateBody(template)).id();
+        DescribeChangeSetResponse preview = CfnStackWaits.awaitState(Duration.ofSeconds(10),
+                () -> client.describeChangeSet(request -> request.changeSetName(changeSet)),
+                read -> Set.of("CREATE_COMPLETE", "FAILED").contains(read.statusAsString()),
+                read -> "Change set did not finish: " + changeSet);
+        assertEquals("CREATE_COMPLETE", preview.statusAsString(), preview.statusReason());
+        return preview.changes().stream().map(Change::resourceChange)
+                .filter(change -> logicalId.equals(change.logicalResourceId())).findFirst().orElseThrow();
+    }
+
+    /** Runs the change set of the last {@link #preview} and waits for UPDATE_COMPLETE. */
+    public Stack execute() {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.executeChangeSet(request -> request.changeSetName(changeSet));
+        return CfnStackWaits.awaitStatus(client, name, "UPDATE_COMPLETE");
+    }
+
+    /** The value the stack's output {@code key} has now. */
+    public String output(String key) {
+        return CfnStackWaits.output(client(CloudFormationClient.builder())
+                .describeStacks(request -> request.stackName(name)).stacks().getFirst(), key);
+    }
+
+    /** Deletes the stack before the test ends, for what that leaves. */
+    public void delete() {
+        if (account.equals(DEFAULT_ACCOUNT) && region.equals(Region.US_EAST_1)) {
+            CfnStackWaits.deleteStack(name);
+        } else {
+            CfnStackWaits.deleteStack(client(CloudFormationClient.builder()), name);
+        }
+        created = false;
+    }
+
     /** The physical IDs of the resources of this stack or one nested in it, by their logical IDs. */
     public Map<String, String> resources(String stackName) {
         return client(CloudFormationClient.builder()).describeStackResources(request -> request.stackName(stackName))
@@ -135,16 +190,14 @@ public final class CfnTestStack implements AfterEachCallback {
     @SuppressWarnings("unchecked")
     public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkClient> C client(B builder) {
         return (C) clients.computeIfAbsent(builder.getClass(),
-                type -> AwsTestClients.create(builder, "test", region));
+                type -> AwsTestClients.create(builder, account, region));
     }
 
     @Override
     public void afterEach(ExtensionContext context) {
         try {
-            if (created && region.equals(Region.US_EAST_1)) {
-                CfnStackWaits.deleteStack(name);
-            } else if (created) {
-                CfnStackWaits.deleteStack(client(CloudFormationClient.builder()), name);
+            if (created) {
+                delete();
             }
         } finally {
             clients.values().forEach(SdkClient::close);

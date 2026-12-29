@@ -2,9 +2,9 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.ssm.model.SsmAssociation;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -12,9 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
@@ -25,7 +22,6 @@ import software.amazon.awssdk.services.ssm.model.AssociationDescription;
 import software.amazon.awssdk.services.ssm.model.Target;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -291,16 +287,10 @@ class SsmAgentAssociationSdkIntegrationTest {
     }
 
     private static SsmClient ssm(String account, String region) {
-        return SsmClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SsmClient.builder(), account, Region.of(region));
     }
 
     private static Ec2Client ec2(String account, String region) {
-        return Ec2Client.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(Ec2Client.builder(), account, Region.of(region));
     }
 }

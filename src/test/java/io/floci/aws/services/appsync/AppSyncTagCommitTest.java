@@ -11,15 +11,11 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Clock;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -41,41 +37,7 @@ class AppSyncTagCommitTest {
 
     @Test
     void aRefusedTagWriteLeavesTheStoredTags() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(tags(), service.getTags(arn));
-    }
-
-    @Test
-    void aRefusedUntagLeavesTheTagInPlaceForTheNextAuthorization() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-
-        assertEquals(tags(), service.getTags(arn));
-    }
-
-    @Test
-    void aWriteAfterARefusedOneStartsFromTheStoredTags() {
-        refuseWrites();
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        doCallRealMethod().when(apis).put(any(), any());
-
-        service.untagResource(arn, List.of("owner"));
-
-        assertEquals(Map.of("env", "prod"), service.getTags(arn));
-    }
-
-    private void refuseWrites() {
-        doThrow(new IllegalStateException("the API store refused the write")).when(apis).put(any(), any());
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
+        assertRefusedWritesLeaveTags(refusals(apis), tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), () -> service.getTags(arn));
     }
 }

@@ -85,11 +85,6 @@ public class WebIdentityTrustPolicyEvaluator {
 
 
     public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
-                          Map<String, List<String>> claims) {
-        return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, null, Map.of());
-    }
-
-    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName) {
         return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, Map.of());
     }

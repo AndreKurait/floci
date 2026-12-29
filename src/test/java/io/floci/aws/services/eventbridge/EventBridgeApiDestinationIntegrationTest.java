@@ -312,12 +312,13 @@ class EventBridgeApiDestinationIntegrationTest {
                                   "Id": "target-dest",
                                   "Arn": "%s",
                                   "HttpParameters": {
-                                    "PathParameterValues": ["user-123"],
+                                    "PathParameterValues": ["$.detail.orderId"],
                                     "HeaderParameters": {
-                                      "x-target-hdr": "target-val"
+                                      "x-target-hdr": "$.source"
                                     },
                                     "QueryStringParameters": {
-                                      "tenant": "alpha"
+                                      "tenant": "alpha",
+                                      "type": "$.detail-type"
                                     }
                                   }
                                 }
@@ -347,10 +348,10 @@ class EventBridgeApiDestinationIntegrationTest {
 
             boolean received = latch.await(5, TimeUnit.SECONDS);
             assertTrue(received, "HTTP server should receive request from EventBridge delivery");
-            assertEquals("/webhook/user-123?tenant=alpha", receivedUri.get());
+            assertEquals("/webhook/12345?tenant=alpha&type=OrderCreated", receivedUri.get());
             assertEquals("my-secret-key", receivedApiKey.get());
             assertEquals("conn-val", receivedConnHeader.get());
-            assertEquals("target-val", receivedTargetHeader.get());
+            assertEquals("delivery.test", receivedTargetHeader.get());
             assertTrue(receivedBody.get().contains("\"orderId\":\"12345\""));
         } finally {
             server.stop(0);

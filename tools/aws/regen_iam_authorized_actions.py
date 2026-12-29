@@ -75,8 +75,8 @@ The one answer the reference gives an operation several SDK clients list, all th
 is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfiguration is
 `s3:GetLifecycleConfiguration`, botocore's S3 Control client documenting its own call as
 `s3-outposts:GetLifecycleConfiguration`). Where neither says it, `MEASURED_BY_MODEL` and
-`MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
-with its link.
+`MEASURED_VERSIONED` give what the Service Authorization Reference's actions table or the operation's
+own API reference page does, quoted with its link.
 
 A request setting a precondition S3 checks against the object it replaces or deletes needs an action beside its
 operation's own, which the S3 user guide's pages on conditional writes and conditional deletes say, copied unchanged
@@ -929,6 +929,11 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
          "Grants permission to delete an annotation from a specific version of an object"),
         ("ListObjectAnnotations", "ListObjectVersionAnnotations",
          "Grants permission to list annotations on a specific version of an object"))
+} | {
+    ("s3", "HeadObject"): ("versionId", "s3:GetObject", "s3:GetObjectVersion",
+                           "https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html says 'You need the "
+                           "relevant read object (or version) permission for this operation.', and its request names "
+                           "the version by versionId"),
 }
 
 

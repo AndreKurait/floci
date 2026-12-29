@@ -226,15 +226,16 @@ class EcrLifecyclePreviewStateTest {
         InMemoryStorage<String, Repository> rows = new InMemoryStorage<>();
         try (EcrLifecyclePreviewSupport fixture = new EcrLifecyclePreviewSupport(rows, new InMemoryStorage<>())) {
             Repository owned = fixture.create();
-            assertEquals(Map.of("team", "blue", "empty", ""), fixture.service.lifecyclePreviewTags(NAME, ACCOUNT, REGION));
-            assertTrue(fixture.service.lifecyclePreviewTags(NAME, "111111111111", REGION).isEmpty());
+            assertEquals(Map.of("team", "blue", "empty", ""), fixture.service.storedTags(owned.getRepositoryArn()));
+            assertTrue(fixture.service.storedTags(
+                    owned.getRepositoryArn().replace(ACCOUNT, "111111111111")).isEmpty());
             assertEquals("InvalidParameterException", assertThrows(AwsException.class,
                     () -> fixture.service.startLifecyclePolicyPreview(NAME, "111111111111", countPolicy(), REGION)).getErrorCode());
             Repository corrupt = new Repository(owned);
             corrupt.setRepositoryArn(owned.getRepositoryArn().replace(ACCOUNT, "111111111111"));
             rows.put(ACCOUNT + "/" + KEY, corrupt);
             Set<String> before = Set.copyOf(rows.keys());
-            assertTrue(fixture.service.lifecyclePreviewTags(NAME, null, REGION).isEmpty());
+            assertTrue(fixture.service.storedTags(owned.getRepositoryArn()).isEmpty());
             assertEquals("RepositoryNotFoundException", assertThrows(AwsException.class, fixture::get).getErrorCode());
             assertEquals(before, rows.keys());
             assertSame(corrupt, rows.get(ACCOUNT + "/" + KEY).orElseThrow());

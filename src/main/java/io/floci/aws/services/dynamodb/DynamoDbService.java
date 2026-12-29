@@ -3726,16 +3726,6 @@ public class DynamoDbService implements AccountPurgeable {
                            newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, false);
     }
 
-    public TableDefinition updateTable(String tableName, Long readCapacity, Long writeCapacity,
-                                        List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
-                                        List<GsiThroughputUpdate> gsiUpdates,
-                                        List<AttributeDefinition> newAttrDefs,
-                                        List<VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
-                                        String billingMode, String region) {
-        return updateTable(tableName, readCapacity, writeCapacity, gsiCreates, gsiDeletes, gsiUpdates,
-                newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, false);
-    }
-
     /** @param gsiUpdates the index throughput changes, which the caller applies after this returns */
     public TableDefinition updateTable(String tableName, Long readCapacity, Long writeCapacity,
                                         List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,

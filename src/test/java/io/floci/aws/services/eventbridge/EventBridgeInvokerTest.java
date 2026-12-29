@@ -18,6 +18,7 @@ import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.NetworkConfiguration;
+import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
@@ -167,6 +168,35 @@ class EventBridgeInvokerTest {
         invoker.invokeTarget(target, event, "us-east-1");
 
         verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"orders, orders", "$.detail.customer, c-7", "$.detail.lines[1].sku, b", "$.detail.count, 3",
+            "a$.detail.customer, a$.detail.customer"})
+    void invokeTarget_sqsTargetReadsAMessageGroupThatIsAPathFromEachEvent(String messageGroupId, String expected) {
+        String event = """
+                {"detail":{"customer":"c-7","count":3,"lines":[{"sku":"a"},{"sku":"b"}]}}""";
+
+        invoker.invokeTarget(queueTarget(messageGroupId), event, "eu-west-1");
+
+        verify(sqsService).sendMessage(anyString(), eq(event), isNull(), eq(expected), isNull(), eq("eu-west-1"));
+    }
+
+    @Test
+    void invokeTarget_sqsTargetWhoseMessageGroupPathTheEventLacksFails() {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> invoker.invokeTarget(queueTarget("$.detail.customer"), "{\"detail\":{}}", "eu-west-1"));
+
+        assertEquals("ValidationException", failure.getErrorCode());
+        verifyNoInteractions(sqsService);
+    }
+
+    private static Target queueTarget(String messageGroupId) {
+        SqsParameters parameters = new SqsParameters();
+        parameters.setMessageGroupId(messageGroupId);
+        Target target = new Target("id1", "arn:aws:sqs:eu-west-1:000000000000:orders.fifo", null, null);
+        target.setSqsParameters(parameters);
+        return target;
     }
 
     @Test

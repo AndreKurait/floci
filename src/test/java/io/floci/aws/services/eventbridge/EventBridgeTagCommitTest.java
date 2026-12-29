@@ -9,6 +9,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.RefusingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -16,16 +17,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -37,26 +37,12 @@ class EventBridgeTagCommitTest {
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:queue";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
-    private final AtomicBoolean refuse = new AtomicBoolean();
-
     private EventBridgeService service(StorageBackend<String, EventBus> buses, StorageBackend<String, Rule> rules) {
         return new EventBridgeService(buses, rules, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
                 mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class), allowServiceRoles());
-    }
-
-    private <T> InMemoryStorage<String, T> refusingStore() {
-        return new InMemoryStorage<>() {
-            @Override
-            public synchronized void put(String key, T value) {
-                if (refuse.get()) {
-                    throw new IllegalStateException("the store refused the write");
-                }
-                super.put(key, value);
-            }
-        };
     }
 
     @Test
@@ -102,38 +88,17 @@ class EventBridgeTagCommitTest {
     }
 
     @Test
-    void aRefusedBusTagOrUntagWriteLeavesTheTagsIamReads() {
-        EventBridgeService service = service(this.<EventBus>refusingStore(), new InMemoryStorage<>());
-        String arn = service.createEventBus("guarded", null, null, tags(), REGION).getArn();
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x"), REGION));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env"), REGION));
-        assertEquals(tags(), service.storedTags(arn));
-
-        refuse.set(false);
-        service.untagResource(arn, List.of("owner"), REGION);
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
-    }
-
-    @Test
-    void aRefusedRuleTagOrUntagWriteLeavesTheTagsIamReads() {
-        EventBridgeService service = service(new InMemoryStorage<>(), this.<Rule>refusingStore());
-        String arn = service.putRule("guarded", null, "{\"source\":[\"x\"]}", null, RuleState.ENABLED, null, null,
+    void aRefusedTagOrUntagWriteLeavesTheTagsIamReadsOfABusAndOfARule() {
+        RefusingStore<EventBus> buses = new RefusingStore<>();
+        RefusingStore<Rule> rules = new RefusingStore<>();
+        EventBridgeService service = service(buses, rules);
+        String bus = service.createEventBus("guarded", null, null, tags(), REGION).getArn();
+        String rule = service.putRule("guarded", null, "{\"source\":[\"x\"]}", null, RuleState.ENABLED, null, null,
                 tags(), REGION).getArn();
-        refuse.set(true);
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x"), REGION));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env"), REGION));
-        assertEquals(tags(), service.storedTags(arn));
-
-        refuse.set(false);
-        service.untagResource(arn, List.of("owner"), REGION);
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        Map.of(bus, buses, rule, rules).forEach((arn, store) ->
+                assertRefusedWritesLeaveTags(store::refuse, tags -> service.tagResource(arn, tags, REGION),
+                        keys -> service.untagResource(arn, keys, REGION), () -> service.storedTags(arn)));
     }
 
     /** Every writer of a rule takes the lock a rule tag write holds, so none stores the rule under a tag write in flight. */
@@ -165,12 +130,5 @@ class EventBridgeTagCommitTest {
         if ("untag".equals(other)) {
             assertEquals(Map.of("env", "dev"), service.storedTags(arn));
         }
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

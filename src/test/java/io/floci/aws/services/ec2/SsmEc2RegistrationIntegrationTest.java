@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.AllowingAuthorizers;
+import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -121,6 +122,16 @@ class SsmEc2RegistrationIntegrationTest {
         assertTrue(unrelated.asString().contains("AccessDenied"));
         List<String> policies = iam.resolveCallerContext(credential.getAccessKeyId()).identityPolicies();
         assertTrue(policies == null || policies.isEmpty());
+    }
+
+    /** IAM holds no role of the name, so unlike the sessions of a deleted role these go on. */
+    @Test
+    void theIdentityCredentialsNameTheirInstance() {
+        given().filter(S3RequestSigner.signedAs(credential.getAccessKeyId(), credential.getSecretAccessKey(),
+                        credential.getSessionToken()))
+                .formParam("Action", "GetCallerIdentity").post("/").then().statusCode(200)
+                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn", equalTo("arn:aws:sts::" + ACCOUNT
+                        + ":assumed-role/aws:ec2-instance/" + instance.getInstanceId()));
     }
 
     /** On AWS, Default Host Management Configuration registers nothing until its role setting names a role. */

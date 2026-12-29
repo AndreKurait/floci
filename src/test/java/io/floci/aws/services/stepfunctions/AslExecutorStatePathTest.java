@@ -162,6 +162,18 @@ class AslExecutorStatePathTest {
     }
 
     @Test
+    void mapItemsArrayHandsOutTheValuesOfItsExpressions() throws Exception {
+        assertOutput("""
+                {"QueryLanguage":"JSONata","StartAt":"Map","States":{
+                  "Map":{"Type":"Map","Items":[1,"{% 1 + 1 %}",{"id":"{% $states.input.three %}"},"text"],
+                    "ItemProcessor":{"StartAt":"Copy","States":{"Copy":{"Type":"Pass","End":true}}},
+                    "End":true}}}
+                """,
+                "{\"three\":3}",
+                "[1,2,{\"id\":3},\"text\"]");
+    }
+
+    @Test
     void parallelInputPathFeedsBranchesAndResultPathStillMergesIntoOriginalInput() throws Exception {
         assertOutput("""
                 {"StartAt":"Parallel","States":{
@@ -185,6 +197,50 @@ class AslExecutorStatePathTest {
                 "[{\"value\":\"right\",\"outside\":9}]");
     }
 
+    @Test
+    void parallelParametersShapeWhatEachBranchGetsAndTheResultStillGoesIntoTheStatesInput() throws Exception {
+        assertOutput("""
+                {"StartAt":"Parallel","States":{
+                  "Parallel":{"Type":"Parallel","InputPath":"$.scoped","ResultPath":"$.branches",
+                    "Parameters":{"picked.$":"$.value","literal":"P","attempt.$":"$$.State.RetryCount"},
+                    "Branches":[{"StartAt":"Copy","States":{"Copy":{"Type":"Pass","End":true}}},
+                                {"StartAt":"Pick","States":{"Pick":{"Type":"Pass","InputPath":"$.picked","End":true}}}],
+                    "End":true}}}
+                """,
+                "{\"scoped\":{\"value\":7,\"dropped\":true}}",
+                "{\"scoped\":{\"value\":7,\"dropped\":true},"
+                        + "\"branches\":[{\"picked\":7,\"literal\":\"P\",\"attempt\":0},7]}");
+    }
+
+    @Test
+    void parallelArgumentsShapeWhatEachBranchGets() throws Exception {
+        assertOutput("""
+                {"QueryLanguage":"JSONata","StartAt":"Parallel","States":{
+                  "Parallel":{"Type":"Parallel","Arguments":{"doubled":"{% $states.input.value * 2 %}","literal":"P"},
+                    "Branches":[{"StartAt":"Copy","States":{"Copy":{"Type":"Pass","End":true}}}],
+                    "End":true}}}
+                """,
+                "{\"value\":7}",
+                "[{\"doubled\":14,\"literal\":\"P\"}]");
+    }
+
+    /** AWS records EvaluationFailed right after the state is entered, and no event of a branch. */
+    @Test
+    void parallelArgumentsThatFailEndTheStateBeforeABranchRuns() {
+        List<HistoryEvent> history = new ArrayList<>();
+        Execution execution = run("""
+                {"QueryLanguage":"JSONata","StartAt":"Parallel","States":{
+                  "Parallel":{"Type":"Parallel","Arguments":"{% $number($states.input.value) %}",
+                    "Branches":[{"StartAt":"Copy","States":{"Copy":{"Type":"Pass","End":true}}}],
+                    "End":true}}}
+                """, "{\"value\":\"no number\"}", history);
+
+        assertEquals("FAILED", execution.getStatus());
+        assertEquals("States.QueryEvaluationError", execution.getError());
+        assertEquals(List.of("ParallelStateEntered", "EvaluationFailed", "ParallelStateFailed", "ExecutionFailed"),
+                history.stream().map(HistoryEvent::getType).toList());
+    }
+
     private void assertOutput(String definition, String input, String expected) throws Exception {
         Execution execution = run(definition, input);
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
@@ -192,6 +248,10 @@ class AslExecutorStatePathTest {
     }
 
     private Execution run(String definition, String input) {
+        return run(definition, input, new ArrayList<>());
+    }
+
+    private Execution run(String definition, String input, List<HistoryEvent> history) {
         StateMachine stateMachine = new StateMachine();
         stateMachine.setName("state-path-test");
         stateMachine.setStateMachineArn("arn:aws:states:us-east-1:000000000000:stateMachine:state-path-test");
@@ -205,7 +265,6 @@ class AslExecutorStatePathTest {
         execution.setStateMachineArn(stateMachine.getStateMachineArn());
         execution.setInput(input);
 
-        List<HistoryEvent> history = new ArrayList<>();
         executor.executeSync(stateMachine, execution, history, (updated, events) -> {
         });
         return execution;

@@ -12,9 +12,11 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AslExecutorDataKeyRenewalTest {
 
     private static final Duration REUSE_PERIOD = Duration.ofSeconds(60);
+    private static final String EXECUTION =
+            "arn:aws:states:us-east-1:000000000000:execution:data-key:data-key-exec";
     private static final String REFUSED = "arn:aws:kms:us-east-1:000000000000:key/data-key is disabled.";
     private static final Set<String> TERMINAL_EVENTS = Set.of("ExecutionSucceeded", "ExecutionFailed",
             "ExecutionTimedOut", "ExecutionAborted");
@@ -135,6 +139,35 @@ class AslExecutorDataKeyRenewalTest {
         assertFalse(entered("Only"), "the first state ran");
     }
 
+    /** A callback or a stop that writes data into a running execution asks as the execution's next state does. */
+    @Test
+    void aRequestThatWritesIntoARunningExecutionAsksForAKeyThatIsDue() {
+        AtomicReference<AslExecutor> runner = new AtomicReference<>();
+        List<Integer> requestsMade = new CopyOnWriteArrayList<>();
+        List<String> refusals = new CopyOnWriteArrayList<>();
+        Runnable write = () -> {
+            try {
+                runner.get().renewDataKeyIfDue(EXECUTION);
+            } catch (AwsException e) {
+                refusals.add(e.getErrorCode());
+            }
+            requestsMade.add(requests.get());
+        };
+        runner.set(AslExecutorFixture.builder().maxWaitSeconds(900).nanoTime(testNanos::get).sleeper(nanos -> {
+            write.run();
+            testNanos.addAndGet(nanos);
+            write.run();
+        }).build());
+
+        Execution execution = run(runner.get(), waits(60), "{}", refusedFrom(1));
+
+        assertEquals(List.of(0, 1), requestsMade);
+        assertEquals(List.of("KmsInvalidStateException"), refusals);
+        assertFailedWith(REFUSED, execution);
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(
+                () -> assertDoesNotThrow(() -> runner.get().renewDataKeyIfDue(EXECUTION)));
+    }
+
     private AslExecutor executorOn(LongSupplier nanoTime) {
         return AslExecutorFixture.builder()
                 .maxWaitSeconds(900)
@@ -174,7 +207,7 @@ class AslExecutorDataKeyRenewalTest {
         stateMachine.setDefinition(definition);
         Execution execution = new Execution();
         execution.setName("data-key-exec");
-        execution.setExecutionArn("arn:aws:states:us-east-1:000000000000:execution:data-key:data-key-exec");
+        execution.setExecutionArn(EXECUTION);
         execution.setStateMachineArn(stateMachine.getStateMachineArn());
         execution.setInput(input);
         execution.setStatus("RUNNING");

@@ -2161,21 +2161,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return crossAccount.disassociate(secretId, replicaArn, region);
     }
 
+    /** As {@link #persistOrUndo}, for a change a replica in another account does not take. */
+    private void persistToRegionsOrUndo(Secret updated, String updatedRegion, Runnable undo) {
+        persistOrUndo(updated, updatedRegion, undo, this::persistToRegions);
+    }
+
     /**
      * Writes the secret to its Region and to each in-sync replica, undoing the change it made if a write is refused:
      * the secret is given its old value back and written again, so the primary and every replica that had taken the
      * new value hold the old one, and the failure is rethrown, with the second failure added to it if the store refuses
      * that too. The caller holds the secret's lock.
      */
-    private void persistOrUndo(Secret updated, String updatedRegion, Runnable undo) {
-        persistOrUndo(updated, updatedRegion, undo, this::persist);
-    }
-
-    /** As {@link #persistOrUndo(Secret, String, Runnable)}, for a change a replica in another account does not take. */
-    private void persistToRegionsOrUndo(Secret updated, String updatedRegion, Runnable undo) {
-        persistOrUndo(updated, updatedRegion, undo, this::persistToRegions);
-    }
-
     private void persistOrUndo(Secret updated, String updatedRegion, Runnable undo,
                                BiConsumer<Secret, String> write) {
         try {

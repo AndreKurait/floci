@@ -62,7 +62,7 @@ class TaskPermissionsMemberConditionsTest {
         when(config.defaultRegion()).thenReturn("eu-west-1");
         IamConditionContextResolver conditions = new IamConditionContextResolver(null, null, null, null, null,
                 TaskPermissionsMemberConditionsTest.<RequestConditionSpelling>none(),
-                TaskPermissionsMemberConditionsTest.<StoredResourceArns>none(), requestContext,
+                TaskPermissionsMemberConditionsTest.<StoredResourceArns>none(), null, requestContext,
                 new RegionResolver("eu-west-1", "111122223333"), config, null, mock(ResolvedServiceCatalog.class));
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(mock(IamService.class),
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), none(), new ResourceArnBuilder(), conditions,

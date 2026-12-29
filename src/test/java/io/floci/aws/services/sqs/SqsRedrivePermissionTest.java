@@ -1,6 +1,7 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,38 @@ class SqsRedrivePermissionTest {
         assertRedriveRefused(otherUrl);
     }
 
+    /** The dead-letter queue is asked at each move, so a source it lets in no more keeps its messages. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"redrivePermission\":\"denyAll\"}", "{\"redrivePermission\":\"byQueue\","
+            + "\"sourceQueueArns\":[\"arn:aws:sqs:us-west-2:000000000000:other\"]}"})
+    void aSourceTheDeadLetterQueueLetsInNoMoreKeepsItsMessages(String policy) {
+        redrive(allowedUrl);
+        sqs.sendMessage(allowedUrl, "stuck", 0, REGION);
+        allow(policy);
+
+        for (int receive = 0; receive < 4; receive++) {
+            assertEquals(List.of("stuck"), receive(allowedUrl));
+        }
+        assertEquals(List.of(), receive(deadLetterUrl));
+
+        allow("{\"redrivePermission\":\"byQueue\",\"sourceQueueArns\":[\"" + arn("allowed") + "\"]}");
+        assertEquals(List.of(), receive(allowedUrl));
+        assertEquals(List.of("stuck"), receive(deadLetterUrl));
+    }
+
+    @Test
+    void aStoredPolicyThatCannotBeReadStillTakesTheMessagesOfAQueueThatUsesTheDeadLetterQueue() {
+        redrive(allowedUrl);
+        sqs.sendMessage(allowedUrl, "stuck", 0, REGION);
+        Queue stored = queues.scan(key -> key.endsWith("/dead-letters")).getFirst();
+        stored.getAttributes().put("RedriveAllowPolicy", "{\"redrivePermission\":\"DenyAll\"}");
+
+        assertEquals(List.of("stuck"), receive(allowedUrl));
+        assertEquals(List.of("stuck"), receive(allowedUrl));
+        assertEquals(List.of(), receive(allowedUrl));
+        assertEquals(List.of("stuck"), receive(deadLetterUrl));
+    }
+
     /** A stack update that failed puts back what the source queue had, whatever the dead-letter queue says by now. */
     @Test
     void puttingBackAPolicyDoesNotAskTheDeadLetterQueueAgain() {
@@ -138,6 +171,11 @@ class SqsRedrivePermissionTest {
 
     private void redrive(String sourceUrl) {
         sqs.setQueueAttributes(sourceUrl, Map.of("RedrivePolicy", redrivePolicy), REGION);
+    }
+
+    /** The bodies of what one receive returns, which the next may return again. */
+    private List<String> receive(String queueUrl) {
+        return sqs.receiveMessage(queueUrl, 10, 0, 0, REGION).stream().map(Message::getBody).toList();
     }
 
     private void allow(String policy) {

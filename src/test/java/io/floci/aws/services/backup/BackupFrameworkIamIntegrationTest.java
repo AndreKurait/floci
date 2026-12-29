@@ -1,6 +1,7 @@
 package io.floci.aws.services.backup;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,7 +17,6 @@ import software.amazon.awssdk.services.backup.model.FrameworkControl;
 import software.amazon.awssdk.services.backup.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
-import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -42,8 +42,8 @@ class BackupFrameworkIamIntegrationTest {
         String resource = "arn:aws:backup:us-east-1:000000000000:framework:" + name + "-*";
         String keyId = null;
         boolean created = false;
-        try (IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(ROOT).build(); BackupClient root = client(ROOT)) {
+        try (IamClient iam = AwsTestClients.create(
+                IamClient.builder(), "test", Region.US_EAST_1); BackupClient root = client(ROOT)) {
             iam.createUser(r -> r.userName(name));
             try {
                 AccessKey key = iam.createAccessKey(r -> r.userName(name)).accessKey();

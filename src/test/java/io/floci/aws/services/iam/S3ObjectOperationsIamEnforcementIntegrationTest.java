@@ -206,7 +206,8 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
 
     /**
      * A request naming two of a bucket's sub-resources is taken alike by both their routes, and runs as whichever S3's
-     * handler picks, so it is refused even for a caller allowed both actions.
+     * handler picks, so it is refused even for a caller allowed both actions, and when one of them takes a parameter
+     * the other does not.
      */
     @Test
     void aRequestNamingTwoSubresourcesIsRefused() {
@@ -214,6 +215,9 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.policy(f.allowOnBucket("s3:PutBucketCORS", "s3:PutBucketPolicy"));
         f.user().queryParam("cors", "").queryParam("policy", "").body("{}")
                 .when().put("/" + f.bucket).then().statusCode(403).body(containsString("AccessDenied"));
+        f.policy(f.allowOnBucket("s3:GetBucketCORS", "s3:GetMetricsConfiguration"));
+        f.user().queryParam("cors", "").queryParam("metrics", "").queryParam("id", "1")
+                .when().get("/" + f.bucket).then().statusCode(403).body(containsString("AccessDenied"));
     }
 
     @Test
@@ -975,17 +979,21 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
 
     @Test
     void readingAVersionNeedsGetObjectVersion() {
-        // The API reference: with a versionId, s3:GetObjectVersion is needed and s3:GetObject is not.
+        // The API reference: with a versionId, s3:GetObjectVersion is needed and s3:GetObject is not. HeadObject's page
+        // asks for "the relevant read object (or version) permission".
         Fixture f = new Fixture("version-read", true);
         String versionId = f.seedVersion("a/doc");
 
         f.policy(f.allow("s3:GetObject"));
         denied(f.user().queryParam("versionId", versionId).when().get(f.path("a/doc")).then(),
                 "s3:GetObjectVersion");
+        f.user().queryParam("versionId", versionId).when().head(f.path("a/doc")).then().statusCode(403);
         f.user().when().get(f.path("a/doc")).then().statusCode(200);
+        f.user().when().head(f.path("a/doc")).then().statusCode(200);
 
         f.policy(f.allow("s3:GetObjectVersion"));
         f.user().queryParam("versionId", versionId).when().get(f.path("a/doc")).then().statusCode(200);
+        f.user().queryParam("versionId", versionId).when().head(f.path("a/doc")).then().statusCode(200);
     }
 
     @Test

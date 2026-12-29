@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
@@ -87,8 +88,8 @@ class SessionTokenDelimitersIntegrationTest {
     void theEndpointsThatVerifyAndDeriveCompareTheSamePart() throws Exception {
         String name = "token-delimiters-" + UUID.randomUUID();
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "token-delimiters-", "all", ALL);
-             IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1).credentialsProvider(
-                     StaticCredentialsProvider.create(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build();
+             IamClient iam = AwsTestClients.create(
+                     IamClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
              StsClient client = sts(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))) {
             String role = iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument(TRUST)).role().arn();
             try {
@@ -111,8 +112,8 @@ class SessionTokenDelimitersIntegrationTest {
     void anApiMethodThatTakesOnlySignedRequestsComparesTheSamePart() throws Exception {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "token-delimiters-", "all", ALL);
              StsClient client = sts(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()));
-             ApiGatewayClient gateway = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1).credentialsProvider(
-                     StaticCredentialsProvider.create(AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
+             ApiGatewayClient gateway = AwsTestClients.create(
+                     ApiGatewayClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
             String api = gateway.createRestApi(request -> request.name("token-delimiters")).id();
             try {
                 String root = gateway.getResources(request -> request.restApiId(api)).items().getFirst().id();

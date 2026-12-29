@@ -6,17 +6,22 @@ unless they take longer than seven minutes: then they are divided evenly.
 Groups and ordinary classes are placed in the least loaded shard, with long
 suites placed first.
 
-`test-durations.json` records rounded-up seconds for suites taking more than
-five seconds in the cited CI run. Faster, new and unmeasured classes have a
-one-second weight. These are scheduling estimates, not test deadlines or a list
+`test-durations.json` records rounded-up seconds for every class of the cited CI run.
+`refresh-test-durations.py` writes it from the shard logs of one full run. A class without
+a timing takes the median of its lane, Quarkus or plain, and a plain class weighs its seconds
+over 2.3 (see `partition.sh`). These are scheduling estimates, not test deadlines or a list
 of tests to include. Stale timing entries cannot introduce a class into a shard.
 
-Refresh the estimates from uploaded `TEST-*.xml` reports when CI becomes
-unbalanced. Read each suite's `name` and `time`, replace dots in the name with
-slashes, keep durations above five seconds, round up to whole seconds and sort
-the mapping by class path. Preserve the source run and head in the JSON.
-An incomplete run supplies only the suites it actually reported; missing
-durations retain the default weight.
+Refresh the estimates after a full run, when CI becomes unbalanced:
+
+    for job in JOB_IDS; do gh api repos/OWNER/REPO/actions/jobs/$job/logs > shard-$job.log; done
+    python3 .github/ci/refresh-test-durations.py RUN_URL HEAD_SHA shard-*.log
+
+The script keeps each class's elapsed time as Surefire reports it, in whichever pass ran it, and
+records the run and head beside the seconds. A class reported twice keeps its first time. Its
+`--threshold` option keeps only the slower classes; the default keeps all of them, because an
+untimed class takes its lane's median and a median of only the slow classes overweighs the rest.
+An incomplete run supplies only the classes it reported.
 
 The compiled-class comparison and disjoint-union gate still check the complete
 test manifest. Each shard runs plain JUnit classes concurrently with a five-minute fork limit,
@@ -41,7 +46,7 @@ aggregation do not take these slots.
 
 The JVM suite uses eight shards, with four ordinary shards running concurrently.
 The partitioner keeps a test profile together, or divides one that is too long for a shard, and balances recorded suite
-seconds from `test-durations.json`; new classes receive a nonzero default weight.
+seconds from `test-durations.json`; new classes take the median of their lane.
 Those historical weights are scheduling estimates, not current runtime guarantees.
 
 Dev image qualification calls the same eight-shard suite with

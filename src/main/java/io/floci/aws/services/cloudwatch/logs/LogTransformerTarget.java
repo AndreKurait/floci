@@ -5,11 +5,6 @@ import io.floci.aws.core.common.AwsException;
 
 /** One canonical group identity for transformer execution and authorization. */
 public record LogTransformerTarget(String name, String arn) {
-    public static boolean supports(String action) {
-        return "logs:PutTransformer".equals(action) || "logs:GetTransformer".equals(action)
-                || "logs:DeleteTransformer".equals(action);
-    }
-
     public static LogTransformerTarget resolve(String identifier, String region, String account, String partition) {
         if (identifier == null || identifier.isBlank() || identifier.length() > 2048) {
             throw ParseJsonTransformer.invalid("logGroupIdentifier must be a log group name or ARN.");

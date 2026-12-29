@@ -9,18 +9,17 @@ import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -46,17 +45,9 @@ class CodeGuruReviewerTagCommitTest {
         AccountAwareStorageBackend<RepositoryAssociation> store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         CodeGuruReviewerService service = service(store);
         String arn = service.associateRepository(REPOSITORY, null, tags(), REGION).getAssociationArn();
-        doThrow(new IllegalStateException("the association store refused the write")).when(store).put(any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(REGION, arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, arn, List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(arn));
-
-        doCallRealMethod().when(store).put(any(), any());
-        service.untagResource(REGION, arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(refusals(store), tags -> service.tagResource(REGION, arn, tags),
+                keys -> service.untagResource(REGION, arn, keys), () -> service.storedTags(arn));
     }
 
     @Test
@@ -71,12 +62,5 @@ class CodeGuruReviewerTagCommitTest {
                 () -> service.untagResource(REGION, arn, List.of("owner")));
 
         assertEquals(Map.of("env", "dev"), service.storedTags(arn));
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

@@ -441,16 +441,6 @@ public class MemoryDbGroupService implements Resettable {
     }
 
     /**
-     * The tags of the parameter group {@code arn} names, read for IAM as {@link #storedTags} does; none when that is
-     * not one of the partition, Region and account.
-     */
-    public Map<String, String> parameterGroupTags(String arn, String partition, String region, String accountId) {
-        String prefix = MemoryDbParameterGroupTarget.arn(partition, region, accountId, "");
-        return arn != null && arn.startsWith(prefix)
-                ? storedTags(accountId, PARAMETER_GROUP, arn.substring(prefix.length()), region) : Map.of();
-    }
-
-    /**
      * Where {@code accountId}'s cluster {@code cluster} in the group {@code name} is. A group that is not there tells
      * no VPC, and neither does null, which a cluster stored before Floci recorded its group has: any VPC of the
      * account and Region may be that one's, so a workload in each of them is let in.

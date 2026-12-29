@@ -213,8 +213,9 @@ public class LambdaWebIamAuth {
                              WebFunctionTarget target) {
         CallerContext caller = iamService.resolveCallerContext(accessKeyId, Instant.now());
         if (caller == null) {
-            // A known credential with no policies to evaluate, as the enforcement filter treats it.
-            return true;
+            // A known credential has no policies to evaluate, as the enforcement filter treats it. One whose
+            // identity went since it was authenticated is known no more.
+            return iamService.isKnownAccessKey(accessKeyId);
         }
         List<List<String>> scpLevels = iamService.effectiveScpLevels(callerAccount);
         if (scpLevels != null) {

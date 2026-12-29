@@ -677,10 +677,6 @@ public class AthenaService {
                         regionResolver.getDefaultRegion()));
     }
 
-    public QueryExecution getQueryExecution(String id) {
-        return getQueryExecution(regionResolver.getRegion(), id);
-    }
-
     public QueryExecution getQueryExecution(String region, String id) {
         QueryExecution execution = readScopedQuery(region, id, true)
                 .filter(found -> queryInRegion(found, region, false)).orElse(null);
@@ -811,10 +807,6 @@ public class AthenaService {
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
                 AthenaService::invalidNextToken);
-    }
-
-    public void stopQueryExecution(String id) {
-        stopQueryExecution(regionResolver.getRegion(), id);
     }
 
     public void stopQueryExecution(String region, String id) {
@@ -1264,10 +1256,6 @@ public class AthenaService {
     private static AwsException relayedFromGlue(AwsException e) {
         return new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
                 e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
-    }
-
-    public ResultSet getQueryResults(String id) {
-        return getQueryResults(regionResolver.getRegion(), id);
     }
 
     public ResultSet getQueryResults(String region, String id) {

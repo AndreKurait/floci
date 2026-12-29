@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -178,9 +179,7 @@ class CloudFrontTestFunctionIamIntegrationTest {
                 SignedIamUsers.iam(endpoint, "PutRolePolicy", Map.of("RoleName", role, "PolicyName", "test",
                         "PolicyDocument", policy(statement("Allow", "cloudfront:TestFunction", function.arn))))
                         .then().statusCode(200);
-                try (StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                        .httpClientBuilder(UrlConnectionHttpClient.builder()).build()) {
+                try (StsClient sts = AwsTestClients.create(StsClient.builder(), "test", Region.US_EAST_1)) {
                     Credentials denied = sts.assumeRole(r -> r.roleArn(arn).roleSessionName("limited")
                             .policy(policy(statement("Allow", "cloudfront:DescribeFunction", "*")))).credentials();
                     try (CloudFrontClient caller = client(AwsSessionCredentials.create(denied.accessKeyId(),

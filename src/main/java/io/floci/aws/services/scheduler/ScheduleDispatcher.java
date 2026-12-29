@@ -162,14 +162,6 @@ public class ScheduleDispatcher implements Resettable, AccountPurgeable {
         worker.resume();
     }
 
-    void tickSafely() {
-        try {
-            tick(clock.instant());
-        } catch (Throwable t) {
-            LOG.warnv("Scheduler dispatcher tick failed: {0}", t.getMessage());
-        }
-    }
-
     void tick(Instant now) {
         worker.tick(now);
     }

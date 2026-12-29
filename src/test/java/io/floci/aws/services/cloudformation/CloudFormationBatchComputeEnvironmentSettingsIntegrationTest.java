@@ -1,310 +1,163 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.batch.BatchClient;
+import software.amazon.awssdk.services.batch.model.ComputeEnvironmentDetail;
+import software.amazon.awssdk.services.batch.model.ComputeResource;
+import software.amazon.awssdk.services.batch.model.EcsSettings;
+import software.amazon.awssdk.services.batch.model.EksConfiguration;
+import software.amazon.awssdk.services.batch.model.UpdatePolicy;
 
 import java.util.List;
 import java.util.Map;
 
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 @QuarkusTest
 class CloudFormationBatchComputeEnvironmentSettingsIntegrationTest {
 
-    private static final String BATCH_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/batch/aws4_request";
+    private static final String CLUSTER = "arn:aws:eks:us-east-1:000000000000:cluster/batch-cluster";
+    private static final String FAILING = CfnStackWaits.failingResourceAfter("Environment");
 
-    private static final String ENVIRONMENT_TEMPLATE = """
-            {
-              "Resources": {
-                "Environment": {
-                  "Type": "AWS::Batch::ComputeEnvironment",
-                  "Properties": {
-                    "ComputeEnvironmentName": "%s",
-                    "Type": "UNMANAGED",
-                    "Context": "%s",
-                    "UnmanagedvCpus": %d,
-                    "EcsSettings": {"ContainerInsights": "%s"},
-                    "UpdatePolicy": {"TerminateJobsOnUpdate": %s, "JobExecutionTimeoutMinutes": %d}
-                  }
-                }%s
-              }
-            }
-            """;
-
-    private static final String EKS_TEMPLATE = """
-            {
-              "Resources": {
-                "Environment": {
-                  "Type": "AWS::Batch::ComputeEnvironment",
-                  "Properties": {
-                    "ComputeEnvironmentName": "%s",
-                    "Type": "MANAGED",
-                    "ComputeResources": {
-                      "Type": "EC2",
-                      "MinvCpus": 0,
-                      "MaxvCpus": 4,
-                      "InstanceTypes": ["m5.large"],
-                      "Subnets": ["subnet-local"],
-                      "SecurityGroupIds": ["sg-local"],
-                      "InstanceRole": "arn:aws:iam::000000000000:instance-profile/batch"
-                    },
-                    "EksConfiguration": {
-                      "EksClusterArn": "arn:aws:eks:us-east-1:000000000000:cluster/batch-cluster",
-                      "KubernetesNamespace": "batch",
-                      "AccessEntry": {"DesiredState": "%s"}
-                    }
-                  }
-                }
-              }
-            }
-            """;
-
-    /** An environment that CloudFormation names, and a job queue that uses it. */
-    private static final String INSTANCES_TEMPLATE = """
-            {
-              "Parameters": {"Cpus": {"Type": "Number", "Default": 4}},
-              "Resources": {
-                "Environment": {
-                  "Type": "AWS::Batch::ComputeEnvironment",
-                  "Properties": {
-                    "Type": "MANAGED",
-                    "ReplaceComputeEnvironment": %s,
-                    "ComputeResources": {
-                      "Type": "EC2",
-                      "MaxvCpus": {"Ref": "Cpus"},
-                      "InstanceTypes": ["m5.large"],
-                      "Subnets": ["%s"],
-                      "SecurityGroupIds": ["sg-local"],
-                      "InstanceRole": "arn:aws:iam::000000000000:instance-profile/batch",
-                      "LaunchTemplate": {"LaunchTemplateName": "batch", "Version": "$Latest"},
-                      "Tags": {"Team": "Red"}
-                    }
-                  }
-                },
-                "Queue": {
-                  "Type": "AWS::Batch::JobQueue",
-                  "Properties": {
-                    "JobQueueName": "%s",
-                    "Priority": 1,
-                    "ComputeEnvironmentOrder": [{"Order": 1, "ComputeEnvironment": {"Ref": "Environment"}}]
-                  }
-                }%s
-              }
-            }
-            """;
-
-    private static final String NESTED_FAILURE = """
-            ,
-                "Nested": {
-                  "Type": "AWS::CloudFormation::Stack",
-                  "DependsOn": "Environment",
-                  "Properties": {}
-                }""";
-
-    private static String environmentTemplate(String name, String context, int cpus, String insights,
-                                              boolean terminate, int timeout, boolean failing) {
-        return ENVIRONMENT_TEMPLATE.formatted(name, context, cpus, insights, terminate, timeout,
-                failing ? NESTED_FAILURE : "");
-    }
+    /** Its environment and its job queue have its name where the template gives them one. */
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-ce");
 
     @Test
     void theContextCpusEcsSettingsAndUpdatePolicyReachTheEnvironmentAndAnUpdateChangesThemInPlace() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String name = "cfn-ce-" + suffix;
-        String stackName = "cfn-ce-stack-" + suffix;
-
-        createStack(stackName, environmentTemplate(name, "team-a", 8, "ENHANCED", true, 60, false));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-
-        String arn = describeEnvironment(name)
-            .body("computeEnvironments[0].context", equalTo("team-a"))
-            .body("computeEnvironments[0].unmanagedvCpus", equalTo(8))
-            .body("computeEnvironments[0].ecsSettings.containerInsights", equalTo("ENHANCED"))
-            .body("computeEnvironments[0].updatePolicy.terminateJobsOnUpdate", equalTo(true))
-            .body("computeEnvironments[0].updatePolicy.jobExecutionTimeoutMinutes", equalTo(60))
-            .extract().path("computeEnvironments[0].computeEnvironmentArn");
-
-        updateStack(stackName, environmentTemplate(name, "team-b", 16, "DISABLED", false, 120, false));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
-
-        describeEnvironment(name)
-            .body("computeEnvironments[0].computeEnvironmentArn", equalTo(arn))
-            .body("computeEnvironments[0].context", equalTo("team-b"))
-            .body("computeEnvironments[0].unmanagedvCpus", equalTo(16))
-            .body("computeEnvironments[0].ecsSettings.containerInsights", equalTo("DISABLED"))
-            .body("computeEnvironments[0].updatePolicy.terminateJobsOnUpdate", equalTo(false))
-            .body("computeEnvironments[0].updatePolicy.jobExecutionTimeoutMinutes", equalTo(120));
-
-        deleteStack(stackName);
+        stack.create(unmanaged("team-a", 8, "ENHANCED", true, 60, ""));
+        String arn = assertSettings("team-a", 8, "ENHANCED", true, 60);
+        stack.update(unmanaged("team-b", 16, "DISABLED", false, 120, ""), "UPDATE_COMPLETE");
+        assertEquals(arn, assertSettings("team-b", 16, "DISABLED", false, 120));
     }
 
     @Test
     void aFailedUpdatePutsTheSettingsBack() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String name = "cfn-ce-rb-" + suffix;
-        String stackName = "cfn-ce-rb-stack-" + suffix;
-
-        createStack(stackName, environmentTemplate(name, "team-a", 8, "ENHANCED", true, 60, false));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-
-        // The nested stack cannot provision and depends on the environment, so the environment's
-        // in-place update commits first and the failure lands after it.
-        updateStack(stackName, environmentTemplate(name, "team-b", 16, "DISABLED", false, 120, true));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-
-        describeEnvironment(name)
-            .body("computeEnvironments[0].context", equalTo("team-a"))
-            .body("computeEnvironments[0].unmanagedvCpus", equalTo(8))
-            .body("computeEnvironments[0].ecsSettings.containerInsights", equalTo("ENHANCED"))
-            .body("computeEnvironments[0].updatePolicy.terminateJobsOnUpdate", equalTo(true))
-            .body("computeEnvironments[0].updatePolicy.jobExecutionTimeoutMinutes", equalTo(60));
-
-        deleteStack(stackName);
+        stack.create(unmanaged("team-a", 8, "ENHANCED", true, 60, ""));
+        stack.update(unmanaged("team-b", 16, "DISABLED", false, 120, FAILING), "UPDATE_ROLLBACK_COMPLETE");
+        assertSettings("team-a", 8, "ENHANCED", true, 60);
     }
 
     @Test
     void anEksConfigurationIsStoredAndAnUpdateChangesItsAccessEntry() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String name = "cfn-ce-eks-" + suffix;
-        String stackName = "cfn-ce-eks-stack-" + suffix;
-
-        createStack(stackName, EKS_TEMPLATE.formatted(name, "ENABLED"));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-
-        describeEnvironment(name)
-            .body("computeEnvironments[0].eksConfiguration.eksClusterArn",
-                    equalTo("arn:aws:eks:us-east-1:000000000000:cluster/batch-cluster"))
-            .body("computeEnvironments[0].eksConfiguration.kubernetesNamespace", equalTo("batch"))
-            .body("computeEnvironments[0].eksConfiguration.accessEntry.desiredState", equalTo("ENABLED"));
-
-        updateStack(stackName, EKS_TEMPLATE.formatted(name, "DISABLED"));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
-
-        describeEnvironment(name)
-            .body("computeEnvironments[0].eksConfiguration.kubernetesNamespace", equalTo("batch"))
-            .body("computeEnvironments[0].eksConfiguration.accessEntry.desiredState", equalTo("DISABLED"));
-
-        deleteStack(stackName);
+        stack.create(eks("ENABLED"));
+        EksConfiguration enabled = EksConfiguration.builder().eksClusterArn(CLUSTER).kubernetesNamespace("batch")
+                .accessEntry(entry -> entry.desiredState("ENABLED")).build();
+        assertEquals(enabled, environment(stack.name()).eksConfiguration());
+        stack.update(eks("DISABLED"), "UPDATE_COMPLETE");
+        assertEquals(enabled.toBuilder().accessEntry(entry -> entry.desiredState("DISABLED")).build(),
+                environment(stack.name()).eksConfiguration());
     }
 
     @Test
     void otherSubnetsReplaceTheEnvironmentThatTheQueueUses() {
-        String queue = "cfn-ce-queue-" + Long.toString(System.nanoTime(), 36);
-        String stackName = "stack-" + queue;
-        createStack(stackName, INSTANCES_TEMPLATE.formatted("true", "subnet-a", queue, ""));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-        String first = environmentOf(queue);
-        describeEnvironment(first)
-            .body("computeEnvironments[0].computeResources.type", equalTo("EC2"))
-            .body("computeEnvironments[0].computeResources.maxvCpus", equalTo(4))
-            .body("computeEnvironments[0].computeResources.subnets", equalTo(List.of("subnet-a")))
-            .body("computeEnvironments[0].computeResources.launchTemplate.launchTemplateName", equalTo("batch"))
-            .body("computeEnvironments[0].computeResources.tags", equalTo(Map.of("Team", "Red")));
+        stack.create(instances(true, "subnet-a", ""));
+        String first = environmentOfTheQueue();
+        ComputeResource resources = environment(first).computeResources();
+        assertEquals("EC2", resources.typeAsString());
+        assertEquals(4, resources.maxvCpus());
+        assertEquals(List.of("subnet-a"), resources.subnets());
+        assertEquals("batch", resources.launchTemplate().launchTemplateName());
+        assertEquals(Map.of("Team", "Red"), resources.tags());
 
-        updateStack(stackName, INSTANCES_TEMPLATE.formatted("true", "subnet-b", queue, NESTED_FAILURE));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-        assertEquals(first, environmentOf(queue));
+        stack.update(instances(true, "subnet-b", FAILING), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(first, environmentOfTheQueue());
 
-        updateStack(stackName, INSTANCES_TEMPLATE.formatted("true", "subnet-b", queue, ""));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
-        String second = environmentOf(queue);
+        stack.update(instances(true, "subnet-b", ""), "UPDATE_COMPLETE");
+        String second = environmentOfTheQueue();
         assertNotEquals(first, second);
-        describeEnvironment(second)
-            .body("computeEnvironments[0].computeResources.subnets", equalTo(List.of("subnet-b")));
-        describeEnvironments(first).body("computeEnvironments", hasSize(0));
-        deleteStack(stackName);
-        describeEnvironments(second).body("computeEnvironments", hasSize(0));
+        assertEquals(List.of("subnet-b"), environment(second).computeResources().subnets());
+        assertEquals(List.of(), environments(first));
+        CfnStackWaits.deleteStack(stack.name());
+        assertEquals(List.of(), environments(second));
     }
 
     @Test
     void otherSubnetsChangeAnEnvironmentThatIsNotToBeReplaced() {
-        String queue = "cfn-ce-kept-" + Long.toString(System.nanoTime(), 36);
-        String stackName = "stack-" + queue;
-        createStack(stackName, INSTANCES_TEMPLATE.formatted("false", "subnet-a", queue, ""));
-        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-        String environment = environmentOf(queue);
+        stack.create(instances(false, "subnet-a", ""));
+        String kept = environmentOfTheQueue();
+        ComputeResource before = environment(kept).computeResources();
+        assertEquals(List.of("subnet-a"), before.subnets());
 
-        updateStack(stackName, INSTANCES_TEMPLATE.formatted("false", "subnet-b", queue, NESTED_FAILURE));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-        describeEnvironment(environment)
-            .body("computeEnvironments[0].computeResources.subnets", equalTo(List.of("subnet-a")));
+        stack.update(instances(false, "subnet-b", FAILING), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, environment(kept).computeResources());
 
-        updateStack(stackName, INSTANCES_TEMPLATE.formatted("false", "subnet-b", queue, ""));
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
-        assertEquals(environment, environmentOf(queue));
-        describeEnvironment(environment)
-            .body("computeEnvironments[0].computeResources.subnets", equalTo(List.of("subnet-b")))
-            .body("computeEnvironments[0].computeResources.size()", equalTo(8));
-        deleteStack(stackName);
+        stack.update(instances(false, "subnet-b", ""), "UPDATE_COMPLETE");
+        assertEquals(kept, environmentOfTheQueue());
+        assertEquals(before.toBuilder().subnets("subnet-b").build(), environment(kept).computeResources());
     }
 
-    private static String environmentOf(String queue) {
-        return givenBatchJson("{\"jobQueues\":[\"%s\"]}".formatted(queue)).post("/v1/describejobqueues")
-                .then().statusCode(200).extract().path("jobQueues[0].computeEnvironmentOrder[0].computeEnvironment");
+    private BatchClient batch() {
+        return stack.client(BatchClient.builder());
     }
 
-    private static ValidatableResponse describeEnvironment(String name) {
-        return describeEnvironments(name).body("computeEnvironments", hasSize(1));
+    private String environmentOfTheQueue() {
+        return batch().describeJobQueues(request -> request.jobQueues(stack.name())).jobQueues().getFirst()
+                .computeEnvironmentOrder().getFirst().computeEnvironment();
     }
 
-    private static ValidatableResponse describeEnvironments(String name) {
-        return givenBatchJson("{\"computeEnvironments\":[\"%s\"]}".formatted(name))
-        .when()
-            .post("/v1/describecomputeenvironments")
-        .then()
-            .statusCode(200);
+    private ComputeEnvironmentDetail environment(String name) {
+        List<ComputeEnvironmentDetail> found = environments(name);
+        assertEquals(1, found.size());
+        return found.getFirst();
     }
 
-    private static void createStack(String stackName, String template) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", stackName)
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"));
+    private List<ComputeEnvironmentDetail> environments(String name) {
+        return batch().describeComputeEnvironments(request -> request.computeEnvironments(name))
+                .computeEnvironments();
     }
 
-    private static void updateStack(String stackName, String template) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "UpdateStack")
-            .formParam("StackName", stackName)
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+    /** The ARN of the stack's environment, which has these settings. */
+    private String assertSettings(String context, int cpus, String insights, boolean terminate, long minutes) {
+        ComputeEnvironmentDetail found = environment(stack.name());
+        assertEquals(context, found.context());
+        assertEquals(cpus, found.unmanagedvCpus());
+        assertEquals(EcsSettings.builder().containerInsights(insights).build(), found.ecsSettings());
+        assertEquals(UpdatePolicy.builder().terminateJobsOnUpdate(terminate).jobExecutionTimeoutMinutes(minutes)
+                .build(), found.updatePolicy());
+        return found.computeEnvironmentArn();
     }
 
-    private static void deleteStack(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stackName);
+    private String unmanaged(String context, int cpus, String insights, boolean terminate, int minutes, String more) {
+        return """
+                {"Resources": {"Environment": {"Type": "AWS::Batch::ComputeEnvironment", "Properties": {
+                  "ComputeEnvironmentName": "%s", "Type": "UNMANAGED", "Context": "%s", "UnmanagedvCpus": %d,
+                  "EcsSettings": {"ContainerInsights": "%s"},
+                  "UpdatePolicy": {"TerminateJobsOnUpdate": %s, "JobExecutionTimeoutMinutes": %d}}}%s}}"""
+                .formatted(stack.name(), context, cpus, insights, terminate, minutes, more);
     }
 
-    private static RequestSpecification givenBatchJson(String body) {
-        return given()
-                .header("Authorization", BATCH_AUTH)
-                .contentType("application/json")
-                .body(body);
+    private String eks(String accessEntry) {
+        return """
+                {"Resources": {"Environment": {"Type": "AWS::Batch::ComputeEnvironment", "Properties": {
+                  "ComputeEnvironmentName": "%s", "Type": "MANAGED",
+                  "ComputeResources": {"Type": "EC2", "MinvCpus": 0, "MaxvCpus": 4, "InstanceTypes": ["m5.large"],
+                    "Subnets": ["subnet-local"], "SecurityGroupIds": ["sg-local"],
+                    "InstanceRole": "arn:aws:iam::000000000000:instance-profile/batch"},
+                  "EksConfiguration": {"EksClusterArn": "%s", "KubernetesNamespace": "batch",
+                    "AccessEntry": {"DesiredState": "%s"}}}}}}"""
+                .formatted(stack.name(), CLUSTER, accessEntry);
+    }
+
+    /** An environment that CloudFormation names, and a job queue that uses it. */
+    private String instances(boolean replace, String subnet, String more) {
+        return """
+                {"Parameters": {"Cpus": {"Type": "Number", "Default": 4}},
+                 "Resources": {
+                  "Environment": {"Type": "AWS::Batch::ComputeEnvironment", "Properties": {
+                    "Type": "MANAGED", "ReplaceComputeEnvironment": %s,
+                    "ComputeResources": {"Type": "EC2", "MaxvCpus": {"Ref": "Cpus"}, "InstanceTypes": ["m5.large"],
+                      "Subnets": ["%s"], "SecurityGroupIds": ["sg-local"],
+                      "InstanceRole": "arn:aws:iam::000000000000:instance-profile/batch",
+                      "LaunchTemplate": {"LaunchTemplateName": "batch", "Version": "$Latest"},
+                      "Tags": {"Team": "Red"}}}},
+                  "Queue": {"Type": "AWS::Batch::JobQueue", "Properties": {"JobQueueName": "%s", "Priority": 1,
+                    "ComputeEnvironmentOrder": [{"Order": 1, "ComputeEnvironment": {"Ref": "Environment"}}]}}%s}}"""
+                .formatted(replace, subnet, stack.name(), more);
     }
 }

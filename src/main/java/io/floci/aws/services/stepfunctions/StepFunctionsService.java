@@ -758,9 +758,12 @@ public class StepFunctionsService
     UpdateStateMachineResult updateStateMachine(
             String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
         validateUpdateStateMachineArn(arn);
-        if (request.definition() == null && request.roleArn() == null) {
-            throw new AwsException("MissingRequiredParameter",
-                    "Either the definition or the roleArn must be specified.", 400);
+        if (request.definition() == null && request.roleArn() == null
+                && !request.loggingConfigurationProvided() && !request.tracingConfigurationProvided()) {
+            throw new AwsException("MissingRequiredParameter", request.encryptionConfigurationProvided()
+                    ? "The definition must be specified when updating the EncryptionConfiguration"
+                    : "Either the definition, the role ARN, the LoggingConfiguration, or the TracingConfiguration"
+                            + " must be specified", 400);
         }
         if (request.definition() != null) {
             validateDefinition(request.definition());
@@ -1895,10 +1898,11 @@ public class StepFunctionsService
      * {@link #markAborted} carries the terminal write and the reasons it is made under the
      * Execution's own monitor. Returns the execution, whose stop date is the one the caller is
      * told: the instant of this abort, or of the outcome that was already published.
-     * Error or cause data on a running execution also requires its customer managed key.
+     * Error or cause data on a running execution also requires its customer managed key
+     * ({@link #requireDataKey}).
      */
     public Execution stopExecution(String arn, String cause, String error) {
-        return stopExecution(arn, cause, error, keyUsable("StopExecution"));
+        return stopExecution(arn, cause, error, key -> requireDataKey(arn, key, "StopExecution"));
     }
 
     /**
@@ -2623,7 +2627,7 @@ public class StepFunctionsService
     }
 
     /**
-     * Fails a task. An error or cause is encrypted with the execution's customer managed key, which KMS must then use;
+     * Fails a task. An error or cause is encrypted with the execution's customer managed key ({@link #requireDataKey});
      * a failure carrying neither, or an empty cause, uses none.
      */
     public boolean sendTaskFailure(String taskToken, String cause, String error) {
@@ -2645,16 +2649,28 @@ public class StepFunctionsService
     }
 
     /**
-     * Refuses {@code operation}, which writes a task's result into the history of the execution {@code pending} belongs
-     * to, when KMS refuses that execution's customer managed key: the history "will be encrypted with the key applied
-     * to the State Machine".
+     * Checks the customer managed key of the execution {@code pending} belongs to for {@code operation}, which writes
+     * a task's result into its history: that "will be encrypted with the key applied to the State Machine".
      */
     private void requireUsableKey(PendingTask pending, String operation) {
         if (pending.executionArn() == null || executionStore == null) {
             return;
         }
         AccountAwareStorageBackend.getInAccount(executionStore, pending.accountId(), pending.executionArn())
-                .flatMap(this::encryptionKey).ifPresent(key -> keyAuthorizer.requireUsable(operation, key));
+                .flatMap(this::encryptionKey)
+                .ifPresent(key -> requireDataKey(pending.executionArn(), key, operation));
+    }
+
+    /**
+     * Refuses {@code operation}, which writes data into the running execution {@code executionArn}, when KMS does not
+     * use its key {@code key}, or when the execution's data key falls due and its role may no longer have another. The
+     * guide gives the execution role these permissions, not the caller: "a caller can stop an execution without using
+     * any AWS KMS permissions in the execution role if the caller provides a null value for both error and cause
+     * fields because no data needs to be encrypted".
+     */
+    private void requireDataKey(String executionArn, EncryptionKey key, String operation) {
+        aslExecutor.renewDataKeyIfDue(executionArn);
+        keyAuthorizer.requireUsable(operation, key);
     }
 
     /** A foreign, closed or unknown token cannot refresh a task's heartbeat. */

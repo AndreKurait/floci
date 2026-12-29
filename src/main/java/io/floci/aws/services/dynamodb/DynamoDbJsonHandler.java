@@ -62,14 +62,6 @@ public class DynamoDbJsonHandler {
     }
 
     /**
-     * Refuses the role {@code roleArn} a request it may not use the table's KMS key for, as {@link #handle} does,
-     * for a service that makes the request through the engine's typed operations.
-     */
-    public void requireTableKeys(String action, JsonNode request, String region, String roleArn) throws Exception {
-        tableKeys.admit(operations, Caller.role(roleArn), new Call(scope(region), Api.DYNAMODB, action, request));
-    }
-
-    /**
      * Serves a request of {@code caller}'s: its signer, or the role another service makes it as. The operation has
      * DynamoDB create each service-linked role it creates when the account has none yet
      * ({@link CreatedServiceLinkedRoles}): for the request of its signer decided before the operation runs, and refused

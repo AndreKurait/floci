@@ -12,16 +12,15 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -33,31 +32,15 @@ class SchedulerTagCommitTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
 
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
-    }
-
     @Test
     void aRefusedTagOrUntagWriteLeavesTheTagsIamReads() {
         AccountAwareStorageBackend<ScheduleGroup> groups = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         SchedulerService service = new SchedulerService(groups, AccountAwareStorageBackend.<Schedule>inMemory(ACCOUNT),
                 new RegionResolver(REGION, ACCOUNT), AllowingAuthorizers.allowSchedulerRoles());
         String arn = service.createScheduleGroup("guarded", tags(), REGION).getArn();
-        doThrow(new IllegalStateException("the store refused the write")).when(groups).put(any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagScheduleGroup("guarded", REGION, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class,
-                () -> service.untagScheduleGroup("guarded", REGION, List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(arn));
-
-        doCallRealMethod().when(groups).put(any(), any());
-        service.untagScheduleGroup("guarded", REGION, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(refusals(groups), tags -> service.tagScheduleGroup("guarded", REGION, tags),
+                keys -> service.untagScheduleGroup("guarded", REGION, keys), () -> service.storedTags(arn));
     }
 
     @ParameterizedTest

@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -28,6 +29,7 @@ class LambdaStoredTagsTest {
 
     private static final String REGION = "us-east-1";
 
+    private final InMemoryStorage<String, LambdaFunction> functions = new InMemoryStorage<>();
     private LambdaService service;
     private LambdaCodeSigningConfigService codeSigningConfigs;
 
@@ -39,8 +41,8 @@ class LambdaStoredTagsTest {
         when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(inv -> stores.computeIfAbsent(
                 inv.getArgument(1), file -> AccountAwareStorageBackend.inMemory("000000000000")));
         RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
-        service = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
-                new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+        service = new LambdaService(
+                new LambdaFunctionStore(new AccountAwareStorageBackend<>(functions, null, "000000000000")), new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
                 regionResolver, storageFactory);
         codeSigningConfigs = new LambdaCodeSigningConfigService(storageFactory, regionResolver);
     }
@@ -76,6 +78,25 @@ class LambdaStoredTagsTest {
         service.untagResource(arn, List.of("team"));
 
         assertEquals(Map.of("stage", "prod"), service.storedTags(arn + ":live"));
+    }
+
+    /** Read in place, as a check that may refuse the request must; a function without an ARN is nobody's by one. */
+    @Test
+    void aFunctionStoredBeforeAccountsHasItsTagsInTheDefaultAccountAlone() {
+        LambdaFunction legacy = LambdaRuntimeManagementTest.function("legacy", "$LATEST", "000000000000", REGION);
+        legacy.setTags(Map.of("owner", "team", "empty", ""));
+        functions.put("lambda::us-east-1::legacy::$LATEST", legacy);
+        functions.put("lambda::us-east-1::legacy::1",
+                LambdaRuntimeManagementTest.function("legacy", "1", "000000000000", REGION));
+        Set<String> keys = Set.copyOf(functions.keys());
+        String arn = legacy.getFunctionArn();
+
+        assertEquals(Map.of("owner", "team", "empty", ""), service.storedTags(arn));
+        assertEquals(Map.of("owner", "team", "empty", ""), service.storedTags(arn + ":1"));
+        assertEquals(Map.of(), service.storedTags(arn.replace("000000000000", "111111111111")));
+        legacy.setFunctionArn(null);
+        assertEquals(Map.of(), service.storedTags(arn));
+        assertEquals(keys, functions.keys());
     }
 
     @Test

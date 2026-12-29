@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -7,9 +8,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.BadRequestException;
@@ -147,9 +145,7 @@ class S3TablesStorageClassIntegrationTest {
     }
 
     private S3TablesClient client(String region, String account) {
-        return S3TablesClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(S3TablesClient.builder(), account, Region.of(region));
     }
 
     private static final class Fixture implements AutoCloseable {

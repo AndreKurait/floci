@@ -1,20 +1,17 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.neptune.model.NeptuneException;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -156,8 +153,6 @@ class NeptuneClusterSnapshotRoutingTest {
     }
 
     private static NeptuneClient client(String account, Region region) {
-        return NeptuneClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(region).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(account, "test"))).build();
+        return AwsTestClients.create(NeptuneClient.builder(), account, region);
     }
 }

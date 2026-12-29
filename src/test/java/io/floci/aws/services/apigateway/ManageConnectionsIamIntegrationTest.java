@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.services.apigatewayv2.websocket.ConnectionInfo;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -253,8 +254,7 @@ class ManageConnectionsIamIntegrationTest {
     }
 
     private Fixture fixture() {
-        ApiGatewayV2Client api = ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
+        ApiGatewayV2Client api = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
         cleanup.register(api::close);
         String id = api.createApi(b -> b.name("manage-connections-" + UUID.randomUUID()).protocolType("WEBSOCKET")
                 .routeSelectionExpression("$request.body.action")).apiId();

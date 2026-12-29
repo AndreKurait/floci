@@ -57,7 +57,6 @@ import io.floci.aws.services.lambda.model.KafkaEventSourceConfig;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
-import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.model.MetricsConfig;
 import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
@@ -82,7 +81,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -133,7 +131,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static final Logger LOG = Logger.getLogger(LambdaService.class);
     static final String RECURSIVE_LOOP_ALLOW = "Allow";
-    public static final String DEFAULT_UPDATE_RUNTIME_ON = LambdaRuntimeManagementConfig.DEFAULT.updateRuntimeOn();
+    public static final String DEFAULT_UPDATE_RUNTIME_ON = "Auto";
+    static final String UPDATE_RUNTIME_ON_MANUAL = "Manual";
+    private static final List<String> UPDATE_RUNTIME_ON_VALUES =
+            List.of("FunctionUpdate", UPDATE_RUNTIME_ON_MANUAL, DEFAULT_UPDATE_RUNTIME_ON);
+    private static final String RUNTIME_VERSION_ARN_PATTERN =
+            "((arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+)" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + "|(arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + ":runtime/[A-Za-z0-9_.-]{1,128}/version/[A-Za-z0-9_.-]{1,128}))";
+    private static final Pattern RUNTIME_VERSION_ARN = Pattern.compile(RUNTIME_VERSION_ARN_PATTERN);
+    private static final int RUNTIME_VERSION_ARN_MIN_LENGTH = 26;
+    private static final int RUNTIME_VERSION_ARN_MAX_LENGTH = 2048;
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -1053,17 +1061,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    /** Live resource tags for the same strictly scoped target as the recursion settings APIs. */
-    public Map<String, String> recursionResourceTags(String region, String functionName) {
-        String accountId = regionResolver.getAccountId();
-        String name = recursionFunctionName(region, accountId, functionName);
-        String arn = AwsArnUtils.Arn.of("lambda", region, accountId, LambdaResourceType.FUNCTION.prefix() + name).toString();
-        synchronized (lockForConcurrencyOp(arn)) {
-            Map<String, String> tags = recursionFunction(accountId, region, name).getTags();
-            return tags == null ? Map.of() : new HashMap<>(tags);
-        }
-    }
-
     public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
         validateRecursiveLoop(recursiveLoop);
         String account = regionResolver.getAccountId();
@@ -1089,6 +1086,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Value null at 'recursiveLoop' failed to satisfy constraint: Member must not be null");
         }
         validateEnum(recursiveLoop, "recursiveLoop", List.of("Allow", "Terminate"));
+    }
+
+    private static void requireEnumMember(String value, String path, List<String> allowed) {
+        if (value == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
+        }
+        if (!allowed.contains(value)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(value, path, allowed));
+        }
     }
 
     private LambdaFunction recursionFunction(String account, String region, String name) {
@@ -3889,10 +3895,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setDurableExecutionTimeout(fn.getDurableExecutionTimeout());
             snapshot.setDurableRetentionPeriodInDays(fn.getDurableRetentionPeriodInDays());
             snapshot.setDurableKmsKeyArn(fn.getDurableKmsKeyArn());
-            LambdaRuntimeManagementConfig runtimeConfiguration = functionStore.runtimeManagementConfig(
-                    regionResolver.getAccountId(), region, fn, "$LATEST");
-            snapshot.setUpdateRuntimeOn(runtimeConfiguration.updateRuntimeOn());
-            snapshot.setRuntimeVersionArn(runtimeConfiguration.runtimeVersionArn());
+            snapshot.setUpdateRuntimeOn(fn.getUpdateRuntimeOn());
+            snapshot.setRuntimeVersionArn(fn.getRuntimeVersionArn());
 
             boolean initializesEnvironment = snapStartInitializesEnvironment(snapshot);
             // Nobody waits for an environment that starts in the background, so its version is Active at once.
@@ -5486,45 +5490,59 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return fn.getReservedConcurrentExecutions();
     }
 
-    public LambdaFunction getRuntimeManagementConfig(String region, String functionName, String qualifier) {
-        LambdaRuntimeManagementService runtimeManagement =
-                new LambdaRuntimeManagementService(functionStore, aliasStore, regionResolver);
-        return runtimeManagementResponse(runtimeManagement.get(region, functionName, qualifier));
-    }
-
-    public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
-                                                      String updateRuntimeOn, String runtimeVersionArn) {
-        LambdaRuntimeManagementService runtimeManagement =
-                new LambdaRuntimeManagementService(functionStore, aliasStore, regionResolver);
-        return runtimeManagementResponse(runtimeManagement.put(region, functionName, qualifier,
-                runtimeManagementRequest(objectMapper, updateRuntimeOn, runtimeVersionArn)));
-    }
-
     /**
-     * Checks a runtime management setting the way PutRuntimeManagementConfig does, for a caller that has
-     * to refuse a bad one before it changes anything.
+     * Stores the runtime update mode of {@code $LATEST} or of the published version {@code qualifier} names.
+     * Only {@code Manual} keeps a runtime version: AWS answers a null {@code RuntimeVersionArn} in the other
+     * modes. The record is read again under the function's lock, so a save cannot bring back a function or
+     * version that a concurrent DeleteFunction removed.
      */
-    public static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
-        LambdaRuntimeManagementService.validate(
-                runtimeManagementRequest(JacksonConfig.jsonMapper(), updateRuntimeOn, runtimeVersionArn));
-    }
-
-    private static ObjectNode runtimeManagementRequest(
-            ObjectMapper mapper, String updateRuntimeOn, String runtimeVersionArn) {
-        ObjectNode request = mapper.createObjectNode();
-        request.put("UpdateRuntimeOn", updateRuntimeOn);
-        if (runtimeVersionArn != null) {
-            request.put("RuntimeVersionArn", runtimeVersionArn);
+    public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
+                                                     String updateRuntimeOn, String runtimeVersionArn) {
+        validateRuntimeManagementConfig(updateRuntimeOn, runtimeVersionArn);
+        LambdaFunction latest = getFunctionForCodeSigningConfig(region, functionName);
+        synchronized (lockForConcurrencyOp(latest.getFunctionArn())) {
+            LambdaFunction target = runtimeManagementTarget(region, functionName, qualifier);
+            target.setUpdateRuntimeOn(updateRuntimeOn);
+            target.setRuntimeVersionArn(UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) ? runtimeVersionArn : null);
+            functionStore.save(region, target);
+            return target;
         }
-        return request;
     }
 
-    private static LambdaFunction runtimeManagementResponse(LambdaRuntimeManagementService.Result result) {
-        LambdaFunction response = new LambdaFunction();
-        response.setFunctionArn(result.functionArn());
-        response.setUpdateRuntimeOn(result.configuration().updateRuntimeOn());
-        response.setRuntimeVersionArn(result.configuration().runtimeVersionArn());
-        return response;
+    /** The function or version whose runtime update mode GetRuntimeManagementConfig reports. */
+    public LambdaFunction getRuntimeManagementConfig(String region, String functionName, String qualifier) {
+        return runtimeManagementTarget(region, functionName, qualifier);
+    }
+
+    private LambdaFunction runtimeManagementTarget(String region, String functionName, String qualifier) {
+        LambdaFunction latest = getFunctionForCodeSigningConfig(region, functionName);
+        String effective = LambdaArnUtils.effectiveQualifier(
+                LambdaArnUtils.resolveNamespacedFunctionName(functionName).qualifier(), qualifier);
+        if (effective == null || "$LATEST".equals(effective)) {
+            return latest;
+        }
+        return targetResolver.resolveReadTarget(region, latest.getFunctionName(), effective);
+    }
+
+    public static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
+        requireEnumMember(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES);
+        if (runtimeVersionArn != null) {
+            if (runtimeVersionArn.length() < RUNTIME_VERSION_ARN_MIN_LENGTH
+                    || runtimeVersionArn.length() > RUNTIME_VERSION_ARN_MAX_LENGTH) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.lengthOutOfRange(
+                        "runtimeVersionArn", runtimeVersionArn,
+                        RUNTIME_VERSION_ARN_MIN_LENGTH, RUNTIME_VERSION_ARN_MAX_LENGTH));
+            }
+            if (!RUNTIME_VERSION_ARN.matcher(runtimeVersionArn).matches()) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.pattern(
+                        "runtimeVersionArn", runtimeVersionArn, RUNTIME_VERSION_ARN_PATTERN));
+            }
+        }
+        if (UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) && runtimeVersionArn == null) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Missing runtime version ARN. A runtime version ARN is required when UpdateRuntimeVersionOn=Manual. "
+                            + "Provide a valid runtime version ARN and retry the request.", 400);
+        }
     }
 
     /**

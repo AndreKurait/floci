@@ -96,42 +96,13 @@ class IamAccountAliasOwnershipTest {
     }
 
     @Test
-    void lookupReturnsTheOwnerWithoutChangingTheRequestAccount() {
-        Fixture fixture = new Fixture();
-        fixture.service.createAccountAlias("registered-owner");
-        fixture.account.set(SECOND);
-        assertEquals(FIRST, fixture.service.findAccountIdByAlias("registered-owner").orElseThrow());
-        assertEquals(SECOND, fixture.account.get());
-        assertTrue(fixture.service.getAccountAlias().isEmpty());
-        assertTrue(fixture.service.findAccountIdByAlias("unknown-owner").isEmpty());
-        assertEquals(1, fixture.raw.keys().size());
-    }
-
-    @Test
-    void lookupTracksReplacementAndDeletionWithoutStaleOwnership() {
+    void aReplacedAliasIsFreeForAnotherAccount() {
         Fixture fixture = new Fixture();
         fixture.service.createAccountAlias("before-replacement");
         fixture.service.createAccountAlias("after-replacement");
-        assertTrue(fixture.service.findAccountIdByAlias("before-replacement").isEmpty());
-        assertEquals(FIRST, fixture.service.findAccountIdByAlias("after-replacement").orElseThrow());
-        fixture.service.deleteAccountAlias("after-replacement");
-        assertTrue(fixture.service.findAccountIdByAlias("after-replacement").isEmpty());
         fixture.account.set(SECOND);
-        fixture.service.createAccountAlias("after-replacement");
-        assertEquals(SECOND, fixture.service.findAccountIdByAlias("after-replacement").orElseThrow());
-    }
-
-    @Test
-    void lookupRejectsAmbiguousHistoricalOwnershipWithoutChangingIt() {
-        Fixture fixture = new Fixture();
-        fixture.raw.put(FIRST + "/account-alias", "duplicate-owner");
-        fixture.raw.put(SECOND + "/account-alias", "duplicate-owner");
-        AwsException error = assertThrows(AwsException.class,
-                () -> fixture.service.findAccountIdByAlias("duplicate-owner"));
-        assertEquals("InternalFailure", error.getErrorCode());
-        assertEquals(2, fixture.raw.keys().size());
-        assertEquals("duplicate-owner", fixture.raw.get(FIRST + "/account-alias").orElseThrow());
-        assertEquals("duplicate-owner", fixture.raw.get(SECOND + "/account-alias").orElseThrow());
+        fixture.service.createAccountAlias("before-replacement");
+        assertEquals("before-replacement", fixture.service.getAccountAlias().orElseThrow());
     }
 
     @Test
@@ -140,7 +111,6 @@ class IamAccountAliasOwnershipTest {
         fixture.raw.put("account-alias", "legacy-owner");
         fixture.account.set(SECOND);
         assertTrue(fixture.service.getAccountAlias().isEmpty());
-        assertEquals(FIRST, fixture.service.findAccountIdByAlias("legacy-owner").orElseThrow());
         assertTrue(fixture.raw.get(SECOND + "/account-alias").isEmpty());
         fixture.account.set(FIRST);
         assertEquals("legacy-owner", fixture.service.getAccountAlias().orElseThrow());
@@ -153,7 +123,7 @@ class IamAccountAliasOwnershipTest {
         Fixture fixture = new Fixture();
         fixture.raw.put("account-alias", "legacy-owner");
         fixture.service.createAccountAlias("replacement-owner");
-        assertTrue(fixture.service.findAccountIdByAlias("legacy-owner").isEmpty());
+        assertTrue(fixture.raw.get("account-alias").isEmpty());
         fixture.service.deleteAccountAlias("replacement-owner");
         assertTrue(fixture.service.getAccountAlias().isEmpty());
         assertTrue(fixture.raw.keys().isEmpty());
@@ -166,7 +136,7 @@ class IamAccountAliasOwnershipTest {
         AwsException error = assertThrows(AwsException.class, fixture.service::seedDefaults);
         assertEquals("EntityAlreadyExists", error.getErrorCode());
         assertTrue(fixture.service.getAccountAlias().isEmpty());
-        assertEquals(SECOND, fixture.service.findAccountIdByAlias("seeded-owner").orElseThrow());
+        assertEquals("seeded-owner", fixture.raw.get(SECOND + "/account-alias").orElseThrow());
     }
 
     @Test
@@ -184,20 +154,8 @@ class IamAccountAliasOwnershipTest {
         reloaded.load();
         Fixture secondRun = new Fixture(reloaded, null);
         secondRun.account.set(SECOND);
-        assertEquals(FIRST, secondRun.service.findAccountIdByAlias("reloaded-owner").orElseThrow());
         assertThrows(AwsException.class, () -> secondRun.service.createAccountAlias("reloaded-owner"));
         assertTrue(secondRun.service.getAccountAlias().isEmpty());
-    }
-
-    @Test
-    void lookupValidatesAliasSyntax() {
-        Fixture fixture = new Fixture();
-        for (String alias : List.of("Uppercase", "ab", "two--hyphens", "invalid_owner")) {
-            AwsException error = assertThrows(AwsException.class,
-                    () -> fixture.service.findAccountIdByAlias(alias));
-            assertEquals("ValidationError", error.getErrorCode());
-        }
-        assertThrows(AwsException.class, () -> fixture.service.findAccountIdByAlias(null));
     }
 
     @Test

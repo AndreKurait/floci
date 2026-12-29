@@ -3316,21 +3316,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Moves a task to STOPPING, once, taking it out of its load balancers and Cloud Map. */
-    private void markStopping(EcsTask task, String reason, String stopCode, String region) {
-        if (TaskStatus.STOPPING.name().equals(task.getLastStatus())) {
-            return;
-        }
-        task.setDesiredStatus(TaskStatus.STOPPED.name());
-        task.setLastStatus(TaskStatus.STOPPING.name());
-        task.setStoppingAt(clock.instant());
-        task.setStoppedReason(reason != null ? reason : "Stopped by user");
-        task.setStopCode(stopCode);
-        task.bumpVersion();
-        deregisterTaskFromLoadBalancers(task, region);
-        deregisterTaskFromServiceDiscovery(task, region);
-    }
-
     /** Registers a freshly-started task's containers as ELBv2 targets if its service is load-balanced. */
     private void registerTaskWithLoadBalancers(EcsTask task, EcsCluster cluster, String region) {
         EcsServiceModel svc = owningService(task, cluster);

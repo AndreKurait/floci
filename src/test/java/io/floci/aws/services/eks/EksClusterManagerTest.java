@@ -95,6 +95,7 @@ import io.floci.core.docker.FlociLabels;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -10262,7 +10263,7 @@ class EksClusterManagerTest {
                     null);
 
             for (Response response : List.of(
-                    controller.createCluster(null, mapper.createObjectNode()
+                    controller.createCluster(null, Mockito.mock(UriInfo.class), mapper.createObjectNode()
                             .put("roleArn", "arn:aws:iam::000000000000:role/eks")),
                     controller.describeCluster("wire-cluster"),
                     controller.deleteCluster("wire-cluster"))) {

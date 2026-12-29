@@ -1,20 +1,15 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.Certificate;
 import software.amazon.awssdk.services.rds.model.DescribeCertificatesResponse;
-
-import java.net.URI;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -30,13 +25,7 @@ class RdsNewRegionCertificatesSdkIntegrationTest {
             "sa-west-1, c505958b099f3a50f99e9a925c5c48ee6d363302"
     })
     void newRegionsExposeTheirPublishedCaRatherThanAnEmptyCatalog(String region, String thumbprint) {
-        try (RdsClient client = RdsClient.builder()
-                .endpointOverride(URI.create("http://127.0.0.1:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("000000000000", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .build()) {
+        try (RdsClient client = AwsTestClients.create(RdsClient.builder(), "000000000000", Region.of(region))) {
             DescribeCertificatesResponse response = client.describeCertificates(request ->
                     request.certificateIdentifier("rds-ca-rsa2048-g1"));
 

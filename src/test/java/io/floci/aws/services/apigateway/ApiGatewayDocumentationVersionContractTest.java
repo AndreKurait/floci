@@ -11,7 +11,10 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.RestApi;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.StoredResourceKeys;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.Test;
@@ -164,10 +167,11 @@ class ApiGatewayDocumentationVersionContractTest {
         when(context.getMethod()).thenReturn("GET");
         when(context.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
         when(context.getUriInfo().getRequestUri()).thenReturn(URI.create("http://localhost" + path));
-        Map<String, List<String>> result = new ApiGatewayDocumentationIamConditions(service, request, config)
-                .resolve("apigateway:GET", context);
-        assertEquals("missing".equals(expected) ? Map.of() : Map.of("aws:ResourceTag/team", List.of(expected)), result);
-        assertNull(new ApiGatewayDocumentationIamConditions(service, request, config).resolve("apigateway:POST", context));
+        String arn = "arn:aws:apigateway:" + REGION + "::" + ResourceArnBuilder.apiGatewayResourcePath(context);
+        Map<String, List<String>> result = StoredResourceKeys.resolver(ACCOUNT, REGION,
+                new ApiGatewayStoredResourceArns(service, mock(ApiGatewayV2Service.class)))
+                .resourceTags("apigateway:GET", arn);
+        assertEquals("missing".equals(expected) ? null : Map.of("aws:ResourceTag/team", List.of(expected)), result);
         assertEquals(before, parentState());
     }
 

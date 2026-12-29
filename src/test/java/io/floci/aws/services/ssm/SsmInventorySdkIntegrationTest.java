@@ -1,16 +1,13 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.InventoryFilter;
@@ -18,7 +15,6 @@ import software.amazon.awssdk.services.ssm.model.InventoryItem;
 import software.amazon.awssdk.services.ssm.model.ListInventoryEntriesResponse;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -301,9 +297,6 @@ class SsmInventorySdkIntegrationTest {
     }
 
     private static SsmClient client(String account, String region) {
-        return SsmClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SsmClient.builder(), account, Region.of(region));
     }
 }

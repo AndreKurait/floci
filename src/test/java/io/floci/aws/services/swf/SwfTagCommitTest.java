@@ -8,17 +8,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -39,42 +37,15 @@ class SwfTagCommitTest {
         domains = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new SwfService(new InMemoryStorageFactory(ACCOUNT).withStore("swf-domains.json", domains),
                 new RegionResolver(REGION, ACCOUNT), Clock.systemUTC(), mock(LambdaInvoker.class));
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        service.registerDomain("tagged", "d", "7", tags, REGION);
+        service.registerDomain("tagged", "d", "7", tags(), REGION);
         arn = service.domainArnFor(service.describeDomain(REGION, "tagged"), REGION);
         clearInvocations(domains);
     }
 
     @Test
     void aRefusedTagWriteLeavesTheStoredTags() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTagsForResource(arn));
-    }
-
-    @Test
-    void aRefusedUntagLeavesTheTagInPlaceForTheNextAuthorization() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-
-        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTagsForResource(arn));
-    }
-
-    @Test
-    void aWriteAfterARefusedOneStartsFromTheStoredTags() {
-        refuseWrites();
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        doCallRealMethod().when(domains).put(any(), any());
-
-        service.untagResource(arn, List.of("owner"));
-
-        assertEquals(Map.of("env", "prod"), service.listTagsForResource(arn));
+        assertRefusedWritesLeaveTags(refusals(domains), tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), () -> service.listTagsForResource(arn));
     }
 
     /** A tag write stores the domain under the key the domain lives at, not under its bare name. */
@@ -85,9 +56,5 @@ class SwfTagCommitTest {
 
         verify(domains, never()).put(eq("tagged"), any());
         verify(domains, times(2)).put(eq(REGION + ":tagged"), any());
-    }
-
-    private void refuseWrites() {
-        doThrow(new IllegalStateException("the domain store refused the write")).when(domains).put(any(), any());
     }
 }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,12 +13,9 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -60,9 +58,7 @@ class LambdaRuntimeManagementPresignedIntegrationTest {
         boolean policyCreated = false;
         try (LambdaRuntimeManagementIntegrationTest.Owned east =
                      new LambdaRuntimeManagementIntegrationTest.Owned(endpoint, "us-east-1");
-             LambdaClient west = LambdaClient.builder().endpointOverride(endpoint).region(Region.US_WEST_2)
-                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                     .build()) {
+             LambdaClient west = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_WEST_2)) {
             key = iam.createAccessKey(user);
             String westArn = east.arn.replace(":us-east-1:", ":us-west-2:");
             String role = east.lambda.getFunction(r -> r.functionName(east.name)).configuration().role();
@@ -117,15 +113,12 @@ class LambdaRuntimeManagementPresignedIntegrationTest {
     }
 
     @Test
-    void malformedArnReturnsModeledSdkErrors() {
-        try (LambdaClient lambda = LambdaClient.builder().endpointOverride(endpoint).region(Region.US_WEST_2)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build()) {
-            InvalidParameterValueException read = assertThrows(InvalidParameterValueException.class,
+    void aNameThatOnlyStartsLikeAnArnIsNotFound() {
+        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_WEST_2)) {
+            assertThrows(ResourceNotFoundException.class,
                     () -> lambda.getRuntimeManagementConfig(r -> r.functionName("arn:foo")));
-            assertEquals(400, read.statusCode());
-            InvalidParameterValueException write = assertThrows(InvalidParameterValueException.class,
+            assertThrows(ResourceNotFoundException.class,
                     () -> lambda.putRuntimeManagementConfig(r -> r.functionName("arn:foo").updateRuntimeOn("Auto")));
-            assertEquals(400, write.statusCode());
         }
     }
 

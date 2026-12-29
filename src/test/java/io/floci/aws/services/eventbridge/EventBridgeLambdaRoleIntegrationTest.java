@@ -4,6 +4,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -20,8 +21,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.PutEventsRequestEntry;
@@ -83,9 +82,7 @@ class EventBridgeLambdaRoleIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void putEventsUsesRoleTrustIdentityQualifiedResourceAndRevocation(boolean customBus) throws Exception {
-        EventBridgeClient events = EventBridgeClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(SOURCE, "test")))
-                .build();
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), SOURCE, Region.of(REGION));
         cleanup.register(events::close);
         String name = "event-role-permission-" + UUID.randomUUID().toString().substring(0, 8);
         String bus = customBus ? name + "-bus" : "default";
@@ -156,9 +153,7 @@ class EventBridgeLambdaRoleIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"aws", "aws-cn", "aws-us-gov"})
     void putEventsCannotDeliverRoleTargetAcrossPartitions(String partition) {
-        EventBridgeClient events = EventBridgeClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(SOURCE, "test")))
-                .build();
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), SOURCE, Region.of(REGION));
         cleanup.register(events::close);
         String name = roleNames.get();
         String roleArn = "arn:aws:iam::" + SOURCE + ":role/" + name;
@@ -191,9 +186,7 @@ class EventBridgeLambdaRoleIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"allow-userid", "deny-userid", "allow-token", "deny-token", "allow-tag", "deny-tag"})
     void roleDeliveryUsesRegisteredSessionMetadataAndRevokesIt(String scenario) {
-        EventBridgeClient events = EventBridgeClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(SOURCE, "test")))
-                .build();
+        EventBridgeClient events = AwsTestClients.create(EventBridgeClient.builder(), SOURCE, Region.of(REGION));
         cleanup.register(events::close);
         String name = "event-session-" + UUID.randomUUID().toString().substring(0, 8);
         String roleArn = "arn:aws:iam::" + SOURCE + ":role/team/" + name;

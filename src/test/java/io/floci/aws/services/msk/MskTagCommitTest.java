@@ -13,16 +13,14 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -68,16 +66,9 @@ class MskTagCommitTest {
         service(spy(AccountAwareStorageBackend.inMemory(ACCOUNT)), AccountAwareStorageBackend.inMemory(ACCOUNT));
         String arn = service.createCluster("guarded").getClusterArn();
         service.tagResource(arn, tags());
-        doThrow(new IllegalStateException("the cluster store refused the write")).when(clusters).put(any(), any());
 
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(arn));
-
-        doCallRealMethod().when(clusters).put(any(), any());
-        service.untagResource(arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(refusals(clusters), tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), () -> service.storedTags(arn));
     }
 
     @Test
@@ -86,13 +77,9 @@ class MskTagCommitTest {
         String arn = service.createConfiguration("guarded", "d", List.of("3.6.0"), "auto.create.topics.enable=true")
                 .getArn();
         service.tagResource(arn, tags());
-        doThrow(new IllegalStateException("the configuration store refused the write")).when(configurations)
-                .put(any(), any());
 
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        assertEquals(tags(), service.listTagsForResource(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner")));
-        assertEquals(tags(), service.listTagsForResource(arn));
+        assertRefusedWritesLeaveTags(refusals(configurations), tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), () -> service.listTagsForResource(arn));
     }
 
     @Test
@@ -140,12 +127,5 @@ class MskTagCommitTest {
         assertEquals(Map.of("owner", "platform", "env", "dev"), service.listTagsForResource(arn));
         assertEquals(2, service.describeConfiguration(arn).getLatestRevision().getRevision());
         assertEquals("described", service.describeConfiguration(arn).getLatestRevision().getDescription());
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

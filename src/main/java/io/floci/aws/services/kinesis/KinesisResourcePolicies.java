@@ -294,27 +294,6 @@ final class KinesisResourcePolicies {
         return value.stringValue();
     }
 
-    static Map<String, String> consumerTags(JsonNode body) {
-        JsonNode tags = body.path("Tags");
-        if (tags.isMissingNode()) {
-            return Map.of();
-        }
-        if (!tags.isObject() || tags.size() > 50) {
-            throw invalid("Tags must be a map containing at most 50 tags");
-        }
-        Map<String, String> result = new HashMap<>();
-        tags.properties().forEach(entry -> {
-            String key = entry.getKey();
-            JsonNode value = entry.getValue();
-            if (key.isEmpty() || key.codePointCount(0, key.length()) > 128 || !value.isString()
-                    || value.stringValue().codePointCount(0, value.stringValue().length()) > 256) {
-                throw invalid("Invalid consumer tag");
-            }
-            result.put(key, value.stringValue());
-        });
-        return result;
-    }
-
     private static void validatePolicy(String policy) {
         if (policy == null || policy.isEmpty()) {
             throw invalid("Policy must be a nonempty string");

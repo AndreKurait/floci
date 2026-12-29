@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -12,9 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.MessageAttributeValue;
@@ -212,21 +210,15 @@ class SnsCrossAccountPublishSdkIntegrationTest {
         String authorization = EnforcementFixtures.auth(PUBLISHER, "iam");
         UserCredentials keys = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, user);
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, user, "inline", policy);
-        return SnsClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(keys.accessKeyId(), keys.secretAccessKey())))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(
+                SnsClient.builder(), keys.accessKeyId(), keys.secretAccessKey(), Region.of(REGION));
     }
 
     private SnsClient sns(String account) {
-        return SnsClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SnsClient.builder(), account, Region.of(REGION));
     }
 
     private SqsClient sqs(String account) {
-        return SqsClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SqsClient.builder(), account, Region.of(REGION));
     }
 }

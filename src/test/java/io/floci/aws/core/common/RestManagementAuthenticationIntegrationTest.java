@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -11,8 +12,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
@@ -165,9 +164,8 @@ class RestManagementAuthenticationIntegrationTest {
     @Test
     void s3ResourcePolicyAllowsAnonymousRead() {
         String bucket = "public-audit-" + UUID.randomUUID();
-        try (S3Client client = S3Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .forcePathStyle(true).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("test", "test"))).build()) {
+        try (S3Client client = AwsTestClients.create(
+                S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1)) {
             client.createBucket(request -> request.bucket(bucket));
             try {
                 client.deletePublicAccessBlock(request -> request.bucket(bucket));
@@ -187,7 +185,6 @@ class RestManagementAuthenticationIntegrationTest {
     }
 
     private ApiGatewayClient api(String key, String secret) {
-        return ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(key, secret))).build();
+        return AwsTestClients.create(ApiGatewayClient.builder(), key, secret, Region.US_EAST_1);
     }
 }

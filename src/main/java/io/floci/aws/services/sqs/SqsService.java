@@ -660,29 +660,33 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     @Override
     public void purgeAccount(String accountId) {
         try (Operation operation = resetAdmission.enter()) {
-            for (MoveTask task : moveTasksByHandle.values()) {
-                if (accountId.equals(AwsArnUtils.accountOrDefault(task.sourceArn(), null))) {
-                    MoveTaskCancellation cancellation = moveTaskCancellation.remove(task.taskHandle());
-                    if (cancellation != null) {
-                        // A move under way would otherwise deliver to a queue dropped below, and bring it back.
-                        cancellation.requestAndAwaitMove();
-                    }
-                    moveTasksByHandle.remove(task.taskHandle());
-                }
-            }
-            for (Map<String, ?> queueState : List.of(deduplicationCache, deduplicationIdentityCache,
-                    deduplicationLocks, redrivePolicyCache)) {
-                queueState.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
-            }
-            List<GuardedMessageQueue> removed = new ArrayList<>();
-            synchronized (messagesByQueue) {
-                pendingQueueLookups.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
-                messagesByQueue.entrySet().removeIf(queue -> isQueueOf(accountId, queue.getKey())
-                        && removed.add(queue.getValue()));
-            }
-            // Last, so that a receive parked on one of the queues wakes up to find it gone.
-            removed.forEach(GuardedMessageQueue::close);
+            purgeAccountAdmitted(accountId);
         }
+    }
+
+    private void purgeAccountAdmitted(String accountId) {
+        for (MoveTask task : moveTasksByHandle.values()) {
+            if (accountId.equals(AwsArnUtils.accountOrDefault(task.sourceArn(), null))) {
+                MoveTaskCancellation cancellation = moveTaskCancellation.remove(task.taskHandle());
+                if (cancellation != null) {
+                    // A move under way would otherwise deliver to a queue dropped below, and bring it back.
+                    cancellation.requestAndAwaitMove();
+                }
+                moveTasksByHandle.remove(task.taskHandle());
+            }
+        }
+        for (Map<String, ?> queueState : List.of(deduplicationCache, deduplicationIdentityCache,
+                deduplicationLocks, redrivePolicyCache)) {
+            queueState.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
+        }
+        List<GuardedMessageQueue> removed = new ArrayList<>();
+        synchronized (messagesByQueue) {
+            pendingQueueLookups.keySet().removeIf(storageKey -> isQueueOf(accountId, storageKey));
+            messagesByQueue.entrySet().removeIf(queue -> isQueueOf(accountId, queue.getKey())
+                    && removed.add(queue.getValue()));
+        }
+        // Last, so that a receive parked on one of the queues wakes up to find it gone.
+        removed.forEach(GuardedMessageQueue::close);
     }
 
     private static boolean isQueueOf(String accountId, String storageKey) {
@@ -961,100 +965,105 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
-            validateQueueName(queueName, fifoRequested);
-            validateFifoQueueAttribute(attributes, fifoRequested);
-            SqsQueueAttributes.checkNames(attributes, fifoRequested);
-            SqsQueueAttributes.checkValues(attributes, Map.of());
-            SqsQueueTags.checkAdded(queueName, Map.of(), tags);
+            return createQueueAdmitted(queueName, attributes, tags, region);
+        }
+    }
 
-            validateMaximumMessageSize(attributes);
-            attributes = validateMessageRetentionPeriod(attributes);
-            validateTimeoutAttributes(attributes);
-            validatePolicy(attributes, PolicyUse.CREATE);
-            validateRedriveAllowPolicy(attributes);
-            String redrivePolicy = validateRedrivePolicy(attributes);
-            attributes = compactRedrivePolicies(attributes);
+    private Queue createQueueAdmitted(String queueName, Map<String, String> attributes, Map<String, String> tags,
+                                      String region) {
+        boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
+        validateQueueName(queueName, fifoRequested);
+        validateFifoQueueAttribute(attributes, fifoRequested);
+        SqsQueueAttributes.checkNames(attributes, fifoRequested);
+        SqsQueueAttributes.checkValues(attributes, Map.of());
+        SqsQueueTags.checkAdded(queueName, Map.of(), tags);
 
-            String accountId = regionResolver.getAccountId();
-            String queueUrl = buildQueueUrl(region, accountId, queueName);
-            String storageKey = regionKey(region, queueUrl);
+        validateMaximumMessageSize(attributes);
+        attributes = validateMessageRetentionPeriod(attributes);
+        validateTimeoutAttributes(attributes);
+        validatePolicy(attributes, PolicyUse.CREATE);
+        validateRedriveAllowPolicy(attributes);
+        String redrivePolicy = validateRedrivePolicy(attributes);
+        attributes = compactRedrivePolicies(attributes);
 
-            try (Lease lease = queueLifecycle.enter(storageKey)) {
-                // If queue already exists with same name, check for attribute conflicts
-                Queue existing = queueStore.get(storageKey).orElse(null);
-                if (existing != null) {
-                    if (attributes != null && !attributes.isEmpty()) {
-                        Set<String> readOnlyAttrs = Set.of("QueueArn", "CreatedTimestamp", "LastModifiedTimestamp",
-                                "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
-                                "ApproximateNumberOfMessagesDelayed");
-                        // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
-                        Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
-                        applyDerivedAttributes(effective);
-                        for (Map.Entry<String, String> entry : attributes.entrySet()) {
-                            if (readOnlyAttrs.contains(entry.getKey())) {
-                                continue;
-                            }
-                            // Compare against what GetQueueAttributes reports, not the raw stored map:
-                            // SqsManagedSseEnabled is derived on read and never stored, so the stored map
-                            // alone would let a differing value through.
-                            String storedValue = effective.get(entry.getKey());
-                            String requested = entry.getValue();
-                            // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
-                            // already-validated request too so "01024" is not a conflict with itself,
-                            // and an empty value maps to the same default the effective map reports.
-                            if ("MaximumMessageSize".equals(entry.getKey())) {
-                                requested = String.valueOf(parseMaxMessageSize(requested));
-                            }
-                            if (storedValue != null && !storedValue.equals(requested)
-                                    && !("Policy".equals(entry.getKey())
-                                            && SqsQueueAttributes.samePolicy(storedValue, requested))) {
-                                throw queueExistsWithOther("attribute " + entry.getKey());
-                            }
+        String accountId = regionResolver.getAccountId();
+        String queueUrl = buildQueueUrl(region, accountId, queueName);
+        String storageKey = regionKey(region, queueUrl);
+
+        try (Lease lease = queueLifecycle.enter(storageKey)) {
+            // If queue already exists with same name, check for attribute conflicts
+            Queue existing = queueStore.get(storageKey).orElse(null);
+            if (existing != null) {
+                if (attributes != null && !attributes.isEmpty()) {
+                    Set<String> readOnlyAttrs = Set.of("QueueArn", "CreatedTimestamp", "LastModifiedTimestamp",
+                            "ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible",
+                            "ApproximateNumberOfMessagesDelayed");
+                    // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
+                    Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
+                    applyDerivedAttributes(effective);
+                    for (Map.Entry<String, String> entry : attributes.entrySet()) {
+                        if (readOnlyAttrs.contains(entry.getKey())) {
+                            continue;
+                        }
+                        // Compare against what GetQueueAttributes reports, not the raw stored map:
+                        // SqsManagedSseEnabled is derived on read and never stored, so the stored map
+                        // alone would let a differing value through.
+                        String storedValue = effective.get(entry.getKey());
+                        String requested = entry.getValue();
+                        // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
+                        // already-validated request too so "01024" is not a conflict with itself,
+                        // and an empty value maps to the same default the effective map reports.
+                        if ("MaximumMessageSize".equals(entry.getKey())) {
+                            requested = String.valueOf(parseMaxMessageSize(requested));
+                        }
+                        if (storedValue != null && !storedValue.equals(requested)
+                                && !("Policy".equals(entry.getKey())
+                                        && SqsQueueAttributes.samePolicy(storedValue, requested))) {
+                            throw queueExistsWithOther("attribute " + entry.getKey());
                         }
                     }
-                    if (tags != null && !tags.isEmpty() && !tags.equals(existing.getTags())) {
-                        // AWS ends this message with a space.
-                        throw queueExistsWithOther("tags ");
-                    }
-                    getOrCreateQueue(storageKey).activity().accessed();
-                    return withCurrentQueueUrl(existing, region);
                 }
-
-                requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
-                requireRedrivePermission(redrivePolicy,
-                        regionResolver.buildArn("sqs", region, accountId, queueName), region);
-                Queue queue = new Queue(queueName, queueUrl);
-                Instant createdAt = timing.clock().instant();
-                queue.setCreatedTimestamp(createdAt);
-                queue.setLastModifiedTimestamp(createdAt);
-                queue.setAccountId(regionResolver.getAccountId());
-                if (attributes != null) {
-                    queue.getAttributes().putAll(attributes);
-                    queue.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
+                if (tags != null && !tags.isEmpty() && !tags.equals(existing.getTags())) {
+                    // AWS ends this message with a space.
+                    throw queueExistsWithOther("tags ");
                 }
-                if (tags != null) {
-                    queue.getTags().putAll(tags);
-                }
-                // Set default attributes
-                queue.getAttributes().putIfAbsent("VisibilityTimeout", String.valueOf(defaultVisibilityTimeout));
-                queue.getAttributes().putIfAbsent("MaximumMessageSize", String.valueOf(maxMessageSize));
-                queue.getAttributes().putIfAbsent("DelaySeconds", "0");
-                queue.getAttributes().putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
-                queue.getAttributes().putIfAbsent("MessageRetentionPeriod", "345600");
-                if (queue.isFifo()) {
-                    if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
-                        queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
-                    } else {
-                        queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "false");
-                    }
-                }
-
-                queueStore.put(storageKey, queue);
                 getOrCreateQueue(storageKey).activity().accessed();
-                LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
-                return queue;
+                return withCurrentQueueUrl(existing, region);
             }
+
+            requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
+            requireRedrivePermission(redrivePolicy,
+                    regionResolver.buildArn("sqs", region, accountId, queueName), region);
+            Queue queue = new Queue(queueName, queueUrl);
+            Instant createdAt = timing.clock().instant();
+            queue.setCreatedTimestamp(createdAt);
+            queue.setLastModifiedTimestamp(createdAt);
+            queue.setAccountId(regionResolver.getAccountId());
+            if (attributes != null) {
+                queue.getAttributes().putAll(attributes);
+                queue.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
+            }
+            if (tags != null) {
+                queue.getTags().putAll(tags);
+            }
+            // Set default attributes
+            queue.getAttributes().putIfAbsent("VisibilityTimeout", String.valueOf(defaultVisibilityTimeout));
+            queue.getAttributes().putIfAbsent("MaximumMessageSize", String.valueOf(maxMessageSize));
+            queue.getAttributes().putIfAbsent("DelaySeconds", "0");
+            queue.getAttributes().putIfAbsent("ReceiveMessageWaitTimeSeconds", "0");
+            queue.getAttributes().putIfAbsent("MessageRetentionPeriod", "345600");
+            if (queue.isFifo()) {
+                if (attributes != null && attributes.containsKey("ContentBasedDeduplication") && "true".equals(attributes.get("ContentBasedDeduplication"))) {
+                    queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "true");
+                } else {
+                    queue.getAttributes().putIfAbsent("ContentBasedDeduplication", "false");
+                }
+            }
+
+            queueStore.put(storageKey, queue);
+            getOrCreateQueue(storageKey).activity().accessed();
+            LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
+            return queue;
         }
     }
 
@@ -1100,36 +1109,40 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void deleteQueue(String queueUrl, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            try (Lease lease = queueLifecycle.enter(storageKey)) {
-                if (queueStore.get(storageKey).isEmpty()) {
-                    throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400);
-                }
-                queueStore.delete(storageKey);
-                redrivePolicyCache.remove(storageKey);
-                GuardedMessageQueue removed;
-                synchronized (messagesByQueue) {
-                    pendingQueueLookups.remove(storageKey);
-                    removed = messagesByQueue.remove(storageKey);
-                }
-                if (removed != null) {
-                    removed.close();
-                }
-                deduplicationCache.remove(storageKey);
-                deduplicationIdentityCache.remove(storageKey);
-                deduplicationLocks.remove(storageKey);
-                if (messageStore != null) {
-                    messageStore.delete(storageKey);
-                }
-                if (dedupStore != null) {
-                    dedupStore.delete(storageKey);
-                }
-                if (dedupIdentityStore != null) {
-                    dedupIdentityStore.delete(storageKey);
-                }
-                LOG.infov("Deleted queue: {0}", queueUrl);
+            deleteQueueAdmitted(queueUrl, region);
+        }
+    }
+
+    private void deleteQueueAdmitted(String queueUrl, String region) {
+        String storageKey = regionKey(region, queueUrl);
+        try (Lease lease = queueLifecycle.enter(storageKey)) {
+            if (queueStore.get(storageKey).isEmpty()) {
+                throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400);
             }
+            queueStore.delete(storageKey);
+            redrivePolicyCache.remove(storageKey);
+            GuardedMessageQueue removed;
+            synchronized (messagesByQueue) {
+                pendingQueueLookups.remove(storageKey);
+                removed = messagesByQueue.remove(storageKey);
+            }
+            if (removed != null) {
+                removed.close();
+            }
+            deduplicationCache.remove(storageKey);
+            deduplicationIdentityCache.remove(storageKey);
+            deduplicationLocks.remove(storageKey);
+            if (messageStore != null) {
+                messageStore.delete(storageKey);
+            }
+            if (dedupStore != null) {
+                dedupStore.delete(storageKey);
+            }
+            if (dedupIdentityStore != null) {
+                dedupIdentityStore.delete(storageKey);
+            }
+            LOG.infov("Deleted queue: {0}", queueUrl);
         }
     }
 
@@ -1257,38 +1270,43 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Map<String, String> getQueueAttributes(String queueUrl, List<String> attributeNames, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
-            SqsQueueAttributes.checkRequested(attributeNames);
-
-            Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
-            attrs.computeIfPresent("Policy", (name, policy) -> shownPolicy(queue).orElse(policy));
-            // Add computed attributes.
-            attrs.put("QueueArn", ownedQueueArn(queue, region));
-            attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
-            attrs.put("LastModifiedTimestamp", String.valueOf(queue.getLastModifiedTimestamp().getEpochSecond()));
-
-            GuardedMessageQueue messages = unexpiredMessages(storageKey, queue);
-            // AWS: a GetQueueAttributes call activates the queue, so CloudWatch reports it again.
-            messages.activity().accessed();
-            GuardedMessageQueue.MessageCounts counts = messages.messageCounts();
-            attrs.put("ApproximateNumberOfMessages", String.valueOf(counts.visible()));
-            attrs.put("ApproximateNumberOfMessagesNotVisible", String.valueOf(counts.inFlight()));
-            attrs.put("ApproximateNumberOfMessagesDelayed", String.valueOf(counts.delayed()));
-
-            applyDerivedAttributes(attrs);
-
-            if (attributeNames == null || attributeNames.contains("All")) {
-                return attrs;
-            }
-            Map<String, String> filtered = new LinkedHashMap<>();
-            for (String name : attributeNames) {
-                if (attrs.containsKey(name)) {
-                    filtered.put(name, attrs.get(name));
-                }
-            }
-            return filtered;
+            return getQueueAttributesAdmitted(queueUrl, attributeNames, region);
         }
+    }
+
+    private Map<String, String> getQueueAttributesAdmitted(String queueUrl, List<String> attributeNames,
+                                                           String region) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+        SqsQueueAttributes.checkRequested(attributeNames);
+
+        Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
+        attrs.computeIfPresent("Policy", (name, policy) -> shownPolicy(queue).orElse(policy));
+        // Add computed attributes.
+        attrs.put("QueueArn", ownedQueueArn(queue, region));
+        attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
+        attrs.put("LastModifiedTimestamp", String.valueOf(queue.getLastModifiedTimestamp().getEpochSecond()));
+
+        GuardedMessageQueue messages = unexpiredMessages(storageKey, queue);
+        // AWS: a GetQueueAttributes call activates the queue, so CloudWatch reports it again.
+        messages.activity().accessed();
+        GuardedMessageQueue.MessageCounts counts = messages.messageCounts();
+        attrs.put("ApproximateNumberOfMessages", String.valueOf(counts.visible()));
+        attrs.put("ApproximateNumberOfMessagesNotVisible", String.valueOf(counts.inFlight()));
+        attrs.put("ApproximateNumberOfMessagesDelayed", String.valueOf(counts.delayed()));
+
+        applyDerivedAttributes(attrs);
+
+        if (attributeNames == null || attributeNames.contains("All")) {
+            return attrs;
+        }
+        Map<String, String> filtered = new LinkedHashMap<>();
+        for (String name : attributeNames) {
+            if (attrs.containsKey(name)) {
+                filtered.put(name, attrs.get(name));
+            }
+        }
+        return filtered;
     }
 
     /**
@@ -1401,186 +1419,196 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                                String senderId,
                                String region) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
+            return sendMessageAdmitted(queueUrl, body, delaySeconds, messageGroupId, messageDeduplicationId,
+                    messageAttributes, systemAttributes, senderId, region);
+        }
+    }
 
-            int queueMaxMessageSize = parseMaxMessageSize(queue.getAttributes().get("MaximumMessageSize"));
-            int totalSize = computeMessageSize(body, messageAttributes);
-            if (totalSize > queueMaxMessageSize) {
-                throw new AwsException("InvalidParameterValue",
-                        "One or more parameters are invalid. " +
-                                "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
-            }
-            SqsSystemAttributes.checkSize(systemAttributes);
-            checkBodyCharacters(body);
-            String kmsKey = queueKey(queue, region).map(QueueKey::keyArn).orElse(null);
+    private Message sendMessageAdmitted(String queueUrl, String body, Integer delaySeconds,
+                                        String messageGroupId, String messageDeduplicationId,
+                                        Map<String, MessageAttributeValue> messageAttributes,
+                                        List<SqsSystemAttributes.Attribute> systemAttributes,
+                                        String senderId,
+                                        String region) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = getQueueByUrl(storageKey, queueUrl)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
 
-            if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
-                throw new AwsException("InvalidParameterValue",
-                        "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
-                                + "Reason: Must be >= 0 and <= " + MAX_DELAY_SECONDS + ".", 400);
-            }
+        int queueMaxMessageSize = parseMaxMessageSize(queue.getAttributes().get("MaximumMessageSize"));
+        int totalSize = computeMessageSize(body, messageAttributes);
+        if (totalSize > queueMaxMessageSize) {
+            throw new AwsException("InvalidParameterValue",
+                    "One or more parameters are invalid. " +
+                            "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
+        }
+        SqsSystemAttributes.checkSize(systemAttributes);
+        checkBodyCharacters(body);
+        String kmsKey = queueKey(queue, region).map(QueueKey::keyArn).orElse(null);
 
-            rejectFifoMessageDelay(queue, delaySeconds, false);
-            SqsSystemAttributes.validate(systemAttributes);
-            String awsTraceHeader = SqsSystemAttributes.traceHeader(systemAttributes);
+        if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
+                            + "Reason: Must be >= 0 and <= " + MAX_DELAY_SECONDS + ".", 400);
+        }
 
-            int queueDelaySeconds = parseNonNegativeSecondsAttribute(queue.getAttributes().get("DelaySeconds"));
-            String effectiveSenderId = senderId != null ? senderId : senderIdFor(queueUrl);
+        rejectFifoMessageDelay(queue, delaySeconds, false);
+        SqsSystemAttributes.validate(systemAttributes);
+        String awsTraceHeader = SqsSystemAttributes.traceHeader(systemAttributes);
 
-            // FIFO queues use the queue-level delay; standard queues honor a per-message value.
-            int effectiveDelaySeconds;
-            if (queue.isFifo()) {
-                effectiveDelaySeconds = queueDelaySeconds;
-            } else {
-                effectiveDelaySeconds = (delaySeconds != null) ? delaySeconds : queueDelaySeconds;
-            }
+        int queueDelaySeconds = parseNonNegativeSecondsAttribute(queue.getAttributes().get("DelaySeconds"));
+        String effectiveSenderId = senderId != null ? senderId : senderIdFor(queueUrl);
 
-            // FIFO queue validation
-            if (queue.isFifo()) {
-                checkFifoIds(queue, new FifoIds(messageGroupId, messageDeduplicationId), false);
-                String dedupId = messageDeduplicationId != null ? messageDeduplicationId : Digests.sha256Hex(body);
+        // FIFO queues use the queue-level delay; standard queues honor a per-message value.
+        int effectiveDelaySeconds;
+        if (queue.isFifo()) {
+            effectiveDelaySeconds = queueDelaySeconds;
+        } else {
+            effectiveDelaySeconds = (delaySeconds != null) ? delaySeconds : queueDelaySeconds;
+        }
 
-                // Check deduplication window: atomic putIfAbsent to avoid race condition.
-                // When DeduplicationScope=messageGroup, dedup is scoped per MessageGroupId,
-                // so two messages with the same MessageDeduplicationId in different groups
-                // are not duplicates and must both be accepted.
-                boolean groupScoped = "messageGroup".equalsIgnoreCase(
-                        queue.getAttributes().get("DeduplicationScope"));
-                // Use NUL as the delimiter: it is outside the SQS-allowed character set for
-                // MessageGroupId/MessageDeduplicationId, so the composite key is unambiguous.
-                String dedupCacheKey = groupScoped ? messageGroupId + "\0" + dedupId : dedupId;
-                ConcurrentHashMap<String, Instant> dedupMap = deduplicationCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>());
-                cleanupDeduplicationCache(storageKey);
-                synchronized (deduplicationLock(storageKey, dedupCacheKey)) {
-                    Instant now = clock.instant();
-                    Instant expiry = now.plusSeconds(DEDUP_WINDOW_SECONDS);
-                    Instant previous = dedupMap.putIfAbsent(dedupCacheKey, expiry);
-                    if (previous != null && !now.isBefore(previous)) {
-                        dedupMap.replace(dedupCacheKey, previous, expiry);
-                        ConcurrentHashMap<String, DeduplicationIdentity> identities =
-                                deduplicationIdentityCache.get(storageKey);
-                        if (identities != null) {
-                            identities.remove(dedupCacheKey);
-                        }
-                        previous = null;
+        // FIFO queue validation
+        if (queue.isFifo()) {
+            checkFifoIds(queue, new FifoIds(messageGroupId, messageDeduplicationId), false);
+            String dedupId = messageDeduplicationId != null ? messageDeduplicationId : Digests.sha256Hex(body);
+
+            // Check deduplication window: atomic putIfAbsent to avoid race condition.
+            // When DeduplicationScope=messageGroup, dedup is scoped per MessageGroupId,
+            // so two messages with the same MessageDeduplicationId in different groups
+            // are not duplicates and must both be accepted.
+            boolean groupScoped = "messageGroup".equalsIgnoreCase(
+                    queue.getAttributes().get("DeduplicationScope"));
+            // Use NUL as the delimiter: it is outside the SQS-allowed character set for
+            // MessageGroupId/MessageDeduplicationId, so the composite key is unambiguous.
+            String dedupCacheKey = groupScoped ? messageGroupId + "\0" + dedupId : dedupId;
+            ConcurrentHashMap<String, Instant> dedupMap = deduplicationCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>());
+            cleanupDeduplicationCache(storageKey);
+            synchronized (deduplicationLock(storageKey, dedupCacheKey)) {
+                Instant now = clock.instant();
+                Instant expiry = now.plusSeconds(DEDUP_WINDOW_SECONDS);
+                Instant previous = dedupMap.putIfAbsent(dedupCacheKey, expiry);
+                if (previous != null && !now.isBefore(previous)) {
+                    dedupMap.replace(dedupCacheKey, previous, expiry);
+                    ConcurrentHashMap<String, DeduplicationIdentity> identities =
+                            deduplicationIdentityCache.get(storageKey);
+                    if (identities != null) {
+                        identities.remove(dedupCacheKey);
                     }
-                    if (previous != null && now.isBefore(previous)) {
-                        // Duplicate within window: keep the original messageId and
-                        // sequenceNumber but compute response MD5s from this request's
-                        // body and attributes, otherwise SDK clients (which validate
-                        // MD5 against what they sent) reject the response.
-                        ConcurrentHashMap<String, DeduplicationIdentity> identities =
-                                deduplicationIdentityCache.get(storageKey);
-                        DeduplicationIdentity identity = identities == null ? null : identities.get(dedupCacheKey);
-                        if (identity == null) {
-                            Message existing = getOrCreateQueue(storageKey).findByDeduplicationId(
-                                    dedupId, groupScoped ? messageGroupId : null);
-                            if (existing != null) {
-                                identity = new DeduplicationIdentity(
-                                        existing.getMessageId(), existing.getSequenceNumber());
-                                deduplicationIdentityCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>())
-                                        .putIfAbsent(dedupCacheKey, identity);
-                                persistDedupIdentities(storageKey);
-                            }
+                    previous = null;
+                }
+                if (previous != null && now.isBefore(previous)) {
+                    // Duplicate within window: keep the original messageId and
+                    // sequenceNumber but compute response MD5s from this request's
+                    // body and attributes, otherwise SDK clients (which validate
+                    // MD5 against what they sent) reject the response.
+                    ConcurrentHashMap<String, DeduplicationIdentity> identities =
+                            deduplicationIdentityCache.get(storageKey);
+                    DeduplicationIdentity identity = identities == null ? null : identities.get(dedupCacheKey);
+                    if (identity == null) {
+                        Message existing = getOrCreateQueue(storageKey).findByDeduplicationId(
+                                dedupId, groupScoped ? messageGroupId : null);
+                        if (existing != null) {
+                            identity = new DeduplicationIdentity(
+                                    existing.getMessageId(), existing.getSequenceNumber());
+                            deduplicationIdentityCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>())
+                                    .putIfAbsent(dedupCacheKey, identity);
+                            persistDedupIdentities(storageKey);
                         }
-                        // The original message may have been received and deleted, but SQS
-                        // continues tracking the deduplication ID for the full interval.
-                        // Return the original identity without re-enqueueing a message.
-                        Message response = new Message(body, timing.clock().instant());
-                        response.setSenderId(effectiveSenderId);
-                        if (identity != null) {
-                            response.setMessageId(identity.messageId());
-                            response.setSequenceNumber(identity.sequenceNumber());
-                        } else {
-                            response.setSequenceNumber(sequenceCounter.incrementAndGet());
-                        }
-                        response.setMessageGroupId(messageGroupId);
-                        response.setMessageDeduplicationId(dedupId);
-                        if (messageAttributes != null && !messageAttributes.isEmpty()) {
-                            response.getMessageAttributes().putAll(messageAttributes);
-                            response.updateMd5OfMessageAttributes();
-                        }
-                        getOrCreateQueue(storageKey).activity().sent(totalSize, true);
-                        return response;
                     }
+                    // The original message may have been received and deleted, but SQS
+                    // continues tracking the deduplication ID for the full interval.
+                    // Return the original identity without re-enqueueing a message.
+                    Message response = new Message(body, timing.clock().instant());
+                    response.setSenderId(effectiveSenderId);
+                    if (identity != null) {
+                        response.setMessageId(identity.messageId());
+                        response.setSequenceNumber(identity.sequenceNumber());
+                    } else {
+                        response.setSequenceNumber(sequenceCounter.incrementAndGet());
+                    }
+                    response.setMessageGroupId(messageGroupId);
+                    response.setMessageDeduplicationId(dedupId);
+                    if (messageAttributes != null && !messageAttributes.isEmpty()) {
+                        response.getMessageAttributes().putAll(messageAttributes);
+                        response.updateMd5OfMessageAttributes();
+                    }
+                    getOrCreateQueue(storageKey).activity().sent(totalSize, true);
+                    return response;
+                }
 
-                    Message message;
-                    GuardedMessageQueue messages;
+                Message message;
+                GuardedMessageQueue messages;
+                try {
+                    persistDedup(storageKey);
+                    Instant sentAt = timing.clock().instant();
+                    message = new Message(body, sentAt);
+                    message.setSenderId(effectiveSenderId);
+                    message.setMessageGroupId(messageGroupId);
+                    message.setMessageDeduplicationId(dedupId);
+                    message.setSequenceNumber(sequenceCounter.incrementAndGet());
+                    message.setAwsTraceHeader(awsTraceHeader);
+                    message.setKmsKey(kmsKey);
+                    if (effectiveDelaySeconds > 0) {
+                        message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
+                    }
+                    if (messageAttributes != null && !messageAttributes.isEmpty()) {
+                        message.getMessageAttributes().putAll(messageAttributes);
+                        message.updateMd5OfMessageAttributes();
+                    }
+                    messages = getOrCreateQueue(storageKey);
+                    messages.addMessage(message);
+                } catch (RuntimeException exception) {
+                    dedupMap.remove(dedupCacheKey, expiry);
                     try {
                         persistDedup(storageKey);
-                        Instant sentAt = timing.clock().instant();
-                        message = new Message(body, sentAt);
-                        message.setSenderId(effectiveSenderId);
-                        message.setMessageGroupId(messageGroupId);
-                        message.setMessageDeduplicationId(dedupId);
-                        message.setSequenceNumber(sequenceCounter.incrementAndGet());
-                        message.setAwsTraceHeader(awsTraceHeader);
-                        message.setKmsKey(kmsKey);
-                        if (effectiveDelaySeconds > 0) {
-                            message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
+                    } catch (RuntimeException cleanupFailure) {
+                        if (cleanupFailure != exception) {
+                            exception.addSuppressed(cleanupFailure);
                         }
-                        if (messageAttributes != null && !messageAttributes.isEmpty()) {
-                            message.getMessageAttributes().putAll(messageAttributes);
-                            message.updateMd5OfMessageAttributes();
-                        }
-                        messages = getOrCreateQueue(storageKey);
-                        messages.addMessage(message);
-                    } catch (RuntimeException exception) {
-                        dedupMap.remove(dedupCacheKey, expiry);
-                        try {
-                            persistDedup(storageKey);
-                        } catch (RuntimeException cleanupFailure) {
-                            if (cleanupFailure != exception) {
-                                exception.addSuppressed(cleanupFailure);
-                            }
-                        }
-                        throw exception;
                     }
-                    messages.activity().sent(totalSize, false);
-                    deduplicationIdentityCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>())
-                            .putIfAbsent(dedupCacheKey,
-                                    new DeduplicationIdentity(message.getMessageId(), message.getSequenceNumber()));
-                    persistDedupIdentities(storageKey);
-                    LOG.debugv("Sent FIFO message {0} to queue {1}, group={2}, seq={3}",
-                            message.getMessageId(), queueUrl, messageGroupId, message.getSequenceNumber());
-                    LOG.tracev("Sent message {0} to queue {1} body={2} attributes={3}",
-                            message.getMessageId(), queueUrl, body, message.getMessageAttributes());
-                    return message;
+                    throw exception;
                 }
+                messages.activity().sent(totalSize, false);
+                deduplicationIdentityCache.computeIfAbsent(storageKey, k -> new ConcurrentHashMap<>())
+                        .putIfAbsent(dedupCacheKey,
+                                new DeduplicationIdentity(message.getMessageId(), message.getSequenceNumber()));
+                persistDedupIdentities(storageKey);
+                LOG.debugv("Sent FIFO message {0} to queue {1}, group={2}, seq={3}",
+                        message.getMessageId(), queueUrl, messageGroupId, message.getSequenceNumber());
+                LOG.tracev("Sent message {0} to queue {1} body={2} attributes={3}",
+                        message.getMessageId(), queueUrl, body, message.getMessageAttributes());
+                return message;
             }
-
-            // What AWS answers to an empty one is not recorded, so it counts as none.
-            if (messageDeduplicationId != null && !messageDeduplicationId.isEmpty()) {
-                throw new StandardQueueDeduplicationIdException(messageDeduplicationId);
-            }
-
-            // Standard queue. MessageGroupId is retained for ReceiveMessage to
-            // return (fair queues); it has no effect on standard-queue delivery.
-            Instant sentAt = timing.clock().instant();
-            Message message = new Message(body, sentAt);
-            message.setSenderId(effectiveSenderId);
-            message.setMessageGroupId(messageGroupId);
-            message.setAwsTraceHeader(awsTraceHeader);
-            message.setKmsKey(kmsKey);
-            if (effectiveDelaySeconds > 0) {
-                message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
-            }
-            if (messageAttributes != null && !messageAttributes.isEmpty()) {
-                message.getMessageAttributes().putAll(messageAttributes);
-                message.updateMd5OfMessageAttributes();
-            }
-
-            GuardedMessageQueue messages = getOrCreateQueue(storageKey);
-            messages.addMessage(message);
-            messages.activity().sent(totalSize, false);
-            LOG.debugv("Sent message {0} to queue {1}", message.getMessageId(), queueUrl);
-            LOG.tracev("Sent message {0} to queue {1} body={2} attributes={3}",
-                    message.getMessageId(), queueUrl, body, message.getMessageAttributes());
-            return message;
         }
+
+        // What AWS answers to an empty one is not recorded, so it counts as none.
+        if (messageDeduplicationId != null && !messageDeduplicationId.isEmpty()) {
+            throw new StandardQueueDeduplicationIdException(messageDeduplicationId);
+        }
+
+        // Standard queue. MessageGroupId is retained for ReceiveMessage to
+        // return (fair queues); it has no effect on standard-queue delivery.
+        Instant sentAt = timing.clock().instant();
+        Message message = new Message(body, sentAt);
+        message.setSenderId(effectiveSenderId);
+        message.setMessageGroupId(messageGroupId);
+        message.setAwsTraceHeader(awsTraceHeader);
+        message.setKmsKey(kmsKey);
+        if (effectiveDelaySeconds > 0) {
+            message.setVisibleAt(sentAt.plusSeconds(effectiveDelaySeconds));
+        }
+        if (messageAttributes != null && !messageAttributes.isEmpty()) {
+            message.getMessageAttributes().putAll(messageAttributes);
+            message.updateMd5OfMessageAttributes();
+        }
+
+        GuardedMessageQueue messages = getOrCreateQueue(storageKey);
+        messages.addMessage(message);
+        messages.activity().sent(totalSize, false);
+        LOG.debugv("Sent message {0} to queue {1}", message.getMessageId(), queueUrl);
+        LOG.tracev("Sent message {0} to queue {1} body={2} attributes={3}",
+                message.getMessageId(), queueUrl, body, message.getMessageAttributes());
+        return message;
     }
 
     private int parseMaxMessageSize(String value) {
@@ -1871,9 +1899,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private void requireRedrivePermission(String redrivePolicy, String sourceQueueArn, String region) {
         String dlqArn = redriveDlqArn(redrivePolicy);
         String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
-        String allowPolicy = dlqUrl == null ? null : queueStore.get(regionKey(region, dlqUrl))
-                .map(dlq -> dlq.getAttributes().get("RedriveAllowPolicy")).orElse(null);
-        if (allowPolicy == null || allowPolicy.isEmpty()) {
+        String allowPolicy = dlqUrl == null ? "" : redriveAllowPolicy(dlqUrl, region);
+        if (allowPolicy.isEmpty()) {
             return;
         }
         RedrivePermission permission = RedrivePermission.parse(allowPolicy);
@@ -1883,6 +1910,23 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     "The value for the dead-letter queue's RedriveAllowPolicy attribute prevents you from completing "
                             + "this request.");
         }
+    }
+
+    /**
+     * Whether the dead-letter queue takes a message {@code source} has delivered too often. Its RedriveAllowPolicy is
+     * asked at each move, so a source it lets in no more keeps its messages. A stored policy that cannot be read keeps
+     * no queue out that uses the dead-letter queue already.
+     */
+    private boolean takesFrom(String dlqUrl, Queue source, String region) {
+        String allowPolicy = redriveAllowPolicy(dlqUrl, region);
+        RedrivePermission permission = allowPolicy.isEmpty() ? null : RedrivePermission.parse(allowPolicy);
+        return permission == null || permission.allows(ownedQueueArn(source, region));
+    }
+
+    /** The RedriveAllowPolicy of the queue at {@code queueUrl}, empty when it has none or there is no such queue. */
+    private String redriveAllowPolicy(String queueUrl, String region) {
+        return queueStore.get(regionKey(region, queueUrl))
+                .map(queue -> queue.getAttributes().get("RedriveAllowPolicy")).orElse("");
     }
 
     private static String maxReceiveCount(String redrivePolicy) {
@@ -2295,95 +2339,100 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     public List<Message> receiveMessage(String queueUrl, int maxMessages, int visibilityTimeout,
                                         Integer waitTimeSeconds, String attemptId, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            long resetGeneration = queueResetGeneration;
-            String storageKey = regionKey(region, queueUrl);
-            Object lookup = new Object();
+            return receiveMessageAdmitted(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds, attemptId, region);
+        }
+    }
+
+    private List<Message> receiveMessageAdmitted(String queueUrl, int maxMessages, int visibilityTimeout,
+                                                 Integer waitTimeSeconds, String attemptId, String region) {
+        long resetGeneration = queueResetGeneration;
+        String storageKey = regionKey(region, queueUrl);
+        Object lookup = new Object();
+        synchronized (messagesByQueue) {
+            pendingQueueLookups.computeIfAbsent(storageKey, key -> new HashSet<>()).add(lookup);
+        }
+        long maxWait;
+        long deadline;
+        GuardedMessageQueue polledQueue;
+        String retriedAs;
+        try {
+            Queue queue = getQueueByUrl(storageKey, queueUrl)
+                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                            "The specified queue does not exist.", 400));
+
+            if (maxMessages < 1 || maxMessages > 10) {
+                throw new AwsException("InvalidParameterValue",
+                        "Value " + maxMessages + " for parameter MaxNumberOfMessages is invalid. "
+                                + "Reason: Must be between 1 and 10, if provided.", 400);
+            }
+            if (waitTimeSeconds != null && (waitTimeSeconds < 0 || waitTimeSeconds > MAX_RECEIVE_WAIT_TIME_SECONDS)) {
+                throw new AwsException("InvalidParameterValue",
+                        "Value " + waitTimeSeconds + " for parameter WaitTimeSeconds is invalid. "
+                                + "Reason: Must be >= 0 and <= " + MAX_RECEIVE_WAIT_TIME_SECONDS
+                                + ", if provided.", 400);
+            }
+            retriedAs = queue.isFifo() && attemptId != null && !attemptId.isEmpty() ? attemptId : null;
+            if (retriedAs != null) {
+                checkFifoId("ReceiveRequestAttemptId", retriedAs, false);
+            }
+
+            maxWait = TimeUnit.SECONDS.toNanos(resolveWaitTimeSeconds(queue, waitTimeSeconds));
+            deadline = timing.nanoTime() + maxWait;
             synchronized (messagesByQueue) {
-                pendingQueueLookups.computeIfAbsent(storageKey, key -> new HashSet<>()).add(lookup);
+                Set<Object> lookups = pendingQueueLookups.get(storageKey);
+                if (resetGeneration != queueResetGeneration || lookups == null || !lookups.contains(lookup)) {
+                    return Collections.emptyList();
+                }
+                polledQueue = getOrCreateQueue(storageKey);
             }
-            long maxWait;
-            long deadline;
-            GuardedMessageQueue polledQueue;
-            String retriedAs;
+        } finally {
+            synchronized (messagesByQueue) {
+                Set<Object> lookups = pendingQueueLookups.get(storageKey);
+                if (lookups != null) {
+                    lookups.remove(lookup);
+                    if (lookups.isEmpty()) {
+                        pendingQueueLookups.remove(storageKey);
+                    }
+                }
+            }
+        }
+
+        BooleanSupplier clientGone = RequestClient.gone();
+        while (true) {
+            long observed = polledQueue.changeVersion();
+            if (resetAdmission.isPaused() || polledQueue.isClosed()
+                    || messagesByQueue.get(storageKey) != polledQueue) {
+                // The queue was deleted mid-poll (and possibly recreated under
+                // the same URL). Finish empty-handed: a receive opened against
+                // the deleted incarnation must not consume deliveries (nor
+                // burn ApproximateReceiveCount / redrive budget) that belong
+                // to the new queue's consumers.
+                return Collections.emptyList();
+            }
+            if (clientGone.getAsBoolean()) {
+                // A message it took would stay in flight, seen by nobody, until its visibility timeout ends.
+                return Collections.emptyList();
+            }
+            List<Message> result = doReceiveMessage(
+                    storageKey, queueUrl, maxMessages, visibilityTimeout, retriedAs, region, polledQueue);
+            if (!result.isEmpty() || maxWait <= 0) {
+                if (!result.isEmpty() && LOG.isTraceEnabled()) {
+                    for (Message m : result) {
+                        LOG.tracev("Received message {0} from queue {1} body={2} attributes={3}",
+                                m.getMessageId(), queueUrl, m.getBody(), m.getMessageAttributes());
+                    }
+                }
+                return recordReceive(polledQueue, result);
+            }
+            long remaining = deadline - timing.nanoTime();
+            if (remaining <= 0) {
+                return recordReceive(polledQueue, result);
+            }
             try {
-                Queue queue = getQueueByUrl(storageKey, queueUrl)
-                        .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                                "The specified queue does not exist.", 400));
-
-                if (maxMessages < 1 || maxMessages > 10) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Value " + maxMessages + " for parameter MaxNumberOfMessages is invalid. "
-                                    + "Reason: Must be between 1 and 10, if provided.", 400);
-                }
-                if (waitTimeSeconds != null && (waitTimeSeconds < 0 || waitTimeSeconds > MAX_RECEIVE_WAIT_TIME_SECONDS)) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Value " + waitTimeSeconds + " for parameter WaitTimeSeconds is invalid. "
-                                    + "Reason: Must be >= 0 and <= " + MAX_RECEIVE_WAIT_TIME_SECONDS
-                                    + ", if provided.", 400);
-                }
-                retriedAs = queue.isFifo() && attemptId != null && !attemptId.isEmpty() ? attemptId : null;
-                if (retriedAs != null) {
-                    checkFifoId("ReceiveRequestAttemptId", retriedAs, false);
-                }
-
-                maxWait = TimeUnit.SECONDS.toNanos(resolveWaitTimeSeconds(queue, waitTimeSeconds));
-                deadline = timing.nanoTime() + maxWait;
-                synchronized (messagesByQueue) {
-                    Set<Object> lookups = pendingQueueLookups.get(storageKey);
-                    if (resetGeneration != queueResetGeneration || lookups == null || !lookups.contains(lookup)) {
-                        return Collections.emptyList();
-                    }
-                    polledQueue = getOrCreateQueue(storageKey);
-                }
-            } finally {
-                synchronized (messagesByQueue) {
-                    Set<Object> lookups = pendingQueueLookups.get(storageKey);
-                    if (lookups != null) {
-                        lookups.remove(lookup);
-                        if (lookups.isEmpty()) {
-                            pendingQueueLookups.remove(storageKey);
-                        }
-                    }
-                }
-            }
-
-            BooleanSupplier clientGone = RequestClient.gone();
-            while (true) {
-                long observed = polledQueue.changeVersion();
-                if (resetAdmission.isPaused() || polledQueue.isClosed()
-                        || messagesByQueue.get(storageKey) != polledQueue) {
-                    // The queue was deleted mid-poll (and possibly recreated under
-                    // the same URL). Finish empty-handed: a receive opened against
-                    // the deleted incarnation must not consume deliveries (nor
-                    // burn ApproximateReceiveCount / redrive budget) that belong
-                    // to the new queue's consumers.
-                    return Collections.emptyList();
-                }
-                if (clientGone.getAsBoolean()) {
-                    // A message it took would stay in flight, seen by nobody, until its visibility timeout ends.
-                    return Collections.emptyList();
-                }
-                List<Message> result = doReceiveMessage(
-                        storageKey, queueUrl, maxMessages, visibilityTimeout, retriedAs, region, polledQueue);
-                if (!result.isEmpty() || maxWait <= 0) {
-                    if (!result.isEmpty() && LOG.isTraceEnabled()) {
-                        for (Message m : result) {
-                            LOG.tracev("Received message {0} from queue {1} body={2} attributes={3}",
-                                    m.getMessageId(), queueUrl, m.getBody(), m.getMessageAttributes());
-                        }
-                    }
-                    return recordReceive(polledQueue, result);
-                }
-                long remaining = deadline - timing.nanoTime();
-                if (remaining <= 0) {
-                    return recordReceive(polledQueue, result);
-                }
-                try {
-                    timing.awaitChange(polledQueue, observed, remaining);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return recordReceive(polledQueue, result);
-                }
+                timing.awaitChange(polledQueue, observed, remaining);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return recordReceive(polledQueue, result);
             }
         }
     }
@@ -2455,7 +2504,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         guardedQueue.removeExpired(retentionCutoff(queue));
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null, attemptId);
+                dlqUrl != null && queueExists(dlqUrl, region) && takesFrom(dlqUrl, queue, region)
+                        ? deadLetterTargetArn : null, attemptId);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {
@@ -2551,28 +2601,32 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void deleteMessage(String queueUrl, String receiptHandle, String region, boolean inBatch) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-            ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, inBatch);
+            deleteMessageAdmitted(queueUrl, receiptHandle, region, inBatch);
+        }
+    }
 
-            GuardedMessageQueue messages = getOrCreateQueue(storageKey);
-            GuardedMessageQueue.Removal removal = messages.removeByReceiptHandle(handle, queue.isFifo());
-            rejectUnusableHandle(removal.result(), receiptHandle, inBatch);
-            // AWS counts every delete with a valid handle, including a repeat for a message already gone.
-            messages.activity().deleted();
-            // AWS reports success for a message that is already gone.
-            if (removal.result() == GuardedMessageQueue.HandleResult.MESSAGE_GONE) {
-                LOG.debugv("No message for receipt handle {0}", receiptHandle);
-                return;
-            }
-            LOG.debugv("Deleted message with receipt handle {0}", receiptHandle);
-            if (LOG.isTraceEnabled()) {
-                Message m = removal.message();
-                LOG.tracev("Deleted message {0} from queue {1} body={2}",
-                        m.getMessageId(), queueUrl, m.getBody());
-            }
+    private void deleteMessageAdmitted(String queueUrl, String receiptHandle, String region, boolean inBatch) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = getQueueByUrl(storageKey, queueUrl)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+        ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, inBatch);
+
+        GuardedMessageQueue messages = getOrCreateQueue(storageKey);
+        GuardedMessageQueue.Removal removal = messages.removeByReceiptHandle(handle, queue.isFifo());
+        rejectUnusableHandle(removal.result(), receiptHandle, inBatch);
+        // AWS counts every delete with a valid handle, including a repeat for a message already gone.
+        messages.activity().deleted();
+        // AWS reports success for a message that is already gone.
+        if (removal.result() == GuardedMessageQueue.HandleResult.MESSAGE_GONE) {
+            LOG.debugv("No message for receipt handle {0}", receiptHandle);
+            return;
+        }
+        LOG.debugv("Deleted message with receipt handle {0}", receiptHandle);
+        if (LOG.isTraceEnabled()) {
+            Message m = removal.message();
+            LOG.tracev("Deleted message {0} from queue {1} body={2}",
+                    m.getMessageId(), queueUrl, m.getBody());
         }
     }
 
@@ -2594,30 +2648,36 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private boolean changeMessageVisibility(String queueUrl, String receiptHandle, Instant expectedVisibleAt,
                                             int visibilityTimeout, String region, boolean inBatch) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
-            ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, inBatch);
-            if (expectedVisibleAt == null
-                    && (visibilityTimeout < 0 || visibilityTimeout > MAX_VISIBILITY_TIMEOUT_SECONDS)) {
-                throw new AwsException("InvalidParameterValue", "Value " + visibilityTimeout
-                        + " for parameter VisibilityTimeout is invalid. Reason: VisibilityTimeout must be an integer"
-                        + " between 0 and " + MAX_VISIBILITY_TIMEOUT_SECONDS + ".", 400);
-            }
-
-            GuardedMessageQueue messages = getOrCreateQueue(storageKey);
-            messages.activity().accessed();
-            GuardedMessageQueue.HandleResult result =
-                    messages.changeVisibility(handle, expectedVisibleAt, visibilityTimeout, queue.isFifo());
-            rejectUnusableHandle(result, receiptHandle, inBatch);
-            if (result == GuardedMessageQueue.HandleResult.MESSAGE_GONE) {
-                throw invalidReceiptHandle(receiptHandle,
-                        "Message does not exist or is not available for visibility timeout change", inBatch);
-            }
-            if (result == GuardedMessageQueue.HandleResult.APPLIED && visibilityTimeout == 0) {
-                notifyReceivers(storageKey);
-            }
-            return result == GuardedMessageQueue.HandleResult.APPLIED;
+            return changeMessageVisibilityAdmitted(queueUrl, receiptHandle, expectedVisibleAt, visibilityTimeout,
+                    region, inBatch);
         }
+    }
+
+    private boolean changeMessageVisibilityAdmitted(String queueUrl, String receiptHandle, Instant expectedVisibleAt,
+                                                    int visibilityTimeout, String region, boolean inBatch) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
+        ReceiptHandle handle = checkReceiptHandle(storageKey, receiptHandle, inBatch);
+        if (expectedVisibleAt == null
+                && (visibilityTimeout < 0 || visibilityTimeout > MAX_VISIBILITY_TIMEOUT_SECONDS)) {
+            throw new AwsException("InvalidParameterValue", "Value " + visibilityTimeout
+                    + " for parameter VisibilityTimeout is invalid. Reason: VisibilityTimeout must be an integer"
+                    + " between 0 and " + MAX_VISIBILITY_TIMEOUT_SECONDS + ".", 400);
+        }
+
+        GuardedMessageQueue messages = getOrCreateQueue(storageKey);
+        messages.activity().accessed();
+        GuardedMessageQueue.HandleResult result =
+                messages.changeVisibility(handle, expectedVisibleAt, visibilityTimeout, queue.isFifo());
+        rejectUnusableHandle(result, receiptHandle, inBatch);
+        if (result == GuardedMessageQueue.HandleResult.MESSAGE_GONE) {
+            throw invalidReceiptHandle(receiptHandle,
+                    "Message does not exist or is not available for visibility timeout change", inBatch);
+        }
+        if (result == GuardedMessageQueue.HandleResult.APPLIED && visibilityTimeout == 0) {
+            notifyReceivers(storageKey);
+        }
+        return result == GuardedMessageQueue.HandleResult.APPLIED;
     }
 
     /**
@@ -2679,28 +2739,32 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void purgeQueue(String queueUrl, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            ensureQueueExists(storageKey);
-            GuardedMessageQueue messages = getOrCreateQueue(storageKey);
-            messages.purge();
-            messages.activity().accessed();
-            if (clearFifoDeduplicationCacheOnPurge) {
-                deduplicationCache.remove(storageKey);
-                deduplicationIdentityCache.remove(storageKey);
-                deduplicationLocks.remove(storageKey);
-                if (dedupStore != null) {
-                    dedupStore.delete(storageKey);
-                }
-                if (dedupIdentityStore != null) {
-                    dedupIdentityStore.delete(storageKey);
-                }
-                if (snsService != null) {
-                    snsService.clearFifoDeduplicationCacheForSqsQueueSubscriptions(queueUrl, region);
-                }
-            }
-            LOG.infov("Purged queue{0}: {1}",
-                    clearFifoDeduplicationCacheOnPurge ? " (dedup cache cleared)" : "", queueUrl);
+            purgeQueueAdmitted(queueUrl, region);
         }
+    }
+
+    private void purgeQueueAdmitted(String queueUrl, String region) {
+        String storageKey = regionKey(region, queueUrl);
+        ensureQueueExists(storageKey);
+        GuardedMessageQueue messages = getOrCreateQueue(storageKey);
+        messages.purge();
+        messages.activity().accessed();
+        if (clearFifoDeduplicationCacheOnPurge) {
+            deduplicationCache.remove(storageKey);
+            deduplicationIdentityCache.remove(storageKey);
+            deduplicationLocks.remove(storageKey);
+            if (dedupStore != null) {
+                dedupStore.delete(storageKey);
+            }
+            if (dedupIdentityStore != null) {
+                dedupIdentityStore.delete(storageKey);
+            }
+            if (snsService != null) {
+                snsService.clearFifoDeduplicationCacheForSqsQueueSubscriptions(queueUrl, region);
+            }
+        }
+        LOG.infov("Purged queue{0}: {1}",
+                clearFifoDeduplicationCacheOnPurge ? " (dedup cache cleared)" : "", queueUrl);
     }
 
     /**
@@ -2713,8 +2777,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * Puts back attributes the queue had before a stack update that failed. The queue held them, so its dead-letter
-     * queue is not asked again whether it may be one: like AWS, a changed RedriveAllowPolicy leaves the queues that
-     * already use the dead-letter queue as they are.
+     * queue is not asked again whether it may be one: like AWS, a changed RedriveAllowPolicy leaves the attributes of
+     * the queues that already use the dead-letter queue as they are.
      */
     public synchronized void restoreQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
         writeQueueAttributes(queueUrl, attributes, region, true);
@@ -2723,45 +2787,50 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private void writeQueueAttributes(String queueUrl, Map<String, String> attributes, String region,
                                       boolean restoring) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = queueStore.get(storageKey)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-            if (!restoring) {
-                SqsQueueAttributes.checkAny(attributes);
-                SqsQueueAttributes.checkNames(attributes, queue.isFifo());
-                SqsQueueAttributes.checkValues(attributes, queue.getAttributes());
-                validateRedriveAllowPolicy(attributes);
-            }
-            validateMaximumMessageSize(attributes);
-            attributes = validateMessageRetentionPeriod(attributes);
-            validateTimeoutAttributes(attributes);
-            validatePolicy(attributes, restoring ? PolicyUse.RESTORE : PolicyUse.SET);
-            String redrivePolicy = validateRedrivePolicy(attributes);
-            validateFifoQueueAttribute(attributes, queue.isFifo());
-            attributes = compactRedrivePolicies(attributes);
-            requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
-            if (!restoring) {
-                requireRedrivePermission(redrivePolicy, ownedQueueArn(queue, region), region);
-            }
-            Map<String, String> requested = attributes;
-            Map<String, String> policyIds = requested != null && requested.containsKey("Policy")
-                    ? PolicyPrincipalIds.keptBy(iamService, requested.get("Policy")) : queue.getPolicyPrincipalIds();
-            commitAttributes(storageKey, queue, policyIds, changed -> {
-                if (requested != null) {
-                    for (Map.Entry<String, String> entry : requested.entrySet()) {
-                        if (entry.getValue() == null || entry.getValue().isEmpty()) {
-                            changed.remove(entry.getKey());
-                        } else {
-                            changed.put(entry.getKey(), entry.getValue());
-                        }
+            writeQueueAttributesAdmitted(queueUrl, attributes, region, restoring);
+        }
+    }
+
+    private void writeQueueAttributesAdmitted(String queueUrl, Map<String, String> attributes, String region,
+                                              boolean restoring) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = queueStore.get(storageKey)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+        if (!restoring) {
+            SqsQueueAttributes.checkAny(attributes);
+            SqsQueueAttributes.checkNames(attributes, queue.isFifo());
+            SqsQueueAttributes.checkValues(attributes, queue.getAttributes());
+            validateRedriveAllowPolicy(attributes);
+        }
+        validateMaximumMessageSize(attributes);
+        attributes = validateMessageRetentionPeriod(attributes);
+        validateTimeoutAttributes(attributes);
+        validatePolicy(attributes, restoring ? PolicyUse.RESTORE : PolicyUse.SET);
+        String redrivePolicy = validateRedrivePolicy(attributes);
+        validateFifoQueueAttribute(attributes, queue.isFifo());
+        attributes = compactRedrivePolicies(attributes);
+        requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
+        if (!restoring) {
+            requireRedrivePermission(redrivePolicy, ownedQueueArn(queue, region), region);
+        }
+        Map<String, String> requested = attributes;
+        Map<String, String> policyIds = requested != null && requested.containsKey("Policy")
+                ? PolicyPrincipalIds.keptBy(iamService, requested.get("Policy")) : queue.getPolicyPrincipalIds();
+        commitAttributes(storageKey, queue, policyIds, changed -> {
+            if (requested != null) {
+                for (Map.Entry<String, String> entry : requested.entrySet()) {
+                    if (entry.getValue() == null || entry.getValue().isEmpty()) {
+                        changed.remove(entry.getKey());
+                    } else {
+                        changed.put(entry.getKey(), entry.getValue());
                     }
                 }
-            });
-            redrivePolicyCache.remove(storageKey);
-            getOrCreateQueue(storageKey).activity().accessed();
-            LOG.infov("Updated attributes for queue: {0}", queueUrl);
-        }
+            }
+        });
+        redrivePolicyCache.remove(storageKey);
+        getOrCreateQueue(storageKey).activity().accessed();
+        LOG.infov("Updated attributes for queue: {0}", queueUrl);
     }
 
     public List<String> listDeadLetterSourceQueues(String queueUrl, String region) {
@@ -2796,94 +2865,99 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     public String startMessageMoveTask(String sourceArn, String destinationArn,
                                        int maxNumberOfMessagesPerSecond, String region, MoveCheck check) {
         try (Operation operation = resetAdmission.enter()) {
-            if (sourceArn == null) {
-                throw new AwsException("InvalidParameterValue", "SourceArn is required.", 400);
+            return startMessageMoveTaskAdmitted(sourceArn, destinationArn, maxNumberOfMessagesPerSecond, region, check);
+        }
+    }
+
+    private String startMessageMoveTaskAdmitted(String sourceArn, String destinationArn,
+                                                int maxNumberOfMessagesPerSecond, String region, MoveCheck check) {
+        if (sourceArn == null) {
+            throw new AwsException("InvalidParameterValue", "SourceArn is required.", 400);
+        }
+        String sourceUrl = queueUrlFromArn(sourceArn, region);
+        if (sourceUrl == null) {
+            throw noMoveTaskQueue("SourceArn", sourceArn);
+        }
+        String srcKey = regionKey(region, sourceUrl);
+        Optional<Queue> srcQueue = queueStore.get(srcKey);
+        if (srcQueue.isEmpty()) {
+            throw noMoveTaskQueue("SourceArn", sourceArn);
+        }
+        // Source must be referenced as a DLQ by some other queue's RedrivePolicy.
+        if (!isDeadLetterQueue(sourceArn, region)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Source queue must be configured as a Dead Letter Queue.", 400);
+        }
+        // Reject a second task that races against a still-active one for the same source.
+        // The move runs on a background worker, so RUNNING is the canonical "active" check;
+        // the additional 1-second window covers the small gap between StartMessageMoveTask
+        // returning and the worker flipping the task to RUNNING (so back-to-back start
+        // calls that AWS would reject can't slip through).
+        long now = clock.millis();
+        for (MoveTask existing : moveTasksByHandle.values()) {
+            if (!sourceArn.equals(existing.sourceArn())) {
+                continue;
             }
-            String sourceUrl = queueUrlFromArn(sourceArn, region);
-            if (sourceUrl == null) {
-                throw noMoveTaskQueue("SourceArn", sourceArn);
-            }
-            String srcKey = regionKey(region, sourceUrl);
-            Optional<Queue> srcQueue = queueStore.get(srcKey);
-            if (srcQueue.isEmpty()) {
-                throw noMoveTaskQueue("SourceArn", sourceArn);
-            }
-            // Source must be referenced as a DLQ by some other queue's RedrivePolicy.
-            if (!isDeadLetterQueue(sourceArn, region)) {
+            if (MoveTaskStore.isActive(existing.status())
+                    || (now - existing.startedTimestampMillis()) < 1_000) {
                 throw new AwsException("InvalidParameterValue",
-                        "Source queue must be configured as a Dead Letter Queue.", 400);
+                        "There is already a task running. Only one active task is allowed for a source queue arn at a given time.",
+                        400);
             }
-            // Reject a second task that races against a still-active one for the same source.
-            // The move runs on a background worker, so RUNNING is the canonical "active" check;
-            // the additional 1-second window covers the small gap between StartMessageMoveTask
-            // returning and the worker flipping the task to RUNNING (so back-to-back start
-            // calls that AWS would reject can't slip through).
-            long now = clock.millis();
-            for (MoveTask existing : moveTasksByHandle.values()) {
-                if (!sourceArn.equals(existing.sourceArn())) {
-                    continue;
-                }
-                if (MoveTaskStore.isActive(existing.status())
-                        || (now - existing.startedTimestampMillis()) < 1_000) {
-                    throw new AwsException("InvalidParameterValue",
-                            "There is already a task running. Only one active task is allowed for a source queue arn at a given time.",
-                            400);
-                }
+        }
+
+        String destUrl = null;
+        if (destinationArn != null) {
+            destUrl = queueUrlFromArn(destinationArn, region);
+            if (destUrl == null) {
+                throw noMoveTaskQueue("DestinationArn", destinationArn);
             }
-
-            String destUrl = null;
-            if (destinationArn != null) {
-                destUrl = queueUrlFromArn(destinationArn, region);
-                if (destUrl == null) {
-                    throw noMoveTaskQueue("DestinationArn", destinationArn);
-                }
-                String destKey = regionKey(region, destUrl);
-                if (queueStore.get(destKey).isEmpty()) {
-                    throw noMoveTaskQueue("DestinationArn", destinationArn);
-                }
+            String destKey = regionKey(region, destUrl);
+            if (queueStore.get(destKey).isEmpty()) {
+                throw noMoveTaskQueue("DestinationArn", destinationArn);
             }
+        }
 
-            GuardedMessageQueue srcQueueInitial = unexpiredMessages(srcKey, srcQueue.get());
-            GuardedMessageQueue.MessageCounts srcCounts = srcQueueInitial.messageCounts();
-            long toMove = srcCounts.visible() + srcCounts.inFlight() + srcCounts.delayed();
+        GuardedMessageQueue srcQueueInitial = unexpiredMessages(srcKey, srcQueue.get());
+        GuardedMessageQueue.MessageCounts srcCounts = srcQueueInitial.messageCounts();
+        long toMove = srcCounts.visible() + srcCounts.inFlight() + srcCounts.delayed();
 
-            String taskHandle = "task-" + UUID.randomUUID();
-            // Before the task itself, so that whoever finds the task can cancel it.
-            MoveTaskCancellation cancelled = new MoveTaskCancellation();
-            moveTaskCancellation.put(taskHandle, cancelled);
-            moveTasksByHandle.put(taskHandle, new MoveTask(
-                    taskHandle, sourceArn, destinationArn,
-                    maxNumberOfMessagesPerSecond, "RUNNING",
-                    0L, toMove, clock.millis(), null));
+        String taskHandle = "task-" + UUID.randomUUID();
+        // Before the task itself, so that whoever finds the task can cancel it.
+        MoveTaskCancellation cancelled = new MoveTaskCancellation();
+        moveTaskCancellation.put(taskHandle, cancelled);
+        moveTasksByHandle.put(taskHandle, new MoveTask(
+                taskHandle, sourceArn, destinationArn,
+                maxNumberOfMessagesPerSecond, "RUNNING",
+                0L, toMove, clock.millis(), null));
 
-            // Move the first message synchronously inside the request scope so callers
-            // that poll the destination immediately after StartMessageMoveTask returns
-            // see motion without racing against the executor's thread startup. The
-            // remainder runs on the background worker at the requested rate, draining
-            // one message at a time so the source queue stays observably populated.
-            long initialMoved = 0;
-            final String destUrlFinal = destUrl;
-            try {
-                if (cancelled.unlessRequested(
-                        () -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region, check))) {
-                    initialMoved = 1;
-                    updateMoveTaskCounter(taskHandle, initialMoved);
-                }
-            } catch (AwsException refused) {
-                finishMoveTask(taskHandle, 0, false, failureReasonOf(refused));
-                moveTaskCancellation.remove(taskHandle, cancelled);
-                LOG.warnv("Move task {0} failed: {1}", taskHandle, failureReasonOf(refused));
-                return taskHandle;
+        // Move the first message synchronously inside the request scope so callers
+        // that poll the destination immediately after StartMessageMoveTask returns
+        // see motion without racing against the executor's thread startup. The
+        // remainder runs on the background worker at the requested rate, draining
+        // one message at a time so the source queue stays observably populated.
+        long initialMoved = 0;
+        final String destUrlFinal = destUrl;
+        try {
+            if (cancelled.unlessRequested(
+                    () -> moveOneMessage(srcQueueInitial, srcKey, destUrlFinal, region, check))) {
+                initialMoved = 1;
+                updateMoveTaskCounter(taskHandle, initialMoved);
             }
-
-            final long initialMovedFinal = initialMoved;
-            long generation = queueResetGeneration;
-            moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcQueueInitial, srcKey,
-                    destUrlFinal, maxNumberOfMessagesPerSecond, region, sourceArn,
-                    destinationArn, cancelled, initialMovedFinal, generation, check));
-
+        } catch (AwsException refused) {
+            finishMoveTask(taskHandle, 0, false, failureReasonOf(refused));
+            moveTaskCancellation.remove(taskHandle, cancelled);
+            LOG.warnv("Move task {0} failed: {1}", taskHandle, failureReasonOf(refused));
             return taskHandle;
         }
+
+        final long initialMovedFinal = initialMoved;
+        long generation = queueResetGeneration;
+        moveTaskExecutor.submit(() -> runMoveTask(taskHandle, srcQueueInitial, srcKey,
+                destUrlFinal, maxNumberOfMessagesPerSecond, region, sourceArn,
+                destinationArn, cancelled, initialMovedFinal, generation, check));
+
+        return taskHandle;
     }
 
     /** Place a single drained message in its destination according to the rules of
@@ -3077,26 +3151,30 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public long cancelMessageMoveTask(String taskHandle, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            if (taskHandle == null) {
-                throw new AwsException("InvalidParameterValue", "TaskHandle is required.", 400);
-            }
-            MoveTask task = moveTasksByHandle.get(taskHandle);
-            if (task == null) {
-                throw new AwsException("InvalidParameterValue", "Value for parameter TaskHandle is invalid.", 400);
-            }
-            if (!MoveTaskStore.isActive(task.status())) {
-                throw new AwsException("InvalidParameterValue", "Only active tasks can be cancelled.", 400);
-            }
-            // As on AWS the task reports CANCELLING at once and CANCELLED when the worker has
-            // stopped: the worker is woken out of its throttle wait rather than left to notice the
-            // cancel after the interval, and its finally block writes CANCELLED and the final count.
-            moveTasksByHandle.transition(taskHandle, "RUNNING", "CANCELLING");
-            MoveTaskCancellation cancellation = moveTaskCancellation.get(taskHandle);
-            if (cancellation != null) {
-                cancellation.request();
-            }
-            return moveTasksByHandle.getCurrentOrDefault(taskHandle, task).approximateNumberOfMessagesMoved();
+            return cancelMessageMoveTaskAdmitted(taskHandle, region);
         }
+    }
+
+    private long cancelMessageMoveTaskAdmitted(String taskHandle, String region) {
+        if (taskHandle == null) {
+            throw new AwsException("InvalidParameterValue", "TaskHandle is required.", 400);
+        }
+        MoveTask task = moveTasksByHandle.get(taskHandle);
+        if (task == null) {
+            throw new AwsException("InvalidParameterValue", "Value for parameter TaskHandle is invalid.", 400);
+        }
+        if (!MoveTaskStore.isActive(task.status())) {
+            throw new AwsException("InvalidParameterValue", "Only active tasks can be cancelled.", 400);
+        }
+        // As on AWS the task reports CANCELLING at once and CANCELLED when the worker has
+        // stopped: the worker is woken out of its throttle wait rather than left to notice the
+        // cancel after the interval, and its finally block writes CANCELLED and the final count.
+        moveTasksByHandle.transition(taskHandle, "RUNNING", "CANCELLING");
+        MoveTaskCancellation cancellation = moveTaskCancellation.get(taskHandle);
+        if (cancellation != null) {
+            cancellation.request();
+        }
+        return moveTasksByHandle.getCurrentOrDefault(taskHandle, task).approximateNumberOfMessagesMoved();
     }
 
     /** Why {@code arn}, given as {@code parameter} of a message move task's request, names no queue here. */
@@ -3147,18 +3225,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     public List<BatchResultEntry> changeMessageVisibilityBatch(String queueUrl,
                                                                List<ChangeVisibilityBatchEntry> entries, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            ensureQueueExists(regionKey(region, queueUrl), queueUrl);
-            List<BatchResultEntry> results = new ArrayList<>();
-            for (ChangeVisibilityBatchEntry entry : entries) {
-                try {
-                    changeMessageVisibility(queueUrl, entry.receiptHandle(), null, entry.visibilityTimeout(), region, true);
-                    results.add(new BatchResultEntry(entry.id(), true, null, null));
-                } catch (AwsException e) {
-                    results.add(new BatchResultEntry(entry.id(), false, e.getErrorCode(), e.getMessage()));
-                }
-            }
-            return results;
+            return changeMessageVisibilityBatchAdmitted(queueUrl, entries, region);
         }
+    }
+
+    private List<BatchResultEntry> changeMessageVisibilityBatchAdmitted(String queueUrl,
+                                                                        List<ChangeVisibilityBatchEntry> entries,
+                                                                        String region) {
+        ensureQueueExists(regionKey(region, queueUrl), queueUrl);
+        List<BatchResultEntry> results = new ArrayList<>();
+        for (ChangeVisibilityBatchEntry entry : entries) {
+            try {
+                changeMessageVisibility(queueUrl, entry.receiptHandle(), null, entry.visibilityTimeout(), region, true);
+                results.add(new BatchResultEntry(entry.id(), true, null, null));
+            } catch (AwsException e) {
+                results.add(new BatchResultEntry(entry.id(), false, e.getErrorCode(), e.getMessage()));
+            }
+        }
+        return results;
     }
 
     public synchronized void tagQueue(String queueUrl, Map<String, String> tags, String region) {
@@ -3172,37 +3256,45 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void writeQueueTags(String queueUrl, Map<String, String> tags, String region, boolean restoring) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = queueStore.get(storageKey)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-            // A store that refuses the write leaves the queue the tags it had: IAM reads them for aws:ResourceTag.
-            Map<String, String> previous = queue.getTags();
-            if (!restoring) {
-                SqsQueueTags.checkAdded(queue.getQueueName(), previous == null ? Map.of() : previous, tags);
-            }
-            if (tags != null) {
-                queue.setTags(TagCommits.with(previous, tags));
-            }
-            TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
-            LOG.infov("Tagged queue: {0}", queueUrl);
+            writeQueueTagsAdmitted(queueUrl, tags, region, restoring);
         }
+    }
+
+    private void writeQueueTagsAdmitted(String queueUrl, Map<String, String> tags, String region, boolean restoring) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = queueStore.get(storageKey)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+        // A store that refuses the write leaves the queue the tags it had: IAM reads them for aws:ResourceTag.
+        Map<String, String> previous = queue.getTags();
+        if (!restoring) {
+            SqsQueueTags.checkAdded(queue.getQueueName(), previous == null ? Map.of() : previous, tags);
+        }
+        if (tags != null) {
+            queue.setTags(TagCommits.with(previous, tags));
+        }
+        TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
+        LOG.infov("Tagged queue: {0}", queueUrl);
     }
 
     public synchronized void untagQueue(String queueUrl, List<String> tagKeys, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = queueStore.get(storageKey)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-            Map<String, String> previous = queue.getTags();
-            SqsQueueTags.checkRemoved(previous == null ? Map.of() : previous, tagKeys);
-            if (tagKeys != null) {
-                queue.setTags(TagCommits.without(previous, tagKeys));
-            }
-            TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
-            LOG.infov("Untagged queue: {0}", queueUrl);
+            untagQueueAdmitted(queueUrl, tagKeys, region);
         }
+    }
+
+    private void untagQueueAdmitted(String queueUrl, List<String> tagKeys, String region) {
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = queueStore.get(storageKey)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+        Map<String, String> previous = queue.getTags();
+        SqsQueueTags.checkRemoved(previous == null ? Map.of() : previous, tagKeys);
+        if (tagKeys != null) {
+            queue.setTags(TagCommits.without(previous, tagKeys));
+        }
+        TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
+        LOG.infov("Untagged queue: {0}", queueUrl);
     }
 
     /**
@@ -3246,94 +3338,103 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     public synchronized void addPermission(String queueUrl, String label, List<String> awsAccountIds,
                                            List<String> actionNames, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            if (label == null || label.isEmpty()) {
-                throw new AwsException("InvalidParameterValue", "Value for parameter Label is invalid.", 400);
-            }
-            if (awsAccountIds == null || awsAccountIds.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter AWSAccountId.", 400);
-            }
-            if (actionNames == null || actionNames.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter ActionName.", 400);
-            }
-
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = queueStore.get(storageKey)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-
-            ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
-            ArrayNode statements = ensureStatementArray(policy);
-
-            for (JsonNode stmt : statements) {
-                if (label.equals(stmt.path("Sid").asText(null))) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Value " + label + " for parameter Label is invalid. " +
-                                    "Reason: Already exists.", 400);
-                }
-            }
-
-            ObjectNode statement = POLICY_MAPPER.createObjectNode();
-            statement.put("Sid", label);
-            statement.put("Effect", "Allow");
-            ObjectNode principal = statement.putObject("Principal");
-            ArrayNode awsArns = principal.putArray("AWS");
-            for (String accountId : awsAccountIds) {
-                awsArns.add(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId, IamResourceType.ROOT.prefix()).toString());
-            }
-            ArrayNode actions = statement.putArray("Action");
-            for (String action : actionNames) {
-                actions.add("SQS:" + action);
-            }
-            statement.put("Resource", regionResolver.buildArn("sqs", region, queue.getQueueName()));
-            statements.add(statement);
-
-            commitAttributes(storageKey, queue, queue.getPolicyPrincipalIds(),
-                    changed -> changed.put("Policy", policy.toString()));
-            LOG.infov("Added permission {0} to queue {1}", label, queueUrl);
+            addPermissionAdmitted(queueUrl, label, awsAccountIds, actionNames, region);
         }
+    }
+
+    private void addPermissionAdmitted(String queueUrl, String label, List<String> awsAccountIds,
+                                       List<String> actionNames, String region) {
+        if (label == null || label.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Value for parameter Label is invalid.", 400);
+        }
+        if (awsAccountIds == null || awsAccountIds.isEmpty()) {
+            throw new AwsException("MissingParameter",
+                    "The request must contain the parameter AWSAccountId.", 400);
+        }
+        if (actionNames == null || actionNames.isEmpty()) {
+            throw new AwsException("MissingParameter",
+                    "The request must contain the parameter ActionName.", 400);
+        }
+
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = queueStore.get(storageKey)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+
+        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ArrayNode statements = ensureStatementArray(policy);
+
+        for (JsonNode stmt : statements) {
+            if (label.equals(stmt.path("Sid").asText(null))) {
+                throw new AwsException("InvalidParameterValue",
+                        "Value " + label + " for parameter Label is invalid. " +
+                                "Reason: Already exists.", 400);
+            }
+        }
+
+        ObjectNode statement = POLICY_MAPPER.createObjectNode();
+        statement.put("Sid", label);
+        statement.put("Effect", "Allow");
+        ObjectNode principal = statement.putObject("Principal");
+        ArrayNode awsArns = principal.putArray("AWS");
+        for (String accountId : awsAccountIds) {
+            awsArns.add(AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "iam", accountId, IamResourceType.ROOT.prefix()).toString());
+        }
+        ArrayNode actions = statement.putArray("Action");
+        for (String action : actionNames) {
+            actions.add("SQS:" + action);
+        }
+        statement.put("Resource", regionResolver.buildArn("sqs", region, queue.getQueueName()));
+        statements.add(statement);
+
+        commitAttributes(storageKey, queue, queue.getPolicyPrincipalIds(),
+                changed -> changed.put("Policy", policy.toString()));
+        LOG.infov("Added permission {0} to queue {1}", label, queueUrl);
     }
 
     /** Holds the tag operations' monitor, as {@link #setQueueAttributes} does. */
     public synchronized void removePermission(String queueUrl, String label, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            if (label == null || label.isEmpty()) {
-                throw new AwsException("InvalidParameterValue", "Value for parameter Label is invalid.", 400);
-            }
-
-            String storageKey = regionKey(region, queueUrl);
-            Queue queue = queueStore.get(storageKey)
-                    .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                            "The specified queue does not exist.", 400));
-
-            ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
-            ArrayNode statements = ensureStatementArray(policy);
-
-            int removeIndex = -1;
-            for (int i = 0; i < statements.size(); i++) {
-                if (label.equals(statements.get(i).path("Sid").asText(null))) {
-                    removeIndex = i;
-                    break;
-                }
-            }
-            if (removeIndex < 0) {
-                throw new AwsException("InvalidParameterValue",
-                        "Value " + label + " for parameter Label is invalid. " +
-                                "Reason: can't find label on existing policy.", 400);
-            }
-            statements.remove(removeIndex);
-
-            Map<String, String> policyIds = statements.isEmpty() ? null : queue.getPolicyPrincipalIds();
-            commitAttributes(storageKey, queue, policyIds, changed -> {
-                if (statements.isEmpty()) {
-                    changed.remove("Policy");
-                } else {
-                    changed.put("Policy", policy.toString());
-                }
-            });
-            LOG.infov("Removed permission {0} from queue {1}", label, queueUrl);
+            removePermissionAdmitted(queueUrl, label, region);
         }
+    }
+
+    private void removePermissionAdmitted(String queueUrl, String label, String region) {
+        if (label == null || label.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Value for parameter Label is invalid.", 400);
+        }
+
+        String storageKey = regionKey(region, queueUrl);
+        Queue queue = queueStore.get(storageKey)
+                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400));
+
+        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ArrayNode statements = ensureStatementArray(policy);
+
+        int removeIndex = -1;
+        for (int i = 0; i < statements.size(); i++) {
+            if (label.equals(statements.get(i).path("Sid").asText(null))) {
+                removeIndex = i;
+                break;
+            }
+        }
+        if (removeIndex < 0) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value " + label + " for parameter Label is invalid. " +
+                            "Reason: can't find label on existing policy.", 400);
+        }
+        statements.remove(removeIndex);
+
+        Map<String, String> policyIds = statements.isEmpty() ? null : queue.getPolicyPrincipalIds();
+        commitAttributes(storageKey, queue, policyIds, changed -> {
+            if (statements.isEmpty()) {
+                changed.remove("Policy");
+            } else {
+                changed.put("Policy", policy.toString());
+            }
+        });
+        LOG.infov("Removed permission {0} from queue {1}", label, queueUrl);
     }
 
     /**

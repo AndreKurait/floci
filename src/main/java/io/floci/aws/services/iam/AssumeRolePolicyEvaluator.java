@@ -349,14 +349,8 @@ public class AssumeRolePolicyEvaluator {
                 ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount), null, null);
     }
 
-    /** Evaluates service-role trust at the same server time as the target call. */
-    public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
-                                 String sourceArn, String sourceAccount, Instant requestTime) {
-        return allowsService(trustPolicyDocument, servicePrincipal, sourceArn, sourceAccount, Map.of(), requestTime);
-    }
-
     /**
-     * As {@link #allowsService(String, String, String, String, Instant)}, with {@code requestKeys} the call also
+     * Evaluates service-role trust at the same server time as the target call, with {@code requestKeys} the call also
      * carries: a key the service puts in its assume request, such as Firehose's {@code sts:ExternalId}.
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal, String sourceArn,

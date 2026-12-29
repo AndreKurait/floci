@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -9,8 +10,6 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
@@ -60,9 +59,6 @@ class SsmConnectionStatusIamIntegrationTest {
     }
 
     private SsmClient client(SignedIamUsers.User user, Region region) {
-        return SsmClient.builder().endpointOverride(endpoint).region(region)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey())))
-                .build();
+        return AwsTestClients.create(SsmClient.builder(), user.accessKeyId(), user.secretAccessKey(), region);
     }
 }

@@ -132,7 +132,7 @@ class MemoryDbPersistenceTest {
             assertEquals(new ParameterGroup("orders", "memorydb_redis7", "ours",
                     "arn:aws:memorydb:us-east-1:" + ACCOUNT + ":parametergroup/orders",
                     Map.of("timeout", "20", "proto-max-bulk-len", "1048576"), Map.of("team", "blue")), orders);
-            assertEquals(Map.of("team", "blue"), groups.parameterGroupTags(orders.arn(), "aws", REGION, ACCOUNT));
+            assertEquals(Map.of("team", "blue"), groups.storedTags(ACCOUNT, "parametergroup", "orders", REGION));
             assertEquals("20", groups.describeParameters("orders", REGION).stream()
                     .filter(value -> value.parameter().name().equals("timeout")).findFirst().orElseThrow().value());
             assertEquals(Map.of("keep", "yes"),

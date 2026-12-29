@@ -258,25 +258,6 @@ class IamServiceTest {
     }
 
     @Test
-    void inheritedTagsRequireTheIssuedTokenAndFollowTheSessionClock() {
-        MutableClock clock = new MutableClock();
-        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), false, clock);
-        IamRole role = service.createRole("ChainRole", "/teams/chain/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        Map<String, String> transitive = new LinkedHashMap<>(Map.of("Project", "session"));
-        service.registerSession("ASIACHAIN", "secret", "token", role.getArn(), clock.instant().plusSeconds(60),
-                null, "000000000000", "chain", role.getRoleId() + ":chain",
-                Map.of("Project", "session", "Local", "not-transitive"), transitive);
-        transitive.put("Project", "mutated");
-        assertEquals(Map.of("Project", "session"), service.findTransitiveSessionTags("ASIACHAIN", "token"));
-        assertEquals(Map.of(), service.findTransitiveSessionTags("ASIACHAIN", "wrong"));
-        assertEquals(Map.of(), service.findTransitiveSessionTags("ASIACHAIN", null));
-        clock.advance(Duration.ofSeconds(60));
-        assertEquals(Map.of(), service.findTransitiveSessionTags("ASIACHAIN", "token"));
-    }
-
-    @Test
     void sessionTagPersistenceIsolationRolePathExpiryAndRevocation() throws Exception {
         AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
                 new InMemoryStorage<>(), null, "000000000000");
@@ -5295,54 +5276,10 @@ class IamServiceTest {
         assertEquals(Boolean.FALSE, iamService.resolveCallerArns("ASIAUNKNOWN").orElseThrow()
                 .multiFactorAuthPresent());
         assertNull(iamService.resolveCallerArns("ASIAFEDERATED").orElseThrow().multiFactorAuthPresent());
-        iamService.registerSessionToken("ASIANONMFA", "secret", "token", Instant.now().plusSeconds(3600),
-                "000000000000", "test", null, null, Instant.now());
+        iamService.registerVerifiedSessionToken("ASIANONMFA", "secret", "token", Instant.now().plusSeconds(3600),
+                "000000000000", "test", null);
         assertEquals(Boolean.FALSE, iamService.resolveCallerArns("ASIANONMFA").orElseThrow()
                 .multiFactorAuthPresent());
-    }
-
-    @Test
-    void rejectedMfaDoesNotRegisterSession() {
-        AwsException denied = assertThrows(AwsException.class, () -> iamService.registerSessionToken(
-                "ASIAREJECTED", "secret", "token", Instant.now().plusSeconds(3600), "000000000000", "test",
-                "arn:aws:iam::000000000000:mfa/missing", "123456", Instant.now()));
-        assertEquals("AccessDenied", denied.getErrorCode());
-        assertTrue(iamService.resolveCallerArns("ASIAREJECTED").isEmpty());
-    }
-
-    @Test
-    void registeredMfaProvenanceSurvivesStorageRoundTripAndIsNotInferredFromDeviceAssignment() throws Exception {
-        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
-                new InMemoryStorage<>(), null, "000000000000");
-        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
-        service.createUser("mfa-issuer", "/");
-        AccessKey key = service.createAccessKey("mfa-issuer");
-        VirtualMfaDevice device = service.createVirtualMfaDevice("issuer-device", "/", Map.of());
-        Instant now = Instant.now();
-        long step = Totp.stepAt(now);
-        service.enableMfaDevice("mfa-issuer", device.getSerialNumber(),
-                Totp.codeAt(device.getBase32Seed(), step - 1), Totp.codeAt(device.getBase32Seed(), step));
-        service.registerSessionToken("ASIAWITHMFA", "secret", "token", now.plusSeconds(3600),
-                "000000000000", key.getAccessKeyId(), device.getSerialNumber(),
-                Totp.codeAt(device.getBase32Seed(), step), now);
-        service.registerSessionToken("ASIAWITHOUTMFA", "secret", "token", now.plusSeconds(3600),
-                "000000000000", key.getAccessKeyId(), null, null, now);
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
-        for (String sessionKey : List.of("ASIAWITHMFA", "ASIAWITHOUTMFA")) {
-            SessionCredential stored = sessions.getForAccount("000000000000", sessionKey).orElseThrow();
-            SessionCredential reloaded = mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class);
-            sessions.putForAccount("000000000000", sessionKey, reloaded);
-            assertTrue(reloaded.isSessionTokenCredential());
-            assertEquals(!"ASIAWITHMFA".equals(sessionKey),
-                    service.sessionTokenDeniesOperation(sessionKey, "iam", "iam:GetUser"));
-            assertTrue(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetAccessKeyInfo"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetCallerIdentity"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:AssumeRole"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "ssm", "ssm:DescribeParameters"));
-            assertEquals("ASIAWITHMFA".equals(sessionKey),
-                    service.resolveCallerArns(sessionKey).orElseThrow().multiFactorAuthPresent());
-            assertEquals("ASIAWITHMFA".equals(sessionKey) ? now : null, reloaded.getMultiFactorAuthenticatedAt());
-        }
     }
 
     @Test
@@ -5352,7 +5289,11 @@ class IamServiceTest {
         IamService service = iamService(false, new InMemoryStorage<>(), sessions);
         service.createUser("verified-issuer", "/");
         AccessKey key = service.createAccessKey("verified-issuer");
+        VirtualMfaDevice device = service.createVirtualMfaDevice("verified-device", "/", Map.of());
         Instant authenticatedAt = Instant.now();
+        long step = Totp.stepAt(authenticatedAt);
+        service.enableMfaDevice("verified-issuer", device.getSerialNumber(),
+                Totp.codeAt(device.getBase32Seed(), step - 1), Totp.codeAt(device.getBase32Seed(), step));
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (boolean authenticated : List.of(true, false)) {
             String sessionKey = authenticated ? "ASIAVERIFIEDMFA" : "ASIAVERIFIEDPLAIN";
@@ -5364,37 +5305,10 @@ class IamServiceTest {
             assertTrue(reloaded.isSessionTokenCredential());
             assertEquals(authenticated, reloaded.getMultiFactorAuthPresent());
             assertEquals(authenticated ? authenticatedAt : null, reloaded.getMfaAuthenticatedAt());
-            assertEquals(!authenticated, service.sessionTokenDeniesOperation(sessionKey, "iam", "iam:GetUser"));
-            assertTrue(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetAccessKeyInfo"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:AssumeRole"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetCallerIdentity"));
+            assertEquals(authenticated, service.resolveCallerArns(sessionKey).orElseThrow().multiFactorAuthPresent());
         }
-    }
-
-    @Test
-    void sessionTokenRestrictionsRequireExplicitIssuanceAndDoNotApplyToLegacyOrFederatedSessions() throws Exception {
-        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
-                new InMemoryStorage<>(), null, "000000000000");
-        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
-        service.createUser("restriction-issuer", "/");
-        AccessKey key = service.createAccessKey("restriction-issuer");
-        Instant now = Instant.now();
-        service.registerIssuedSession("ASIALEGACY", "secret", "token", null, now.plusSeconds(3600),
-                null, "000000000000", key.getAccessKeyId());
-        service.registerIssuedSession("ASIAFEDERATED", "secret", "token",
-                "arn:aws:sts::000000000000:federated-user/reader", now.plusSeconds(3600),
-                null, "000000000000", key.getAccessKeyId());
-        for (String sessionKey : List.of("ASIALEGACY", "ASIAFEDERATED")) {
-            SessionCredential stored = sessions.getForAccount("000000000000", sessionKey).orElseThrow();
-            stored.setMultiFactorAuthPresent(false);
-            stored.setMultiFactorAuthenticatedAt(now);
-            sessions.putForAccount("000000000000", sessionKey, stored);
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "iam", "iam:GetUser"));
-            assertFalse(service.sessionTokenDeniesOperation(sessionKey, "sts", "sts:GetAccessKeyInfo"));
-        }
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
-        SessionCredential old = mapper.readValue("{\"accessKeyId\":\"ASIAOLD\"}", SessionCredential.class);
-        assertFalse(old.isSessionTokenCredential());
+        assertFalse(mapper.readValue("{\"accessKeyId\":\"ASIAOLD\"}", SessionCredential.class)
+                .isSessionTokenCredential());
     }
 
     @Test
@@ -5404,11 +5318,7 @@ class IamServiceTest {
         IamService service = iamService(false, keys);
         IamUser user = service.createUser("mfa-stable-issuer", "/");
         AccessKey key = service.createAccessKey(user.getUserName());
-        VirtualMfaDevice device = service.createVirtualMfaDevice("stable-issuer-device", "/", Map.of());
         Instant now = Instant.now();
-        long step = Totp.stepAt(now);
-        service.enableMfaDevice(user.getUserName(), device.getSerialNumber(),
-                Totp.codeAt(device.getBase32Seed(), step - 1), Totp.codeAt(device.getBase32Seed(), step));
         AtomicBoolean removeAfterRead = new AtomicBoolean(true);
         Mockito.doAnswer(invocation -> {
             Optional<AccessKey> observed = (Optional<AccessKey>) invocation.callRealMethod();
@@ -5417,9 +5327,8 @@ class IamServiceTest {
             }
             return observed;
         }).when(keys).get(key.getAccessKeyId());
-        service.registerSessionToken("ASIASTABLEISSUER", "secret", "token", now.plusSeconds(3600),
-                "000000000000", key.getAccessKeyId(), device.getSerialNumber(),
-                Totp.codeAt(device.getBase32Seed(), step), now);
+        service.registerVerifiedSessionToken("ASIASTABLEISSUER", "secret", "token", now.plusSeconds(3600),
+                "000000000000", key.getAccessKeyId(), now);
         IamService.CallerArns caller = service.resolveCallerArns("ASIASTABLEISSUER").orElseThrow();
         assertEquals(user.getArn(), caller.principalArn());
         assertEquals(user.getUserId(), caller.userId());

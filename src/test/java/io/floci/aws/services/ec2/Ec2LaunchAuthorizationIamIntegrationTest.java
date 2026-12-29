@@ -14,6 +14,8 @@ import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -354,8 +356,9 @@ class Ec2LaunchAuthorizationIamIntegrationTest {
         }
     }
 
-    @Test
-    void scopedTerminationRejectsAMixedOwnershipBatchBeforeChangingInstances() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:ResourceTag/workflow", "ec2:ResourceTag/workflow"})
+    void scopedTerminationRejectsAMixedOwnershipBatchBeforeChangingInstances(String key) throws Exception {
         Fixture fixture = fixture();
         String owned = launch(fixture, fixture.admin(), request -> request.launchTemplate(
                 template -> template.launchTemplateId(fixture.template()).version("1")));
@@ -365,7 +368,7 @@ class Ec2LaunchAuthorizationIamIntegrationTest {
                 .tags(tag -> tag.key("workflow").value(fixture.name())));
         Map<String, Object> grant = Map.of(
                 "Effect", "Allow", "Action", "ec2:TerminateInstances", "Resource", PREFIX + "instance/*",
-                "Condition", Map.of("StringEquals", Map.of("aws:ResourceTag/workflow", fixture.name())));
+                "Condition", Map.of("StringEquals", Map.of(key, fixture.name())));
         try (SignedIamUsers.User user = user(List.of(grant));
              Ec2Client actor = client(user.accessKeyId(), user.secretAccessKey())) {
             denied(() -> actor.terminateInstances(request -> request.instanceIds(owned, other)));

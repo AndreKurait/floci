@@ -1,13 +1,10 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.CreatePatchBaselineRequest;
@@ -22,7 +19,6 @@ import software.amazon.awssdk.services.ssm.model.PatchSource;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.Tag;
 
-import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -381,9 +377,6 @@ class SsmPatchBaselineSdkIntegrationTest {
     }
 
     private static SsmClient client(String region, String account) {
-        return SsmClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region)).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SsmClient.builder(), account, Region.of(region));
     }
 }

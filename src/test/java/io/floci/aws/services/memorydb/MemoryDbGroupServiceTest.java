@@ -208,26 +208,10 @@ class MemoryDbGroupServiceTest {
         assertEquals(VpcResource.inAnyVpcOf(ACCOUNT, REGION), groups.vpcOf(ACCOUNT, REGION, "cache", null));
     }
 
-    // Catches: a policy decided on the tags of a group of another account, Region or partition with the same name.
-    @Test
-    void iamReadsTheTagsOfExactlyTheParameterGroupNamed() {
-        String arn = parameterGroup("orders", Map.of("team", "blue")).arn();
-
-        assertEquals(Map.of("team", "blue"), groups.parameterGroupTags(arn, "aws", REGION, ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(arn, "aws", REGION, OTHER_ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(arn, "aws", "eu-west-1", ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(arn, "aws-cn", REGION, ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(arn.replace(REGION, "eu-west-1"), "aws", "eu-west-1",
-                ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(arn + "/more", "aws", REGION, ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags("*", "aws", REGION, ACCOUNT));
-        assertEquals(Map.of(), groups.parameterGroupTags(null, "aws", REGION, ACCOUNT));
-    }
-
     // Catches: a request allowed, as its group seems untagged, while a reset empties the stores.
     @Test
     void aResetHoldsOffChangesAndIamsReads() {
-        String arn = parameterGroup("orders", Map.of("team", "blue")).arn();
+        parameterGroup("orders", Map.of("team", "blue"));
         groups.beforeReset();
 
         for (Executable call : List.<Executable>of(
@@ -235,13 +219,13 @@ class MemoryDbGroupServiceTest {
                 () -> subnetGroup("late"),
                 () -> groups.updateParameterGroup("orders", List.of(Map.entry("timeout", "20")), REGION),
                 () -> groups.tags("parametergroup", "orders", REGION, tags -> Map.of("team", "red")),
-                () -> groups.parameterGroupTags(arn, "aws", REGION, ACCOUNT),
+                () -> groups.storedTags(ACCOUNT, "parametergroup", "orders", REGION),
                 () -> groups.storedTags(ACCOUNT, "subnetgroup", "orders", REGION))) {
             assertEquals(503, assertThrows(AwsException.class, call).getHttpStatus());
         }
 
         groups.afterReset();
-        assertEquals(Map.of("team", "blue"), groups.parameterGroupTags(arn, "aws", REGION, ACCOUNT));
+        assertEquals(Map.of("team", "blue"), groups.storedTags(ACCOUNT, "parametergroup", "orders", REGION));
         assertFalse(groups.describeParameterGroups(null, REGION).stream().anyMatch(group -> group.name().equals("late")));
         assertEquals("late", subnetGroup("late").name());
     }

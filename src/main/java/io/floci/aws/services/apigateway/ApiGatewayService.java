@@ -4217,11 +4217,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
     }
 
-    /** Live inherited documentation tags for IAM; never migrates even an owned legacy parent. */
-    public synchronized Map<String, String> documentationResourceTags(String account, String region, String apiId) {
-        return documentationApi(account, region, apiId).map(api -> Map.copyOf(api.getTags())).orElse(Map.of());
-    }
-
     private RestApi requireDocumentationApi(String region, String apiId) {
         String account = apiStore.accountId();
         return documentationApi(account, region, apiId)

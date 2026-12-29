@@ -4,8 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.AutoScalingReconciler;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -17,7 +17,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.autoscaling.model.AutoScalingGroup;
@@ -28,7 +27,6 @@ import software.amazon.awssdk.services.codedeploy.model.DeploymentInfo;
 import software.amazon.awssdk.services.codedeploy.model.RevisionLocation;
 import software.amazon.awssdk.services.iam.IamClient;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -64,8 +62,6 @@ class CodeDeployAutoScalingIntegrationTest {
     @Inject AutoScalingService autoScalingService;
     @Inject AutoScalingReconciler reconciler;
     @Inject CodeDeployAutoScaling coordinator;
-    @TestHTTPResource URI endpoint;
-
     @AfterEach
     void removeOwnedResources() {
         assertAll("Managed CodeDeploy launch resources", cleanup);
@@ -248,12 +244,9 @@ class CodeDeployAutoScalingIntegrationTest {
         String roleName = name + "-" + region;
         StaticCredentialsProvider credentials =
                 StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test"));
-        AutoScalingClient scaling = AutoScalingClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-        CodeDeployClient deployments = CodeDeployClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        AutoScalingClient scaling = AwsTestClients.create(AutoScalingClient.builder(), account, Region.of(region));
+        CodeDeployClient deployments = AwsTestClients.create(CodeDeployClient.builder(), account, Region.of(region));
+        IamClient iam = AwsTestClients.create(IamClient.builder(), account, Region.of(region));
         cleanup.addFirst(scaling::close);
         cleanup.addFirst(deployments::close);
         cleanup.addFirst(iam::close);

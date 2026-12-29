@@ -289,6 +289,17 @@ final class IamRestRoutes {
             return !deprecated && other.deprecated;
         }
 
+        /**
+         * Whether the route names every query parameter the other needs, or their paths tell them apart: S3's
+         * UploadPart names all PutObject needs, which is none, and GetBucketMetricsConfiguration not
+         * GetBucketPolicy's {@code policy}.
+         */
+        boolean namesAllOf(Route other) {
+            return !Arrays.equals(ranks, other.ranks)
+                    || Stream.concat(other.query.keySet().stream(), other.requiredQuery.stream())
+                            .allMatch(name -> query.containsKey(name) || requiredQuery.contains(name));
+        }
+
         /** What the route's operation's request must carry: its query parameters, then its headers. */
         private Set<String> needs() {
             Set<String> needs = new HashSet<>();
@@ -512,8 +523,9 @@ final class IamRestRoutes {
     }
 
     /**
-     * The route a request matches that outranks the others it matches, whether another operation's ties it, and the
-     * values of its labels when they are the router's ({@code null} otherwise).
+     * The route a request matches that outranks the others it matches, whether another operation's ties it or needs a
+     * query parameter it does not name, and the values of its labels when they are the router's ({@code null}
+     * otherwise).
      */
     private record Ranked(Route best, boolean tied, Map<String, String> labels, boolean spanned) {
     }
@@ -552,7 +564,8 @@ final class IamRestRoutes {
         }
         Route winner = best;
         boolean tied = winner != null && matching.stream().anyMatch(route -> route != winner
-                && !winner.outranks(route) && !winner.operation().equals(route.operation()));
+                && !(winner.outranks(route) && winner.namesAllOf(route))
+                && !winner.operation().equals(route.operation()));
         return new Ranked(best, tied, winner == null ? null : agreeing.get(winner), spanned);
     }
 

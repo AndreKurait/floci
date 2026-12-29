@@ -1,6 +1,5 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagHandler;
@@ -133,13 +132,5 @@ public class BedrockAgentCoreTagHandler implements TagHandler {
         }
         throw new AwsException("ValidationException",
                 "Tagging is not supported for this AgentCore resource: " + arn, 400);
-    }
-
-    private void requireLocalIdentity(String region, String arn, AwsArnUtils.Arn parsed) {
-        if (!regionResolver.partitionForRegion(region).equals(parsed.partition())
-                || !region.equals(parsed.region()) || !regionResolver.getAccountId().equals(parsed.accountId())) {
-            throw new AwsException("ResourceNotFoundException",
-                    "AgentCore resource not found: " + arn, 404);
-        }
     }
 }

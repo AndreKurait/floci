@@ -1,12 +1,11 @@
 package io.floci.aws.services.cloudwatch;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.CloudWatchException;
@@ -23,7 +22,6 @@ import software.amazon.awssdk.services.cloudwatchlogs.model.LogGroup;
 import software.amazon.awssdk.services.cloudwatchlogs.model.PutLogEventsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 
-import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -57,9 +55,6 @@ class CloudWatchInsightRuleEvaluationSdkIntegrationTest {
 
     private record Report(List<String> labels, String statistic, double aggregate, long unique,
                           List<InsightRuleContributor> contributors, List<InsightRuleMetricDatapoint> metrics) {}
-
-    @TestHTTPResource
-    URI endpoint;
 
     @AfterEach
     void cleanupOwnedResourcesRestoreFullInventoriesAndCloseEveryClient() {
@@ -269,13 +264,13 @@ class CloudWatchInsightRuleEvaluationSdkIntegrationTest {
     private Scope scope(String account, String region) {
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create(account, "test"));
-        CloudWatchClient watch = CloudWatchClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))).build();
+        CloudWatchClient watch = AwsTestClients.create(CloudWatchClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                account, Region.of(region));
         close.add(watch::close);
-        CloudWatchLogsClient logs = CloudWatchLogsClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(credentials).httpClientBuilder(UrlConnectionHttpClient.builder())
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))).build();
+        CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                account, Region.of(region));
         close.add(logs::close);
         Scope scope = new Scope(watch, logs, account, region, rules(watch), groups(logs));
         scopes.add(scope);

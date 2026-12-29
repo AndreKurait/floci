@@ -7,17 +7,15 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.InjectMock;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.BatchGetImageResponse;
@@ -25,7 +23,6 @@ import software.amazon.awssdk.services.ecr.model.EcrException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,8 +41,6 @@ class EcrCrossAccountRepositoryIntegrationTest {
     private static final List<String> PULL_ACTIONS = List.of("ecr:BatchGetImage",
             "ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer");
     private static final String DIGEST = "sha256:" + "a".repeat(64);
-    @TestHTTPResource("/")
-    URI endpoint;
     @Inject
     IamService iam;
     @Inject
@@ -211,8 +206,7 @@ class EcrCrossAccountRepositoryIntegrationTest {
     }
 
     private EcrClient client(String key, String secret) {
-        return EcrClient.builder().endpointOverride(endpoint).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(key, secret))).build();
+        return AwsTestClients.create(EcrClient.builder(), key, secret, Region.of(REGION));
     }
 
     private BatchGetImageResponse pull() {

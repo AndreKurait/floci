@@ -1,47 +1,51 @@
 package io.floci.aws.services.applicationautoscaling;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DynamoDbCapacityTargetFixture;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
-import software.amazon.awssdk.services.applicationautoscaling.model.ObjectNotFoundException;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTarget;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalingActivity;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScheduledAction;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.applicationautoscaling.ScheduledActionFixtures.schedule;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+/** Scheduled actions that change the provisioned capacity of a DynamoDB table or index. */
 @QuarkusTest
 @Timeout(90)
-class DynamoDbScheduledActionSdkIntegrationTest {
-    private static final String ACCOUNT = "731000000291";
-    private static final String OTHER = "731000000292";
-    private static final String INDEX = "selected";
-    private static final String READ = "dynamodb:table:ReadCapacityUnits";
+class DynamoDbScheduledActionSdkIntegrationTest extends DynamoDbCapacityTargetFixture {
+
+    @RegisterExtension
+    final TestAccount other = new TestAccount();
 
     @Inject
     ApplicationAutoScalingService service;
 
     @Inject
     ApplicationAutoScalingScheduledActionScheduler scheduler;
+
+    private Target target = Target.TABLE_READ;
 
     @BeforeEach
     void pauseTimer() {
@@ -54,219 +58,146 @@ class DynamoDbScheduledActionSdkIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "dynamodb:table:ReadCapacityUnits", "dynamodb:table:WriteCapacityUnits",
-            "dynamodb:index:ReadCapacityUnits", "dynamodb:index:WriteCapacityUnits"
-    })
-    void dueActionsClampOnlyTheirOwnedDimensionAndCanBeExplicitlyRearmed(String dimension) {
-        try (Owned owned = new Owned()) {
-            Scope primary = owned.create(ACCOUNT, Region.US_EAST_1, 3);
-            Scope foreign = owned.create(OTHER, Region.US_EAST_1, 33);
-            Scope elsewhere = owned.create(ACCOUNT, Region.US_WEST_2, 43);
-            primary.register(dimension, false);
-            ScalableTarget originalTarget = primary.target();
-            Instant deadline = Instant.now().plusSeconds(60);
-            ScheduledAction originalAction = primary.put("clamp", deadline, 8, 9);
-
-            service.runScheduledActions(deadline.minusSeconds(1));
-            assertEquals(List.of(3L, 4L, 5L, 6L), primary.capacities());
-            assertTrue(primary.activities().isEmpty());
-
-            service.runScheduledActions(deadline);
-            primary.assertBounds(8, 9);
-            primary.assertCapacity(dimension, 8);
-            assertEquals(List.of(33L, 34L, 35L, 36L), foreign.capacities());
-            assertEquals(List.of(43L, 44L, 45L, 46L), elsewhere.capacities());
-            assertEquals("Successful", primary.activities().getFirst().statusCodeAsString());
-            service.runScheduledActions(deadline.plusSeconds(1));
-            assertEquals(1, primary.activities().size());
-
-            Instant next = deadline.plusSeconds(60);
-            primary.put("clamp", next, 1, 4);
-            service.runScheduledActions(next);
-            primary.assertBounds(1, 4);
-            primary.assertCapacity(dimension, 4);
-            assertEquals(2, primary.activities().size());
-            assertEquals(originalTarget.scalableTargetARN(), primary.target().scalableTargetARN());
-            assertEquals(originalTarget.creationTime(), primary.target().creationTime());
-            assertEquals(Map.of("case", "scheduled"), primary.scaling.listTagsForResource(
-                    b -> b.resourceARN(originalTarget.scalableTargetARN())).tags());
-            ScheduledAction current = primary.actions().getFirst();
-            assertEquals(originalAction.scheduledActionARN(), current.scheduledActionARN());
-            assertEquals(originalAction.creationTime(), current.creationTime());
+    @EnumSource
+    void dueActionsClampOnlyTheirOwnedDimensionAndCanBeExplicitlyRearmed(Target dimension) {
+        target = dimension;
+        DynamoDbClient foreign = other.client(DynamoDbClient.builder());
+        DynamoDbClient elsewhere = account.client(DynamoDbClient.builder(), Region.US_WEST_2);
+        for (DynamoDbClient client : List.of(dynamo, foreign, elsewhere)) {
+            create(client, target, 3);
         }
+        List<Long> initial = capacities(dynamo);
+        register(false);
+        ScalableTarget original = scalableTarget();
+        Instant deadline = Instant.now().plusSeconds(60);
+        ScheduledAction action = put("clamp", deadline, 8, 9);
+
+        service.runScheduledActions(deadline.minusSeconds(1));
+        assertEquals(initial, capacities(dynamo));
+        assertEquals(List.of(), activities());
+
+        service.runScheduledActions(deadline);
+        assertBounds(8, 9);
+        assertCapacity(initial, 8);
+        assertEquals(initial, capacities(foreign));
+        assertEquals(initial, capacities(elsewhere));
+        assertEquals(List.of("Successful"), activities());
+        service.runScheduledActions(deadline.plusSeconds(1));
+        assertEquals(1, activities().size());
+
+        Instant next = deadline.plusSeconds(60);
+        put("clamp", next, 1, 4);
+        service.runScheduledActions(next);
+        assertBounds(1, 4);
+        assertCapacity(initial, 4);
+        assertEquals(2, activities().size());
+        assertEquals(original.scalableTargetARN(), scalableTarget().scalableTargetARN());
+        assertEquals(original.creationTime(), scalableTarget().creationTime());
+        assertEquals(Map.of("case", "scheduled"),
+                scaling.listTagsForResource(r -> r.resourceARN(original.scalableTargetARN())).tags());
+        assertEquals(action.scheduledActionARN(), scheduledAction().scheduledActionARN());
+        assertEquals(action.creationTime(), scheduledAction().creationTime());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"missing-table", "on-demand", "zero-minimum"})
     void refusedExecutionLeavesThePreviouslyPublishedTargetBounds(String failure) {
-        try (Owned owned = new Owned()) {
-            Scope primary = owned.create(ACCOUNT, Region.US_EAST_1, 3);
-            primary.register(READ, false);
-            Instant deadline = Instant.now().plusSeconds(60);
-            primary.put("refused", deadline, "zero-minimum".equals(failure) ? 0 : 8, 9);
-            if ("missing-table".equals(failure)) {
-                primary.dynamo.deleteTable(b -> b.tableName(owned.table));
-            } else if ("on-demand".equals(failure)) {
-                primary.dynamo.updateTable(b -> b.tableName(owned.table).billingMode("PAY_PER_REQUEST"));
-            }
-
-            service.runScheduledActions(deadline);
-
-            primary.assertBounds(1, 20);
-            assertEquals(1, primary.activities().size());
-            assertEquals("Failed", primary.activities().getFirst().statusCodeAsString());
-            assertNotNull(primary.activities().getFirst().statusMessage());
-            if ("zero-minimum".equals(failure)) {
-                assertEquals(List.of(3L, 4L, 5L, 6L), primary.capacities());
-            }
-            service.runScheduledActions(deadline.plusSeconds(1));
-            assertEquals(1, primary.activities().size());
+        create(target, 3);
+        List<Long> initial = capacities(dynamo);
+        register(false);
+        Instant deadline = Instant.now().plusSeconds(60);
+        put("refused", deadline, "zero-minimum".equals(failure) ? 0 : 8, 9);
+        if ("missing-table".equals(failure)) {
+            dynamo.deleteTable(r -> r.tableName(TABLE));
+        } else if ("on-demand".equals(failure)) {
+            dynamo.updateTable(r -> r.tableName(TABLE).billingMode("PAY_PER_REQUEST"));
         }
+
+        service.runScheduledActions(deadline);
+
+        assertBounds(1, 20);
+        assertEquals(List.of("Failed"), activities());
+        assertNotNull(describeActivities().getFirst().statusMessage());
+        if ("zero-minimum".equals(failure)) {
+            assertEquals(initial, capacities(dynamo));
+        }
+        service.runScheduledActions(deadline.plusSeconds(1));
+        assertEquals(1, activities().size());
     }
 
     @Test
     void resumingDoesNotReplayAnOccurrenceMissedWhileSuspended() {
-        try (Owned owned = new Owned()) {
-            Scope primary = owned.create(ACCOUNT, Region.US_EAST_1, 3);
-            primary.register(READ, true);
-            Instant missed = Instant.now().minusSeconds(2);
-            RequestScopes.runAs(ACCOUNT, Region.US_EAST_1.id(), () ->
-                    service.putScheduledAction("dynamodb", primary.resource, READ, "missed",
-                            schedule(missed), true, 8, 9, "UTC", Region.US_EAST_1.id(),
-                            missed.minusSeconds(1)));
-            primary.scaling.registerScalableTarget(b -> b.serviceNamespace("dynamodb")
-                    .resourceId(primary.resource).scalableDimension(READ)
-                    .suspendedState(v -> v.scheduledScalingSuspended(false)));
+        create(target, 3);
+        List<Long> initial = capacities(dynamo);
+        register(true);
+        Instant missed = Instant.now().minusSeconds(2);
+        String region = Region.US_EAST_1.id();
+        RequestScopes.runAs(account.id(), region, () -> service.putScheduledAction("dynamodb", target.resource(TABLE),
+                target.dimension(), "missed", schedule(missed), true, 8, 9, "UTC", region, missed.minusSeconds(1)));
+        scaling.registerScalableTarget(r -> r.serviceNamespace("dynamodb").resourceId(target.resource(TABLE))
+                .scalableDimension(target.dimension()).suspendedState(state -> state.scheduledScalingSuspended(false)));
 
-            service.runScheduledActions(Instant.now().plusSeconds(1));
+        service.runScheduledActions(Instant.now().plusSeconds(1));
 
-            primary.assertBounds(1, 20);
-            assertEquals(List.of(3L, 4L, 5L, 6L), primary.capacities());
-            assertTrue(primary.activities().isEmpty());
-            Instant future = Instant.now().plusSeconds(60);
-            primary.put("missed", future, 8, 9);
-            service.runScheduledActions(future);
-            primary.assertBounds(8, 9);
-            primary.assertCapacity(READ, 8);
-            assertEquals("Successful", primary.activities().getFirst().statusCodeAsString());
-        }
+        assertBounds(1, 20);
+        assertEquals(initial, capacities(dynamo));
+        assertEquals(List.of(), activities());
+        Instant future = Instant.now().plusSeconds(60);
+        put("missed", future, 8, 9);
+        service.runScheduledActions(future);
+        assertBounds(8, 9);
+        assertCapacity(initial, 8);
+        assertEquals(List.of("Successful"), activities());
     }
 
-    private static final class Owned implements AutoCloseable {
-        private final String table = "scheduled-" + UUID.randomUUID().toString().substring(0, 8);
-        private final List<Scope> scopes = new ArrayList<>();
-
-        private Scope create(String account, Region region, long initial) {
-            Scope scope = new Scope(table, account, region);
-            scopes.add(scope);
-            scope.create(initial);
-            return scope;
-        }
-
-        @Override
-        public void close() {
-            for (int i = scopes.size() - 1; i >= 0; i--) {
-                scopes.get(i).close();
-            }
-        }
+    private void register(boolean suspended) {
+        scaling.registerScalableTarget(r -> r.serviceNamespace("dynamodb").resourceId(target.resource(TABLE))
+                .scalableDimension(target.dimension()).minCapacity(1).maxCapacity(20).tags(Map.of("case", "scheduled"))
+                .suspendedState(state -> state.scheduledScalingSuspended(suspended)));
     }
 
-    private static final class Scope implements AutoCloseable {
-        private final String table;
-        private final DynamoDbClient dynamo;
-        private final ApplicationAutoScalingClient scaling;
-        private String dimension;
-        private String resource;
+    private ScheduledAction put(String name, Instant deadline, int min, int max) {
+        scaling.putScheduledAction(r -> r.serviceNamespace("dynamodb").resourceId(target.resource(TABLE))
+                .scalableDimension(target.dimension()).scheduledActionName(name).schedule(schedule(deadline))
+                .scalableTargetAction(action -> action.minCapacity(min).maxCapacity(max)));
+        assertEquals(name, scheduledAction().scheduledActionName());
+        return scheduledAction();
+    }
 
-        private Scope(String table, String account, Region region) {
-            this.table = table;
-            dynamo = AwsTestClients.create(DynamoDbClient.builder(), account, region);
-            scaling = AwsTestClients.create(ApplicationAutoScalingClient.builder(), account, region);
-        }
+    private ScheduledAction scheduledAction() {
+        return scaling.describeScheduledActions(r -> r.serviceNamespace("dynamodb")).scheduledActions().getFirst();
+    }
 
-        private void create(long initial) {
-            dynamo.createTable(b -> b.tableName(table)
-                    .attributeDefinitions(a -> a.attributeName("id").attributeType("S"))
-                    .keySchema(k -> k.attributeName("id").keyType("HASH"))
-                    .provisionedThroughput(t -> t.readCapacityUnits(initial).writeCapacityUnits(initial + 1))
-                    .globalSecondaryIndexes(g -> g.indexName(INDEX)
-                            .keySchema(k -> k.attributeName("id").keyType("HASH"))
-                            .projection(p -> p.projectionType("ALL"))
-                            .provisionedThroughput(t -> t.readCapacityUnits(initial + 2).writeCapacityUnits(initial + 3))));
-        }
+    private ScalableTarget scalableTarget() {
+        return scaling.describeScalableTargets(r -> r.serviceNamespace("dynamodb")).scalableTargets().getFirst();
+    }
 
-        private void register(String dimension, boolean suspended) {
-            this.dimension = dimension;
-            resource = "table/" + table + (dimension.startsWith("dynamodb:index:") ? "/index/" + INDEX : "");
-            scaling.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
-                    .scalableDimension(dimension).minCapacity(1).maxCapacity(20)
-                    .tags(Map.of("case", "scheduled"))
-                    .suspendedState(v -> v.scheduledScalingSuspended(suspended)));
-        }
+    private List<ScalingActivity> describeActivities() {
+        return scaling.describeScalingActivities(r -> r.serviceNamespace("dynamodb")).scalingActivities();
+    }
 
-        private ScheduledAction put(String name, Instant deadline, int min, int max) {
-            scaling.putScheduledAction(b -> b.serviceNamespace("dynamodb").resourceId(resource)
-                    .scalableDimension(dimension).scheduledActionName(name).schedule(schedule(deadline))
-                    .scalableTargetAction(v -> v.minCapacity(min).maxCapacity(max)));
-            return actions().stream().filter(a -> name.equals(a.scheduledActionName())).findFirst().orElseThrow();
-        }
+    /** The status of each scaling activity, the newest first. */
+    private List<String> activities() {
+        return describeActivities().stream().map(ScalingActivity::statusCodeAsString).toList();
+    }
 
-        private List<ScheduledAction> actions() {
-            return scaling.describeScheduledActions(b -> b.serviceNamespace("dynamodb")
-                    .resourceId(resource).scalableDimension(dimension)).scheduledActions();
-        }
+    private void assertBounds(int min, int max) {
+        assertEquals(List.of(min, max), List.of(scalableTarget().minCapacity(), scalableTarget().maxCapacity()));
+    }
 
-        private ScalableTarget target() {
-            return scaling.describeScalableTargets(b -> b.serviceNamespace("dynamodb")
-                    .resourceIds(resource).scalableDimension(dimension)).scalableTargets().getFirst();
-        }
+    /** The target has {@code capacity}, and every other dimension of the table what it had. */
+    private void assertCapacity(List<Long> initial, long capacity) {
+        List<Long> expected = new ArrayList<>(initial);
+        expected.set(target.ordinal(), capacity);
+        assertEquals(expected, capacities(dynamo));
+    }
 
-        private List<ScalingActivity> activities() {
-            return scaling.describeScalingActivities(b -> b.serviceNamespace("dynamodb")
-                    .resourceId(resource).scalableDimension(dimension)).scalingActivities();
-        }
-
-        private List<Long> capacities() {
-            TableDescription t = dynamo.describeTable(b -> b.tableName(table)).table();
-            return List.of(t.provisionedThroughput().readCapacityUnits(), t.provisionedThroughput().writeCapacityUnits(),
-                    t.globalSecondaryIndexes().getFirst().provisionedThroughput().readCapacityUnits(),
-                    t.globalSecondaryIndexes().getFirst().provisionedThroughput().writeCapacityUnits());
-        }
-
-        private void assertBounds(int min, int max) {
-            assertEquals(min, target().minCapacity());
-            assertEquals(max, target().maxCapacity());
-        }
-
-        private void assertCapacity(String dimension, long desired) {
-            List<Long> expected = new ArrayList<>(List.of(3L, 4L, 5L, 6L));
-            int index = (dimension.startsWith("dynamodb:index:") ? 2 : 0)
-                    + (dimension.endsWith("WriteCapacityUnits") ? 1 : 0);
-            expected.set(index, desired);
-            assertEquals(expected, capacities());
-        }
-
-        @Override
-        public void close() {
-            try {
-                if (dimension != null) {
-                    try {
-                        scaling.deregisterScalableTarget(b -> b.serviceNamespace("dynamodb")
-                                .resourceId(resource).scalableDimension(dimension));
-                    } catch (ObjectNotFoundException alreadyGone) {
-                        // A failed setup can leave no target.
-                    }
-                }
-                try {
-                    dynamo.deleteTable(b -> b.tableName(table));
-                } catch (ResourceNotFoundException alreadyGone) {
-                    // The refusal case deliberately removes this table.
-                }
-            } finally {
-                scaling.close();
-                dynamo.close();
-            }
-        }
+    /** The table's capacities: those of each {@link Target} in order, then the sibling index's. */
+    private static List<Long> capacities(DynamoDbClient client) {
+        TableDescription table = client.describeTable(r -> r.tableName(TABLE)).table();
+        return Stream.concat(Stream.of(table.provisionedThroughput()), table.globalSecondaryIndexes().stream()
+                        .map(GlobalSecondaryIndexDescription::provisionedThroughput))
+                .flatMap(throughput -> Stream.of(throughput.readCapacityUnits(), throughput.writeCapacityUnits()))
+                .toList();
     }
 }

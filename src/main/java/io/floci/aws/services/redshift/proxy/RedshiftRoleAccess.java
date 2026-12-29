@@ -303,18 +303,11 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * As {@link #resolveRoleSession(String, IamService, String, List)}, for a session Floci's own backends use for S3
-     * alone: floci-duck's reads and writes and the transfer's own checks. It is restricted to S3's own signature checks
-     * ({@link IamService#restrictToS3Verification}), so no other verifier takes it for the role. Credentials a
-     * {@code COPY} statement carries to the cluster are not of this kind.
+     * As {@link #resolveRoleSession(String, IamService, RedshiftRoleCaller)}, for a session Floci's own backends use
+     * for S3 alone: floci-duck's reads and writes and the transfer's own checks. It is restricted to S3's own
+     * signature checks ({@link IamService#restrictToS3Verification}), so no other verifier takes it for the role.
+     * Credentials a {@code COPY} statement carries to the cluster are not of this kind.
      */
-    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
-                                                        String clusterAccountId, List<String> associatedRoleArns) {
-        return resolveBackendRoleSession(iamRoleArn, iamService,
-                new RedshiftRoleCaller(clusterAccountId, associatedRoleArns));
-    }
-
-    /** As {@link #resolveBackendRoleSession(String, IamService, String, List)}, for the caller given. */
     public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
                                                         RedshiftRoleCaller caller) {
         return resolveBackendRoleSession(iamRoleArn, iamService, caller, ROLE_SESSION_TTL);

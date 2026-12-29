@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -68,9 +69,9 @@ class AssumeRoleSessionTagsIntegrationTest {
         String roleAccount = "foreign-session-tag".equals(scenario) ? "111122223333" : ACCOUNT;
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "tag-audit-", "assume", identity);
              IamClient admin = admin(roleAccount);
-             StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(user.accessKeyId(),
-                             "invalid-signature".equals(scenario) ? "wrong-secret" : user.secretAccessKey()))).build()) {
+             StsClient sts = AwsTestClients.create(StsClient.builder(),
+                     user.accessKeyId(), "invalid-signature".equals(scenario) ? "wrong-secret" : user.secretAccessKey(),
+                     Region.US_EAST_1)) {
             String actions = "missing-tag-permission".equals(scenario) || "untagged".equals(scenario)
                     ? "\"sts:AssumeRole\"" : "[\"sts:AssumeRole\",\"sts:TagSession\"]";
             String condition = "request-tag-condition".equals(scenario)

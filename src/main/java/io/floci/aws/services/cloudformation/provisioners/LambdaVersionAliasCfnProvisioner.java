@@ -286,7 +286,8 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         if (runtimePolicy != null) {
             LambdaFunction runtime = lambdaService.getRuntimeManagementConfig(ctx.region(), functionName,
                     version.getVersion());
-            found.putObject("runtime").put("updateRuntimeOn", runtime.getUpdateRuntimeOn())
+            found.putObject("runtime").put("updateRuntimeOn", Objects.requireNonNullElse(
+                            runtime.getUpdateRuntimeOn(), LambdaService.DEFAULT_UPDATE_RUNTIME_ON))
                     .put("runtimeVersionArn", runtime.getRuntimeVersionArn());
         }
         if (provisionedCount != null) {

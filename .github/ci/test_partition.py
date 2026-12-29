@@ -163,6 +163,7 @@ class DurationPartitionTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.script = self.root / 'partition.sh'
         shutil.copyfile(Path(__file__).with_name('partition.sh'), self.script)
+        shutil.copyfile(Path(__file__).with_name('split-concurrent.py'), self.root / 'split-concurrent.py')
         self.manifest = self.root / 'all-classes.txt'
 
     def prepare(self, profiles, seconds=None):
@@ -172,7 +173,7 @@ class DurationPartitionTest(unittest.TestCase):
         for name, profile in profiles.items():
             source = self.root / 'src/test/java' / (name + '.java')
             source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_text('' if profile is None else f'@TestProfile({profile}.class)')
+            source.write_text('' if profile is None else f'@QuarkusTest\n@TestProfile({profile}.class)')
 
     def command(self, total, index):
         return subprocess.run(
@@ -197,10 +198,11 @@ class DurationPartitionTest(unittest.TestCase):
 
     def test_slow_profiles_and_plain_classes_use_duration_weights(self):
         profiles = {f'p/Fast{i}Test': 'Fast' for i in range(8)}
+        fast = {name: 2 for name in profiles}
         profiles.update({'p/SlowATest': 'Slow', 'p/SlowBTest': 'Slow',
                          'p/PlainATest': None, 'p/PlainBTest': None})
         seconds = {'p/SlowATest': 150, 'p/SlowBTest': 150,
-                   'p/PlainATest': 140, 'p/PlainBTest': 130}
+                   'p/PlainATest': 140, 'p/PlainBTest': 130, **fast}
         self.prepare(profiles, seconds)
         shards = self.partition(2)
         self.assertLessEqual(max(sum(seconds.get(name, 1) for name in shard)
@@ -224,6 +226,31 @@ class DurationPartitionTest(unittest.TestCase):
     def test_classes_without_timings_get_nonzero_weight(self):
         self.prepare({f'p/New{i}Test': None for i in range(12)}, {'p/RetiredTest': 100})
         self.assertEqual([4, 4, 4], [len(shard) for shard in self.partition(3)])
+
+    def test_plain_classes_weigh_their_seconds_over_the_plain_divisor(self):
+        # The plain pass runs four at a time: 230 plain seconds weigh as 100, the same as three Quarkus classes of 100.
+        profiles = {'p/PlainATest': None, 'p/QuarkusATest': None, 'p/QuarkusBTest': None, 'p/QuarkusCTest': None}
+        self.prepare(profiles, {'p/PlainATest': 230, 'p/QuarkusATest': 100,
+                                'p/QuarkusBTest': 100, 'p/QuarkusCTest': 100})
+        for name in ('p/QuarkusATest', 'p/QuarkusBTest', 'p/QuarkusCTest'):
+            (self.root / 'src/test/java' / (name + '.java')).write_text('@QuarkusTest\nclass Fixture {}\n')
+        self.assertEqual([2, 2], [len(shard) for shard in self.partition(2)])
+
+    def test_a_class_without_a_timing_takes_the_median_of_its_lane(self):
+        # Six Quarkus classes of one profile have no timing; the known Quarkus class takes 100 s, so their median is 100,
+        # the group weighs 600 s and is divided over two shards, where a 1-second weight would have kept it whole.
+        late = {f'p/Late{i}Test': 'Late' for i in range(6)}
+        self.prepare(late, {})
+        known = self.root / 'src/test/java/p/KnownTest.java'
+        known.parent.mkdir(parents=True, exist_ok=True)
+        known.write_text('@QuarkusTest\nclass Fixture {}\n')
+        self.manifest.write_text('\n'.join(list(late) + ['p/KnownTest']) + '\n')
+        self.durations_path().write_text(json.dumps({'seconds': {'p/KnownTest': 100}}))
+        shards = [self.command(2, index).stdout.splitlines() for index in (1, 2)]
+        self.assertEqual(2, sum(1 for shard in shards if any('Late' in name for name in shard)))
+
+    def durations_path(self):
+        return self.root / 'test-durations.json'
 
     def test_invalid_durations_fail_before_emitting_a_manifest(self):
         for value in (0, -1, True, float('nan'), '2'):

@@ -1419,12 +1419,14 @@ public class GlueJsonHandler {
     private Response handleGetDatabases(JsonNode request, String region) {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
+        GlueDatabaseProjection projection = GlueDatabaseProjection.of(request.get("AttributesToGet"));
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
         BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListNamespaces", null, null, region);
         GlueService.Page<Database> page = catalogService.isDefaultCatalog(catalogId)
                 ? glueService.getDatabases(maxResults, nextToken)
                 : catalogService.getDatabases(catalogId, shown, maxResults, nextToken, region);
-        return Response.ok(pageResponse("DatabaseList", page.items(), page.nextToken())).build();
+        List<Object> databases = page.items().stream().map(projection::apply).toList();
+        return Response.ok(pageResponse("DatabaseList", databases, page.nextToken())).build();
     }
 
     private Integer readMaxResults(JsonNode request) {

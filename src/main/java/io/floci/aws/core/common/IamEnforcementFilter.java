@@ -8,7 +8,6 @@ import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
-import io.floci.aws.services.applicationautoscaling.DynamoDbRegistrationTarget;
 import io.floci.aws.services.cloudformation.CloudFormationDriftHandler;
 import io.floci.aws.services.cloudformation.CloudFormationDriftService;
 import io.floci.aws.services.cloudformation.provisioners.CfnDriftProjection;
@@ -2319,23 +2318,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // What it makes besides its targets (CreateFlowLogs' flow log) holds none of their keys.
                 resourceContexts = IamConditionContextResolver.withoutTargetKeys(operationAction, targetContexts);
             }
-            if ("ec2:TerminateInstances".equals(action)) {
-                resourceContexts = List.of(conditionContextResolver.ec2TerminationContext(
-                        resource, targetContexts.isEmpty() ? null : targetContexts.getFirst()));
-            } else if ("ec2".equals(credentialScope)) {
-                // Each EC2 resource is checked with its own aws:ResourceTag keys, as on AWS, rather
-                // than the first target's (ModifyVpcEndpoint, DeleteVpcEndpoints and the rest).
-                Optional<Map<String, List<String>>> ownTags = conditionContextResolver.ec2ResourceTags(resource);
-                if (ownTags.isPresent()) {
-                    resourceContexts = resourceContexts.stream()
-                            .map(base -> withResourceTags(base, ownTags.get()))
-                            .distinct()
-                            .toList();
-                }
-            } else if ("ssm:SendCommand".equals(action)) {
-                resourceContexts = resourceContexts.stream().map(base ->
-                        conditionContextResolver.ssmCommandResourceContext(resource, base, region, accountId)).toList();
-            }
             if (batchContexts != null && !batchContexts.isEmpty()) {
                 resourceContexts = new ArrayList<>();
                 for (Map<String, List<String>> targetContext : targetContexts) {
@@ -2517,15 +2499,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 policyRefusal(ctx, credentialScope, caller, akid, accountId, action, resource,
                                         denial.decided())),
                 akid, action, credentialScope, region);
-    }
-
-    /** {@code base} with its {@code aws:ResourceTag/} keys replaced by {@code tags}. */
-    private static Map<String, List<String>> withResourceTags(Map<String, List<String>> base,
-                                                              Map<String, List<String>> tags) {
-        Map<String, List<String>> context = base == null ? new HashMap<>() : new HashMap<>(base);
-        context.keySet().removeIf(key -> key.startsWith("aws:ResourceTag/"));
-        context.putAll(tags);
-        return context;
     }
 
     /**
@@ -3269,16 +3242,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             Map<String, List<String>> authenticationConditions) {
         authorizeAdditionalResource(authorizationHeader, action, resource, resourcePolicyDecision,
                 resourceOwnerAccountId, authenticationConditions, null, null);
-    }
-
-    /** Authorizes a secondary resource with signing facts and service-parsed request condition keys. */
-    public void authorizeAdditionalResource(String authorizationHeader, String action, String resource,
-                                              ResourcePolicyDecision resourcePolicyDecision,
-                                              String resourceOwnerAccountId,
-                                              Map<String, List<String>> authenticationConditions,
-                                              Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, authenticationConditions, null, requestConditions);
     }
 
     /**
@@ -4663,13 +4626,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
                              Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
-                             String resourceOwnerAccountId) {
-        return decideAs(caller, accountId, region, action, resource, conditionContext, resourcePolicyDecision,
-                resourceOwnerAccountId, null, requestConnection(), null);
-    }
-
-    private Decided decideAs(Caller caller, String accountId, String region, String action, String resource,
-                             Map<String, List<String>> conditionContext, ResourcePolicyDecision resourcePolicyDecision,
                              String resourceOwnerAccountId, RequestConnection connection) {
         return decideAs(caller, accountId, region, action, resource, conditionContext, resourcePolicyDecision,
                 resourceOwnerAccountId, null, connection, null);
@@ -4952,17 +4908,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         // ARNs the table renders take the request's partition, which a Region Floci does not know cannot be mapped to.
         return arnBuilder.buildResources(credentialScope, operation, ctx, region, accountId, requestPartition());
-    }
-
-    private static boolean isDynamoDbRegistration(String scope, String operation, ContainerRequestContext ctx) {
-        if (!"application-autoscaling".equals(scope) || !"application-autoscaling:RegisterScalableTarget".equals(operation)) {
-            return false;
-        }
-        JsonNode request = PassedRoles.jsonBody(ctx);
-        return request != null && request.path("ServiceNamespace").isString()
-                && request.path("ScalableDimension").isString()
-                && DynamoDbRegistrationTarget.supports(request.path("ServiceNamespace").stringValue(),
-                        request.path("ScalableDimension").stringValue());
     }
 
     /**

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,13 +11,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
+import java.security.MessageDigest;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
@@ -602,6 +611,36 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
             given().when().head("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200)
                     .header("x-amz-expiration", rule == null ? nullValue() : endsWith("rule-id=\"" + rule + "\""));
         });
+    }
+
+    /** The template decides both where S3 blocks customer provided keys by default and where it does not. */
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "me-south-1"})
+    void aBucketTakesCustomerKeysOnlyWhereItsTemplateDoesNotBlockThem(String region) throws Exception {
+        String bucket = "cfn-customer-keys-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+            { "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "BucketEncryption": { "ServerSideEncryptionConfiguration": [ {
+                "ServerSideEncryptionByDefault": { "SSEAlgorithm": "AES256" },
+                "BlockedEncryptionTypes": { "EncryptionType": [ "%s" ] } } ] } } } } }
+            """;
+        byte[] bytes = new byte[32];
+        String key = Base64.getEncoder().encodeToString(bytes);
+        String md5 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("MD5").digest(bytes));
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                     Region.of(region));
+             S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test",
+                     Region.of(region))) {
+            CfnStackWaits.createStack(cfn, bucket, template.formatted(bucket, "NONE"), "CREATE_COMPLETE");
+            PutObjectRequest put = PutObjectRequest.builder().bucket(bucket).key("secret")
+                    .sseCustomerAlgorithm("AES256").sseCustomerKey(key).sseCustomerKeyMD5(md5).build();
+            assertEquals("AES256", s3.putObject(put, RequestBody.fromString("taken")).sseCustomerAlgorithm());
+            s3.deleteObject(request -> request.bucket(bucket).key("secret"));
+
+            CfnStackWaits.updateStack(cfn, bucket, template.formatted(bucket, "SSE-C"), "UPDATE_COMPLETE");
+            assertAwsError("AccessDenied", 403, () -> s3.putObject(put, RequestBody.fromString("refused")));
+            CfnStackWaits.deleteStack(cfn, bucket);
+        }
     }
 
     /** A size and a tag that name nothing limit the rule to no object, where dropping them would take them all. */

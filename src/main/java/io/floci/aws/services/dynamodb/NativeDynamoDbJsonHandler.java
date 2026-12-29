@@ -4621,11 +4621,6 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private void addConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
-                                      double cu, DynamoDbAccessPath accessPath) {
-        addConsumedCapacity(response, request, tableName, cu, 0, accessPath);
-    }
-
-    private void addConsumedCapacity(ObjectNode response, JsonNode request, String tableName,
                                       double cu, double tableUnits, DynamoDbAccessPath accessPath) {
         String returnCC = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
         if ("NONE".equals(returnCC)) return;

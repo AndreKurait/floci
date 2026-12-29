@@ -18,11 +18,6 @@ public record VpcNetworkOwner(String accountId, String region, String vpcId) {
         return named(accountId) && named(region) && named(vpcId);
     }
 
-    /** Whether this and {@code other} are one VPC; never when either cannot be told. */
-    boolean sameVpcAs(VpcNetworkOwner other) {
-        return told() && equals(other);
-    }
-
     private static boolean named(String part) {
         return part != null && !part.isBlank();
     }

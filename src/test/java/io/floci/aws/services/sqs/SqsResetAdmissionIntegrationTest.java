@@ -1,17 +1,14 @@
 package io.floci.aws.services.sqs;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.SqsException;
 
-import java.net.URI;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -23,16 +20,12 @@ class SqsResetAdmissionIntegrationTest {
     @Inject
     SqsService service;
 
-    @TestHTTPResource
-    URI endpoint;
-
     @Test
     void sdkRejectsNewWorkDuringResetAndResumesAfterwards() {
         String name = "reset-sdk-" + UUID.randomUUID();
-        try (SqsClient client = SqsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("000000000000", "test")))
-                .overrideConfiguration(configuration -> configuration.retryPolicy(RetryPolicy.builder().numRetries(0).build()))
-                .build()) {
+        try (SqsClient client = AwsTestClients.create(SqsClient.builder()
+                        .overrideConfiguration(c -> c.retryPolicy(RetryPolicy.builder().numRetries(0).build())),
+                "000000000000", Region.US_EAST_1)) {
             try {
                 service.beforeReset();
                 SqsException failure = assertThrows(SqsException.class,

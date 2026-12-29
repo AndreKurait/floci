@@ -99,6 +99,24 @@ final class EcrLifecyclePreviewRegistry implements AutoCloseable {
         tags.remove(repository);
     }
 
+    /** Has {@code repository} in the catalog, with no image in it. */
+    void create(String repository) {
+        manifests.computeIfAbsent(repository, ignored -> new ConcurrentHashMap<>());
+    }
+
+    /** Stores {@code manifest} under {@code tag}, whatever it names, and returns its digest. */
+    String seed(String repository, String tag, String manifest) {
+        create(repository);
+        String digest = digest(manifest.getBytes(StandardCharsets.UTF_8));
+        manifests.get(repository).put(digest, manifest);
+        tags.computeIfAbsent(repository, ignored -> new ConcurrentHashMap<>()).put(tag, digest);
+        return digest;
+    }
+
+    List<String> catalog() {
+        return manifests.keySet().stream().sorted().toList();
+    }
+
     int imageCount(String repository) {
         return manifests.getOrDefault(repository, Map.of()).size();
     }
@@ -128,8 +146,7 @@ final class EcrLifecyclePreviewRegistry implements AutoCloseable {
                 return;
             }
             if ("/v2/_catalog".equals(path)) {
-                send(exchange, 200, JSON.writeValueAsString(Map.of("repositories",
-                        manifests.keySet().stream().sorted().toList())));
+                send(exchange, 200, JSON.writeValueAsString(Map.of("repositories", catalog())));
                 return;
             }
             if (path.endsWith("/tags/list")) {

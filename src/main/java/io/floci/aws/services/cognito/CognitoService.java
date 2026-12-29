@@ -6869,6 +6869,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return oauthEndpoint(poolId, "token");
     }
 
+    public String getAuthorizationEndpoint(String poolId) {
+        return oauthEndpoint(poolId, "authorize");
+    }
+
     public String getUserInfoEndpoint(String poolId) {
         return oauthEndpoint(poolId, "userInfo");
     }

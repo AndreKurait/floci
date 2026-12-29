@@ -6,19 +6,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.services.applicationautoscaling.model.PutScalingPolicyResponse;
-import software.amazon.awssdk.services.applicationautoscaling.model.ScalingActivity;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalingPolicy;
-import software.amazon.awssdk.services.cloudwatch.model.Dimension;
-import software.amazon.awssdk.services.cloudwatch.model.GetMetricStatisticsResponse;
 import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputDescription;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import tools.jackson.databind.JsonNode;
@@ -26,241 +21,210 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.services.dynamodb.DynamoDbOwnedScope.INDEX;
-import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static software.amazon.awssdk.services.dynamodb.model.AttributeValue.fromS;
 
-/** Real SDK traffic, published consumption and owned alarms must adjust only the selected capacity. */
+/** Real SDK traffic reaches CloudWatch, the owned alarms and the selected capacity alone, under one explicit clock. */
 @QuarkusTest
 @TestProfile(PolicyWorkloadClockProfile.class)
-@Timeout(120)
 class DynamoDbPolicyWorkloadIntegrationTest {
     @RegisterExtension
     final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("policy-workload-");
+
     @Inject
     PolicyWorkloadTimeline timeline;
+
     @Inject
     BeanManager beans;
-    private Instant minute;
-    private boolean selectedIndex;
-    private boolean selectedRead;
-    private ScalingPolicy initialPolicy;
-    private final Map<String, String> policyAlarms = new LinkedHashMap<>();
-    private ObjectNode initialConfiguration;
 
-    @BeforeEach
-    void reserveOwnedScopeAndDiscoverTheRealTable() {
-        DynamoDbOwnedScope.advanceToNextFiveMinuteWindow(timeline);
-        scope.createTable(3L, timeline, beans);
-        timeline.run("publisher");
-        scope.dynamo.putItem(request -> request.tableName(scope.table).item(item()));
-        timeline.advance(Duration.ofMinutes(5));
-        timeline.run("publisher");
-        minute = timeline.clock().instant();
+    private boolean index;
+    private boolean read;
+    private String metric;
+    private Map<String, AttributeValue> stored;
+
+    @ParameterizedTest
+    @Timeout(45)
+    @ValueSource(strings = {"table-read", "table-write", "index-read", "index-write"})
+    void nativeRequestsReachTheOwnedAlarmOnlyAfterTheirMeasuredMinuteCompletes(String path) {
+        openWindow(path, 5000);
+        Instant minute = timeline.clock().instant();
+        double expected = read ? index ? 1.0 : 2.0 : 5.0;
+        scope.metrics.putMetricAlarm(request -> request.alarmName(scope.policyName).namespace("AWS/DynamoDB")
+                .metricName(metric).dimensions(scope.dimensions(index)).statistic("Sum").period(60).evaluationPeriods(1)
+                .comparisonOperator("GreaterThanThreshold").threshold(expected / 2).actionsEnabled(false));
+        MetricAlarm initial = alarm();
+        assertTrue(initial.alarmArn().contains(":" + scope.account + ":alarm:"));
+        assertEquals(Set.copyOf(scope.dimensions(index)), Set.copyOf(initial.dimensions()));
+        assertEquals(List.of(), initial.alarmActions());
+        assertEquals("Sum", initial.statisticAsString());
+        assertEquals(60, initial.period());
+        assertEquals(1, initial.evaluationPeriods());
+        timeline.advance(Duration.ofSeconds(10));
+        if (read) {
+            readItem();
+        } else {
+            scope.dynamo.putItem(request -> request.tableName(scope.table).item(item("b", 5000)));
+        }
+        scope.assertMinute(metric, index, minute, expected);
+        timeline.advance(Duration.ofSeconds(50).minusNanos(1));
+        publishAndEvaluate();
+        assertEquals("OK", alarm().stateValueAsString());
+        timeline.advance(Duration.ofNanos(1));
+        publishAndEvaluate();
+        MetricAlarm evaluated = alarm();
+        assertEquals(initial.alarmArn(), evaluated.alarmArn());
+        assertEquals("ALARM", evaluated.stateValueAsString());
+        assertEquals(timeline.clock().instant(), evaluated.stateUpdatedTimestamp());
+        scope.assertMinute(metric, index, minute, expected);
+        scope.assertTableUnchanged();
+        assertTrue(Collections.disjoint(scope.wire.operations(), Set.of("PutMetricData", "SetAlarmState")));
     }
 
     @ParameterizedTest
+    @Timeout(120)
     @ValueSource(strings = {"table-read", "table-write", "index-read", "index-write"})
     void realConsumptionScalesOnlyItsRegisteredDimensionAfterCompletedHighAndLowWindows(String path) {
-        selectedRead = path.endsWith("read");
-        selectedIndex = path.startsWith("index");
-        String metric = selectedRead ? "ConsumedReadCapacityUnits" : "ConsumedWriteCapacityUnits";
-        double measuredSum = selectedRead ? 128.0 : 9000.0;
-        long scaledCapacity = selectedRead ? 4 : 215;
-        scope.registerTarget("table/" + scope.table + (selectedIndex ? "/index/" + INDEX : ""),
-                "dynamodb:" + (selectedIndex ? "index:" : "table:")
-                        + (selectedRead ? "ReadCapacityUnits" : "WriteCapacityUnits"), 300);
-        String resource = scope.resource;
-        String dimension = scope.dimension;
-        PutScalingPolicyResponse created = scope.scaling.putScalingPolicy(request -> request.serviceNamespace("dynamodb")
-                .resourceId(resource).scalableDimension(dimension).policyName(scope.policyName)
-                .policyType("TargetTrackingScaling").targetTrackingScalingPolicyConfiguration(config -> config
-                        .targetValue(70.0).predefinedMetricSpecification(spec -> spec.predefinedMetricType(
-                                selectedRead ? "DynamoDBReadCapacityUtilization" : "DynamoDBWriteCapacityUtilization"))));
-        scope.policyArn = created.policyARN();
-        assertNotNull(scope.policyArn);
-        assertTrue(scope.policyArn.contains(":" + scope.account + ":scalingPolicy:"));
-        List<ScalingPolicy> currentPolicies = scope.policies();
-        assertEquals(1, currentPolicies.size());
-        initialPolicy = currentPolicies.getFirst();
-        assertEquals(scope.policyArn, initialPolicy.policyARN());
-        initialPolicy.alarms().forEach(alarm -> {
-            assertNotNull(alarm.alarmName());
-            assertNotNull(alarm.alarmARN());
-            assertNull(policyAlarms.put(alarm.alarmName(), alarm.alarmARN()));
-        });
-        List<MetricAlarm> initialAlarms = scope.alarms();
-        TableDescription before = scope.describe();
-        initialConfiguration = stableConfiguration(scope.wire.lastResponse());
-        assertEquals(scope.initialTable.tableId(), before.tableId());
-        List<Executable> assertions = new ArrayList<>();
-        assertions.add(() -> assertManagedAlarms(initialAlarms, 3));
-        assertions.add(() -> assertNull(initialPolicy.targetTrackingScalingPolicyConfiguration().scaleInCooldown()));
-        assertions.add(() -> assertNull(initialPolicy.targetTrackingScalingPolicyConfiguration().scaleOutCooldown()));
+        openWindow(path, 127_900);
+        long scaledCapacity = read ? 4 : 215;
+        scope.registerTarget("table/" + scope.table + (index ? "/index/" + INDEX : ""), "dynamodb:"
+                + (index ? "index:" : "table:") + (read ? "ReadCapacityUnits" : "WriteCapacityUnits"), 300);
+        String policyArn = scope.scaling.putScalingPolicy(scope.targetTracking(70.0)).policyARN();
+        assertTrue(policyArn.contains(":" + scope.account + ":scalingPolicy:"));
+        List<ScalingPolicy> policies = scope.policies();
+        assertEquals(1, policies.size());
+        ScalingPolicy policy = policies.getFirst();
+        assertEquals(policyArn, policy.policyARN());
+        assertNull(policy.targetTrackingScalingPolicyConfiguration().scaleInCooldown());
+        assertNull(policy.targetTrackingScalingPolicyConfiguration().scaleOutCooldown());
+        scope.assertManagedAlarms(policy, scope.alarms(), 70, 3);
+        assertEquals(scope.initialTable.tableId(), scope.describe().tableId());
+        ObjectNode configuration = stableConfiguration(scope.wire.lastResponse());
+
         for (int high = 0; high < 2; high++) {
             Instant start = timeline.clock().instant();
             timeline.advance(Duration.ofSeconds(10));
             produceTraffic(high);
-            GetMetricStatisticsResponse measured = measured(metric, start);
-            assertions.add(() -> assertMetric(measured, start, measuredSum));
+            scope.assertMinute(metric, index, start, read ? 128.0 : 9000.0);
             timeline.advance(Duration.ofSeconds(50));
-            timeline.run("publisher");
-            timeline.run("evaluator");
-            long expected = high == 0 ? 3 : scaledCapacity;
-            collectPeriod(assertions, "high", high + 1, expected, false);
+            publishAndEvaluate();
+            assertPeriod(configuration, policy, high == 0 ? 3 : scaledCapacity, high);
         }
         for (int low = 1; low <= 15; low++) {
             Instant start = timeline.clock().instant();
             timeline.advance(Duration.ofMinutes(1));
             timeline.run("publisher");
-            GetMetricStatisticsResponse measured = measured(metric, start);
-            assertions.add(() -> assertMetric(measured, start, 0));
+            scope.assertMinute(metric, index, start, 0);
             timeline.run("evaluator");
-            long expected = low == 15 ? 1 : scaledCapacity;
-            collectPeriod(assertions, "idle", low, expected, low == 15);
+            assertPeriod(configuration, policy, low == 15 ? 1 : scaledCapacity, low == 15 ? 2 : 1);
         }
-        List<ScalingActivity> completed = scope.activities();
-        assertions.add(() -> assertEquals(2, completed.size(), "One actual scale-out and one actual scale-in"));
-        assertions.add(() -> assertTrue(completed.stream().allMatch(activity ->
-                "Successful".equals(activity.statusCodeAsString()) && resource.equals(activity.resourceId())
-                        && dimension.equals(activity.scalableDimensionAsString()))));
-        assertions.add(() -> assertEquals(List.of(initialPolicy), scope.policies()));
-        assertions.add(() -> assertEquals(scope.initialTargets, scope.targets()));
-        assertions.add(() -> assertTrue(Collections.disjoint(scope.wire.operations(),
-                Set.of("PutMetricData", "SetAlarmState", "UpdateTable"))));
-        assertAll("Real request consumption must drive the owned DynamoDB target-tracking policy", assertions);
+        assertTrue(scope.activities().stream().allMatch(activity -> "Successful".equals(activity.statusCodeAsString())
+                && scope.resource.equals(activity.resourceId())
+                && scope.dimension.equals(activity.scalableDimensionAsString())));
+        assertEquals(policies, scope.policies());
+        assertEquals(scope.initialTargets, scope.targets());
+        assertTrue(Collections.disjoint(scope.wire.operations(),
+                Set.of("PutMetricData", "SetAlarmState", "UpdateTable")));
+    }
+
+    /** Starts a five-minute window with an item in a table the publisher knows. */
+    private void openWindow(String path, int payload) {
+        read = path.endsWith("read");
+        index = path.startsWith("index");
+        metric = read ? "ConsumedReadCapacityUnits" : "ConsumedWriteCapacityUnits";
+        stored = item("a", payload);
+        Instant now = timeline.clock().instant();
+        timeline.advance(Duration.between(now, Instant.ofEpochSecond((now.getEpochSecond() / 300 + 1) * 300)));
+        scope.createTable(3L, timeline, beans);
+        timeline.run("publisher");
+        scope.dynamo.putItem(request -> request.tableName(scope.table).item(stored));
+        timeline.advance(Duration.ofMinutes(5));
+        timeline.run("publisher");
+    }
+
+    private void publishAndEvaluate() {
+        timeline.run("publisher");
+        timeline.run("evaluator");
     }
 
     private void produceTraffic(int minuteNumber) {
-        if (!selectedRead) {
-            for (int update = 0; update < 72; update++) {
-                String revision = Integer.toString(minuteNumber * 72 + update);
-                scope.dynamo.updateItem(request -> request.tableName(scope.table).key(Map.of("pk", value("owned")))
+        for (int request = 0; request < (read ? index ? 8 : 4 : 72); request++) {
+            if (read) {
+                readItem();
+            } else {
+                String revision = Integer.toString(minuteNumber * 72 + request);
+                scope.dynamo.updateItem(update -> update.tableName(scope.table).key(Map.of("pk", fromS("owned")))
                         .updateExpression("SET revision = :revision")
-                        .expressionAttributeValues(Map.of(":revision", value(revision))));
+                        .expressionAttributeValues(Map.of(":revision", fromS(revision))));
             }
-        } else if (selectedIndex) {
-            for (int read = 0; read < 8; read++) {
-                QueryResponse response = scope.dynamo.query(request -> request.tableName(scope.table).indexName(INDEX)
-                        .keyConditionExpression("gk = :group")
-                        .expressionAttributeValues(Map.of(":group", value("group"))));
-                assertEquals(List.of(item()), response.items());
-                assertEquals(1, response.count());
-                assertEquals(1, response.scannedCount());
-                assertTrue(response.lastEvaluatedKey().isEmpty());
-            }
+        }
+    }
+
+    private void readItem() {
+        if (index) {
+            QueryResponse response = scope.dynamo.query(request -> request.tableName(scope.table).indexName(INDEX)
+                    .keyConditionExpression("gk = :group").expressionAttributeValues(Map.of(":group", fromS("group"))));
+            assertEquals(List.of(stored), response.items());
+            assertEquals(1, response.count());
+            assertEquals(1, response.scannedCount());
+            assertTrue(response.lastEvaluatedKey().isEmpty());
         } else {
-            for (int read = 0; read < 4; read++) {
-                assertEquals(item(), scope.dynamo.getItem(request -> request.tableName(scope.table)
-                        .key(Map.of("pk", value("owned"))).consistentRead(true)).item());
-            }
+            assertEquals(stored, scope.dynamo.getItem(request -> request.tableName(scope.table)
+                    .key(Map.of("pk", fromS("owned"))).consistentRead(true)).item());
         }
     }
 
-    private void collectPeriod(List<Executable> assertions, String phase, int ordinal, long expectedCapacity,
-                               boolean lowComplete) {
+    /** That the selected capacity alone is {@code capacity}, after {@code activities} scalings. */
+    private void assertPeriod(ObjectNode configuration, ScalingPolicy policy, long capacity, int activities) {
         TableDescription current = scope.describe();
-        ObjectNode configuration = stableConfiguration(scope.wire.lastResponse());
-        Map<String, Long> capacities = capacities(current);
-        List<MetricAlarm> currentAlarms = scope.alarms();
-        List<ScalingActivity> currentActivities = scope.activities();
-        assertions.add(() -> assertEquals(expectedCapacity, capacities.get(scope.dimension)));
-        assertions.add(() -> assertTrue(capacities.entrySet().stream()
-                .filter(entry -> !scope.dimension.equals(entry.getKey())).allMatch(entry -> entry.getValue() == 3)));
-        assertions.add(() -> assertEquals(initialConfiguration, configuration,
-                "Full table metadata except selected capacity/warm fields and asynchronous size/count members"));
-        assertions.add(() -> assertManagedAlarms(currentAlarms, expectedCapacity));
-        if ("high".equals(phase) && ordinal == 1) {
-            assertions.add(() -> assertEquals(List.of(), currentActivities));
-        } else if (!lowComplete) {
-            assertions.add(() -> assertEquals(1, currentActivities.size()));
-        }
-        if (lowComplete) {
-            assertions.add(() -> assertEquals(2, currentActivities.size()));
-        }
+        assertEquals(configuration, stableConfiguration(scope.wire.lastResponse()),
+                "Full table metadata except selected capacity/warm fields and asynchronous size/count members");
+        ProvisionedThroughputDescription table = current.provisionedThroughput();
+        ProvisionedThroughputDescription focused = current.globalSecondaryIndexes().getFirst().provisionedThroughput();
+        Map<String, Long> expected = new HashMap<>(Map.of(
+                "dynamodb:table:ReadCapacityUnits", 3L, "dynamodb:table:WriteCapacityUnits", 3L,
+                "dynamodb:index:ReadCapacityUnits", 3L, "dynamodb:index:WriteCapacityUnits", 3L));
+        expected.put(scope.dimension, capacity);
+        assertEquals(expected, Map.of(
+                "dynamodb:table:ReadCapacityUnits", table.readCapacityUnits(),
+                "dynamodb:table:WriteCapacityUnits", table.writeCapacityUnits(),
+                "dynamodb:index:ReadCapacityUnits", focused.readCapacityUnits(),
+                "dynamodb:index:WriteCapacityUnits", focused.writeCapacityUnits()));
+        scope.assertManagedAlarms(policy, scope.alarms(), 70, capacity);
+        assertEquals(activities, scope.activities().size());
     }
 
-    private GetMetricStatisticsResponse measured(String metric, Instant start) {
-        return scope.metrics.getMetricStatistics(request -> request.namespace("AWS/DynamoDB").metricName(metric)
-                .dimensions(scope.dimensions(selectedIndex)).startTime(start).endTime(start.plusSeconds(59))
-                .period(60).statisticsWithStrings("Sum"));
-    }
-
-    private static void assertMetric(GetMetricStatisticsResponse response, Instant start, double sum) {
-        assertEquals(1, response.datapoints().size());
-        assertEquals(start, response.datapoints().getFirst().timestamp());
-        assertEquals(sum, response.datapoints().getFirst().sum());
-    }
-
-    private void assertManagedAlarms(List<MetricAlarm> current, long capacity) {
-        assertEquals(4, current.size());
-        assertEquals(policyAlarms, current.stream()
-                .collect(Collectors.toMap(MetricAlarm::alarmName, MetricAlarm::alarmArn)));
-        String consumed = selectedRead ? "ConsumedReadCapacityUnits" : "ConsumedWriteCapacityUnits";
-        String provisioned = selectedRead ? "ProvisionedReadCapacityUnits" : "ProvisionedWriteCapacityUnits";
-        Map<String, MetricAlarm> kinds = current.stream().collect(Collectors.toMap(
-                alarm -> alarm.metricName() + ":" + alarm.comparisonOperatorAsString(), alarm -> alarm));
-        assertEquals(Set.of(consumed + ":GreaterThanThreshold", consumed + ":LessThanThreshold",
-                provisioned + ":GreaterThanThreshold", provisioned + ":LessThanThreshold"), kinds.keySet());
-        for (MetricAlarm alarm : current) {
-            boolean usage = consumed.equals(alarm.metricName());
-            boolean high = "GreaterThanThreshold".equals(alarm.comparisonOperatorAsString());
-            assertEquals("AWS/DynamoDB", alarm.namespace());
-            assertEquals(scope.dimensions(selectedIndex).stream().collect(Collectors.toMap(Dimension::name, Dimension::value)),
-                    alarm.dimensions().stream().collect(Collectors.toMap(Dimension::name, Dimension::value)));
-            assertEquals(usage ? "Sum" : "Average", alarm.statisticAsString());
-            assertEquals(usage ? 60 : 300, alarm.period());
-            assertEquals(usage ? high ? 2 : 15 : 3, alarm.evaluationPeriods());
-            assertEquals(usage ? capacity * 60.0 * (high ? 70 : 50) / 100 : (double) capacity, alarm.threshold());
-            assertEquals(List.of(scope.policyArn), alarm.alarmActions());
-            assertTrue(alarm.actionsEnabled());
-            assertTrue(alarm.alarmArn().contains(":" + scope.account + ":alarm:"));
-        }
-    }
-
-    private static Map<String, Long> capacities(TableDescription current) {
-        Map<String, Long> values = new LinkedHashMap<>();
-        values.put("dynamodb:table:ReadCapacityUnits", current.provisionedThroughput().readCapacityUnits());
-        values.put("dynamodb:table:WriteCapacityUnits", current.provisionedThroughput().writeCapacityUnits());
-        values.put("dynamodb:index:ReadCapacityUnits", current.globalSecondaryIndexes().getFirst()
-                .provisionedThroughput().readCapacityUnits());
-        values.put("dynamodb:index:WriteCapacityUnits", current.globalSecondaryIndexes().getFirst()
-                .provisionedThroughput().writeCapacityUnits());
-        return values;
+    private MetricAlarm alarm() {
+        List<MetricAlarm> alarms = scope.alarms();
+        assertEquals(1, alarms.size());
+        return alarms.getFirst();
     }
 
     private ObjectNode stableConfiguration(JsonNode raw) {
         ObjectNode copy = ((ObjectNode) raw.get("Table")).deepCopy();
         copy.remove(List.of("ItemCount", "TableSizeBytes"));
-        for (JsonNode index : copy.path("GlobalSecondaryIndexes")) {
-            ((ObjectNode) index).remove(List.of("ItemCount", "IndexSizeBytes"));
+        for (JsonNode described : copy.path("GlobalSecondaryIndexes")) {
+            ((ObjectNode) described).remove(List.of("ItemCount", "IndexSizeBytes"));
         }
-        ObjectNode selected = selectedIndex ? (ObjectNode) copy.path("GlobalSecondaryIndexes").get(0) : copy;
+        ObjectNode selected = index ? (ObjectNode) copy.path("GlobalSecondaryIndexes").get(0) : copy;
         ((ObjectNode) selected.get("ProvisionedThroughput")).remove(List.of(
-                selectedRead ? "ReadCapacityUnits" : "WriteCapacityUnits",
+                read ? "ReadCapacityUnits" : "WriteCapacityUnits",
                 "LastIncreaseDateTime", "LastDecreaseDateTime", "NumberOfDecreasesToday"));
         if (selected.get("WarmThroughput") instanceof ObjectNode warm) {
-            warm.remove(selectedRead ? "ReadUnitsPerSecond" : "WriteUnitsPerSecond");
+            warm.remove(read ? "ReadUnitsPerSecond" : "WriteUnitsPerSecond");
         }
         return copy;
     }
 
-    private static Map<String, AttributeValue> item() {
-        return Map.of("pk", value("owned"), "gk", value("group"), "payload", value("a".repeat(127900)));
-    }
-
-    private static AttributeValue value(String value) {
-        return AttributeValue.builder().s(value).build();
+    private static Map<String, AttributeValue> item(String character, int payload) {
+        return Map.of("pk", fromS("owned"), "gk", fromS("group"), "payload", fromS(character.repeat(payload)));
     }
 }

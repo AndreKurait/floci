@@ -2,13 +2,13 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.elb.ElbClassicDnsRecordSource;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentStatus;
 import software.amazon.awssdk.services.codedeploy.model.InstanceTarget;
@@ -166,9 +166,8 @@ class CodeDeployClassicTrafficDockerIntegrationTest extends CodeDeployAgentDocke
     }
 
     private Traffic frontend(Fleet fleet) {
-        ElasticLoadBalancingClient elb = ElasticLoadBalancingClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).credentialsProvider(ADMIN)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        ElasticLoadBalancingClient elb = AwsTestClients.create(ElasticLoadBalancingClient.builder(), "test",
+                Region.US_EAST_1);
         cleanup.addFirst(elb::close);
         Instance instance = fleet.ec2().describeInstances(request -> request.instanceIds(fleet.targets().getFirst()))
                 .reservations().getFirst().instances().getFirst();

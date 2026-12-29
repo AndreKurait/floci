@@ -13,6 +13,7 @@ import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,11 +26,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -234,6 +237,33 @@ class StepFunctionsServiceKeyCheckTest {
         service.startExecution(MACHINE, "first", "{}", REGION);
 
         assertEquals(Duration.ofSeconds(300), startedDataKey().reusePeriod());
+    }
+
+    /**
+     * What a callback or a stop writes into an execution is encrypted with the execution's data key, which its role may
+     * no longer have once it falls due. Without data nothing is encrypted.
+     */
+    @Test
+    void aCallbackOrStopThatWritesDataNeedsTheExecutionsDataKey() {
+        create(KEY, key -> { });
+        String execution = service.startExecution(MACHINE, "first", "{}", REGION).getExecutionArn();
+        CompletableFuture<JsonNode> task = service.registerPendingToken("token", ACCOUNT, MACHINE, execution);
+        AwsException refused = new AwsException("KmsAccessDeniedException", "refused", 400);
+        doThrow(refused).when(executor).renewDataKeyIfDue(execution);
+
+        for (Executable request : List.<Executable>of(
+                () -> service.sendTaskSuccess("token", "{}"),
+                () -> service.sendTaskFailure("token", "out of stock", null),
+                () -> service.sendTaskFailure("token", null, "Orders.Rejected"),
+                () -> service.stopExecution(execution, "no longer needed", null))) {
+            assertEquals(refused, assertThrows(AwsException.class, request));
+        }
+        assertFalse(task.isDone());
+        assertEquals("RUNNING", service.describeExecution(execution).getStatus());
+
+        service.sendTaskFailure("token", null, null);
+        assertTrue(task.isCompletedExceptionally());
+        assertEquals("ABORTED", service.stopExecution(execution, null, null).getStatus());
     }
 
     @Test

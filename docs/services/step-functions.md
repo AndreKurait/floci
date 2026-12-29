@@ -247,7 +247,7 @@ that does not match the selected task account fails with
   `resourceType`, `resource`, `region`, and `parameters`. `parameters` is the resolved
   `Parameters` or `Arguments` payload, serialized as a JSON string. `timeoutInSeconds` and
   `heartbeatInSeconds` appear only when the state sets `TimeoutSeconds` or
-  `HeartbeatSeconds` as a literal number.
+  `HeartbeatSeconds`, as a number, a path or a JSONata expression.
   `resourceType` is the integrated service (`states`, `ecs`, `aws-sdk:sqs`) and `resource` the
   API with its suffix (`startExecution.sync:2`, `runTask.sync`), as AWS names them. A `.sync`
   Task (`states:startExecution.sync` and `.sync:2`, `ecs:runTask.sync`, the `elasticmapreduce:`
@@ -558,7 +558,9 @@ Standard workflows and five minutes for Express workflows. The Express limit app
 A `Task` that waits for a task token — an activity, or a `.waitForTaskToken` integration — has
 two independent bounds. `TimeoutSeconds` is the whole wait; `HeartbeatSeconds` is the longest gap
 allowed between two `SendTaskHeartbeat` calls, and every heartbeat pushes that gap forward, so a
-worker that reports as often as the definition asks runs until `TimeoutSeconds` runs out. Either
+worker that reports as often as the definition asks runs until `TimeoutSeconds` runs out. Both may
+come from the state's input, through `TimeoutSecondsPath` and `HeartbeatSecondsPath` or a JSONata
+expression, and are read before the task is scheduled. Either
 clock ends the state the same way: an `ActivityTimedOut` event — `TaskTimedOut` for a
 `.waitForTaskToken` integration — carrying `States.Timeout` and no cause, then an execution that
 reads `FAILED` with that same error. A `Catch` on a heartbeat expiry matches under
@@ -930,7 +932,10 @@ refused. A repeated `StartExecution` that returns the running execution starts n
 failed because it had insufficient privileges to run the specified code."
 
 The role is checked when an execution starts, each time it asks for a data key again ([above](#keys-kms-does-not-use)),
-and when it schedules an activity's task. The guide: "Adding kms:ViaService condition to an execution role can prevent
+and when it schedules an activity's task. `SendTaskSuccess`, and `SendTaskFailure` and `StopExecution` with an `error`
+or a `cause`, write data into the running execution, so they ask for its data key too when it is due: they are refused
+with `KmsAccessDeniedException` when the execution's role may no longer use the key, and the task keeps waiting. The
+guide: "Adding kms:ViaService condition to an execution role can prevent
 a new execution from starting or cause a running execution to fail." A permission taken away from a running
 execution's role fails it with `States.Runtime` at that next request. A nested `.sync` execution's output is
 not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says

@@ -9,16 +9,12 @@ import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -38,27 +34,14 @@ class CloudMapTagCommitTest {
                 .withStore("cloudmap-namespaces.json", namespaces).withStore("cloudmap-services.json", services),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), new RegionResolver(REGION, ACCOUNT),
                 JacksonConfig.jsonMapper(), null);
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        String namespaceId = service.createHttpNamespace("guarded", null, null, tags, REGION).getTargets()
+        String namespaceId = service.createHttpNamespace("guarded", null, null, tags(), REGION).getTargets()
                 .get("NAMESPACE");
         String namespaceArn = service.getNamespace(namespaceId).getArn();
-        String serviceArn = service.createService("guarded", namespaceId, null, null, null, null, null, null, tags,
+        String serviceArn = service.createService("guarded", namespaceId, null, null, null, null, null, null, tags(),
                 REGION).getArn();
-        doThrow(new IllegalStateException("the store refused the write")).when(namespaces).put(any(), any());
-        doThrow(new IllegalStateException("the store refused the write")).when(services).put(any(), any());
-
         for (String arn : List.of(namespaceArn, serviceArn)) {
-            assertThrows(IllegalStateException.class,
-                    () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")), arn);
-            assertEquals(tags, service.storedTags(arn), arn);
-            assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")), arn);
-            assertEquals(tags, service.storedTags(arn), arn);
+            assertRefusedWritesLeaveTags(refusals(namespaces, services), tags -> service.tagResource(arn, tags),
+                    keys -> service.untagResource(arn, keys), () -> service.storedTags(arn));
         }
-
-        doCallRealMethod().when(namespaces).put(any(), any());
-        service.untagResource(namespaceArn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(namespaceArn));
     }
 }

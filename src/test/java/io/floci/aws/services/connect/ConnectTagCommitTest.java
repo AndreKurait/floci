@@ -8,15 +8,9 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
@@ -34,43 +28,12 @@ class ConnectTagCommitTest {
         instances = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = new ConnectService(new InMemoryStorageFactory(ACCOUNT).withStore("connect-instances.json", instances),
                 new RegionResolver(REGION, ACCOUNT), mock(IamService.class));
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        arn = service.createInstance("CONNECT_MANAGED", "tagged", null, true, false, tags, REGION).getArn();
+        arn = service.createInstance("CONNECT_MANAGED", "tagged", null, true, false, tags(), REGION).getArn();
     }
 
     @Test
     void aRefusedTagWriteLeavesTheStoredTags() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(REGION, arn, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTags(REGION, arn));
-    }
-
-    @Test
-    void aRefusedUntagLeavesTheTagInPlaceForTheNextAuthorization() {
-        refuseWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, arn, List.of("owner", "env")));
-
-        assertEquals(Map.of("owner", "platform", "env", "prod"), service.listTags(REGION, arn));
-    }
-
-    @Test
-    void aWriteAfterARefusedOneStartsFromTheStoredTags() {
-        refuseWrites();
-        assertThrows(IllegalStateException.class, () -> service.tagResource(REGION, arn, Map.of("env", "dev")));
-        doCallRealMethod().when(instances).put(any(), any());
-
-        service.untagResource(REGION, arn, List.of("owner"));
-
-        assertEquals(Map.of("env", "prod"), service.listTags(REGION, arn));
-    }
-
-    private void refuseWrites() {
-        doThrow(new IllegalStateException("the instance store refused the write")).when(instances).put(any(), any());
+        assertRefusedWritesLeaveTags(refusals(instances), tags -> service.tagResource(REGION, arn, tags),
+                keys -> service.untagResource(REGION, arn, keys), () -> service.listTags(REGION, arn));
     }
 }

@@ -3997,9 +3997,9 @@ is checked on `arn:aws:s3:::bucket//email.txt`. `DeleteObjects` names its keys i
 filter does not read, so S3 checks each key itself. S3 runs only what botocore routes, so the operation that runs is
 the one checked: `SelectObjectContent` is `POST ?select&select-type=2` and reads the current version, and a tagging
 ARN is decoded once, as the Go SDK encodes it. An S3 Control route Floci does not serve reaches no handler. A request two operations' routes take
-alike, none outranking the other, as one naming two of S3's sub-resources, runs as whichever its handler picks, so
-it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no handler of its
-own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
+alike, neither naming all the other needs, as one naming two of S3's sub-resources, runs as whichever its handler
+picks, so it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no
+handler of its own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
 a `HEAD` of a function. A path no model
 gives is not checked, and an unsigned request on one is not refused. A path a service's model gives, sent with a
 method it does not give there, is no operation of the service, so no action covers it: the request is refused with
@@ -5302,6 +5302,7 @@ These identities always bypass enforcement (backward-compatible defaults):
 | Inactive access key | **Rejected** the same way, until the key is activated again |
 | Bearer token on a Bedrock or Bedrock Runtime route that is no usable Amazon Bedrock API key | **Rejected** with `403 UnrecognizedClientException` (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)) |
 | Bearer token on an HTTP ingestion endpoint of CloudWatch Logs that is no usable CloudWatch Logs API key | **Rejected** with `401 UnrecognizedClientException` (see [CloudWatch Logs API keys](#cloudwatch-logs-api-keys)) |
+| Temporary credentials of a role or user that was deleted since | **Rejected** as a key that exists nowhere, `sts:GetCallerIdentity` included, whatever a resource's policy allows and also once a role or user of the same name exists again: AWS's evaluation suite [records](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam/check_session_of_a_deleted_role_against_resource_policies.py) an invalid token for each request of a deleted role's session. Credentials that Floci gives a workload without an end, such as those of a Lambda execution environment, go on as the role that has the name now |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3, rather than as a key that exists nowhere, for as long as Floci still holds the session |
 | `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is (see [Unsigned requests](#unsigned-requests)) |
 | Credential the filter cannot map to policies, such as a session carrying no role ARN | Allowed: it is a real credential, so rejecting it would refuse an authenticated caller |
@@ -8074,6 +8075,7 @@ the emulator cannot reason about:
 | `sts:GetCallerIdentity` | No policy is evaluated: AWS returns caller identity even when a policy denies it. The credential is still checked: a key that exists nowhere or is inactive, an expired session, or a header with no readable credential is refused as below. |
 | Access key that exists nowhere | **Rejected** with `403`, in each protocol's own vocabulary: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. Allowing it would let any string authorize the request. A presigned POST is the exception: its credential is in the form body, so a key that exists nowhere, or a credential that cannot be read, is left to S3's own presigned-POST check, and uploads as an unsigned request would when that check is off. An inactive key or an expired session is refused there as everywhere else. |
 | Inactive access key | **Rejected** the same way: a deactivated key can no longer be used by API calls until it is activated again. |
+| Temporary credentials of a role or user that was deleted since | **Rejected** the same way, also once a role or user of the same name exists again (see [above](#bypass-rules)). |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
 | `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone, and a declared REST management route also rejects unreadable Basic or Bearer headers, with modeled Bearer operations retaining their token contract. Endpoint-owned alternative authentication remains separate. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
@@ -8351,7 +8353,7 @@ change how the other AWS-compatible APIs are configured or authorized.
 
 `Verify` also takes a proof signed by an IAM user: with its access key and an empty `sessionToken`, or with a
 session of GetSessionToken and its token. The answer has `kind` `USER`, the user's ARN and unique ID as
-`principalArn` and `principalId`, no role fields, and `expiresAt` only for a session. An inactive key, a deleted
+`principalArn` and `principalId`, no role fields, and `expiresAt` and `issuedAt` only for a session. An inactive key, a deleted
 user and a session of the account's root are refused. And it takes one signed by a Lambda function with the credentials
 of its execution role: `kind` is `LAMBDA_EXECUTION`, the role fields are those of that role, and `expiresAt` is one hour
 from the answer. `Verify` asks for no more than for every other session: that Floci still has it, and that the role
@@ -8371,7 +8373,12 @@ session: `sessionPolicy` is the inline policy document as a string, just as the 
 `sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. `sessionTags` is an object
 with the session's tags, those that came along from the session that assumed the role included, for a consumer that
 decides on `aws:PrincipalTag`; the tags of the role itself are read from IAM. Each is omitted when the
-session has none, and `Lookup` never returns them. Consumers must
+session has none, and `Lookup` never returns them. `issuedAt` is the time that Floci's own policy evaluation uses as
+the session's `aws:TokenIssueTime`, so that a consumer can apply the policy with which the IAM console revokes the
+sessions of a role. A function keeps its credentials, so for `LAMBDA_EXECUTION` it is the time when its execution
+environment got them, even though `expiresAt` moves on with each answer; the same holds for the session of a job. It is
+omitted for a user's access key and for a session stored before Floci kept the time, and `Lookup` never returns it.
+Consumers must
 apply their own authorization and inspect current public IAM policies and
 permissions boundaries.
 

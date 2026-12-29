@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
@@ -16,6 +17,7 @@ import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,6 +29,8 @@ import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.cloudformation.CloudFormationCloudWatchAlarmIntegrationTest.ROLLBACK_TEMPLATE;
 import static io.floci.aws.testing.CfnRequests.cfn;
@@ -71,6 +75,9 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
             "Value null at 'stackName' failed to satisfy constraint: Member must not be null";
     private static final String CW_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260908/us-east-1/monitoring/aws4_request";
+
+    @Inject
+    CloudFormationService service;
 
     @InjectSpy
     CloudWatchDashboardsService dashboardsService;
@@ -323,6 +330,67 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 .extract().path("GetDashboardResponse.GetDashboardResult.DashboardBody");
             assertTrue(body.contains("Before") && !body.contains("After"), body);
         } finally {
+            cfn("DeleteStack", stackName).when().post("/");
+        }
+    }
+
+    /** A delete accepted during a continued rollback waits for the last rollback event and keeps its own token. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deleteWaitsForTheContinuedRollbackAndKeepsItsOwnToken(boolean restoreFailsAgain) throws Exception {
+        String stackName = "cur-deferred-delete-" + Long.toString(System.nanoTime(), 36);
+        CountDownLatch restoring = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ArgumentMatcher<String> preUpdateBody = body -> body != null && body.contains("Before");
+        try {
+            String stackId = XmlParser.extractFirst(cfn("CreateStack", stackName)
+                    .formParam("TemplateBody", dashboardTemplate(stackName, "Before", false))
+                    .when().post("/").then().statusCode(200).extract().asString(), "StackId", null);
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+            doThrow(new IllegalStateException("first restore fails"))
+                    .doAnswer(invocation -> {
+                        restoring.countDown();
+                        assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the restore");
+                        if (restoreFailsAgain) {
+                            throw new IllegalStateException("continued restore also fails");
+                        }
+                        return invocation.callRealMethod();
+                    })
+                    .when(dashboardsService).putDashboard(eq(stackName), argThat(preUpdateBody), anyMap(), anyString());
+            cfn("UpdateStack", stackName).formParam("TemplateBody", dashboardTemplate(stackName, "After", true))
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
+            int before = events(stackId).size();
+
+            cfn("ContinueUpdateRollback", stackName).formParam("ClientRequestToken", "continued-rollback-token")
+                    .when().post("/").then().statusCode(200);
+            assertTrue(restoring.await(10, TimeUnit.SECONDS), "the continued rollback never reached the restore");
+            cfn("DeleteStack", stackName).formParam("ClientRequestToken", "deferred-delete-token")
+                    .when().post("/").then().statusCode(200);
+            // DescribeStacks reports a delete once it is accepted. The stack itself still rolls back.
+            CfnStackWaits.awaitStatus(stackId, "DELETE_IN_PROGRESS");
+            Stack stack = service.describeStacks(stackId, "us-east-1").getFirst();
+            assertEquals("UPDATE_ROLLBACK_IN_PROGRESS", stack.getStatus());
+            assertEquals("continued-rollback-token", stack.getClientRequestToken());
+            assertTrue(events(stackId).stream()
+                    .noneMatch(event -> "deferred-delete-token".equals(event.get("ClientRequestToken"))));
+
+            release.countDown();
+            CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
+            List<Map<String, String>> events = events(stackId);
+            events = events.subList(0, events.size() - before).reversed();
+            List<String> statuses = events.stream().map(event -> event.get("ResourceStatus")).toList();
+            int rolledBack = statuses.indexOf(
+                    restoreFailsAgain ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_ROLLBACK_COMPLETE");
+            assertTrue(rolledBack >= 0 && rolledBack < statuses.indexOf("DELETE_IN_PROGRESS"), events.toString());
+            for (Map<String, String> event : events) {
+                assertEquals(event.get("ResourceStatus").startsWith("DELETE_")
+                        ? "deferred-delete-token" : "continued-rollback-token", event.get("ClientRequestToken"));
+            }
+            assertTrue(events.stream().anyMatch(event -> "Dashboard".equals(event.get("LogicalResourceId"))
+                    && "DELETE_COMPLETE".equals(event.get("ResourceStatus"))));
+        } finally {
+            release.countDown();
             cfn("DeleteStack", stackName).when().post("/");
         }
     }

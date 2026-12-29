@@ -2024,7 +2024,7 @@ class RoleResourceAccessAuthorizerTest {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         IamConditionContextResolver reading = new IamConditionContextResolver(none(), none(), none(), none(), none(),
-                none(), none(), new RequestContext(), new RegionResolver("us-east-1", ACCOUNT),
+                none(), none(), none(), new RequestContext(), new RegionResolver("us-east-1", ACCOUNT),
                 mock(EmulatorConfig.class), null, mock(ResolvedServiceCatalog.class));
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, new ResourceArnBuilder(), reading, new PassedRoleLookups(iamService, List.of()));

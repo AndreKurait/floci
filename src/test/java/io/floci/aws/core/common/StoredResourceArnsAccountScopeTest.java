@@ -162,7 +162,7 @@ class StoredResourceArnsAccountScopeTest {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         when(spellings.iterator()).thenAnswer(call -> List.<RequestConditionSpelling>of().iterator());
-        return new IamConditionContextResolver(null, null, null, null, null, spellings, instance, requestContext,
+        return new IamConditionContextResolver(null, null, null, null, null, spellings, instance, null, requestContext,
                 regions, config, null, serviceCatalog);
     }
 

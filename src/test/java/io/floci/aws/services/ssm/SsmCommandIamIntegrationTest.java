@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -15,9 +16,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
@@ -261,10 +259,7 @@ class SsmCommandIamIntegrationTest {
         String name = "command-iam-" + UUID.randomUUID();
         SsmClient admin = client("test", "test");
         cleanup.register(admin::close);
-        Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
         cleanup.register(ec2::close);
         String instance = ec2.runInstances(request -> request.imageId("ami-0abcdef1234567890")
                 .instanceType("t3.micro").minCount(1).maxCount(1)
@@ -318,10 +313,7 @@ class SsmCommandIamIntegrationTest {
     }
 
     private SsmClient client(String access, String secret) {
-        return SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(access, secret)))
-                .build();
+        return AwsTestClients.create(SsmClient.builder(), access, secret, Region.US_EAST_1);
     }
 
     private record Fixture(SsmClient admin, String name, String instance) {

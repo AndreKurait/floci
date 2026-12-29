@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,7 +10,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.eks.EksClient;
@@ -133,9 +133,7 @@ class EksAccessEntryUpdateSdkTest {
     }
 
     static EksClient client(URI endpoint, String region, String key, String secret) {
-        return EksClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(key, secret)))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(EksClient.builder(), key, secret, Region.of(region));
     }
 
     /** All native fixtures own actual roles, VPC subnets and the parent cluster; no compute is enabled. */
@@ -151,10 +149,8 @@ class EksAccessEntryUpdateSdkTest {
         Fixture(URI endpoint, String region) {
             StaticCredentialsProvider credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test"));
             eks = client(endpoint, region, ACCOUNT, "test");
-            iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(region)).credentialsProvider(credentials)
-                    .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-            ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.of(region)).credentialsProvider(credentials)
-                    .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+            iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.of(region));
+            ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(region));
             try {
                 String clusterRole = role("cluster", "/");
                 principal = role("principal", "/ci/access-policies/");

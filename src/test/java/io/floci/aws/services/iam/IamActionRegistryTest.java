@@ -4,12 +4,8 @@ import io.floci.aws.core.common.AwsProtocolClaimFilter;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.SignedServiceRoute;
 import io.floci.aws.core.common.WireProtocol;
-import io.floci.aws.services.appconfig.AppConfigDataController;
-import io.floci.aws.services.iot.IotController;
-import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -28,13 +24,13 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,17 +49,12 @@ class IamActionRegistryTest {
 
     @Test
     void iotJobDeletionFollowsItsMatchedRouteAndIgnoresActionSpoofing() {
-        ResourceInfo info = Mockito.mock(ResourceInfo.class);
-        Mockito.doReturn(IotController.class).when(info).getResourceClass();
-        when(info.getResourceMethod()).thenReturn(Arrays.stream(IotController.class.getMethods())
-                .filter(method -> method.getName().equals("deleteJob")).findFirst().orElseThrow());
-        assertEquals("iot:DeleteJob", registry.resolveMatchedRoute("iot", info));
-        assertNull(registry.resolveMatchedRoute("other", info));
         MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
         query.putSingle("Action", "ListJobs");
         ContainerRequestContext context = mockCtx("DELETE", "/jobs/owned%5Fjob", query, null, "");
         when(context.getHeaderString("X-Amz-Target")).thenReturn("IoT.ListJobs");
         assertEquals("iot:DeleteJob", registry.resolveRoute("iot", context));
+        assertNull(registry.resolveRoute("other", context));
     }
 
     /**
@@ -307,14 +298,14 @@ class IamActionRegistryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"startConfigurationSession,StartConfigurationSession", "getLatestConfiguration,GetLatestConfiguration"})
-    void matchedAppConfigDataMethodsKeepTheAppConfigPermissionNamespace(String method, String operation) {
-        ResourceInfo info = Mockito.mock(ResourceInfo.class);
-        Mockito.doReturn(AppConfigDataController.class).when(info).getResourceClass();
-        when(info.getResourceMethod()).thenReturn(Arrays.stream(AppConfigDataController.class.getMethods())
-                .filter(candidate -> candidate.getName().equals(method)).findFirst().orElseThrow());
-        assertEquals("appconfig:" + operation, registry.resolveMatchedRoute("appconfig", info));
-        assertNull(registry.resolveMatchedRoute("s3", info));
+    @CsvSource({"POST,/configurationsessions,StartConfigurationSession",
+            "GET,/_appconfigdata/configuration,GetLatestConfiguration"})
+    void matchedAppConfigDataMethodsKeepTheAppConfigPermissionNamespace(String method, String path, String operation) {
+        ContainerRequestContext context = mockCtx(method, path, new MultivaluedHashMap<>(), null, "");
+        // The prefix GetLatestConfiguration is routed under, which its filter leaves on the request.
+        when(context.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY))
+                .thenReturn(path.startsWith("/_appconfigdata/") ? "/_appconfigdata" : null);
+        assertEquals("appconfig:" + operation, registry.resolveRoute("appconfig", context));
     }
 
     @ParameterizedTest
@@ -928,11 +919,15 @@ class IamActionRegistryTest {
         assertEquals("s3:ListObjectAnnotations", s3Action("GET", "/bucket/key", "annotation"));
         assertEquals("s3:PutObjectAnnotation", s3Action("PUT", "/bucket/key", "annotation"));
         assertEquals("s3:DeleteObjectAnnotation", s3Action("DELETE", "/bucket/key", "annotation"));
+        // S3 serves an empty name as one, and every HEAD of an object as HeadObject.
+        assertEquals("s3:GetObjectAnnotation", s3Action("GET", "/bucket/key", "annotation", "annotationName="));
+        assertEquals("s3:GetObject", s3Action("HEAD", "/bucket/key", "annotation"));
     }
 
     @Test
     void s3VersionedObjectRequestsResolveToTheVersionActions() {
         assertEquals("s3:GetObjectVersion", s3Action("GET", "/bucket/key", "versionId=v1"));
+        assertEquals("s3:GetObjectVersion", s3Action("HEAD", "/bucket/key", "versionId=v1"));
         assertEquals("s3:DeleteObjectVersion", s3Action("DELETE", "/bucket/key", "versionId=v1"));
         assertEquals("s3:GetObjectVersionAcl", s3Action("GET", "/bucket/key", "acl", "versionId=v1"));
         assertEquals("s3:PutObjectVersionAcl", s3Action("PUT", "/bucket/key", "acl", "versionId=v1"));
@@ -1190,12 +1185,16 @@ class IamActionRegistryTest {
 
     /** The action of an S3 request whose query names {@code params}, each {@code name} or {@code name=value}. */
     private String s3Action(String method, String path, String... params) {
+        return registry.resolve("s3", s3Request(method, path, params));
+    }
+
+    private static ContainerRequestContext s3Request(String method, String path, String... params) {
         MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
         for (String param : params) {
             int eq = param.indexOf('=');
             query.add(eq < 0 ? param : param.substring(0, eq), eq < 0 ? "" : param.substring(eq + 1));
         }
-        return registry.resolve("s3", mockCtx(method, path, query, null, ""));
+        return mockCtx(method, path, query, null, "");
     }
 
     private static ContainerRequestContext mockCtx(String method, String path,
@@ -1227,35 +1226,44 @@ class IamActionRegistryTest {
         return ctx;
     }
 
+    /**
+     * A request naming two of S3's sub-resources is the request of no one operation, whichever of them S3 runs, also
+     * when one of them takes a parameter more. It has an action all the same, as one with none would pass before it is
+     * refused for being two.
+     */
     @ParameterizedTest
-    @CsvSource({"createReusableDelegationSet,CreateReusableDelegationSet",
-            "getReusableDelegationSet,GetReusableDelegationSet",
-            "listReusableDelegationSets,ListReusableDelegationSets",
-            "deleteReusableDelegationSet,DeleteReusableDelegationSet"})
-    void matchedDelegationSetMethodsResolveTheirOwnActions(String method, String operation) {
-        ResourceInfo info = Mockito.mock(ResourceInfo.class);
-        Mockito.doReturn(Route53Controller.class).when(info).getResourceClass();
-        when(info.getResourceMethod()).thenReturn(Arrays.stream(Route53Controller.class.getMethods())
-                .filter(candidate -> candidate.getName().equals(method)).findFirst().orElseThrow());
-        assertEquals("route53:" + operation, registry.resolveMatchedRoute("route53", info));
-        assertNull(registry.resolveMatchedRoute("s3", info));
+    @CsvSource({"GET,/bucket/key,acl,tagging", "PUT,/bucket/key,acl,tagging", "GET,/bucket/key,acl,uploadId=u1",
+            "GET,/bucket/key,acl,retention", "DELETE,/bucket/key,annotation,uploadId=u1",
+            "POST,/bucket/key,uploads,restore", "GET,/bucket/key,tagging,annotation&annotationName=n",
+            "POST,/bucket/key,restore,select&select-type=2", "GET,/bucket,policy,metrics&id=1",
+            "PUT,/bucket,cors,policy", "PUT,/bucket,requestPayment,accelerate",
+            "GET,/bucket,location,accelerate", "PUT,/bucket,requestPayment,replication",
+            "GET,/bucket,location,replication", "DELETE,/bucket,website,replication", "PUT,/bucket,replication,acl",
+            "DELETE,/bucket,replication,tagging", "PUT,/bucket,accelerate,acl"})
+    void dispatchSelectionKeepsAmbiguousS3RoutesFlaggedForAdmission(String method, String path, String one, String other) {
+        String[] both = (one + "&" + other).split("&");
+        assertTrue(IamActionRegistry.ambiguousRoute("s3", s3Request(method, path, both)));
+        assertNotNull(s3Action(method, path, both));
     }
 
-    @Test
-    void dispatchSelectionKeepsAmbiguousS3RoutesFlaggedForAdmission() {
-        MultivaluedMap<String, String> objectQuery = new MultivaluedHashMap<>();
-        objectQuery.add("acl", "");
-        objectQuery.add("tagging", "");
-        ContainerRequestContext object = mockCtx("GET", "/bucket/key", objectQuery, null, "");
-        assertEquals("s3:GetObjectTagging", registry.resolveRoute("s3", object));
-        assertTrue(IamActionRegistry.ambiguousRoute("s3", object));
-
-        MultivaluedMap<String, String> bucketQuery = new MultivaluedHashMap<>();
-        bucketQuery.add("cors", "");
-        bucketQuery.add("policy", "");
-        ContainerRequestContext bucket = mockCtx("PUT", "/bucket", bucketQuery, null, "");
-        assertEquals("s3:PutBucketPolicy", registry.resolveRoute("s3", bucket));
-        assertTrue(IamActionRegistry.ambiguousRoute("s3", bucket));
+    /**
+     * One that no operation of the method has is no sub-resource there, and says nothing of the action. Nor does the
+     * uploadId of a POST that names a sub-resource, which S3 runs before it looks for an upload to complete. A
+     * {@code select} without its type is none, so that upload is completed.
+     */
+    @ParameterizedTest
+    @CsvSource({"DELETE,/bucket/key,acl,tagging,DeleteObjectTagging",
+            "DELETE,/bucket/key.txt,accelerate,tagging,DeleteObjectTagging",
+            "PUT,/bucket,uploads,accelerate,PutAccelerateConfiguration",
+            "PUT,/bucket,uploads,replication,PutReplicationConfiguration",
+            "DELETE,/bucket,requestPayment,replication,PutReplicationConfiguration",
+            "POST,/bucket/key,uploadId=u1,restore,RestoreObject",
+            "POST,/bucket/key,uploadId=u1,select&select-type=2,GetObject",
+            "POST,/bucket/key,select,uploadId=u1,PutObject"})
+    void aSubresourceTheMethodHasNotChoosesNoAction(String method, String path, String inert, String named, String action) {
+        String[] both = (inert + "&" + named).split("&");
+        assertFalse(IamActionRegistry.ambiguousRoute("s3", s3Request(method, path, both)));
+        assertEquals("s3:" + action, s3Action(method, path, both));
     }
 
     @Test
@@ -1268,104 +1276,5 @@ class IamActionRegistryTest {
         assertEquals("s3:ListTagsForResource", registry.resolveRoute("s3", control));
         assertTrue(IamActionRegistry.isS3ControlRequest("s3", control));
         assertFalse(IamActionRegistry.ambiguousRoute("s3", control));
-    }
-
-    @Test
-    void s3ObjectSubresourcesFollowTheOrderTheControllerDispatchesThem() {
-        assertEquals("s3:GetObjectTagging", s3Action("GET", "/bucket/key", "acl", "tagging"));
-        assertEquals("s3:PutObjectTagging", s3Action("PUT", "/bucket/key", "acl", "tagging"));
-        assertEquals("s3:ListMultipartUploadParts", s3Action("GET", "/bucket/key", "acl", "uploadId=u1"));
-        assertEquals("s3:GetObjectRetention", s3Action("GET", "/bucket/key", "acl", "retention"));
-        assertEquals("s3:DeleteObjectTagging", s3Action("DELETE", "/bucket/key", "acl", "tagging"));
-        assertEquals("s3:DeleteObjectAnnotation", s3Action("DELETE", "/bucket/key", "annotation", "uploadId=u1"));
-        assertEquals("s3:PutObject", s3Action("POST", "/bucket/key", "uploads", "restore"));
-        assertEquals("s3:RestoreObject", s3Action("POST", "/bucket/key", "restore", "uploadId=u1"));
-        assertEquals("s3:GetObject", s3Action("POST", "/bucket/key", "select", "uploadId=u1"));
-    }
-
-    @Test
-    void s3AccelerateYieldsToSubresourcesDispatchedFirst() {
-        MultivaluedMap<String, String> withRequestPayment = new MultivaluedHashMap<>();
-        withRequestPayment.add("requestPayment", "");
-        withRequestPayment.add("accelerate", "");
-        assertEquals("s3:PutBucketRequestPayment",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", withRequestPayment, null, "")));
-        MultivaluedMap<String, String> withLocation = new MultivaluedHashMap<>();
-        withLocation.add("location", "");
-        withLocation.add("accelerate", "");
-        assertEquals("s3:GetBucketLocation",
-                registry.resolve("s3", mockCtx("GET", "/bucket", withLocation, null, "")));
-        // uploads is a GET-only dispatch branch; on PUT it is inert and accelerate executes,
-        // so the mapping must still claim the request there.
-        MultivaluedMap<String, String> withUploads = new MultivaluedHashMap<>();
-        withUploads.add("uploads", "");
-        withUploads.add("accelerate", "");
-        assertEquals("s3:PutAccelerateConfiguration",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", withUploads, null, "")));
-    }
-
-    @Test
-    void s3ReplicationYieldsToSubresourcesDispatchedFirst() {
-        // The first dispatched subresource determines the required permission.
-        MultivaluedMap<String, String> withRequestPayment = new MultivaluedHashMap<>();
-        withRequestPayment.add("requestPayment", "");
-        withRequestPayment.add("replication", "");
-        assertEquals("s3:PutBucketRequestPayment",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", withRequestPayment, null, "")));
-        MultivaluedMap<String, String> withLocation = new MultivaluedHashMap<>();
-        withLocation.add("location", "");
-        withLocation.add("replication", "");
-        assertEquals("s3:GetBucketLocation",
-                registry.resolve("s3", mockCtx("GET", "/bucket", withLocation, null, "")));
-        // The DELETE chain dispatches website ahead of replication.
-        MultivaluedMap<String, String> withWebsite = new MultivaluedHashMap<>();
-        withWebsite.add("website", "");
-        withWebsite.add("replication", "");
-        assertEquals("s3:DeleteBucketWebsite",
-                registry.resolve("s3", mockCtx("DELETE", "/bucket", withWebsite, null, "")));
-        // requestPayment has no DELETE dispatch branch; it is inert there and
-        // replication executes, so the mapping must still claim the request.
-        MultivaluedMap<String, String> deleteWithRequestPayment = new MultivaluedHashMap<>();
-        deleteWithRequestPayment.add("requestPayment", "");
-        deleteWithRequestPayment.add("replication", "");
-        assertEquals("s3:PutReplicationConfiguration",
-                registry.resolve("s3", mockCtx("DELETE", "/bucket", deleteWithRequestPayment, null, "")));
-        // uploads is a GET-only dispatch branch; on PUT it is inert and replication
-        // executes, so the mapping must still claim the request there.
-        MultivaluedMap<String, String> putWithUploads = new MultivaluedHashMap<>();
-        putWithUploads.add("uploads", "");
-        putWithUploads.add("replication", "");
-        assertEquals("s3:PutReplicationConfiguration",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", putWithUploads, null, "")));
-    }
-
-    @Test
-    void s3ReplicationDoesNotPreemptAclOrTagging() {
-        // Appending an inert ?replication must not downgrade a stricter resolution.
-        MultivaluedMap<String, String> withAcl = new MultivaluedHashMap<>();
-        withAcl.add("replication", "");
-        withAcl.add("acl", "");
-        assertEquals("s3:PutBucketAcl",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", withAcl, null, "")));
-        MultivaluedMap<String, String> withTagging = new MultivaluedHashMap<>();
-        withTagging.add("replication", "");
-        withTagging.add("tagging", "");
-        assertEquals("s3:PutBucketTagging",
-                registry.resolve("s3", mockCtx("DELETE", "/bucket", withTagging, null, "")));
-    }
-
-    @Test
-    void s3AccelerateDoesNotPreemptAclOrTagging() {
-        // Appending an inert ?accelerate must not downgrade a stricter resolution.
-        MultivaluedMap<String, String> withAcl = new MultivaluedHashMap<>();
-        withAcl.add("accelerate", "");
-        withAcl.add("acl", "");
-        assertEquals("s3:PutBucketAcl",
-                registry.resolve("s3", mockCtx("PUT", "/bucket", withAcl, null, "")));
-        MultivaluedMap<String, String> withTagging = new MultivaluedHashMap<>();
-        withTagging.add("accelerate", "");
-        withTagging.add("tagging", "");
-        assertEquals("s3:DeleteObjectTagging",
-                registry.resolve("s3", mockCtx("DELETE", "/bucket/key.txt", withTagging, null, "")));
     }
 }

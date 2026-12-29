@@ -276,6 +276,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_NAME_MAX_LENGTH = 64;
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    /** The role whose sessions identify an EC2 instance, a name for which IAM holds no role. */
+    public static final String INSTANCE_IDENTITY_ROLE = "aws:ec2-instance";
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
     private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
     private static final int IAM_RESOURCE_NAME_MAX_LENGTH = 128;
@@ -4475,19 +4477,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return accountAliases.get(ACCOUNT_ALIAS_KEY);
     }
 
-    /** Resolves an alias using stored account ownership, independent of the requesting account. */
-    public Optional<String> findAccountIdByAlias(String alias) {
-        validateAccountAlias(alias);
-        synchronized (accountAliasLock) {
-            Set<String> owners = accountAliasOwners(alias);
-            if (owners.size() > 1) {
-                throw new AwsException("InternalFailure",
-                        "The account alias " + alias + " has conflicting stored owners.", 500);
-            }
-            return owners.stream().findFirst();
-        }
-    }
-
     private Set<String> accountAliasOwners(String alias) {
         if (accountAliases instanceof AccountAwareStorageBackend<String> aliases) {
             return aliases.findAllAccountEntries(ACCOUNT_ALIAS_KEY).stream()
@@ -7122,13 +7111,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .map(SessionCredential::getSourceIdentity).orElse(null);
     }
 
-    /** Inherited tags come only from a live session whose issued token matches this request. */
-    public Map<String, String> findTransitiveSessionTags(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
-                .filter(session -> hasMatchingSessionToken(session, sessionToken))
-                .map(SessionCredential::getTransitiveSessionTags).orElse(Map.of());
-    }
-
     /**
      * When the session a temporary access key belongs to expires, for callers that must not hand
      * out something outliving it. Empty for a long-term key, which names no session, and for a
@@ -7176,10 +7158,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         && instance.resource().equals(Ec2ResourceType.INSTANCE.prefix() + session.getEc2InstanceId())
                         && instance.accountId().equals(session.getOriginAccountId())
                         && session.getEc2InstanceId().equals(session.getRoleSessionName())
-                        && (instance.accountId() + ":aws:ec2-instance:" + session.getEc2InstanceId())
+                        && (instance.accountId() + ":" + INSTANCE_IDENTITY_ROLE + ":" + session.getEc2InstanceId())
                         .equals(session.getAssumedRoleId())
                         && AwsArnUtils.Arn.global(instance.partition(), "iam", instance.accountId(),
-                        IamResourceType.ROLE.prefix() + "aws:ec2-instance").toString().equals(session.getRoleArn());
+                        IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE).toString().equals(session.getRoleArn());
             } catch (IllegalArgumentException invalidIdentity) {
                 LOG.debug("Refusing an invalid EC2 instance-identity credential record");
                 return false;
@@ -7343,9 +7325,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * What an IAM user signs with: its active access key, whichever account holds it, or a live session of
-     * GetSessionToken, which has a token and an end.
+     * GetSessionToken, which has a token, an end and an issue time.
      */
-    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration) {
+    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration,
+                          Instant issuedAt) {
         @Override
         public String toString() {
             return "UserCredential[redacted]";
@@ -7356,11 +7339,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return activeAccessKeyInAnyAccount(accessKeyId)
                 .filter(key -> !accountClosed(key.accountId()))
                 .flatMap(key -> findUser(key.accountId(), key.value().getUserName()).map(user -> new UserCredential(
-                        key.accountId(), user, key.value().getSecretAccessKey(), "", null)))
+                        key.accountId(), user, key.value().getSecretAccessKey(), "", null, null)))
                 .or(() -> acceptedSession(accessKeyId).filter(SessionCredential::isSessionTokenCredential)
                         .flatMap(session -> issuingUser(session).map(user -> new UserCredential(
                                 session.getOriginAccountId(), user, session.getSecretAccessKey(),
-                                session.getSessionToken(), session.getExpiration()))));
+                                session.getSessionToken(), session.getExpiration(), session.getIssuedAt()))));
     }
 
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}
@@ -7708,22 +7691,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         putNewSession(sessionAccessKeyId, session);
     }
 
-    /** Records explicit authentication provenance only for the GetSessionToken issuance path. */
-    public void registerSessionToken(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
-                                     Instant expiration, String originAccountId, String issuingAccessKeyId,
-                                     String serialNumber, String tokenCode, Instant authenticationTime) {
-        SessionCredential session = issuedSession(sessionAccessKeyId, secretAccessKey, sessionToken, null,
-                expiration, null, originAccountId, issuingAccessKeyId);
-        boolean authenticated = serialNumber != null || tokenCode != null;
-        if (authenticated) {
-            verifyMfa(session.getIssuerArn(), session.getIssuerUserId(), serialNumber, tokenCode, authenticationTime);
-        }
-        session.setSessionTokenCredential(true);
-        session.setMultiFactorAuthPresent(authenticated);
-        session.setMultiFactorAuthenticatedAt(authenticated ? authenticationTime : null);
-        putNewSession(sessionAccessKeyId, session);
-    }
-
     /**
      * Records GetSessionToken provenance after the request's MFA claim has already been checked.
      * Checking its one-time code again here would consume the same claim twice.
@@ -7736,64 +7703,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setSessionTokenCredential(true);
         session.setMfaAuthenticatedAt(authenticatedAt);
         putNewSession(sessionAccessKeyId, session);
-    }
-
-    /** Authenticates supplied MFA for this request without attaching it to the resulting role session. */
-    public CallerArns authenticateRequestMfa(CallerArns caller, String serialNumber, String tokenCode,
-                                            Instant authenticationTime) {
-        if (serialNumber == null && tokenCode == null) {
-            return caller;
-        }
-        verifyMfa(caller.principalArn(), caller.userId(), serialNumber, tokenCode, authenticationTime);
-        return caller.withMultiFactorAuthPresent(true).withMultiFactorAuthAge(0L);
-    }
-
-    private void verifyMfa(String issuerArn, String issuerUserId, String serialNumber, String tokenCode,
-                           Instant authenticationTime) {
-        if (serialNumber != null) {
-            if (serialNumber.length() < 9 || serialNumber.length() > SERIAL_NUMBER_MAX_LENGTH
-                    || !serialNumber.matches("[\\w+=/:,.@-]+")) {
-                throw new AwsException("ValidationError", "SerialNumber must be 9-256 characters matching [\\w+=/:,.@-].", 400);
-            }
-        }
-        if (tokenCode != null && !Totp.isSixDigits(tokenCode)) {
-            throw new AwsException("ValidationError", "TokenCode must contain six digits.", 400);
-        }
-        if (serialNumber == null || tokenCode == null) {
-            throw mfaRefused(RequestMfaClaim.Failure.INCOMPLETE);
-        }
-        synchronized (mfaDeviceLock) {
-            VirtualMfaDevice device = virtualMfaDevices.get(serialNumber).orElse(null);
-            IamUser user = device == null || device.getUserName() == null ? null
-                    : users.get(device.getUserName()).orElse(null);
-            if (user == null || !user.getArn().equals(issuerArn)
-                    || !user.getUserId().equals(issuerUserId)) {
-                throw mfaRefused(RequestMfaClaim.Failure.SERIAL);
-            }
-            if (!Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
-                throw mfaRefused(RequestMfaClaim.Failure.CODE);
-            }
-        }
-    }
-
-    private static AwsException mfaRefused(RequestMfaClaim.Failure failure) {
-        return new AwsException("AccessDenied", failure.message(), 403);
-    }
-
-    /** GetSessionToken credentials have API restrictions in addition to the issuer's policies. */
-    public boolean sessionTokenDeniesOperation(String accessKeyId, String service, String operation) {
-        if (!"iam".equals(service) && !"sts".equals(service)) {
-            return false;
-        }
-        SessionCredential session = currentSession(accessKeyId).orElse(null);
-        if (session == null || !session.isSessionTokenCredential()) {
-            return false;
-        }
-        return switch (service) {
-            case "iam" -> !Boolean.TRUE.equals(session.getMultiFactorAuthPresent());
-            case "sts" -> !"sts:AssumeRole".equals(operation) && !"sts:GetCallerIdentity".equals(operation);
-            default -> false;
-        };
     }
 
     private SessionCredential issuedSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
@@ -7968,18 +7877,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setSessionTags(tags);
         session.setTransitiveTagKeys(transitiveTagKeys);
         putSessionForAccount(ownerAccountId, accessKeyId, session);
-    }
-
-    public Map<String, List<String>> cognitoIdentityContext(String accessKeyId) {
-        if (accessKeyId == null) {
-            return Map.of();
-        }
-        return currentSession(accessKeyId).map(session -> {
-            Map<String, List<String>> context = new LinkedHashMap<>();
-            session.getCognitoIdentityClaims().forEach((key, value) ->
-                    context.put(ServicePrincipals.of("cognito-identity") + ":" + key, value));
-            return Map.copyOf(context);
-        }).orElse(Map.of());
     }
 
     private void putSessionForAccount(String accountId, String sessionAccessKeyId, SessionCredential session) {
@@ -8658,7 +8555,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * minted with another session's key, an inactive or another account's key, or stored before the
      * issuer was recorded), or its user has since been deleted or recreated under the same name.
      * Such a session is no credential at all, so that neither a resource policy nor a fallback to the
-     * account root can act on its behalf.
+     * account root can act on its behalf. Neither is a session whose role is gone
+     * ({@link #isSessionOfAGoneRole}).
      *
      * <p>A delegated session is not one of these. It records its approver rather than an issuer,
      * by design, so it would read as orphaned on the issuer being absent and stop routing to the
@@ -8671,7 +8569,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         boolean issued = isFederatedUserSession(session)
                 || (session.getRoleArn() == null && session.getPresignedAction() == null);
-        return issued && !issuedByRoot(session) && issuingUser(session).isEmpty();
+        return issued ? !issuedByRoot(session) && issuingUser(session).isEmpty() : isSessionOfAGoneRole(session);
+    }
+
+    /**
+     * Whether the role {@code session} assumed, by the role ID it recorded, was deleted since, whether or not another
+     * role has its name now. Without IAM enforcement such a session goes on working, as any key does. One that never
+     * expires is the session of a workload whose service does not renew it, so it goes on as the role that has the name
+     * now, as a renewed one would. The credentials that identify an EC2 instance have no role that could be deleted.
+     */
+    private boolean isSessionOfAGoneRole(SessionCredential session) {
+        String roleArn = session.getRoleArn();
+        boolean namesItsRole = session.getAssumedRoleId() != null || session.getEc2RoleId() != null;
+        if (!enforcementEnabled || !namesItsRole || isAccountRootArn(roleArn) || roleArn != null
+                && roleArn.endsWith(":" + IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE)) {
+            return false;
+        }
+        return roleFromArnOrName(roleArn)
+                .filter(role -> session.getExpiration() == null || role.getRoleId() == null || assumedAs(session, role))
+                .isEmpty();
     }
 
     /** A session GetFederationToken minted: its role ARN slot holds the federated user's ARN. */

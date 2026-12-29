@@ -1369,6 +1369,13 @@ public class S3Controller {
                 }
             }
 
+            for (String name : List.of("part", "torrent")) {
+                if (params.has(name)) {
+                    // GetPart and GetObjectTorrent are not served: neither is the list of the parts, nor the object.
+                    throw unservedQueryParameter(name);
+                }
+            }
+
             if (uploadId != null) {
                 s3Service.authorizeObjectRead(bucket, key, versionId, S3ObjectActions.forOperation("ListParts"),
                         authorization);
@@ -2155,14 +2162,11 @@ public class S3Controller {
     }
 
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
-        String xml = new String(body, StandardCharsets.UTF_8);
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
-        if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
-            throw malformedXml();
-        }
-        S3DeleteRefusals.requireBatch(xml);
-        boolean quiet = XmlParser.containsValue(xml, "Quiet", "true");
+        XmlParser.XmlElement document =
+                XmlParser.parseDocumentElementTree(new String(body, StandardCharsets.UTF_8));
+        List<XmlParser.KeyVersion> entries = S3DeleteRefusals.requireBatch(document);
+        XmlParser.XmlElement quietElement = document.child("Quiet");
+        boolean quiet = quietElement != null && "true".equals(quietElement.rawText());
 
         boolean bypass = "true".equalsIgnoreCase(
                 httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -5533,10 +5537,14 @@ public class S3Controller {
                         "A header you provided implies functionality that is not implemented", 501,
                         Map.of("Header", RENAME_SOURCE_HEADER));
             }
-            throw new AwsException("NotImplemented",
-                    "A query parameter you provided implies functionality that is not implemented", 501,
-                    Map.of("QueryParameter", name));
+            throw unservedQueryParameter(name);
         }
+    }
+
+    private static AwsException unservedQueryParameter(String name) {
+        return new AwsException("NotImplemented",
+                "A query parameter you provided implies functionality that is not implemented", 501,
+                Map.of("QueryParameter", name));
     }
 
     private void validateRawUri() {

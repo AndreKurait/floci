@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.VirtualMfaFixtures;
@@ -222,14 +223,10 @@ class SessionMfaContextIntegrationTest {
     }
 
     private IamClient admin() {
-        return IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        return AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
     }
 
     private StsClient sts(SignedIamUsers.User user) {
-        return StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build();
+        return AwsTestClients.create(StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
     }
 }
