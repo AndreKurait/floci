@@ -315,7 +315,9 @@ class CloudFormationServiceRollbackTest {
 
     private static String previousGrandchildTemplate() {
         return """
-                {"Resources":{},"Outputs":{"Revision":{"Value":"previous"}}}
+                {"Conditions":{"Never":{"Fn::Equals":["a","b"]}},
+                 "Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle","Condition":"Never"}},
+                 "Outputs":{"Revision":{"Value":"previous"}}}
                 """;
     }
 

@@ -2,10 +2,11 @@
 
 The driver, the staleness check and the file contract every constraints generator must hold are
 `request_shapes.main`'s and are tested in test_request_shapes. What is IAM's own are its two
-reductions, its one reorder and its one quoted pattern: an operation vendored without the model's
-required members because it answers those for itself in AWS's Query wording, one vendored without a
-member it answers in a wording of its own, a shape whose enum is vendored in the order AWS lists it
-inside a validation message rather than the order botocore declares, and a member whose message
+reductions, its reorder, its unquoted shape and its one quoted pattern: an operation vendored
+without the model's required members because it answers those for itself in AWS's Query wording, one
+vendored without a member it answers in a wording of its own, a shape whose enum is vendored in the
+order AWS lists it inside a validation message rather than the order botocore declares, a shape
+whose value no message quotes, and a member whose message
 quotes a pattern AWS gives for it rather than the one its shape declares.
 
 Run with: pytest tools/aws -q  (or: make aws-data-test)
@@ -115,6 +116,20 @@ def test_the_vendored_file_carries_the_listed_enum_orders():
 
     for name, order in r.ENUM_ORDER.items():
         assert doc["shapes"][name]["enum"] == list(order), name
+
+
+def test_a_shape_no_message_quotes_is_vendored_as_sensitive():
+    model = {"operations": {}, "shapes": {"documentType": {"type": "string", "max": 5}, "nameType": {"type": "string"}}}
+
+    marked = r.not_quoted(model, ("documentType",))
+
+    assert marked["shapes"] == {"documentType": {"type": "string", "max": 5, "sensitive": True},
+                                "nameType": {"type": "string"}}
+    assert "sensitive" not in model["shapes"]["documentType"]
+    # What says the mark is wired into the generation rather than only tested on its own.
+    doc = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    for name in r.NOT_QUOTED:
+        assert doc["shapes"][name]["sensitive"] is True, name
 
 
 def test_a_member_whose_message_quotes_another_pattern_carries_a_shape_of_its_own():

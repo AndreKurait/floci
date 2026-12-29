@@ -48,6 +48,7 @@ class CloudFormationNoChangesIntegrationTest {
     private static final String TEMPLATE = """
             {"Resources": {"Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%s"}}},
              "Outputs": {"Out": {"Value": "1"}}}""";
+    private static final String CHILD = "Resources: {Handle: {Type: AWS::CloudFormation::WaitConditionHandle}}\n";
 
     @Inject
     S3Service s3Service;
@@ -412,7 +413,7 @@ class CloudFormationNoChangesIntegrationTest {
     void aNestedStackWhoseChildTemplateChangedInS3IsAnUpdate() {
         String bucket = name("nested-child");
         s3Service.createBucket(bucket, "us-east-1");
-        putChildTemplate(bucket, "Description: first\n");
+        putChildTemplate(bucket, "Description: first\n" + CHILD);
         String parent = """
                 Resources:
                   Child:
@@ -427,7 +428,7 @@ class CloudFormationNoChangesIntegrationTest {
             update(stackName, parent).statusCode(200);
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
-            putChildTemplate(bucket, "Description: second\n");
+            putChildTemplate(bucket, "Description: second\n" + CHILD);
             update(stackName, parent).statusCode(200);
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
         } finally {

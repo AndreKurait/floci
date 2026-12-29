@@ -22,6 +22,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StsRefusals;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -1033,13 +1034,14 @@ public class StsQueryHandler {
                         .raw(credentialsXml(issued.accessKeyId(), issued.secretKey(), issued.sessionToken(), issued.expiration()))
                         .start("AssumedRoleUser").elem("Arn", issued.assumedRoleArn())
                         .elem("AssumedRoleId", issued.assumedRoleId()).end("AssumedRoleUser")
-                        .elem("PackedPolicySize", "0").elem("Provider", issued.issuer())
+                        .raw(sessionSizeXml("AssumeRoleWithWebIdentity", session)).elem("Provider", issued.issuer())
                         .elem("Audience", issued.audience()).elem("SubjectFromWebIdentityToken", issued.identityId()).build();
                 return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
             } catch (AwsException e) {
                 if ("AccessDenied".equals(e.getErrorCode())) {
                     logStsRefusal(tokenIssuer, subjectOf(tokenVerifier.peekClaims(webIdentityToken).orElse(null)),
                             iamAction, "role", roleArn, e.getMessage());
+                    return accessDenied(iamAction);
                 }
                 return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.STS, e.getHttpStatus());
             }
@@ -1305,7 +1307,7 @@ public class StsQueryHandler {
         // IAM enforcement a token of an issuer Floci doesn't host is taken unverified, one without a signature too.
         if ((localIssuerKey != null || config.services().iam().enforcementEnabled())
                 && tokenVerifier.isUnsigned(token)) {
-            return WebIdentityOutcome.deny(invalidIdentityToken("We don't accept unsigned JWTs"));
+            return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.UNSIGNED));
         }
         Optional<IamRole> role = iamService.findRole(roleAccountId, roleName);
         String issuerKeyPrefix = stripScheme(issuer);
@@ -1325,9 +1327,7 @@ public class StsQueryHandler {
             key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer, null)
                     : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer, keyId));
             if (key.isEmpty()) {
-                return WebIdentityOutcome.deny(invalidIdentityToken(
-                        "Couldn't retrieve verification key from your identity provider, please reference "
-                                + "AssumeRoleWithWebIdentity documentation for requirements"));
+                return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.KEY_NOT_FOUND));
             }
             acceptedAudiences = provider.get().getClientIdList();
         }
@@ -1344,13 +1344,10 @@ public class StsQueryHandler {
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
             return WebIdentityOutcome.deny(AwsQueryResponse.error("ExpiredTokenException",
-                    "The web identity token that was passed is expired or is not valid. Get a new "
-                            + "identity token from the identity provider and then retry the request.",
-                    AwsNamespaces.STS, 400));
+                    StsRefusals.EXPIRED, AwsNamespaces.STS, 400));
         } catch (WebIdentityTokenVerifier.InvalidSignatureException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
-            return WebIdentityOutcome.deny(invalidIdentityToken("The web identity token provided could not be"
-                    + " validated. See the AssumeRoleWithWebIdentity documentation for requirements."));
+            return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.NOT_VALIDATED));
         } catch (WebIdentityTokenVerifier.InvalidTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
             return WebIdentityOutcome.deny(invalidIdentityToken(e.getMessage()));
@@ -2075,7 +2072,7 @@ public class StsQueryHandler {
     private static Response validateMaxSessionDuration(int durationSeconds, IamRole role) {
         if (durationSeconds > role.getMaxSessionDuration()) {
             return AwsQueryResponse.error("ValidationError",
-                    "The requested DurationSeconds exceeds the MaxSessionDuration set for this role.",
+                    StsRefusals.LONGER_THAN_THE_ROLE_ALLOWS,
                     AwsNamespaces.STS, 400);
         }
         return null;

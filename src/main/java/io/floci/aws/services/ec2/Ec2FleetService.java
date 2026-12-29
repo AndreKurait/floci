@@ -629,7 +629,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                         !template.getNetworkInterfaces().isEmpty(), firstSet(override.subnetId(), takenSubnetId)),
                 launchTags(taken, given),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
-                        : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
+                        : Ec2LaunchTemplateInputs.uncheckedLaunchMappings(template, override.blockDeviceMappings()),
                 taken.getCapacityReservationSpecification(), template.effectiveDeleteInterfaceOnTermination(),
                 template.getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(template),
                 Ec2InstanceLaunchSettings.ofTemplate(template));

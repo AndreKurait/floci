@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -104,6 +105,19 @@ class ElbV2CfnListenerAttributesTest {
                 "120".equals(previous.get(IDLE))
                         && "true".equals(previous.get("routing.http.drop_invalid_header_fields.enabled"))));
         assertFalse(r.getAttributes().containsKey(CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    // Catches: a stack that can't change its listener as its template also has an attribute refused since.
+    @Test
+    void anUpdateSendsNoValueTheListenerHas() {
+        when(elb.describeListenerAttributes(REGION, LISTENER_ARN)).thenReturn(Map.of(IDLE, "120", "earlier.key", "x"));
+        ProvisionContext update = ctx(LISTENER_ARN, props("{}"));
+
+        attributes.apply(listener(), Map.of(IDLE, "120", "earlier.key", "x"), Set.of(), update, false);
+        verify(elb, never()).modifyListenerAttributes(any(), any(), any());
+
+        attributes.apply(listener(), Map.of(IDLE, "200", "earlier.key", "x"), Set.of(), update, false);
+        verify(elb).modifyListenerAttributes(REGION, LISTENER_ARN, Map.of(IDLE, "200"));
     }
 
     @Test

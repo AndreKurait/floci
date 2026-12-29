@@ -1,19 +1,25 @@
 package io.floci.aws.services.cloudformation;
 
+import org.jboss.logging.Logger;
+import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.Construct;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeId;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.SequenceNode;
 import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.resolver.Resolver;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Parses CloudFormation YAML templates, properly converting shorthand intrinsic
@@ -21,6 +27,8 @@ import java.util.Map;
  * long-form map equivalents ({"Ref": ...}, {"Fn::Sub": ...}, etc.).
  */
 public class CloudFormationYamlParser {
+
+    private static final Logger LOG = Logger.getLogger(CloudFormationYamlParser.class);
 
     private final ObjectMapper objectMapper;
 
@@ -37,10 +45,26 @@ public class CloudFormationYamlParser {
     }
 
     /**
+     * The number or the boolean that a template holds where it has {@code text} without quotes: 1.3 for 1.30, true for
+     * yes, 83 for 0123. Empty where it holds the text.
+     */
+    static Optional<String> unquoted(String text) {
+        try {
+            return new CfnConstructor(new LoaderOptions()).unquoted(text).map(String::valueOf);
+        } catch (NumberFormatException e) {
+            // Without the message, which has the text: it can be the value of a NoEcho parameter.
+            LOG.debug("A value is no number, although it is written as one");
+            return Optional.empty();
+        }
+    }
+
+    /**
      * SnakeYAML constructor that maps CloudFormation YAML shorthand tags to
      * their long-form intrinsic function maps.
      */
     private static class CfnConstructor extends SafeConstructor {
+
+        private static final Set<Tag> VALUE_TAGS = Set.of(Tag.INT, Tag.FLOAT, Tag.BOOL);
 
         CfnConstructor(LoaderOptions opts) {
             super(opts);
@@ -69,6 +93,12 @@ public class CloudFormationYamlParser {
             register("!Transform",  n -> fnMap("Fn::Transform", n));
             // CloudFormation has no date type: an unquoted 2010-09-09 or 2012-10-17 is the text.
             yamlConstructors.put(Tag.TIMESTAMP, yamlConstructors.get(Tag.STR));
+        }
+
+        private Optional<Object> unquoted(String text) {
+            Tag tag = new Resolver().resolve(NodeId.scalar, text, true);
+            return VALUE_TAGS.contains(tag) ? Optional.of(constructObject(
+                    new ScalarNode(tag, text, null, null, DumperOptions.ScalarStyle.PLAIN))) : Optional.empty();
         }
 
         private void register(String tag, NodeConverter converter) {

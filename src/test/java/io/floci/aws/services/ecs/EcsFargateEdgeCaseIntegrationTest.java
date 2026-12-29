@@ -14,6 +14,7 @@ import java.util.Map;
 import static io.floci.aws.testing.EcsTaskWaits.awaitLastStatus;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
@@ -137,10 +138,12 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then().body("message", containsString("dockerSecurityOptions"));
         call("RegisterTaskDefinition",
                 container.formatted("hosts", "\"extraHosts\":[{\"hostname\":\"db\",\"ipAddress\":\"10.0.0.9\"}]"), 400)
-                .then().body("message", containsString("extraHosts"));
+                .then().body("message", equalTo(
+                        "Extra hosts are not supported on container when networkMode=awsvpc."));
         call("RegisterTaskDefinition",
                 container.formatted("gpu", "\"resourceRequirements\":[{\"type\":\"GPU\",\"value\":\"1\"}]"), 400)
-                .then().body("message", containsString("gpu"));
+                .then().body("message", equalTo(
+                        "Tasks using the Fargate launch type do not support GPU resource requirements."));
         call("RegisterTaskDefinition",
                 container.formatted("swap", "\"linuxParameters\":{\"maxSwap\":128,\"swappiness\":10}"), 400)
                 .then().body("message", containsString("maxSwap"));
@@ -426,7 +429,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"count\":11,\"launchType\":\"FARGATE\"," + NETWORK + "}", 400)
-                .then().body("message", containsString("between 1 and 10"));
+                .then().body("message", equalTo("Task count can not be greater than 10"));
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"count\":0,\"launchType\":\"FARGATE\"," + NETWORK + "}", 400);
 
@@ -440,7 +443,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"SERVICE\"}", 400)
-                .then().body("message", containsString("SERVICE"));
+                .then().body("message", equalTo("Invalid value for propagateTags"));
     }
 
     @Test
@@ -495,7 +498,7 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("TagResource", "{\"resourceArn\":\"" + cluster
                 + "\",\"tags\":[{\"key\":\"team\",\"value\":\"AWS:something\"}]}", 400)
-                .then().body("message", equalTo("Tag values cannot start with aws:, which is reserved for AWS use."));
+                .then().body("message", equalTo("Tag value must not start with aws:"));
 
         call("ListTagsForResource", "{\"resourceArn\":\"" + cluster + "\"}", 200)
                 .then().body("tags.key", not(hasItems("team")));
@@ -940,7 +943,7 @@ class EcsFargateEdgeCaseIntegrationTest {
     void anUpdateReplacesOnlyTheMembersItNames() {
         String family = seed("edge-update-members");
         call("CreateService", "{\"cluster\":\"" + CLUSTER + "\",\"serviceName\":\"edge-members-svc\","
-                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":0,\"launchType\":\"FARGATE\","
+                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":0,\"launchType\":\"EC2\","
                 + NETWORK + ",\"placementConstraints\":[{\"type\":\"distinctInstance\"}]}", 200)
                 .then().body("service.placementConstraints[0].type", equalTo("distinctInstance"));
 
@@ -974,10 +977,16 @@ class EcsFargateEdgeCaseIntegrationTest {
     void aDeletedRevisionStaysDescribableAsDeleteInProgress() {
         registerSize("edge-delete-lifecycle", "256", "512", 200);
 
-        // Deleting before deregistering is refused, and a family without a revision is not a
-        // reference this API takes.
-        call("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"edge-delete-lifecycle:1\"]}", 400)
-                .then().body("message", containsString("INACTIVE"));
+        // An active revision, and one that isn't there, is a failure of its own. A family without a revision
+        // is not a reference this API takes.
+        call("DeleteTaskDefinitions",
+                "{\"taskDefinitions\":[\"edge-delete-lifecycle:1\",\"edge-delete-lifecycle:2\"]}", 200).then()
+                .body("taskDefinitions", hasSize(0))
+                .body("failures.arn", contains("edge-delete-lifecycle:1", "edge-delete-lifecycle:2"))
+                .body("failures[0].reason", equalTo("The specified task definition is still in ACTIVE status. Please"
+                        + " deregister the target and try again."))
+                .body("failures[1].reason", equalTo("The specified task definition does not exist. Specify a valid"
+                        + " account, family, revision and try again."));
         call("DeregisterTaskDefinition", "{\"taskDefinition\":\"edge-delete-lifecycle:1\"}", 200)
                 .then().body("taskDefinition.status", equalTo("INACTIVE"));
         call("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"edge-delete-lifecycle\"]}", 400)
@@ -1048,9 +1057,9 @@ class EcsFargateEdgeCaseIntegrationTest {
         assertTrue(defaultPage.jsonPath().getString("nextToken") != null,
                 "a truncated listing returns a token");
 
-        assertTrue(call("ListServices", "{\"cluster\":\"" + CLUSTER
-                + "\",\"launchType\":\"EC2\",\"maxResults\":100}", 200)
-                .jsonPath().getList("serviceArns").isEmpty(), "no service here runs on EC2");
+        List<String> onEc2 = call("ListServices", "{\"cluster\":\"" + CLUSTER
+                + "\",\"launchType\":\"EC2\",\"maxResults\":100}", 200).jsonPath().getList("serviceArns");
+        assertTrue(onEc2.stream().noneMatch(arn -> arn.contains("/edge-svc-")), "none of these runs on EC2: " + onEc2);
         assertFalse(call("ListServices", "{\"cluster\":\"" + CLUSTER
                 + "\",\"launchType\":\"FARGATE\",\"maxResults\":100}", 200)
                 .jsonPath().getList("serviceArns").isEmpty(), "the Fargate services are listed");
@@ -1202,7 +1211,7 @@ class EcsFargateEdgeCaseIntegrationTest {
         String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
 
         String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
-        call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
+        call("CreateService", "{\"serviceName\":\"edge-taskset-other\",\"desiredCount\":0" + members, 400)
                 .then().body("__type", equalTo("InvalidParameterException"))
                 .body("message", equalTo("Invalid Region in ARN"));
         call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
@@ -1848,7 +1857,7 @@ class EcsFargateEdgeCaseIntegrationTest {
         // which is not what the caller asked for.
         call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
                 + "\",\"launchType\":\"EC22\"," + NETWORK + "}", 400)
-                .then().body("message", containsString("launchType"));
+                .then().body("message", equalTo("launch type should be one of [EC2,FARGATE,EXTERNAL]"));
 
         call("RegisterTaskDefinition", "{\"family\":\"edge-bad-network-mode\","
                 + "\"networkMode\":\"AWSVPC\","

@@ -3412,8 +3412,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
      * the "same value as the last AUTH token" and "can only be used with a cluster that has 2 AUTH tokens or 1 optional
      * AUTH token from using a ROTATE strategy before"
      * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-modifyng-token). AWS refuses another
-     * token with InvalidParameterValue (aws-emulator-evaluation-suite,
-     * behavioral/elasticache/check_deploy_replication_group_cfn_auth_enforced.py).
+     * token with InvalidParameterValue:
+     * https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/elasticache/check_deploy_replication_group_cfn_auth_enforced.py
      */
     private static void requireTakesTokenUpdate(ReplicationGroup group, AuthTokenUpdate update,
                                                 boolean encryptedInTransit, String transitEncryptionMode) {

@@ -6,6 +6,8 @@ import io.floci.aws.services.elbv2.model.Action;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -35,6 +37,16 @@ final class ElbV2ActionRules {
     private static final String FIXED_STATUS_CODE = "^(2|4|5)\\d\\d$";
     private static final List<String> CONTENT_TYPES = List.of("text/html", "application/json",
             "application/javascript", "text/css", "text/plain");
+    /** By a listener's protocol, those of the target groups it forwards to. */
+    private static final Map<String, Set<String>> FORWARDS = Map.of(
+            "HTTP", Set.of("HTTP", "HTTPS"),
+            "HTTPS", Set.of("HTTP", "HTTPS"),
+            "TCP", Set.of("TCP", "TCP_UDP", "TCP_QUIC"),
+            "TLS", Set.of("TCP", "TLS"),
+            "UDP", Set.of("UDP", "TCP_UDP"),
+            "TCP_UDP", Set.of("TCP_UDP"),
+            "QUIC", Set.of("QUIC", "TCP_QUIC"),
+            "TCP_QUIC", Set.of("TCP_QUIC"));
     private static final int MOST_TARGET_GROUPS = 5;
     private static final int HIGHEST_WEIGHT = 999;
 
@@ -125,6 +137,20 @@ final class ElbV2ActionRules {
                 default -> { }
             }
         }
+    }
+
+    /**
+     * Whether a listener forwards to target groups of this protocol, as the
+     * <a href="https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-target-groups.html">Network
+     * Load Balancers guide</a> tells. A gateway listener has no protocol, and a Lambda function's target group is held
+     * as one of HTTP.
+     */
+    static boolean forwards(String listenerProtocol, String targetGroupProtocol) {
+        if (listenerProtocol == null || targetGroupProtocol == null) {
+            return true;
+        }
+        Set<String> protocols = FORWARDS.get(listenerProtocol.toUpperCase(Locale.ROOT));
+        return protocols == null || protocols.contains(targetGroupProtocol.toUpperCase(Locale.ROOT));
     }
 
     private static void requireOneRoutingAction(List<Action> actions) {

@@ -178,7 +178,7 @@ class SnsListPaginationIntegrationTest {
                 .formParam("TopicArn", "arn:aws:sns:us-east-1:000000000000:no-such-topic")
                 .post("/").then().statusCode(404)
                 .body(containsString("<Code>NotFound</Code>"))
-                .body(containsString("Topic does not exist."));
+                .body(containsString("Topic does not exist"));
     }
 
     @Test
@@ -200,15 +200,17 @@ class SnsListPaginationIntegrationTest {
                     .formParam("Action", "ListSubscriptions")
                     .formParam("NextToken", token)
                     .post("/").then().statusCode(200).extract().xmlPath();
-            List<String> page = xml.getList(
-                    "ListSubscriptionsResponse.ListSubscriptionsResult.Subscriptions.member.SubscriptionArn");
+            // Every pending subscription has the same words in place of its ARN.
+            List<String> page = xml.getList("ListSubscriptionsResponse.ListSubscriptionsResult.Subscriptions.member"
+                    + ".collect { it.TopicArn.text() + ' ' + it.Protocol.text() + ' ' + it.Endpoint.text() }");
             assertTrue(page.size() <= 100);
             collected.addAll(page);
             token = emptyToNull(xml.getString("ListSubscriptionsResponse.ListSubscriptionsResult.NextToken"));
             assertTrue(++pages < MAX_PAGES, "NextToken never ended");
         } while (token != null);
 
-        assertTrue(collected.size() >= TOPIC_COUNT);
+        List<String> own = collected.stream().filter(item -> item.startsWith(topicArns.getFirst() + " ")).toList();
+        assertEquals(TOPIC_COUNT, own.size());
         assertEquals(collected.size(), collected.stream().distinct().count());
     }
 

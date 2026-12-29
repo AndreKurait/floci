@@ -323,6 +323,7 @@ class ElbV2Test {
                 .name(TG_NAME)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
+                .vpcId(TestFixtures.defaultVpcId())
                 .targetType(TargetTypeEnum.IP)
                 .build());
 
@@ -356,6 +357,7 @@ class ElbV2Test {
                 .name(TG_NAME)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
+                .vpcId(TestFixtures.defaultVpcId())
                 .build()))
                 .isInstanceOf(DuplicateTargetGroupNameException.class);
     }

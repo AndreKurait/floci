@@ -48,17 +48,18 @@ class ElbV2DisabledHealthIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"instance", "ip", "alb"})
     void networkDisableRejectsBeforeOtherUpdateFieldsChange(String targetType) {
+        String protocol = "alb".equals(targetType) ? "TCP" : "HTTP";
         try (ElasticLoadBalancingV2Client client = AwsTestClients.create(
                 ElasticLoadBalancingV2Client.builder(), "000000000000", Region.US_EAST_1)) {
             String name = "network-" + UUID.randomUUID().toString().substring(0, 8);
             ElasticLoadBalancingV2Exception createError = assertThrows(ElasticLoadBalancingV2Exception.class,
                     () -> client.createTargetGroup(r -> r.name(name).targetType(targetType)
-                            .protocol("HTTP").port(80).vpcId("vpc-health").healthCheckEnabled(false)));
+                            .protocol(protocol).port(80).vpcId("vpc-health").healthCheckEnabled(false)));
             assertDisabledRefusal(createError, targetType);
             assertTrue(client.describeTargetGroups().targetGroups().stream()
                     .noneMatch(group -> name.equals(group.targetGroupName())));
             TargetGroup group = client.createTargetGroup(r -> r.name(name).targetType(targetType)
-                    .protocol("HTTP").port(80).vpcId("vpc-health")).targetGroups().getFirst();
+                    .protocol(protocol).port(80).vpcId("vpc-health")).targetGroups().getFirst();
             String arn = group.targetGroupArn();
             try {
                 ElasticLoadBalancingV2Exception error = assertThrows(ElasticLoadBalancingV2Exception.class,

@@ -106,6 +106,19 @@ class SnsTopicPermissionIntegrationTest {
                 .body("ErrorResponse.Error.Message", equalTo("Invalid parameter: Statement already exists"));
     }
 
+    /** AWS takes the same request a second time, and the policy has the statement once. */
+    @Test
+    void thePermissionTheLabelHasIsTakenAgain() {
+        String topicArn = createTopic();
+        Map<String, String> permission = Map.of("TopicArn", topicArn, "Label", "again",
+                "AWSAccountId.member.1", GRANTEE, "ActionName.member.1", "Publish");
+
+        query("AddPermission", permission).statusCode(200);
+        query("AddPermission", permission).statusCode(200);
+
+        assertEquals(List.of("__default_statement_ID", "again"), policyOf(topicArn).getList("Statement.Sid"));
+    }
+
     @Test
     void anActionSnsDoesNotHaveIsRefused() {
         String topicArn = createTopic();

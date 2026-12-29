@@ -205,6 +205,58 @@ class ElbV2ActionRulesTest {
         assertEquals("redirect", rule().getActions().getFirst().getType());
     }
 
+    // Catches: a stack that could change nothing of a listener or rule an earlier version made, as its template
+    // names the old actions and conditions with every change.
+    @Test
+    void aChangeDoesNotCheckAgainWhatIsThere() {
+        String loop = "{'type': 'redirect', 'redirectStatusCode': 'HTTP_302'}";
+        Listener listener = MAPPER.convertValue(service.requireListener(REGION, listenerArn), Listener.class);
+        listener.setDefaultActions(actions(loop));
+        service.restoreListenerSettings(REGION, listenerArn, listener);
+        Rule stored = new Rule();
+        stored.setConditions(paths("a".repeat(129)));
+        stored.setActions(actions(loop));
+        service.restoreRuleSettings(REGION, ruleArn, stored);
+
+        service.modifyListener(REGION, listenerArn, "HTTP", 8080, null, null, actions(loop), null);
+        service.modifyRule(REGION, ruleArn, paths("a".repeat(129)), actions(FIXED));
+        assertEquals(8080, service.requireListener(REGION, listenerArn).getPort());
+        assertEquals("fixed-response", rule().getActions().getFirst().getType());
+
+        service.restoreRuleSettings(REGION, ruleArn, stored);
+        service.modifyRule(REGION, ruleArn, paths("/b"), actions(loop));
+        assertEquals(List.of("/b"), rule().getConditions().getFirst().getPathPatternValues());
+        assertEquals("redirect", rule().getActions().getFirst().getType());
+
+        List<Action> otherLoop = actions(loop.replace("302", "301"));
+        for (Executable change : List.<Executable>of(
+                () -> service.modifyListener(REGION, listenerArn, null, null, null, null, otherLoop, null),
+                () -> service.modifyRule(REGION, ruleArn, null, otherLoop))) {
+            assertEquals("InvalidLoadBalancerAction", assertThrows(AwsException.class, change).getErrorCode());
+        }
+        assertThrows(AwsException.class,
+                () -> service.modifyRule(REGION, ruleArn, paths("b".repeat(129)), null));
+    }
+
+    // The redirect is refused for both protocols and must not hide that the sign-in is refused for the new one.
+    @Test
+    void aChangeOfTheProtocolChecksEachActionForIt() {
+        String kept = "{'type': 'redirect', 'redirectStatusCode': 'HTTP_302'}, {'type': 'authenticate-oidc'}";
+        String secure = service.createListener(REGION, loadBalancerArn, "HTTPS", 443, "ELBSecurityPolicy-2016-08",
+                List.of("arn:aws:acm:us-east-1:000000000000:certificate/a"), actions(FIXED), List.of(), Map.of())
+                .getListenerArn();
+        Listener listener = MAPPER.convertValue(service.requireListener(REGION, secure), Listener.class);
+        listener.setDefaultActions(actions(kept));
+        service.restoreListenerSettings(REGION, secure, listener);
+
+        service.modifyListener(REGION, secure, "HTTPS", 8443, null, null, actions(kept), null);
+
+        assertEquals(8443, service.requireListener(REGION, secure).getPort());
+        assertRefusal("InvalidLoadBalancerAction",
+                "Actions of type 'authenticate-oidc' are supported only on HTTPS listeners",
+                () -> service.modifyListener(REGION, secure, "HTTP", null, null, null, actions(kept), null));
+    }
+
     private void assertRefused(String actions, String code, String message) {
         List<Action> given = actions(actions);
         String ofListener = message.replace("{list}", "defaultActions");

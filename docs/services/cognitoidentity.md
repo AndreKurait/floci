@@ -76,12 +76,23 @@ sessions with expiration, session-token authentication, role policies, and Cogni
 context. Enhanced guest permissions are restricted to the combined documented inline and
 managed guest policy allow sets, intersected with role permissions. Enhanced sessions cannot
 call identity-pool or Cognito Sync APIs. Classic sessions retain role grants and any requested
-inline session-policy restriction. Each classic exchange requires an active identity and a
-pool with `AllowClassicFlow` enabled, including exchanges using a previously issued token.
+inline session-policy restriction. A token of `GetOpenIdToken` requires a pool with
+`AllowClassicFlow` enabled, a previously issued one too; a token of
+`GetOpenIdTokenForDeveloperIdentity` is taken by `AssumeRoleWithWebIdentity` without it, as on AWS.
+STS answers a refusal in the words it has for every web identity token.
+
+`AssumeRoleWithWebIdentity` takes a token until it ends, as AWS does, whatever became of its identity
+since: one that was merged into another or lost its last login, and a guest's of a pool that was
+deleted. Deleting a pool therefore doesn't lock its guests out at once. To do that, change the trust
+policy of the role as well: it is read on every exchange. `GetCredentialsForIdentity`, `GetOpenIdToken`
+and `GetId` refuse at once. Of a deleted pool Floci keeps the public half of the key its guests' tokens
+were signed with, in memory and for the ten minutes such a token lasts, so a restart ends them earlier.
+It refuses a developer's token of a deleted pool and any token of an identity deleted by
+`DeleteIdentities`.
 
 Identity records, developer links, and signing keys persist through storage reloads. Removing
 the last developer link disables new public token and credential access; it never turns an
-authenticated identity into a guest. It does not revoke already issued IAM sessions.
+authenticated identity into a guest. It does not revoke already issued IAM sessions or tokens.
 
 ## Provider login resolution and discovery
 
@@ -152,8 +163,8 @@ Both retained developer APIs resolve the same identity. Deleting an identity rem
 links; unlinking its last login leaves an authenticated, disabled identity rather than
 turning it into a guest or letting the old link recreate it. An identity that loses its last
 developer user and still has a login of another provider stays in use with that login. A developer
-token names its user in `amr` and gets credentials only while the identity has that user. AWS does
-not say whether a token made before the user was unlinked still works; Floci refuses it.
+token names its user in `amr`. `GetCredentialsForIdentity` takes it only while the identity has that
+user, `AssumeRoleWithWebIdentity` until the token ends.
 
 The discovery endpoint publishes public signing keys for both guest and developer token
 formats. Developer `PrincipalTags` remain signed claims and become session tags only after

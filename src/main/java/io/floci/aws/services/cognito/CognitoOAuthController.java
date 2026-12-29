@@ -1359,6 +1359,7 @@ public class CognitoOAuthController {
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "CodeMismatchException", "ExpiredCodeException" -> "Invalid or expired code.";
+                        case "LimitExceededException" -> "Too many attempts. Try again later.";
                         default -> "Could not complete confirmation. Try signing in.";
                     };
                 }

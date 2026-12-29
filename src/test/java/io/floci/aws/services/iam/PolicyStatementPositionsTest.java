@@ -7,14 +7,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Where a statement sits in its document, against the positions AWS publishes for the same text.
+ * Where a statement sits in its document, against the positions AWS publishes and records for the same text.
  *
  * <p>The first case is AWS's own example for {@code SimulatePrincipalPolicy}: that request supplies
  * the document spelled here, and the response it publishes reports the statement at
- * {@code StartPosition} line 3, column 16 and {@code EndPosition} line 7, column 4. So the example
- * fixes the convention, which is the character just past each of the statement's braces: the
- * opening brace of that document sits in column 15 of line 3, and the closing one in column 3 of
- * line 7.
+ * {@code StartPosition} line 3, column 16 and {@code EndPosition} line 7, column 4, each the character just past the
+ * brace. The statements of a list begin where the token before them ended, as AWS's evaluation suite records in
+ * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/iam/simulate-custom-policy-unparseable-condition-value-never-matches.json">
+ * its simulation of an allow and a deny</a>, whose document is spelled here, too.
  */
 class PolicyStatementPositionsTest {
 
@@ -46,8 +46,20 @@ class PolicyStatementPositionsTest {
                   ]
                 }""";
 
-        assertEquals(List.of(new PolicyStatementPositions.Span(4, 6, 4, 62),
-                        new PolicyStatementPositions.Span(5, 6, 5, 61)),
+        assertEquals(List.of(new PolicyStatementPositions.Span(3, 16, 4, 62),
+                        new PolicyStatementPositions.Span(4, 62, 5, 61)),
+                PolicyStatementPositions.of(document));
+    }
+
+    @Test
+    void theStatementsOfAListSitWhereAwsRecordsThem() {
+        String document = "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", "
+                + "\"Action\": \"s3:GetObject\", \"Resource\": \"*\"}, {\"Effect\": \"Deny\", "
+                + "\"Action\": \"s3:GetObject\", \"Resource\": \"*\", \"Condition\": {\"DateGreaterThan\": "
+                + "{\"aws:CurrentTime\": \"2020-01-01T00:00:00Z\"}}}]}";
+
+        assertEquals(List.of(new PolicyStatementPositions.Span(1, 41, 1, 103),
+                        new PolicyStatementPositions.Span(1, 103, 1, 245)),
                 PolicyStatementPositions.of(document));
     }
 
@@ -60,9 +72,8 @@ class PolicyStatementPositionsTest {
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":\"iam:GetUser\",\"Resource\":\"*\"}]}";
 
-        // The statement's brace sits in column 38 and its close in column 93, so the positions are
-        // the characters just past them, as the published example fixes the convention.
-        assertEquals(List.of(new PolicyStatementPositions.Span(1, 39, 1, 94)),
+        // The bracket of the list sits in column 37 and the statement's close in column 93.
+        assertEquals(List.of(new PolicyStatementPositions.Span(1, 38, 1, 94)),
                 PolicyStatementPositions.of(document));
     }
 

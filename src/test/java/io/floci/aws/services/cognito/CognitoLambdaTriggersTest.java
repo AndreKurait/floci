@@ -2024,6 +2024,32 @@ class CognitoLambdaTriggersTest {
         assertTrue(user.isEnabled());
     }
 
+    /** AWS invokes the trigger for "USER_AUTH (with a password)", whether it comes at once or in an answer. */
+    @ParameterizedTest
+    @CsvSource({"ENABLED, true", "ENABLED, false", "LEGACY, true", ", true"})
+    void userMigrationSignsAMissingUserInWithTheChosenPassword(String prevention, boolean atOnce) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        client.setExplicitAuthFlows(List.of("ALLOW_USER_AUTH"));
+        client.setPreventUserExistenceErrors(prevention);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("userAttributes", Map.of("email", "newcomer@example.com"),
+                        "finalUserStatus", "CONFIRMED")));
+
+        Map<String, String> password = Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!");
+        Map<String, String> request = new HashMap<>(atOnce ? password : Map.of("USERNAME", "newcomer"));
+        request.put("PREFERRED_CHALLENGE", "PASSWORD");
+        Map<String, Object> result = service.initiateAuth(client.getClientId(), "USER_AUTH", request);
+        if (!atOnce) {
+            result = service.respondToAuthChallenge(client.getClientId(), "PASSWORD", (String) result.get("Session"),
+                    password);
+        }
+
+        assertNotNull(result.get("AuthenticationResult"), "Migrated user should authenticate successfully");
+        assertEquals("newcomer@example.com",
+                service.adminGetUser(pool.getId(), "newcomer").getAttributes().get("email"));
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void userMigrationAnswerRepeatingTheRequestUsernameCreatesTheUserWithoutStoringIt() {

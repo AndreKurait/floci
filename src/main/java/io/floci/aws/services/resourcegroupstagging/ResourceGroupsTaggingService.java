@@ -319,8 +319,9 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
     /**
      * TagResources from the tagging API. An ARN that a {@link ResourceProvider} currently lists,
      * visible to the request's region and account as on the read path, goes to its owning
-     * service's {@link TagHandler} only, so the owner holds the one copy; any other ARN goes to
-     * the tagging store. {@link #tagResources} stays store-only for services that dual-write, so
+     * service's {@link TagHandler} only, so the owner holds the one copy, and so does every ARN of a
+     * service that {@linkplain TagHandler#answersForEveryArn() answers for all of them}; any other
+     * ARN goes to the tagging store. {@link #tagResources} stays store-only for services that dual-write, so
      * they can never recurse through their own handler. An ARN of another account is refused first, then each other ARN
      * is checked by {@code authorizer} before anything reads or writes it, its owner's own validation included, so a
      * caller IAM refuses learns nothing from it; an ARN refused there is written nowhere.
@@ -520,6 +521,10 @@ public class ResourceGroupsTaggingService implements Resettable, TaggingStoreTag
             }
             TagHandler handler = ownerHandler(arn);
             if (handler == null) {
+                continue;
+            }
+            if (handler.answersForEveryArn()) {
+                owners.put(arn, handler);
                 continue;
             }
             if (listed == null) {

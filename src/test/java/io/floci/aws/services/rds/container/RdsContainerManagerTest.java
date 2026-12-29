@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -810,6 +811,60 @@ class RdsContainerManagerTest {
             List<String> secrets = engine == DatabaseEngine.POSTGRES
                     ? List.of("New-Secret-2") : List.of("Old-Secret-1", "New-Secret-2");
             assertOnlyInTheEnvironment(execs, secrets.toArray(String[]::new));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DatabaseEngine.class, names = {"MYSQL", "MARIADB", "SQLSERVER"})
+    void aPasswordChangeThatWasCutOffIsRepeatedWithTheNewPassword(DatabaseEngine engine) {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        DockerClient docker = recordingDockerClient(execs, "");
+        ExecStartCmd start = docker.execStartCmd("exec");
+        doThrow(new IllegalStateException("connection reset")).doAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        }).when(start).exec(any());
+
+        managerOn(docker, 3306).rotateMasterPassword("db1", "container-id", engine, "admin", "Old-1", "New-2");
+
+        String variable = engine == DatabaseEngine.SQLSERVER ? "SQLCMDPASSWORD=" : "MYSQL_PWD=";
+        List<String> environments = execEnvironments(execs);
+        assertEquals(2, environments.size());
+        assertTrue(environments.getFirst().contains(variable + "Old-1"), environments.toString());
+        assertTrue(environments.getLast().contains(variable + "New-2"), environments.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aPasswordChangeSaysWhetherTheDatabaseMayHaveTheNewOne(boolean cutOff) {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        DockerClient docker = recordingDockerClient(execs, "");
+        ExecStartCmd start = docker.execStartCmd("exec");
+        doAnswer(invocation -> {
+            if (cutOff) {
+                // Ends the wait before the next try, so that the test doesn't take the minute the tries go on for.
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("connection reset");
+            }
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        }).when(start).exec(any());
+        InspectExecCmd inspect = docker.inspectExecCmd("exec");
+        when(inspect.exec()).thenAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            InspectExecResponse refused = mock(InspectExecResponse.class);
+            when(refused.getExitCodeLong()).thenReturn(1L);
+            return refused;
+        });
+        try {
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> managerOn(docker, 3306)
+                    .rotateMasterPassword("db1", "container-id", DatabaseEngine.MYSQL, "admin", "Old-1", "New-2"));
+
+            assertEquals(cutOff, failure instanceof RdsContainerManager.UnconfirmedPasswordException);
+        } finally {
+            assertTrue(Thread.interrupted());
         }
     }
 

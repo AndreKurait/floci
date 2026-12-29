@@ -100,10 +100,8 @@ class CloudFormationDriftOriginSdkIntegrationTest {
     void deletingNativeCreateProvenanceRefusesNewDetectionAndPreservesPriorResultReads() {
         try (CfnDriftNativeFixture fixture = new CfnDriftNativeFixture("test", Region.US_EAST_1)) {
             String detection = fixture.detect();
-            fixture.cfn.listChangeSets(request -> request.stackName(fixture.stack.stackId())).summaries()
-                    .forEach(change -> fixture.cfn.deleteChangeSet(request ->
-                            request.stackName(fixture.stack.stackId()).changeSetName(change.changeSetId())));
-            assertTrue(fixture.cfn.listChangeSets(request -> request.stackName(fixture.stack.stackId())).summaries().isEmpty());
+            fixture.cfn.deleteChangeSet(request ->
+                    request.stackName(fixture.stack.stackId()).changeSetName("initial-create"));
             CloudFormationException denied = assertThrows(CloudFormationException.class, fixture::detect);
             assertTrue(denied.awsErrorDetails().errorMessage().contains("retained completed CREATE"));
             assertEquals("IN_SYNC", fixture.cfn.describeStackDriftDetectionStatus(request ->

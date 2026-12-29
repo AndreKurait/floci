@@ -37,6 +37,7 @@ import software.amazon.awssdk.services.iam.model.ListRolesResponse;
 import software.amazon.awssdk.services.iam.model.ListUserPoliciesResponse;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.iam.model.RoleDetail;
+import software.amazon.awssdk.services.iam.model.RoleLastUsed;
 import software.amazon.awssdk.services.iam.model.Tag;
 import software.amazon.awssdk.services.iam.model.User;
 import software.amazon.awssdk.services.sts.StsClient;
@@ -67,6 +68,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -130,7 +132,7 @@ class IamTrustPrincipalBindingSdkTest {
             User sourceUser = "user".equals(kind) ? owned.createUser(name) : null;
             String id = sourceRole == null ? sourceUser.userId() : sourceRole.roleId();
             String arn = sourceRole == null ? sourceUser.arn() : sourceRole.arn();
-            Role target = owned.createRole(owned.name("target"), trust(id));
+            Role target = owned.createRole(owned.name("target"), trust(id), trust(arn));
             assertEquals(Set.of(arn), principals(owned.role(target.roleName())));
             owned.admin.updateAssumeRolePolicy(b -> b.roleName(target.roleName()).policyDocument(trust(ROOT_ARN)));
             owned.admin.updateAssumeRolePolicy(b -> b.roleName(target.roleName()).policyDocument(trust(id)));
@@ -613,12 +615,18 @@ class IamTrustPrincipalBindingSdkTest {
         }
 
         private Role createRole(String name, String policy) {
+            return createRole(name, policy, policy);
+        }
+
+        /** A role made with {@code policy}, which its reads answer as {@code readBack}. */
+        private Role createRole(String name, String policy, String readBack) {
             ownRole(name);
             Role created = admin.createRole(b -> b.roleName(name).path(path).tags(tags)
                     .description("owned trust principal fixture").maxSessionDuration(3600)
                     .assumeRolePolicyDocument(policy)).role();
             ids.put("role:" + name, created.roleId());
-            assertRoleState(created, role(name));
+            assertEquals(json(policy), json(created.assumeRolePolicyDocument()));
+            assertRoleState(neverUsed(created).toBuilder().assumeRolePolicyDocument(readBack).build(), role(name));
             return created;
         }
 
@@ -630,7 +638,7 @@ class IamTrustPrincipalBindingSdkTest {
                         .description("owned trust principal fixture").maxSessionDuration(3600)
                         .assumeRolePolicyDocument(policy)).role();
                 ids.put("role:" + name, created.roleId());
-                assertRoleState(created, role(name));
+                assertRoleState(neverUsed(created), role(name));
                 return created;
             }
         }
@@ -828,11 +836,17 @@ class IamTrustPrincipalBindingSdkTest {
         }
     }
 
+    /** The role as GetRole answers it, with the RoleLastUsed that CreateRole leaves out. */
+    private static Role neverUsed(Role created) {
+        assertNull(created.roleLastUsed());
+        return created.toBuilder().roleLastUsed(RoleLastUsed.builder().build()).build();
+    }
+
     private static void assertRoleState(Role expected, Role actual) {
-        assertEquals(expected.toBuilder().assumeRolePolicyDocument(
-                        normalizedPrincipalOrder(expected.assumeRolePolicyDocument()).toString()).build(),
-                actual.toBuilder().assumeRolePolicyDocument(
-                        normalizedPrincipalOrder(actual.assumeRolePolicyDocument()).toString()).build());
+        assertEquals(normalizedPrincipalOrder(expected.assumeRolePolicyDocument()),
+                normalizedPrincipalOrder(actual.assumeRolePolicyDocument()));
+        assertEquals(expected.toBuilder().assumeRolePolicyDocument(null).build(),
+                actual.toBuilder().assumeRolePolicyDocument(null).build());
     }
 
     private static JsonNode normalizedPrincipalOrder(String document) {

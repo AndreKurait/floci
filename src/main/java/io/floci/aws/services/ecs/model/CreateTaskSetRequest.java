@@ -24,6 +24,7 @@ public class CreateTaskSetRequest {
     private List<EcsLoadBalancer> loadBalancers;
     private List<Map<String, Object>> serviceRegistries;
     private Map<String, String> tags;
+    private ClientToken clientToken;
 
     public String getCluster() { return cluster; }
     public void setCluster(String cluster) { this.cluster = cluster; }
@@ -72,4 +73,7 @@ public class CreateTaskSetRequest {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    public ClientToken getClientToken() { return clientToken; }
+    public void setClientToken(ClientToken clientToken) { this.clientToken = clientToken; }
 }

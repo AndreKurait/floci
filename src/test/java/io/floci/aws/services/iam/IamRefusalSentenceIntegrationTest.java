@@ -39,10 +39,28 @@ class IamRefusalSentenceIntegrationTest {
     void aBoundaryOfAUserThatIsNotThereIsToldInItsOwnSentence() {
         String absent = name("absent");
 
-        refused(404, "NoSuchEntity", "User " + absent + " was not found.", "PutUserPermissionsBoundary",
-                "UserName", absent, "PermissionsBoundary", "arn:aws:iam::aws:policy/ReadOnlyAccess");
+        for (String policy : List.of("ReadOnlyAccess", "absent-policy")) {
+            refused(404, "NoSuchEntity", "User " + absent + " was not found.", "PutUserPermissionsBoundary",
+                    "UserName", absent, "PermissionsBoundary", "arn:aws:iam::aws:policy/" + policy);
+        }
         refused(404, "NoSuchEntity", "User " + absent + " was not found.", "DeleteUserPermissionsBoundary",
                 "UserName", absent);
+    }
+
+    /** The user is named by its ID, as AWS's evaluation suite records it, and so is a role. */
+    @Test
+    void aBoundaryThatIsNotSetCannotBeRemoved() {
+        String user = name("unbounded");
+        String userId = sent("CreateUser", "UserName", user).statusCode(200).extract().xmlPath()
+                .getString("CreateUserResponse.CreateUserResult.User.UserId");
+        String role = name("unbounded");
+        String roleId = sent("CreateRole", "RoleName", role, "AssumeRolePolicyDocument", TRUST).statusCode(200)
+                .extract().xmlPath().getString("CreateRoleResponse.CreateRoleResult.Role.RoleId");
+
+        refused(404, "NoSuchEntity", "Principal " + userId + " does not have scope", "DeleteUserPermissionsBoundary",
+                "UserName", user);
+        refused(404, "NoSuchEntity", "Principal " + roleId + " does not have scope", "DeleteRolePermissionsBoundary",
+                "RoleName", role);
     }
 
     /** The user is asked for first, and a key of another user's is no key of this one. */

@@ -145,10 +145,10 @@ class CloudFormationEc2TransitGatewayIntegrationTest {
         CfnStackWaits.updateStack(cfn, stackName, moved, "UPDATE_COMPLETE");
         assertEquals(List.of(subnetB), attachment(id).subnetIds());
 
-        CfnStackWaits.updateStack(cfn, stackName, moved.replace("\"Attachment\": {",
+        CfnStackWaits.updateStack(cfn, stackName, moved.replace("\"Attachment\": {\"Type\"",
                 "\"Second\": {\"Type\": \"AWS::EC2::TransitGatewayRouteTableAssociation\", \"Properties\": {"
                         + "\"TransitGatewayAttachmentId\": {\"Ref\": \"Attachment\"},"
-                        + "\"TransitGatewayRouteTableId\": {\"Ref\": \"Table\"}}},\"Attachment\": {"),
+                        + "\"TransitGatewayRouteTableId\": {\"Ref\": \"Table\"}}},\"Attachment\": {\"Type\""),
                 "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stackName), containsString("already associated"));
         assertEquals(List.of(subnetB), attachment(id).subnetIds());

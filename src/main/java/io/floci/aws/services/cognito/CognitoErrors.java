@@ -27,13 +27,21 @@ final class CognitoErrors {
 
     /** Whether {@code exception} is an unknown user that the client's PreventUserExistenceErrors hides. */
     static boolean hidesUnknownUser(UserPoolClient client, AwsException exception) {
-        return "UserNotFoundException".equals(exception.getErrorCode())
-                && "ENABLED".equals(client.getPreventUserExistenceErrors());
+        return "UserNotFoundException".equals(exception.getErrorCode()) && hidesUnknownUsers(client);
+    }
+
+    static boolean hidesUnknownUsers(UserPoolClient client) {
+        return "ENABLED".equals(client.getPreventUserExistenceErrors());
     }
 
     /** A wrong password, or a user that does not exist where saying so would reveal it. */
     static AwsException incorrectCredentials() {
         return new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+    }
+
+    /** Any code, the right one too, of a user who has presented too many wrong ones within the hour. */
+    static AwsException attemptLimitExceeded() {
+        return new AwsException("LimitExceededException", "Attempt limit exceeded, please try after some time.", 400);
     }
 
     /** Any password, the right one too, of a user who is locked out after wrong ones. */

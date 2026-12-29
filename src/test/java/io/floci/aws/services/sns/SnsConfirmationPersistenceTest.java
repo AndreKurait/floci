@@ -61,6 +61,8 @@ class SnsConfirmationPersistenceTest {
             assertEquals("false", attributes.get("PendingConfirmation"));
             assertFalse(attributes.containsKey("ConfirmationToken"));
             assertEquals(OWNER, attributes.get("Owner"));
+            assertEquals(subscription, reloadedOwner.sns.confirmSubscription(topic, token, REGION),
+                    "A confirmation sent again after a restart answers as the first one did.");
             assertEquals(1, reloadedOwner.sns.listSubscriptions(REGION).size());
         }
     }

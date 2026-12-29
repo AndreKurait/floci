@@ -1180,7 +1180,8 @@ class CloudFormationChangeSetDiffIntegrationTest {
             """;
         putParameter(locationUriParamName, "hosted");
         given().when().put("/cs-det-nested-tpl");
-        given().contentType("application/json").body("{\"Parameters\":{\"K\":{\"Type\":\"String\",\"Default\":\"d\"}},\"Resources\":{}}")
+        given().contentType("application/json").body("{\"Parameters\":{\"K\":{\"Type\":\"String\",\"Default\":\"d\"}},"
+                    + "\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}}}")
             .when().put("/cs-det-nested-tpl/child.json").then().statusCode(200);
         List<DetailsRow> rows = List.of(
             new DetailsRow("changed", "AWS::SNS::Topic", "\"DisplayName\":\"a\"", "\"DisplayName\":\"b\"", null,

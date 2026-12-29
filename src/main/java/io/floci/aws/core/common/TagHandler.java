@@ -48,6 +48,16 @@ public interface TagHandler {
     String serviceKey();
 
     /**
+     * Whether the Resource Groups Tagging API hands this handler every ARN of its service, one the service does not
+     * list as a resource included. The service then refuses a resource it doesn't hold with its own error, as on AWS.
+     * Defaults to {@code false}: the tagging API keeps the tags of an unlisted ARN itself, which a service needs that
+     * holds resources it does not list. A handler that answers {@code true} has to refuse what it doesn't hold.
+     */
+    default boolean answersForEveryArn() {
+        return false;
+    }
+
+    /**
      * The message that refuses a {@code resourceArn} which is no ARN, in a request signed for this service. Such a
      * value names no service, so the signature has to. A service overrides it only with an answer AWS is recorded to
      * give, as {@link #BAD_ARN_SYNTAX}.

@@ -952,7 +952,7 @@ public class ResourceArnBuilder {
     // ── IAM ─────────────────────────────────────────────────────────────────────
 
     /** A stored entity's ARN and path, the two things a target ARN is built from. */
-    private record StoredEntity(String arn, String path) {}
+    private record StoredEntity(String name, String arn, String path) {}
 
     /**
      * The request parameter carrying the name of the target, per resource type, for an action on a
@@ -1040,6 +1040,7 @@ public class ResourceArnBuilder {
      * the parameter is the resource and there is nothing to choose.
      */
     static final Map<String, String> IAM_ARN_PARAMETERS = iamArnParameters();
+    static final String POLICY_ARN = "PolicyArn";
 
     /**
      * The actions resolved by a branch of their own in {@link #buildIamArns}, because what the
@@ -1089,7 +1090,7 @@ public class ResourceArnBuilder {
 
     private static Map<String, String> iamArnParameters() {
         Map<String, String> parameters = new LinkedHashMap<>();
-        arnParameter(parameters, "PolicyArn",
+        arnParameter(parameters, POLICY_ARN,
                 "CreatePolicyVersion", "DeletePolicy", "DeletePolicyVersion", "GetPolicy",
                 "GetPolicyVersion", "ListEntitiesForPolicy", "ListPolicyTags", "ListPolicyVersions",
                 "SetDefaultPolicyVersion", "TagPolicy", "UntagPolicy");
@@ -1209,8 +1210,7 @@ public class ResourceArnBuilder {
         if (renameParameter == null) {
             return List.of(storedArn);
         }
-        String renamed = renameTargetArn(ctx, stored.get(), resourceType, name,
-                renameParameter, region, accountId);
+        String renamed = renameTargetArn(ctx, stored.get(), resourceType, renameParameter, region, accountId);
         return storedArn.equals(renamed) ? List.of(storedArn) : List.of(storedArn, renamed);
     }
 
@@ -1222,11 +1222,11 @@ public class ResourceArnBuilder {
      * moves nothing.
      */
     private String renameTargetArn(ContainerRequestContext ctx, StoredEntity stored,
-                                   String resourceType, String name, String renameParameter,
+                                   String resourceType, String renameParameter,
                                    String region, String accountId) {
         String newName = RequestBodyReader.formField(ctx, renameParameter);
         String newPath = RequestBodyReader.formField(ctx, "NewPath");
-        String targetName = newName == null || newName.isBlank() ? name : newName;
+        String targetName = newName == null || newName.isBlank() ? stored.name() : newName;
         String targetPath = newPath == null || newPath.isBlank()
                 ? normalizeArnPath(stored.path())
                 : normalizeArnPath(newPath);
@@ -1481,17 +1481,17 @@ public class ResourceArnBuilder {
         IamService iam = iamService.get();
         IamResourceType type = ArnResourcePrefix.forStem(IamResourceType.values(), Objects.requireNonNull(resourceType));
         Optional<StoredEntity> stored = switch (type) {
-            case USER -> iam.findUser(accountId, name)
-                    .map(user -> new StoredEntity(user.getArn(), user.getPath()));
-            case ROLE -> iam.findRole(accountId, name)
-                    .map(role -> new StoredEntity(role.getArn(), role.getPath()));
-            case GROUP -> iam.findGroup(accountId, name)
-                    .map(group -> new StoredEntity(group.getArn(), group.getPath()));
-            case INSTANCE_PROFILE -> iam.findInstanceProfile(accountId, name)
-                    .map(profile -> new StoredEntity(profile.getArn(), profile.getPath()));
+            case USER -> IamService.named(iam, type, accountId, name, iam::findUser)
+                    .map(user -> new StoredEntity(user.getUserName(), user.getArn(), user.getPath()));
+            case ROLE -> IamService.named(iam, type, accountId, name, iam::findRole)
+                    .map(role -> new StoredEntity(role.getRoleName(), role.getArn(), role.getPath()));
+            case GROUP -> IamService.named(iam, type, accountId, name, iam::findGroup)
+                    .map(group -> new StoredEntity(group.getGroupName(), group.getArn(), group.getPath()));
+            case INSTANCE_PROFILE -> IamService.named(iam, type, accountId, name, iam::findInstanceProfile)
+                    .map(profile -> new StoredEntity(profile.getInstanceProfileName(), profile.getArn(),
+                            profile.getPath()));
             case SERVER_CERTIFICATE -> iam.findServerCertificate(name)
-                    .map(certificate -> new StoredEntity(certificate.getArn(),
-                            certificate.getPath()));
+                    .map(certificate -> new StoredEntity(name, certificate.getArn(), certificate.getPath()));
             case null, default -> Optional.empty();
         };
         return stored.filter(entity -> entity.arn() != null && !entity.arn().isBlank());

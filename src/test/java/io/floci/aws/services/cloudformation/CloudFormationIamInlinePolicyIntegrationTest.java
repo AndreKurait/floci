@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.iam.IamClient;
 
 import java.util.List;
 
+import static io.floci.aws.testing.IamDocuments.decoded;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationIamInlinePolicyIntegrationTest {
 
+    private static final String DOCUMENT = "GetRolePolicyResponse.GetRolePolicyResult.PolicyDocument";
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String IAM_AUTH =
@@ -188,7 +190,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .then()
                 .statusCode(200)
                 .body(containsString(sharedPolicyName))
-                .body(containsString("s3:GetObject"));
+                .body(DOCUMENT, decoded(containsString("s3:GetObject")));
         }
     }
 
@@ -225,7 +227,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .formParam("Action", "GetRolePolicy")
             .formParam("RoleName", newRole)
             .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(200).body(containsString("s3:PutObject"));
+        .when().post("/").then().statusCode(200).body(DOCUMENT, decoded(containsString("s3:PutObject")));
     }
 
     @Test
@@ -261,7 +263,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .formParam("Action", "GetRolePolicy")
             .formParam("RoleName", oldRole)
             .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(200).body(containsString("s3:GetObject"));
+        .when().post("/").then().statusCode(200).body(DOCUMENT, decoded(containsString("s3:GetObject")));
 
         assertRolePolicyMissing(newRole, policyName);
 
@@ -780,7 +782,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
             .formParam("Action", "GetRolePolicy")
             .formParam("RoleName", roleName)
             .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(200).body(containsString("s3:GetObject"));
+        .when().post("/").then().statusCode(200).body(DOCUMENT, decoded(containsString("s3:GetObject")));
 
         CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 

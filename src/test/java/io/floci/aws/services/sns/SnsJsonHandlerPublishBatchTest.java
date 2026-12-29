@@ -35,7 +35,8 @@ class SnsJsonHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class), objectMapper);
+        handler = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+                mock(SnsCallerArns.class), objectMapper);
     }
 
     @Test

@@ -575,9 +575,14 @@ class SnsMobilePushTest {
     @Test
     void deletePlatformApplication_cascadesEndpoints() {
         PlatformApplication app = snsService.createPlatformApplication("ios-app", "APNS", Map.of(), REGION);
-        snsService.createPlatformEndpoint(app.getArn(), "tok-1", null, Map.of(), REGION);
+        String endpoint = snsService.createPlatformEndpoint(app.getArn(), "tok-1", null, Map.of(), REGION).getArn();
         snsService.deletePlatformApplication(app.getArn(), REGION);
-        assertTrue(snsService.listEndpointsByPlatformApplication(app.getArn(), REGION).isEmpty());
+        AwsException gone = assertThrows(AwsException.class,
+                () -> snsService.listEndpointsByPlatformApplication(app.getArn(), REGION));
+        assertEquals("PlatformApplication does not exist", gone.getMessage());
+        assertEquals(404, gone.getHttpStatus());
+        assertEquals("Endpoint does not exist", assertThrows(AwsException.class,
+                () -> snsService.getEndpointAttributes(endpoint, REGION)).getMessage());
         assertTrue(snsService.listPlatformApplications(REGION).isEmpty());
     }
 }

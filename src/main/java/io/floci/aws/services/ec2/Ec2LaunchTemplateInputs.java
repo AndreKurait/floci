@@ -429,7 +429,18 @@ public final class Ec2LaunchTemplateInputs {
         // a request entry spelling a template device differently ("xvdf") then merges into it.
         Ec2Service.requireValidLaunchDevices(template.getBlockDeviceMappings());
         Ec2Service.requireValidLaunchDevices(own);
-        return Ec2BlockDevices.merge(template.getBlockDeviceMappings(), own);
+        return LaunchTemplateData.BlockDeviceMapping.merge(template.getBlockDeviceMappings(),
+                Ec2Service.spelledAs(template.getBlockDeviceMappings(), own));
+    }
+
+    /**
+     * {@link #launchMappings} for a fleet's or a stack's launch, which is not held to RunInstances' check of each merged
+     * device ({@link Ec2Service#requireLaunchableIopsAndThroughput}): an entry changing a template device's type keeps
+     * the template's {@code Iops} and {@code Throughput} only where its type takes them.
+     */
+    public static List<LaunchTemplateData.BlockDeviceMapping> uncheckedLaunchMappings(
+            LaunchTemplateData template, List<LaunchTemplateData.BlockDeviceMapping> own) {
+        return template == null ? own : Ec2BlockDevices.mergeOverTemplate(template.getBlockDeviceMappings(), own);
     }
 
     /**

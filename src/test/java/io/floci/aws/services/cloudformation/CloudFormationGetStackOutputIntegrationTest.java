@@ -298,7 +298,8 @@ class CloudFormationGetStackOutputIntegrationTest {
         String consumer = name("outputs-consumer");
         createProducer(DEFAULT_ACCOUNT, US_EAST_1, producer, "vpc-out");
         String template = """
-                {"Outputs": {"Copied": {"Value":
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"Copied": {"Value":
                   {"Fn::GetStackOutput": {"StackName": "%s", "OutputName": "VpcId"}}}}}
                 """.formatted(producer);
 
@@ -524,7 +525,10 @@ class CloudFormationGetStackOutputIntegrationTest {
 
     private void createProducer(String account, String region, String stackName, String vpcId) {
         createStack(account, region, stackName,
-                "{\"Outputs\": {\"VpcId\": {\"Value\": \"" + vpcId + "\"}}}");
+                """
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"VpcId": {"Value": "%s"}}}
+                """.formatted(vpcId));
         assertEquals("CREATE_COMPLETE",
                 CfnStackWaits.awaitTerminal(stackName, auth(account, region, "cloudformation")).status());
     }

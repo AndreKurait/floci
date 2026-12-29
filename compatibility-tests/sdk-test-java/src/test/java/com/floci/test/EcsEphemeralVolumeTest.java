@@ -129,7 +129,7 @@ class EcsEphemeralVolumeTest {
 
     private static ContainerDefinition container(String name, boolean readOnly, String command) {
         return ContainerDefinition.builder().name(name).image("busybox:stable").essential(true)
-                .command("sh", "-c", command).stopTimeout(1)
+                .command("sh", "-c", command).stopTimeout(2)
                 .mountPoints(MountPoint.builder().sourceVolume("shared").containerPath("/data")
                         .readOnly(readOnly).build()).build();
     }

@@ -50,7 +50,7 @@ class CloudFormationCreateStackIdentityIntegrationTest {
                     deleted.get(5, TimeUnit.SECONDS);
                     replacement.set(original.createChangeSetForCreateStack(stackName, "initial-create",
                             TEMPLATE, null, null, List.of(), initial.getResourceTypes(), null, "us-east-1",
-                            initial.getRoleArn(), false, initial.getStackPolicyBody(), null));
+                            initial.getRoleArn(), false, initial.getStackPolicyBody(), ChangeSetOptions.NONE));
                     assertNotEquals(initial.getStackId(), replacement.get().getStackId());
                     return initial;
                 }));

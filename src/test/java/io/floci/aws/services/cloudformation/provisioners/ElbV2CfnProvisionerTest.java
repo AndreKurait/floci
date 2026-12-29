@@ -2024,6 +2024,20 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
+    void anUpdateSendsNoAttributeValueTheTargetGroupHas() {
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("proxy_protocol_v2.enabled", "false", "earlier.key", "x"));
+        ObjectNode desired = declaring();
+        desired.putArray("TargetGroupAttributes")
+                .add(mapper.createObjectNode().put("Key", "earlier.key").put("Value", "x"))
+                .add(mapper.createObjectNode().put("Key", "proxy_protocol_v2.enabled").put("Value", "true"));
+
+        keptTargetGroupUpdatedTo(List.of(), desired, null);
+
+        verify(elb).modifyTargetGroupAttributes(REGION, TG_ARN, Map.of("proxy_protocol_v2.enabled", "true"));
+    }
+
+    @Test
     void registrationFailureRestoresDeclaredAttributesAndHealthIndependently() {
         priorHealth();
         when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
@@ -2189,8 +2203,7 @@ class ElbV2CfnProvisionerTest {
     private void keptTargetGroupUpdatedTo(List<TargetDescription> onTheGroup, ObjectNode props, String record,
                                           ProvisionContext ctx) {
         registered(onTheGroup);
-        when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
-        when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
+        when(elb.getTargetGroup(REGION, TG_ARN)).thenReturn(group);
         tgResource.setPhysicalId(TG_ARN);
         tgResource.getAttributes().put("TargetGroupName", "web-tg");
         if (record != null) {
@@ -2506,7 +2519,7 @@ class ElbV2CfnProvisionerTest {
         return props;
     }
 
-    private void priorHealth(boolean duplicate) {
+    private void priorHealth(boolean stays) {
         healthGroup.setHealthCheckProtocol("TCP");
         healthGroup.setHealthCheckPort("traffic-port");
         healthGroup.setHealthCheckEnabled(true);
@@ -2522,12 +2535,8 @@ class ElbV2CfnProvisionerTest {
             healthGroup.getTargets().addAll(rows);
             return null;
         }).when(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
-        if (duplicate) {
-            when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                    any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                    .thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
-            when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg")))
-                    .thenReturn(List.of(healthGroup));
+        if (stays) {
+            when(elb.getTargetGroup(REGION, TG_ARN)).thenReturn(healthGroup);
         } else {
             when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                     any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(healthGroup);

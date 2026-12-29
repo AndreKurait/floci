@@ -75,6 +75,26 @@ final class ElbV2AttributeRules {
     /** The attributes of a listener that an Application Load Balancer's can't have. */
     private static final Set<String> TCP_LISTENER = Set.of(ElbV2DataPlane.TCP_IDLE_TIMEOUT_ATTRIBUTE,
             "send_tcp_reset.on_idle_timeout.enabled");
+    private static final Set<String> APPLICATION_LISTENER = Set.of(
+            "routing.http.request.x_amzn_mtls_clientcert_serial_number.header_name",
+            "routing.http.request.x_amzn_mtls_clientcert_issuer.header_name",
+            "routing.http.request.x_amzn_mtls_clientcert_subject.header_name",
+            "routing.http.request.x_amzn_mtls_clientcert_validity.header_name",
+            "routing.http.request.x_amzn_mtls_clientcert_leaf.header_name",
+            "routing.http.request.x_amzn_mtls_clientcert.header_name",
+            "routing.http.request.x_amzn_tls_version.header_name",
+            "routing.http.request.x_amzn_tls_cipher_suite.header_name",
+            "routing.http.response.server.enabled",
+            "routing.http.response.strict_transport_security.header_value",
+            "routing.http.response.access_control_allow_origin.header_value",
+            "routing.http.response.access_control_allow_methods.header_value",
+            "routing.http.response.access_control_allow_headers.header_value",
+            "routing.http.response.access_control_allow_credentials.header_value",
+            "routing.http.response.access_control_expose_headers.header_value",
+            "routing.http.response.access_control_max_age.header_value",
+            "routing.http.response.content_security_policy.header_value",
+            "routing.http.response.x_content_type_options.header_value",
+            "routing.http.response.x_frame_options.header_value");
 
     private ElbV2AttributeRules() { }
 
@@ -101,7 +121,13 @@ final class ElbV2AttributeRules {
         });
     }
 
+    /** What AWS says of an Application Load Balancer's attribute on another's listener isn't known. */
     static void requireForListenerOf(LoadBalancer lb, Map<String, String> changes) {
+        for (String key : changes.keySet()) {
+            if (!TCP_LISTENER.contains(key) && !APPLICATION_LISTENER.contains(key)) {
+                throw invalid("Listener attribute key '" + key + "' is not recognized");
+            }
+        }
         if ((lb.getType() == null || "application".equals(lb.getType()))
                 && changes.keySet().stream().anyMatch(TCP_LISTENER::contains)) {
             throw unsupported("The provided listener attribute is not supported");

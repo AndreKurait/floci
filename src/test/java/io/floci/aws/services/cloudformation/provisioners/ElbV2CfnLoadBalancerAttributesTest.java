@@ -79,6 +79,16 @@ class ElbV2CfnLoadBalancerAttributesTest {
     }
 
     @Test
+    void anUpdateSendsNoValueTheLoadBalancerHas() {
+        live.put("earlier.key", "x");
+
+        attributes.apply(resource, Map.of(HOST, "true", "earlier.key", "x"), context(true), false,
+                () -> fail("Unexpected subnet restore"));
+
+        verify(service).modifyLoadBalancerAttributes(REGION, ARN, Map.of(HOST, "true"));
+    }
+
+    @Test
     void rollbackRestoresOnlyChangedKeysAndRemovesPreviouslyAbsentValues() {
         attributes.apply(resource, Map.of(HOST, "true", "future.attribute", "value"),
                 context(true), false, () -> fail("Unexpected subnet restore"));

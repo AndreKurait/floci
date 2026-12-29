@@ -13,7 +13,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
+import static io.floci.aws.testing.IamDocuments.decoded;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -26,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 @QuarkusTest
 class CloudFormationSamEventInvokeConfigIntegrationTest {
+
+    private static final String POLICY_DOCUMENT = "GetRolePolicyResponse.GetRolePolicyResult.PolicyDocument";
 
     /**
      * A conditional function whose failure destination is itself conditional, which makes SAM's
@@ -115,9 +119,8 @@ class CloudFormationSamEventInvokeConfigIntegrationTest {
             .body("DestinationConfig.OnFailure.Destination", equalTo(queueArn));
 
         getRolePolicy(physicalIdUnauthenticated(name, "FnRole"), "FnEventInvokeConfigOnFailureSQSPolicy")
-            .body(containsString("sqs:SendMessage"))
-            .body(containsString(queueArn))
-            .body(not(containsString("Fn::GetAtt")));
+            .body(POLICY_DOCUMENT, decoded(allOf(containsString("sqs:SendMessage"), containsString(queueArn),
+                    not(containsString("Fn::GetAtt")))));
     }
 
     /** With AutoPublishAlias the configuration is on the alias, not on $LATEST. */
@@ -185,8 +188,7 @@ class CloudFormationSamEventInvokeConfigIntegrationTest {
             .statusCode(200)
             .body("DestinationConfig.OnSuccess.Destination", equalTo(topicArn));
         getRolePolicy(physicalIdUnauthenticated(name, "FnRole"), "FnEventInvokeConfigOnSuccessSNSPolicy")
-            .body(containsString("sns:publish"))
-            .body(containsString(topicArn));
+            .body(POLICY_DOCUMENT, decoded(allOf(containsString("sns:publish"), containsString(topicArn))));
     }
 
     /** SAM rejects a destination Type it does not know, with its own message. */

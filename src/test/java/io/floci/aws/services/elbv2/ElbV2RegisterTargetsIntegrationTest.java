@@ -171,7 +171,8 @@ class ElbV2RegisterTargetsIntegrationTest {
         String declared = String.join(", ", List.of(targets).stream().map(id -> "{\"Id\": \"" + id + "\"}").toList());
         return """
                 {"Resources": {"Tg": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
-                  "TargetType": "%s", "Protocol": "HTTP", "Port": 80, "Targets": [%s]}}},
+                  "TargetType": "%s", "Protocol": "HTTP", "Port": 80, "VpcId": "vpc-0a1b2c3d4e5f60718",
+                  "Targets": [%s]}}},
                  "Outputs": {"TgArn": {"Value": {"Ref": "Tg"}}}}
                 """.formatted(type, declared);
     }

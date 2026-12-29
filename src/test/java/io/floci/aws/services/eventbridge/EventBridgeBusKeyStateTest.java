@@ -82,7 +82,7 @@ class EventBridgeBusKeyStateTest {
         return new EventBridgeService(buses, rules, targets, archives, archivedEvents, replays, connections,
                 apiDestinations, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(), null, dispatcher,
                 mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
-                mock(AppSyncTargetValidator.class), null, kmsInstance, Clock.systemUTC(), allowServiceRoles());
+                mock(AppSyncTargetValidator.class), null, kmsInstance, null, Clock.systemUTC(), allowServiceRoles());
     }
 
     private EventBus busWithARule(String deadLetterConfig) {

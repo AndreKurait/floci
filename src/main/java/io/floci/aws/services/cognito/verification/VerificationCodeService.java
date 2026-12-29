@@ -3,6 +3,7 @@ package io.floci.aws.services.cognito.verification;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.core.type.TypeReference;
 
@@ -11,6 +12,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -23,8 +25,9 @@ import java.util.function.Consumer;
  * cannot reveal a valid code. The plaintext code is returned to the caller
  * once (at {@code issue}) and never persisted.
  *
- * <p>Rate-limiting: re-issuing for the same (poolId, username, purpose) within
- * {@link #RATE_LIMIT_WINDOW} throws {@link VerificationCodeException.Kind#RATE_LIMIT}.
+ * <p>Rate-limiting: re-issuing a sign-in or MFA code for the same (poolId, username, purpose) within
+ * {@link #RATE_LIMIT_WINDOW} throws {@link VerificationCodeException.Kind#RATE_LIMIT}. A code of another
+ * purpose is replaced at once: AWS's quotas allow a user several an hour.
  * Attempts: after {@link #MAX_ATTEMPTS} failed {@code consume} calls the code
  * is invalidated.
  *
@@ -39,9 +42,10 @@ public final class VerificationCodeService {
     // Emulation heuristics (not AWS-documented constants): AWS throttles resend frequency and
     // invalidates a code after repeated wrong attempts, but the exact values are not published.
     private static final Duration RATE_LIMIT_WINDOW = Duration.ofSeconds(30);
-    private static final int MAX_ATTEMPTS = 5;
+    public static final int MAX_ATTEMPTS = 5;
     private static final int SALT_BYTES = 16;
     private static final int CODE_LOCK_STRIPES = 256;
+    private static final int MAX_CODES_OF_UNKNOWN_USERS = 4096;
 
     private final StorageBackend<String, VerificationCode> store;
     private final Clock clock;
@@ -55,18 +59,47 @@ public final class VerificationCodeService {
     private final StripedLocks codeLocks = new StripedLocks(CODE_LOCK_STRIPES);
 
     public VerificationCodeService(StorageFactory storageFactory, Clock clock) {
-        this.store = storageFactory.create(
+        this(storageFactory.create(
             "cognito",
             "cognito-verification-codes.json",
             new TypeReference<Map<String, VerificationCode>>() {}
-        );
+        ), clock);
+    }
+
+    private VerificationCodeService(StorageBackend<String, VerificationCode> store, Clock clock) {
+        this.store = store;
         this.clock = clock;
         this.random = new SecureRandom();
     }
 
+    /** For names no user has: kept in memory alone, and past {@link #MAX_CODES_OF_UNKNOWN_USERS} the oldest goes. */
+    public static VerificationCodeService ofUnknownUsers(Clock clock) {
+        return new VerificationCodeService(new CappedCodes(), clock);
+    }
+
+    private static final class CappedCodes extends InMemoryStorage<String, VerificationCode> {
+        private final LinkedHashSet<String> oldestFirst = new LinkedHashSet<>();
+
+        @Override
+        public synchronized void put(String key, VerificationCode code) {
+            oldestFirst.remove(key);
+            oldestFirst.add(key);
+            super.put(key, code);
+            if (oldestFirst.size() > MAX_CODES_OF_UNKNOWN_USERS) {
+                delete(oldestFirst.getFirst());
+            }
+        }
+
+        @Override
+        public synchronized void delete(String key) {
+            oldestFirst.remove(key);
+            super.delete(key);
+        }
+    }
+
     /**
      * Issue a new code for the given user/purpose. Returns the plaintext code
-     * (caller must dispatch via SES/SNS). Subject to {@link #RATE_LIMIT_WINDOW}. Takes turns
+     * (caller must dispatch via SES/SNS). A sign-in code is subject to {@link #RATE_LIMIT_WINDOW}. Takes turns
      * with {@link #consume} for the same key, so redeeming the previous code cannot delete
      * this one.
      */
@@ -115,7 +148,7 @@ public final class VerificationCodeService {
     private IssuedCode issueUnderLock(String key, String userPoolId, String username,
                                       VerificationCode.Purpose purpose, Duration ttl, String destination,
                                       String subject) {
-        Optional<VerificationCode> existing = store.get(key);
+        Optional<VerificationCode> existing = isSignInCode(purpose) ? store.get(key) : Optional.empty();
         if (existing.isPresent() && !existing.get().isConsumed() && existing.get().getAttemptsRemaining() > 0) {
             Duration since = Duration.between(existing.get().getIssuedAt(), clock.instant());
             if (since.compareTo(RATE_LIMIT_WINDOW) < 0) {
@@ -140,6 +173,14 @@ public final class VerificationCodeService {
         vc.setDestination(destination);
         store.put(key, vc);
         return new IssuedCode(code, hash);
+    }
+
+    private static boolean isSignInCode(VerificationCode.Purpose purpose) {
+        return switch (purpose) {
+            case EMAIL_OTP, SMS_OTP, EMAIL_MFA, SMS_MFA -> true;
+            case SIGNUP_CONFIRMATION, PASSWORD_RESET, EMAIL_ATTRIBUTE_VERIFICATION, PHONE_ATTRIBUTE_VERIFICATION ->
+                    false;
+        };
     }
 
     /**
@@ -214,7 +255,7 @@ public final class VerificationCodeService {
         if (vc.getAttemptsRemaining() <= 0) {
             // Wrong codes used it up, so even the real one is a wrong code until a new one is sent.
             throw new VerificationCodeException(
-                VerificationCodeException.Kind.MISMATCH,
+                VerificationCodeException.Kind.SPENT,
                 "Invalid verification code provided, please try again");
         }
 

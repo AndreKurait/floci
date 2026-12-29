@@ -190,7 +190,8 @@ public class CognitoIdentityJsonHandler {
                 CognitoIdentityService.requireSupportedRoleConfiguration(pool);
                 CognitoIdentityService.rejectLogins(checkedStringMap(request.get("Logins")));
                 CognitoIdentityService.requireGuest(pool, identity);
-                yield Response.ok(tokenNode(identity, tokens.mint(pool, identity, 600))).build();
+                yield Response.ok(tokenNode(identity, tokens.mint(pool, identity,
+                        CognitoIdentityTokens.OPEN_ID_TOKEN_SECONDS))).build();
             }
             case "GetOpenIdTokenForDeveloperIdentity" -> {
                 CognitoIdentityService.DeveloperOpenIdToken result =

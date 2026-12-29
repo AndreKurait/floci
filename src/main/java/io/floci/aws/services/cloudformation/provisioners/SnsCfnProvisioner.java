@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -587,7 +588,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshotTopic) {
                         restoreTopic(r, topic.getTopicArn(), ctx.region(), priorAttributes, added, tagSnapshot, null);
                     } else {
-                        added.forEach(arn -> snsService.unsubscribe(arn, ctx.region()));
+                        added.forEach(arn -> snsService.discardSubscription(arn, ctx.region()));
                     }
                 },
                 () -> {
@@ -598,7 +599,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     }
                     if (!leavesSubscriptions) {
                         reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
-                                desiredSubscriptions, existing, peers, inline);
+                                desiredSubscriptions, existing, peers, inline, ctx.engine().goesBack());
                     }
                 });
         if (!leavesSubscriptions) {
@@ -666,7 +667,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                                  Map<String, String> prior, Collection<String> addedSubscriptions,
                                  JsonNode tagSnapshot, Map<String, String> legacyTags) {
         for (String arn : addedSubscriptions) {
-            CfnDeletes.safeDelete("subscription", arn, () -> snsService.unsubscribe(arn, region), "NotFound");
+            CfnDeletes.safeDelete("subscription", arn, () -> snsService.discardSubscription(arn, region), "NotFound");
             resource.getAttributes().remove(INLINE_SUBSCRIPTION_PREFIX + arn);
         }
         if (!snsService.topicExists(topicArn, region)) {
@@ -774,10 +775,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      */
     private void reconcileInlineSubscriptions(StackResource r, String topicArn, String region,
                                               List<SubscriptionTarget> desired, List<Subscription> existing,
-                                              List<Map<String, String>> peers, InlineSubscriptions inline) {
+                                              List<Map<String, String>> peers, InlineSubscriptions inline,
+                                              boolean goesBack) {
         for (SubscriptionTarget target : desired) {
-            SnsService.SubscriptionCreation creation = snsService.subscribeWithStatus(
-                    topicArn, target.protocol(), target.endpoint(), region, Map.of());
+            SnsService.SubscriptionCreation creation = subscribe(
+                    topicArn, target.protocol(), target.endpoint(), region, Map.of(), goesBack);
             String arn = creation.subscription().getSubscriptionArn();
             String key = INLINE_SUBSCRIPTION_PREFIX + arn;
             inline.named().add(arn);
@@ -794,7 +796,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (r.getAttributes().containsKey(key)
                     && desired.stream().noneMatch(target -> target.matches(sub))) {
                 if (!namedByPeer(peers, sub.getSubscriptionArn())) {
-                    snsService.unsubscribe(sub.getSubscriptionArn(), region);
+                    snsService.discardSubscription(sub.getSubscriptionArn(), region);
                 } else {
                     LOG.debugv("Subscription {0} is left as it is: another resource of the stack names it",
                             sub.getSubscriptionArn());
@@ -807,6 +809,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 && existing.stream().noneMatch(sub -> key.equals(INLINE_SUBSCRIPTION_PREFIX
                 + sub.getSubscriptionArn())) && !inline.added().contains(
                         key.substring(INLINE_SUBSCRIPTION_PREFIX.length())));
+    }
+
+    /** Subscribes an endpoint; one the stack goes back to is made again as it was. */
+    private SnsService.SubscriptionCreation subscribe(String topicArn, String protocol, String endpoint, String region,
+                                                      Map<String, String> attributes, boolean goesBack) {
+        return goesBack ? snsService.restoreSubscription(topicArn, protocol, endpoint, region, attributes)
+                : snsService.subscribeWithStatus(topicArn, protocol, endpoint, region, attributes);
     }
 
     /**
@@ -828,6 +837,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private record SubscriptionTarget(String protocol, String endpoint) {
+        private SubscriptionTarget {
+            // SNS keeps the protocol in lower case.
+            protocol = protocol == null ? null : protocol.toLowerCase(Locale.ROOT);
+        }
+
         private boolean matches(Subscription subscription) {
             return Objects.equals(protocol, subscription.getProtocol())
                     && Objects.equals(endpoint, subscription.getEndpoint());
@@ -910,11 +924,17 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             if (Objects.equals(held.get("ReplayPolicy"), writes.get("ReplayPolicy"))) {
                 writes.remove("ReplayPolicy");
             }
-            writes.forEach((name, value) -> snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
+            writes.forEach((name, value) -> {
+                if (ctx.engine().goesBack()) {
+                    snsService.restoreSubscriptionAttribute(subscriptionArn, name, value, region);
+                } else {
+                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, region);
+                }
+            });
         } else {
             requireSubscribe(topicArn, protocol, endpoint, attributes, region);
             SnsService.SubscriptionCreation creation =
-                    snsService.subscribeWithStatus(topicArn, protocol, endpoint, region, attributes);
+                    subscribe(topicArn, protocol, endpoint, region, attributes, ctx.engine().goesBack());
             subscriptionArn = creation.subscription().getSubscriptionArn();
             created = creation.created();
         }
@@ -1404,7 +1424,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     requireUnsubscribe(physicalId, subscriptionRegion);
                 }
                 CfnDeletes.safeDelete("subscription", physicalId,
-                        () -> snsService.unsubscribe(physicalId, subscriptionRegion), "NotFound");
+                        () -> snsService.discardSubscription(physicalId, subscriptionRegion), "NotFound");
             }
             // No entity to remove, and the id does not name the topics.
             case TOPIC_POLICY -> { }

@@ -4146,7 +4146,7 @@ class CognitoServiceTest {
 
         assertEquals("SMS_OTP", allowed.get("ChallengeName"));
         assertEquals("SELECT_CHALLENGE", disallowed.get("ChallengeName"));
-        assertEquals(List.of("PASSWORD", "SMS_OTP"), disallowed.get("AvailableChallenges"));
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP"), disallowed.get("AvailableChallenges"));
     }
 
     @Test
@@ -4162,20 +4162,16 @@ class CognitoServiceTest {
                 "USERNAME", "+5511900000000",
                 "PREFERRED_CHALLENGE", "SMS_OTP"));
 
-        String challenge = (String) result.get("ChallengeName");
-        assertTrue(List.of("PASSWORD", "SMS_OTP").contains(challenge),
-                "the simulated challenge must come from the pool's allowed factors: " + challenge);
-        assertEquals(List.of("PASSWORD", "SMS_OTP"), result.get("AvailableChallenges"));
+        assertEquals("SMS_OTP", result.get("ChallengeName"));
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP"), result.get("AvailableChallenges"));
         String session = (String) result.get("Session");
         assertNotNull(session);
 
-        Map<String, String> response = "SMS_OTP".equals(challenge)
-                ? Map.of("USERNAME", "+5511900000000", "SMS_OTP_CODE", "123456")
-                : Map.of("USERNAME", "+5511900000000", "PASSWORD", "anything");
         AwsException exception = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
-                client.getClientId(), challenge, session, response));
-        assertEquals("NotAuthorizedException", exception.getErrorCode());
-        assertEquals("Incorrect username or password.", exception.getMessage());
+                client.getClientId(), "SMS_OTP", session,
+                Map.of("USERNAME", "+5511900000000", "SMS_OTP_CODE", "123456")));
+        assertEquals("CodeMismatchException", exception.getErrorCode());
+        assertEquals("Invalid verification code provided, please try again.", exception.getMessage());
     }
 
     @Test
@@ -4188,7 +4184,7 @@ class CognitoServiceTest {
                 Map.of("USERNAME", "missing"));
 
         assertEquals("PASSWORD", result.get("ChallengeName"));
-        assertEquals(List.of("PASSWORD"), result.get("AvailableChallenges"));
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP"), result.get("AvailableChallenges"));
     }
 
     @Test

@@ -264,7 +264,7 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("ClientException"))
-                .body("message", containsString("Fargate only supports network mode 'awsvpc'."));
+                .body("message", containsString("Fargate only supports network mode ‘awsvpc’."));
     }
 
     @Test
@@ -346,7 +346,8 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("ClientException"))
-                .body("message", containsString("No Fargate configuration exists for given values."));
+                .body("message", containsString(
+                        "No Fargate configuration exists for given values: 256 CPU, 1000 memory."));
     }
 
     @Test
@@ -359,6 +360,7 @@ class EcsIntegrationTest {
             .body("""
                 {
                     "family": "task-with-secrets",
+                    "executionRoleArn": "arn:aws:iam::%s:role/ecs-secrets",
                     "containerDefinitions": [
                         {
                             "name": "app",
@@ -372,7 +374,7 @@ class EcsIntegrationTest {
                         }
                     ]
                 }
-                """.formatted(secretArn, secretArn))
+                """.formatted(ACCOUNT, secretArn, secretArn))
         .when()
             .post("/")
         .then()
@@ -529,7 +531,7 @@ class EcsIntegrationTest {
 
     @Test
     @Order(24)
-    void runTaskWithEmptyContainerDefinitionsFailsLoudly() {
+    void registerTaskDefinitionWithoutContainersIsRefused() {
         ecs("RegisterTaskDefinition")
             .body("""
                 {
@@ -540,35 +542,9 @@ class EcsIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
-
-        ecs("RunTask")
-            .body("""
-                {
-                    "cluster": "%s",
-                    "taskDefinition": "empty-containers-task",
-                    "launchType": "FARGATE",
-                    "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["%s"]}},
-                    "count": 1
-                }
-                """.formatted(CLUSTER_NAME, Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000")))
-        .when()
-            .post("/")
-        .then()
             .statusCode(400)
             .body("__type", containsString("ClientException"))
-            .body("message", containsString("no container definitions"));
-
-        // The failed launch must not leave a phantom task behind.
-        ecs("ListTasks")
-            .body("""
-                {"cluster": "%s", "family": "empty-containers-task"}
-                """.formatted(CLUSTER_NAME))
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("taskArns", empty());
+            .body("message", equalTo("Container list cannot be empty."));
     }
 
     @Test
@@ -582,6 +558,7 @@ class EcsIntegrationTest {
                     "networkMode": "awsvpc",
                     "cpu": "256",
                     "memory": "512",
+                    "executionRoleArn": "arn:aws:iam::%s:role/ecs-logs",
                     "runtimePlatform": {"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
                     "containerDefinitions": [
                         {
@@ -600,7 +577,7 @@ class EcsIntegrationTest {
                         }
                     ]
                 }
-                """.formatted(REGION))
+                """.formatted(ACCOUNT, REGION))
         .when()
             .post("/")
         .then()
@@ -851,7 +828,7 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("desiredCount cannot be a negative number."));
+                .body("message", equalTo("DesiredCount can not be lesser than 0"));
     }
 
 
@@ -872,7 +849,7 @@ class EcsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("desiredCount cannot be a negative number."));
+                .body("message", equalTo("Task count can not be lesser than 0"));
     }
 
     @Test
@@ -1229,7 +1206,7 @@ class EcsIntegrationTest {
                         {
                             "targetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/tg-DIFFERENT/9999",
                             "containerName": "app",
-                            "containerPort": 8080
+                            "containerPort": 80
                         }
                     ]
                 }

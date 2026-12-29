@@ -2,12 +2,15 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.model.Container;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -15,6 +18,8 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -82,9 +87,27 @@ class SecurityGroupFirewallRemoteWriterTest extends SecurityGroupFirewallPeerFix
         ExecStartCmd start = mock(ExecStartCmd.class);
         when(start.exec(any())).thenThrow(new IllegalStateException("lost exec-start response"));
         when(client.execStartCmd("exec-" + helper(0))).thenReturn(start);
-        assertThrows(IllegalStateException.class, manager::reconcileAll);
+        // No other command starts in it either, so it alone is stopped and retired, and the pass can end.
+        List<LogRecord> records = LogCapture.captureFromThisThread(SecurityGroupFirewallManager.class,
+                manager::reconcileAll);
         assertTrue(stoppedHelpers.contains(helper(0)));
         assertEquals(1, installs.size());
+        assertEquals(List.of("Security-group helper " + helper(0) + " takes no policy; stopping it"),
+                records.stream().filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                        .map(LogCapture::formatted).toList());
+    }
+
+    @Test
+    void aHelperInWhichNoCommandStartsIsNotRegistered() throws Exception {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint endpoint = endpoint(0);
+        timedOut(new AtomicBoolean(true));
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(start.exec(any())).thenThrow(new IllegalStateException("lost exec-start response"));
+        when(client.execStartCmd("exec-" + helper(0))).thenReturn(start);
+        assertThrows(IllegalStateException.class, () -> manager.register(endpoint, helper(0), Map.of()));
+        assertTrue(stoppedHelpers.contains(helper(0)));
+        assertTrue(manager.vpcForClient("172.18.0.2").isEmpty());
     }
 
     @Test
@@ -106,7 +129,14 @@ class SecurityGroupFirewallRemoteWriterTest extends SecurityGroupFirewallPeerFix
             stoppedHelpers.add(helper(0));
             return true;
         });
-        assertThrows(IllegalStateException.class, manager::reconcileAll);
+        ExecCreateCmd ordinary = client.execCreateCmd(helper(0));
+        when(client.execCreateCmd(helper(0))).thenAnswer(invocation -> {
+            if (stoppedHelpers.contains(helper(0))) {
+                throw new ConflictException("container " + helper(0) + " is not running");
+            }
+            return ordinary;
+        });
+        manager.reconcileAll();
         verify(client, never()).stopContainerCmd(helper(0));
         assertEquals(1, installs.size());
     }

@@ -228,7 +228,7 @@ class CloudFormationRuleImportIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-policy", "invalid-policy", "wrong-identifier", "extra-identifier",
+    @ValueSource(strings = {"missing-policy", "wrong-identifier", "extra-identifier",
             "wrong-type", "unsupported-type", "missing-logical-id", "duplicate-logical-id", "wrong-direction",
             "unknown-property", "missing-protocol", "invalid-string", "invalid-port"})
     void rejectedImportDoesNotChangeTheExistingPermission(String invalid) {
@@ -237,8 +237,6 @@ class CloudFormationRuleImportIntegrationTest {
         ResourceToImport resource = importIdentifier(false, original.securityGroupRuleId());
         if ("missing-policy".equals(invalid)) {
             body = body.replace("\"DeletionPolicy\":\"Retain\",", "");
-        } else if ("invalid-policy".equals(invalid)) {
-            body = body.replace("\"Retain\"", "\"Keep\"");
         } else if ("wrong-identifier".equals(invalid)) {
             resource = resource.toBuilder().resourceIdentifier(Map.of("GroupId", groupId)).build();
         } else if ("extra-identifier".equals(invalid)) {
@@ -271,6 +269,20 @@ class CloudFormationRuleImportIntegrationTest {
         assertEquals(original, rule(original.securityGroupRuleId()));
         assertTrue(cfn.describeStackResources(request -> request.stackName(changeSet.stackId()))
                 .stackResources().isEmpty());
+    }
+
+    @Test
+    void anImportWithADeletionPolicyThatThereIsNotIsRefused() {
+        SecurityGroupRule original = authorize(false);
+        String body = template(false, "Keep", CIDR, false);
+        List<ResourceToImport> imports = List.of(importIdentifier(false, original.securityGroupRuleId()));
+
+        CloudFormationException refusal = assertThrows(CloudFormationException.class,
+                () -> importResources(name, body, imports));
+
+        assertEquals("Template format error: Unrecognized DeletionPolicy Keep for resource Rule",
+                refusal.awsErrorDetails().errorMessage());
+        assertEquals(original, rule(original.securityGroupRuleId()));
     }
 
     @Test

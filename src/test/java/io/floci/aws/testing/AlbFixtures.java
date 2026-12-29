@@ -100,6 +100,7 @@ public final class AlbFixtures {
                 .formParam("Protocol", protocol)
                 .formParam("Port", targetPort)
                 .formParam("TargetType", targetType)
+                .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .header("Authorization", auth(account));
         if ("HTTP".equals(protocol) || "HTTPS".equals(protocol)) {
             request.formParam("HealthCheckPath", HEALTH_CHECK_PATH);

@@ -360,6 +360,7 @@ public class SecretsManagerJsonHandler {
         }
         Secret secret = service.describeSecret(secretId, region);
         SecretsManagerService.throwIfPendingDeletion(secret);
+        SecretsManagerService.throwIfServiceManaged(secret);
 
         // AWS: "You must include SecretBinary or SecretString, but not both." The service allows
         // neither, because that is how a rotation stages an empty AWSPENDING placeholder
@@ -659,6 +660,9 @@ public class SecretsManagerJsonHandler {
 
         Secret secret;
         try {
+            if (forceDelete && recoveryWindowInDays == null) {
+                SecretsManagerService.throwIfOwnedByAService(service.describeSecret(secretId, region));
+            }
             secret = service.deleteSecret(secretId, recoveryWindowInDays, forceDelete, region);
         } catch (AwsException missing) {
             if (!forceDelete || !"ResourceNotFoundException".equals(missing.getErrorCode())) {
@@ -723,11 +727,7 @@ public class SecretsManagerJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ARN", secret.getArn());
         response.put("Name", secret.getName());
-        // A service-managed secret is rotated in place by its owning service, staging no version
-        // for the request token, so report the version that exists rather than one that would
-        // resolve to nothing.
-        boolean serviceManaged = secret.getOwningService() != null && secret.getCurrentVersionId() != null;
-        response.put("VersionId", serviceManaged ? secret.getCurrentVersionId() : started.versionId());
+        response.put("VersionId", started.versionId());
         return Response.ok(response).build();
     }
 
@@ -841,12 +841,16 @@ public class SecretsManagerJsonHandler {
         List<Secret.Tag> tags = parseTags(request);
         SecretsManagerService.throwIfPendingDeletion(service.describeSecret(secretId, region));
         requireNoSystemTag(tags.stream().map(Secret.Tag::key));
+        requireTagCharacters(tags);
+        service.tagResource(secretId, tags, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    static void requireTagCharacters(List<Secret.Tag> tags) {
         if (tags.stream().anyMatch(tag -> !TAG_CHARACTERS.matcher(tag.key() + tag.value()).matches())) {
             throw new AwsException("InvalidRequestException", "Request rejected by the downstream tagging service. "
                     + "Please check that you're only using allowed characters.", 400);
         }
-        service.tagResource(secretId, tags, region);
-        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode request, String region) {

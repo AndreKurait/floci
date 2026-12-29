@@ -82,6 +82,35 @@ class SigningCertificateIntegrationTest {
         assertTrue(id.matches("\\w+"), "id must be word characters only: " + id);
     }
 
+    /** The ID AWS's evaluation suite records for this certificate, its SHA-1 in base32. */
+    @Test
+    void aCertificateHasTheIdAwsGivesIt() {
+        String certificate = """
+                -----BEGIN CERTIFICATE-----
+                MIIDUTCCAjmgAwIBAgIUB5gxgG+04WjX305+f5idRi/oB74wDQYJKoZIhvcNAQEL
+                BQAwNzE1MDMGA1UEAwwsc2ltMnJlYWwtcHJvYmUtaWFtLWNyZWQtMWE2MGM4ZmQu
+                ZXhhbXBsZS5jb20wIBcNMjYxMDAxMTk1OTA0WhgPMjEyNjA5MDcxOTU5MDRaMDcx
+                NTAzBgNVBAMMLHNpbTJyZWFsLXByb2JlLWlhbS1jcmVkLTFhNjBjOGZkLmV4YW1w
+                bGUuY29tMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzp9wst99/0Ug
+                uhCEUQvTAUmc8MldPgHbUibI4SQD9cpuhLMBb68tB55obzhyjoTcKRJRvsauO9U5
+                RETATCHOyPemf1MkE+h3a0drVII/XckIavZcuIVlAu9iy7TF0PuBqDQa7DsI3wpa
+                Xl2u5vWbRYWPtw7/ZidJ0HhX+SVl1LyTjS3+C1lDlh40ExApwWIBUslSzmW+YU8R
+                YmHUombItIp7uatiiExuKj1PnmQyOinDdfhhpHJ6YoI/1b78dsCj1JCTD1X2w1Ok
+                S1xp4Eg4p+h62BBv0kzTjVa1mDyKF8DytznlDf0P13OCyQjOMhLMcR2i2QyNsJKs
+                3fri51bKtQIDAQABo1MwUTAdBgNVHQ4EFgQUYczUbnocBuWWzFREoA9t0xBdySAw
+                HwYDVR0jBBgwFoAUYczUbnocBuWWzFREoA9t0xBdySAwDwYDVR0TAQH/BAUwAwEB
+                /zANBgkqhkiG9w0BAQsFAAOCAQEAQvdXKB4RldOtbSCtnwtLlYOQYkEbW/VZuTU+
+                BLXj1a2F3g4DA11u8JCRhS+GSCq3B3T2gUPK4lrSvHuPFneZBLjp090f859COjrs
+                ZBneEI7+Iq/u5fegX29oKRt4DvNP3QtBkkaZiSjqEOF+5comgvy1nttNigh1n/WH
+                iojRmrZ7KvrqnCd6xIHvw+x5RF6MqiAS7FAE9Z1FxMTuIdOiA3g85En5FxNTS6Tz
+                61pD2VhxYglFJKhWX8MZjFY2oFKdqfOAug4jnn/BzEUlDz81uS3nGQkBl44smQhr
+                dXsv6a+EyFONyYiVR5XcTidSKgbfyU2Rnoc4MkOoMjzzwUq9JQ==
+                -----END CERTIFICATE-----
+                """;
+
+        assertEquals("RVFK3LYJ5RMADML4S6VQTUQ74ZVVYZO2", upload(user(), certificate));
+    }
+
     @Test
     void theUploadDateIsReturned() {
         String userName = user();

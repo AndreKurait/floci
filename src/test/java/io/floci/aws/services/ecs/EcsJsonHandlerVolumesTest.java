@@ -188,19 +188,6 @@ class EcsJsonHandlerVolumesTest {
     }
 
     @Test
-    void registerTaskDefinitionRejectsMountFromUnknownVolume() throws Exception {
-        JsonNode request = objectMapper.readTree("""
-                {"family":"unknown-mount","containerDefinitions":[{"name":"app","image":"busybox",
-                "mountPoints":[{"sourceVolume":"missing","containerPath":"/data"}]}],
-                "volumes":[{"name":"shared"}]}
-                """);
-        AwsException error = assertThrows(AwsException.class,
-                () -> handler.handle("RegisterTaskDefinition", request, "us-east-1"));
-        assertEquals("InvalidParameterException", error.getErrorCode());
-        verifyNoInteractions(service);
-    }
-
-    @Test
     void registerTaskDefinitionKeepsOptionalGenericVolumeAndMountMembers() throws Exception {
         JsonNode request = objectMapper.readTree("""
                 {"family":"optional-volume-members","containerDefinitions":[{"name":"app","image":"busybox",

@@ -121,7 +121,6 @@ public class MskController {
     @Path("/v1/clusters/{clusterArn}/bootstrap-brokers")
     public Response getBootstrapBrokers(@PathParam("clusterArn") String clusterArn) {
         // AWS names each string by how its clients sign in, and returns none for a way the cluster does not take.
-        // There is none at all while the brokers have not started, or did not start.
         Map<String, String> strings = new LinkedHashMap<>();
         String bootstrapBrokers = mskService.getBootstrapBrokers(clusterArn);
         if (bootstrapBrokers != null) {
