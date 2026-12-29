@@ -34,10 +34,11 @@ import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalidInBatch;
 import static io.floci.aws.testing.AllowingAuthorizers.allowQueueKeys;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * Which sends to a FIFO queue are refused, through the handlers of both protocols. AWS was recorded over JSON; the Query
- * results, the non-ASCII ID and a batch with an invalid ID other than an empty deduplication ID are inferred from it.
+ * Send refusals through both handlers. Query parity is inferred. For FIFO queues the non-ASCII ID
+ * and batch failures for malformed IDs other than an empty deduplication ID are also inferred.
  */
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsFifoSendChecksServiceTest {
@@ -136,6 +137,50 @@ class SqsFifoSendChecksServiceTest {
     @BeforeEach
     void setUp() {
         sqs = SqsServiceFactory.createInMemory("http://localhost:4566", new RegionResolver(REGION, "000000000000"));
+    }
+
+    /** The order against other checks is inferred. */
+    @ParameterizedTest
+    @EnumSource(Protocol.class)
+    void standardQueueRefusesADeduplicationIdWithOrWithoutAGroup(Protocol protocol) {
+        String id = "order-42";
+        String url = standardQueue();
+        for (String group : new String[] {null, "tenant"}) {
+            assertEquals(new Refusal(INVALID_VALUE, SqsFifoSendRefusals.standardQueue(id)),
+                    protocol.send(sqs, url, message("refused", group, id)));
+        }
+        assertEquals("MissingParameter", protocol.send(sqs, url, message("", null, id)).code());
+        assertEquals(List.of(), bodies(url));
+    }
+
+    /** AWS's answer to an empty one is not recorded, so nothing is refused for it. */
+    @ParameterizedTest
+    @EnumSource(Protocol.class)
+    void standardQueueTakesAnEmptyDeduplicationIdAsNone(Protocol protocol) {
+        String url = standardQueue();
+
+        assertEquals(ACCEPTED, protocol.send(sqs, url, message("one", null, "")));
+        assertEquals(ACCEPTED, protocol.sendBatch(sqs, url, List.of(entry("a", message("two", "tenant", "")))));
+
+        assertEquals(List.of("one", "two"), bodies(url));
+        assertNull(sqs.peekMessages(url, REGION).getFirst().getMessageDeduplicationId());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Protocol.class)
+    void standardQueueRefusesOnlyTheBatchEntryWithADeduplicationId(Protocol protocol) {
+        String url = standardQueue();
+        Map<String, String> bad = entry("b", message("refused", null, "order-42"));
+        assertEquals("AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+                protocol.sendBatch(sqs, url, List.of(bad, bad)).code());
+        assertEquals(ACCEPTED, protocol.sendBatch(sqs, url, List.of(
+                entry("a", message("first", "tenant", null)), bad, entry("c", message("last", null, null)))));
+        assertEquals(List.of("first", "last"), bodies(url));
+        assertEquals("tenant", sqs.peekMessages(url, REGION).getFirst().getMessageGroupId());
+    }
+
+    private String standardQueue() {
+        return sqs.createQueue("orders", null, REGION).getQueueUrl();
     }
 
     static Stream<Arguments> refusedIds() {
