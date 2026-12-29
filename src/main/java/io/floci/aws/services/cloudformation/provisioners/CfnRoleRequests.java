@@ -144,6 +144,7 @@ final class CfnRoleRequests {
                     "DeploymentConfiguration", "ServiceConnectConfiguration", "VolumeConfigurations",
                     "VpcLatticeConfigurations")),
             entry("AWS::ECS::TaskDefinition", lower("ecs:RegisterTaskDefinition", "TaskRoleArn", "ExecutionRoleArn")),
+            entry("AWS::ECS::TaskSet", lower("ecs:CreateTaskSet", "TaskDefinition")),
             entry("AWS::EFS::FileSystem",
                     sameIn("ReplicationConfiguration", "elasticfilesystem:CreateReplicationConfiguration")),
             entry("AWS::EKS::Addon",
