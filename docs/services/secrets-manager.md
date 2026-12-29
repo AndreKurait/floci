@@ -448,7 +448,10 @@ aws secretsmanager validate-resource-policy \
   schedule to the next, at least one.
 - **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `rate()` of 4 to 23 hours or 1 to 1,000
   days, and `cron()` with `0` in the minutes field, an hour other than `*`, `?` in one of the two day fields and `*` in
-  the year field. `Duration` is `Nh`, no longer than a rate in hours, and needs one of the two.
+  the year field. `Duration` is `Nh`, 1 to 24 hours, no longer than a rate in hours, and needs one of the two. A window
+  that starts at an hour of the day ends with that UTC day at the latest.
+- **`NextRotationDate` is the end of the rotation window**, as on AWS: after `Duration`, or after one hour for a schedule
+  in hours and at 23:59:59 UTC for one in days. The background sweep rotates at the start of the window.
 - **Known deviation:** `RotateSecret` with `RotateImmediately: false` invokes the rotation
   function's `testSecret` step but does not first create the throwaway `AWSPENDING` version that
   AWS creates and removes, so a rotation function whose `testSecret` reads that version by id

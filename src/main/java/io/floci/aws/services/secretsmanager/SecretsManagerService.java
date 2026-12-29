@@ -1596,6 +1596,9 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
      */
     private static final Pattern ROTATION_CRON_PATTERN =
             Pattern.compile("cron\\((?=.*\\?)\\s*0\\s+(?!\\*\\s)\\S+\\s.*\\s\\*\\s*\\)", Pattern.CASE_INSENSITIVE);
+    /** A cron expression for one hour of the day, whose schedule is one in days; any other hours field repeats. */
+    private static final Pattern ROTATION_CRON_AT_ONE_HOUR =
+            Pattern.compile("cron\\(\\s*\\S+\\s+(\\d{1,2})\\s.*", Pattern.CASE_INSENSITIVE);
 
     /** Enforces the documented bounds on a RotationRules structure. */
     public static void validateRotationRules(Secret.RotationRules rules) {
@@ -1611,6 +1614,10 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         if (duration != null && !DURATION_PATTERN.matcher(duration).matches()) {
             throw new AwsException("InvalidParameterException",
                     "Duration must be a number of hours, for example 3h.", 400);
+        }
+        if (duration != null && (hours(duration) < 1 || hours(duration) > 24)) {
+            throw new AwsException("InvalidParameterException",
+                    "Duration must be at least 1 hour, at most 24 hour.", 400);
         }
         String expression = rules.scheduleExpression();
         if (expression != null) {
@@ -1645,6 +1652,38 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         } catch (IllegalArgumentException e) {
             throw invalidScheduleExpression();
         }
+        Matcher atOneHour = ROTATION_CRON_AT_ONE_HOUR.matcher(expression.trim());
+        if (duration != null && atOneHour.matches()
+                && Integer.parseInt(atOneHour.group(1)) + hours(duration) > 24) {
+            throw new AwsException("InvalidParameterException",
+                    "Starting hour and duration must be within a day.", 400);
+        }
+    }
+
+    private static int hours(String duration) {
+        return Integer.parseInt(duration.substring(0, duration.length() - 1));
+    }
+
+    /**
+     * When the window of a rotation due at {@code start} closes, which is the NextRotationDate an answer gives: after
+     * its {@code Duration}, else "after one hour for a rotation schedule in hours, and at the end of the day for a
+     * rotation schedule in days" (User Guide, "Rotation windows"). No window reaches into the next UTC day.
+     */
+    static Instant rotationWindowEnd(Secret.RotationRules rules, Instant start) {
+        Instant endOfDay = start.truncatedTo(ChronoUnit.DAYS).plus(1, ChronoUnit.DAYS);
+        Instant end = endOfDay;
+        if (rules.duration() != null && DURATION_PATTERN.matcher(rules.duration()).matches()) {
+            end = start.plus(hours(rules.duration()), ChronoUnit.HOURS);
+        } else if (rules.scheduleExpression() != null && isInHours(rules.scheduleExpression().trim())) {
+            end = start.plus(1, ChronoUnit.HOURS);
+        }
+        return (end.isAfter(endOfDay) ? endOfDay : end).minusSeconds(1);
+    }
+
+    private static boolean isInHours(String expression) {
+        Matcher rate = ROTATION_RATE_PATTERN.matcher(expression);
+        return rate.matches() ? "hour".equalsIgnoreCase(rate.group(2))
+                : !ROTATION_CRON_AT_ONE_HOUR.matcher(expression).matches();
     }
 
     private static void validateHourlyRate(int hours, String duration) {
@@ -1652,7 +1691,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throw new AwsException("InvalidParameterException",
                     "Rate in hour should be least 4 and less than 24.", 400);
         }
-        if (duration != null && Integer.parseInt(duration.substring(0, duration.length() - 1)) > hours) {
+        if (duration != null && hours(duration) > hours) {
             throw new AwsException("InvalidParameterException", "Duration cannot be greater than Rate in hour.", 400);
         }
     }
@@ -2214,7 +2253,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         if (rotationRules != null && rotationRules.automaticallyAfterDays() != null && rotationRules.scheduleExpression() != null) {
             throw new AwsException("InvalidParameterException",
-                    "RotationRules can't include both AutomaticallyAfterDays and ScheduleExpression.", 400);
+                    "You cannot specify both rotation frequency and schedule expression together.", 400);
         }
         validateRotationRules(rotationRules);
 

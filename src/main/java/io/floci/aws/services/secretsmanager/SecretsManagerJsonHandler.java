@@ -501,10 +501,17 @@ public class SecretsManagerJsonHandler {
     }
 
     /**
-     * The rotation date AWS reports: the one explicitly stored, otherwise the one implied by
-     * {@code AutomaticallyAfterDays}. Null when rotation is off, which is what AWS returns.
+     * The rotation date AWS reports: "The next rotation is scheduled to occur on or before this date", so the end of
+     * its window. Null when rotation is off, which is what AWS returns.
      */
     private static Instant nextRotationDate(Secret secret) {
+        Instant due = nextRotation(secret);
+        return due == null || secret.getRotationRules() == null ? due
+                : SecretsManagerService.rotationWindowEnd(secret.getRotationRules(), due);
+    }
+
+    /** When the next rotation is due: as explicitly stored, otherwise as {@code AutomaticallyAfterDays} implies. */
+    private static Instant nextRotation(Secret secret) {
         if (secret.getNextRotationDate() != null) {
             return secret.getNextRotationDate();
         }

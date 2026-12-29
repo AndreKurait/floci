@@ -23,6 +23,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
@@ -2576,6 +2578,9 @@ class SecretsManagerJsonHandlerTest {
             "rate(24 hours) | | Rate in hour should be least 4 and less than 24.",
             "rate(4 hours) | 5h | Duration cannot be greater than Rate in hour.",
             "rate(10 hours) | 11h | Duration cannot be greater than Rate in hour.",
+            "rate(4 hours) | 0h | Duration must be at least 1 hour, at most 24 hour.",
+            "rate(10 days) | 25h | Duration must be at least 1 hour, at most 24 hour.",
+            "cron(0 22 * * ? *) | 4h | Starting hour and duration must be within a day.",
             "rate(0 days) | | Rate in day should be greater than 0 and less than 1000.",
             "rate(30 minutes) | | Invalid schedule expression.",
             "rate(2 weeks) | | Invalid schedule expression.",
@@ -2614,6 +2619,44 @@ class SecretsManagerJsonHandlerTest {
                 .put("Duration", "1h"));
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
         assertThat(describe("scheduled").has("NextRotationDate"), is(true));
+    }
+
+    @Test
+    void rotateSecretTakesDaysOrAScheduleExpressionNotBoth() {
+        createSecret("both");
+        assertRefusal("InvalidParameterException",
+                "You cannot specify both rotation frequency and schedule expression together.", "RotateSecret",
+                rotateRequest("both", rules -> rules.put("AutomaticallyAfterDays", 30)
+                        .put("ScheduleExpression", "rate(10 days)")));
+    }
+
+    @Test
+    void aWindowEndsWithItsDayAndIsReportedAsTheNextRotationDate() {
+        createSecret("window");
+        ObjectNode req = rotateRequest("window", rules -> rules.put("ScheduleExpression", "cron(0 20 * * ? *)")
+                .put("Duration", "4h"));
+        assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
+
+        Instant closes = Instant.ofEpochSecond(describe("window").get("NextRotationDate").asLong());
+        assertThat(closes.atOffset(ZoneOffset.UTC).toLocalTime(), is(LocalTime.of(23, 59, 59)));
+    }
+
+    /** The first recorded by AWS, whose others are only known to lie within the window. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "cron(0 17 L * ? *) | | | 2026-12-31T23:59:59Z",
+            "cron(0 16 ? * SAT *) | | 3h | 2027-01-02T18:59:59Z",
+            "cron(0 /8 ? * SAT *) | | | 2027-01-02T00:59:59Z",
+            "cron(0 0 ? * SUN#1 *) | | | 2027-01-03T23:59:59Z",
+            "rate(4 hours) | | | 2026-12-29T17:59:59Z",
+            "rate(10 days) | | | 2027-01-08T23:59:59Z",
+            " | 30 | | 2027-01-28T23:59:59Z",
+            " | 30 | 12h | 2027-01-28T23:59:59Z"})
+    void aRotationIsDueBeforeTheEndOfItsWindow(String expression, Integer days, String duration, Instant closes) {
+        Secret.RotationRules rules = new Secret.RotationRules(days, duration, expression);
+        Instant due = SecretsManagerService.computeNextRotationDate(rules, Instant.parse("2026-12-29T13:00:00Z"));
+
+        assertThat(SecretsManagerService.rotationWindowEnd(rules, due), is(closes));
     }
 
     // ─── CreateSecret idempotency ──────────────────────────────────────────────
