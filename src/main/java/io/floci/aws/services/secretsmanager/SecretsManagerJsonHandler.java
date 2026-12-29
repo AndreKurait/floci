@@ -841,12 +841,16 @@ public class SecretsManagerJsonHandler {
         List<Secret.Tag> tags = parseTags(request);
         SecretsManagerService.throwIfPendingDeletion(service.describeSecret(secretId, region));
         requireNoSystemTag(tags.stream().map(Secret.Tag::key));
+        requireTagCharacters(tags);
+        service.tagResource(secretId, tags, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    static void requireTagCharacters(List<Secret.Tag> tags) {
         if (tags.stream().anyMatch(tag -> !TAG_CHARACTERS.matcher(tag.key() + tag.value()).matches())) {
             throw new AwsException("InvalidRequestException", "Request rejected by the downstream tagging service. "
                     + "Please check that you're only using allowed characters.", 400);
         }
-        service.tagResource(secretId, tags, region);
-        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleUntagResource(JsonNode request, String region) {
