@@ -19,6 +19,7 @@ import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
+import io.floci.aws.services.cloudformation.model.StackSetOperationResult;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.organizations.AccountPlacementListener;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -52,9 +53,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -596,7 +597,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 ? (parameters == null ? Map.of() : parameters)
                 : (parameters != null && !parameters.isEmpty() ? parameters : ss.getParameters());
         cfnService.requireParameterValues(keptTemplate, updatedParameters);
-        String operationId = reserveOperation(name, "UPDATE", request, preferences).getOperationId();
+        String operationId = reserveOperation(ss, "UPDATE", request, preferences, null).getOperationId();
         if (templateBody != null && !templateBody.isBlank()) {
             ss.setTemplateBody(templateBody);
         }
@@ -626,28 +627,22 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         stackSets.put(name, ss);
 
-        List<StackInstance> deployed = new ArrayList<>();
         try {
-            Map<Boolean, List<StackInstance>> named = listStackInstances(name, null, null).stream()
-                    .collect(Collectors.partitioningBy(inst -> targets.all() || targets.names(inst, accountsOfUnits)));
+            List<StackInstance> held = listStackInstances(name, null, null);
             // "If the StackSet update includes changes to the template [...], or the Parameters property,
             // CloudFormation marks all stack instances with a status of OUTDATED prior to updating the stack instances
             // in the specified accounts and Amazon Web Services Regions": those not named keep their stacks.
             if (templateBody != null && !templateBody.isBlank() || parameters != null && !parameters.isEmpty()) {
-                for (StackInstance inst : named.get(false)) {
-                    if (!"INOPERABLE".equals(inst.getStatus())) {
-                        inst.setStatus("OUTDATED");
-                        instances.put(instanceKey(name, inst.getAccount(), inst.getRegion()), inst);
-                    }
+                for (StackInstance inst : held) {
+                    markOutdated(inst);
+                    instances.put(instanceKey(name, inst.getAccount(), inst.getRegion()), inst);
                 }
             }
-            for (StackInstance inst : named.get(true)) {
-                StackInstance updated = updateInstance(ss, inst);
-                applyDeploymentTargets(updated, deploymentTargetsFor(inst));
-                instances.put(instanceKey(name, updated.getAccount(), updated.getRegion()), updated);
-                deployed.add(updated);
-            }
-            completeOperation(name, operationId, deriveOperationStatus(deployed));
+            List<StackSetRollout.Task> tasks = held.stream()
+                    .filter(inst -> targets.all() || targets.names(inst, accountsOfUnits))
+                    .map(inst -> deployment(ss, inst.getAccount(), inst.getRegion(), inst, Set.of(), operationId))
+                    .toList();
+            completeOperation(name, operationId, rollOut(ss, operationId, StackSetRollout.as(preferences), tasks));
             return describeStackSetOperation(name, operationId);
         } catch (RuntimeException e) {
             completeOperation(name, operationId, "FAILED");
@@ -708,7 +703,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return;
         }
         for (StackInstance instance : listStackInstances(name, null, null)) {
-            removeInstance(stackSet, instance, false);
+            removeInstance(stackSet, instance, false, null);
         }
         deleteStackSet(name);
     }
@@ -776,15 +771,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                     + ", which is the default beside Accounts, is not supported for CreateStackInstances.", 400);
         }
 
-        String operationId = reserveOperation(name, "CREATE", request, preferences).getOperationId();
-        List<StackInstance> deployed = new ArrayList<>();
+        String operationId = reserveOperation(ss, "CREATE", request, preferences, null).getOperationId();
         try {
             List<TargetAccount> targets = !directAccounts.isEmpty()
-                    ? directAccounts.stream().map(account -> new TargetAccount(account, Set.of())).toList()
+                    ? directAccounts.stream().distinct().map(account -> new TargetAccount(account, Set.of())).toList()
                     : resolveOrganizationTargets(requested.organizationalUnits(), regions, name).stream()
                             .filter(target -> requested.takes(target.accountId(), true)).toList();
-            for (TargetAccount target : targets) {
-                for (String region : regions) {
+            List<StackSetRollout.Task> tasks = new ArrayList<>();
+            for (String region : new LinkedHashSet<>(regions)) {
+                for (TargetAccount target : targets) {
                     String instanceKey = instanceKey(name, target.accountId(), region);
                     StackInstance existing = instances.get(instanceKey).orElse(null);
                     if (existing != null && !(updatesOutdated && "OUTDATED".equals(existing.getStatus()))) {
@@ -795,20 +790,16 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                 instances.put(instanceKey, existing);
                             }
                         }
+                        if ("CURRENT".equals(existing.getStatus())) {
+                            tasks.add(nothingToDo(existing, operationId));
+                        }
                         continue;
                     }
-                    StackInstance inst = existing == null
-                            ? deployInstance(ss, target.accountId(), region, INSTANCE_CHANGE_SET, "CREATE")
-                            : updateInstance(ss, existing);
-                    Set<String> associations = existing == null
-                            ? new LinkedHashSet<>() : deploymentTargetsFor(existing);
-                    associations.addAll(target.organizationalUnitIds());
-                    applyDeploymentTargets(inst, associations);
-                    instances.put(instanceKey, inst);
-                    deployed.add(inst);
+                    tasks.add(deployment(ss, target.accountId(), region, existing, target.organizationalUnitIds(),
+                            operationId));
                 }
             }
-            completeOperation(name, operationId, deriveOperationStatus(deployed));
+            completeOperation(name, operationId, rollOut(ss, operationId, StackSetRollout.as(preferences), tasks));
             return describeStackSetOperation(name, operationId);
         } catch (RuntimeException e) {
             // An organizational unit that cannot be resolved, or an instance whose change set is
@@ -932,12 +923,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .filter(instance -> !targetsByRegion.containsKey(instance.getRegion()))
                 .toList();
         if (!removed.isEmpty()) {
-            runAutomaticOperation(name, "DELETE", () -> {
-                for (StackInstance instance : removed) {
-                    removeInstance(stackSet, instance, stackSet.isRetainStacksOnAccountRemoval());
-                }
-                return removed;
-            });
+            boolean retained = stackSet.isRetainStacksOnAccountRemoval();
+            runAutomaticOperation(stackSet, "DELETE", retained, operationId -> removed.stream()
+                    .map(instance -> removal(stackSet, instance, retained, operationId)).toList());
         }
         Map<String, Set<String>> regionsToCreate = new LinkedHashMap<>();
         targetsByRegion.forEach((region, targets) -> {
@@ -951,16 +939,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             }
         });
         if (!regionsToCreate.isEmpty()) {
-            runAutomaticOperation(name, "CREATE", () -> {
-                List<StackInstance> created = new ArrayList<>();
-                regionsToCreate.forEach((region, targets) -> {
-                    StackInstance instance = deployInstance(stackSet, accountId, region, INSTANCE_CHANGE_SET, "CREATE");
-                    applyDeploymentTargets(instance, targets);
-                    instances.put(instanceKey(name, accountId, region), instance);
-                    created.add(instance);
-                });
-                return created;
-            });
+            runAutomaticOperation(stackSet, "CREATE", null, operationId -> regionsToCreate.entrySet().stream()
+                    .map(target -> deployment(stackSet, accountId, target.getKey(), null, target.getValue(),
+                            operationId)).toList());
         }
     }
 
@@ -979,20 +960,110 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
-    private void runAutomaticOperation(String name, String action, Supplier<List<StackInstance>> deployment) {
-        String operationId = reserveOperation(name, action, IdentifiedRequest.NONE, null).getOperationId();
+    private void runAutomaticOperation(StackSet stackSet, String action, Boolean retainStacks,
+                                       Function<String, List<StackSetRollout.Task>> tasks) {
+        String name = stackSet.getStackSetName();
+        String operationId = reserveOperation(stackSet, action, IdentifiedRequest.NONE, null, retainStacks)
+                .getOperationId();
         try {
-            completeOperation(name, operationId, deriveOperationStatus(deployment.get()));
+            completeOperation(name, operationId,
+                    rollOut(stackSet, operationId, StackSetRollout.everywhere(), tasks.apply(operationId)));
         } catch (RuntimeException e) {
             completeOperation(name, operationId, "FAILED");
             throw e;
         }
     }
 
-    private void removeInstance(StackSet stackSet, StackInstance instance, boolean retainStacks) {
+    /** Runs an operation's tasks, whose results it stores as they come. */
+    private String rollOut(StackSet stackSet, String operationId, StackSetRollout rollout,
+                           List<StackSetRollout.Task> tasks) {
+        return rollout.run(tasks, results -> recordResults(stackSet, operationId, results));
+    }
+
+    /** Not where the stack set was deleted meanwhile, which an operation can be running on without the lock. */
+    private synchronized void recordResults(StackSet stackSet, String operationId,
+                                            List<StackSetOperationResult> results) {
+        String key = stackSet.getStackSetName() + ":" + operationId;
+        operations.get(key).filter(operation -> stackSet.getStackSetId().equals(operation.getStackSetId()))
+                .ifPresent(operation -> {
+                    operation.setResults(results);
+                    operations.put(key, operation);
+                });
+    }
+
+    /**
+     * Deploys the stack set as it is now to an account and Region. Cancelled, it leaves an instance without a stack,
+     * or {@code OUTDATED} with the one it has: "The stack was part of a CreateStackSet or UpdateStackSet operation that
+     * failed or was stopped before the stack was created or updated."
+     *
+     * @param held    the instance there is already, or null
+     * @param targets the organizational units that cover it beside those it is known for
+     */
+    private StackSetRollout.Task deployment(StackSet stackSet, String account, String region, StackInstance held,
+                                            Set<String> targets, String operationId) {
+        Set<String> covering = held == null ? new LinkedHashSet<>() : deploymentTargetsFor(held);
+        covering.addAll(targets);
+        return new StackSetRollout.Task(account, region, covering.stream().findFirst().orElse(null),
+                held != null && "INOPERABLE".equals(held.getStatus()), () -> {
+                    StackInstance deployed = held == null
+                            ? deployInstance(stackSet, account, region, INSTANCE_CHANGE_SET, "CREATE")
+                            : updateInstance(stackSet, held);
+                    applyDeploymentTargets(deployed, covering);
+                    return store(deployed, operationId);
+                }, () -> {
+                    StackInstance cancelled = held == null ? newInstance(stackSet, account, region) : held;
+                    markOutdated(cancelled);
+                    applyDeploymentTargets(cancelled, covering);
+                    return cancel(cancelled, operationId);
+                });
+    }
+
+    /** An instance that has what an operation would deploy. */
+    private StackSetRollout.Task nothingToDo(StackInstance instance, String operationId) {
+        Supplier<StackInstance> kept = () -> {
+            instance.setDetailedStatus("SUCCEEDED");
+            instance.setStatusReason(null);
+            return store(instance, operationId);
+        };
+        return new StackSetRollout.Task(instance.getAccount(), instance.getRegion(),
+                instance.getOrganizationalUnitId(), false, kept, kept);
+    }
+
+    private StackSetRollout.Task removal(StackSet stackSet, StackInstance instance, boolean retainStacks,
+                                         String operationId) {
+        return new StackSetRollout.Task(instance.getAccount(), instance.getRegion(),
+                instance.getOrganizationalUnitId(), false, () -> {
+                    removeInstance(stackSet, instance, retainStacks, operationId);
+                    return instance;
+                }, () -> cancel(instance, operationId));
+    }
+
+    private StackInstance cancel(StackInstance instance, String operationId) {
+        instance.setDetailedStatus("CANCELLED");
+        instance.setStatusReason(StackSetRollout.TOLERANCE_EXCEEDED);
+        return store(instance, operationId);
+    }
+
+    private StackInstance store(StackInstance instance, String operationId) {
+        instance.setLastOperationId(operationId);
+        instances.put(instanceKey(instance.getStackSetName(), instance.getAccount(), instance.getRegion()), instance);
+        return instance;
+    }
+
+    /** An {@code INOPERABLE} instance stays one: a delete left its stack, which no update reaches. */
+    private static void markOutdated(StackInstance instance) {
+        if (!"INOPERABLE".equals(instance.getStatus())) {
+            instance.setStatus("OUTDATED");
+        }
+    }
+
+    /** @param operationId the operation that removes it, or null for the deletion of the stack set's resource */
+    private void removeInstance(StackSet stackSet, StackInstance instance, boolean retainStacks, String operationId) {
         String key = instanceKey(stackSet.getStackSetName(), instance.getAccount(), instance.getRegion());
+        instance.setLastOperationId(operationId);
         try {
-            if (!retainStacks
+            // A cancelled operation leaves an instance without a stack.
+            if (!retainStacks && instance.getStackName() != null
                     && !await(cfnService.deleteStack(instance.getStackName(), instance.getRegion(),
                             instance.getAccount(), isServiceManaged(stackSet)))) {
                 instance.setStatus("INOPERABLE");
@@ -1011,6 +1082,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return;
         }
         instance.setDetailedStatus("SUCCEEDED");
+        instance.setStatusReason(null);
         instances.delete(key);
     }
 
@@ -1072,7 +1144,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             }
             requireValidPreferences(preferences);
             requireTargets(stackSet, targets);
-            operationId = reserveOperation(name, "DELETE", request, preferences).getOperationId();
+            operationId = reserveOperation(stackSet, "DELETE", request, preferences, retainStacks).getOperationId();
         }
         // A unit some of whose accounts keep their instances stays a target, or the next move of one would take its
         // instance away.
@@ -1080,7 +1152,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         StackSetOperation ended;
         String status = "FAILED";
         try {
-            status = deriveOperationStatus(removeInstances(stackSet, targets, retainStacks));
+            status = rollOut(stackSet, operationId, StackSetRollout.as(preferences),
+                    removals(stackSet, targets, retainStacks, operationId));
         } finally {
             ended = finishDeleteStackInstances(stackSet, operationId, droppedTargets, Set.copyOf(targets.regions()),
                     status, preferences);
@@ -1088,35 +1161,30 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         return ended;
     }
 
-    private List<StackInstance> removeInstances(StackSet stackSet, InstanceTargets targets, boolean retainStacks) {
-        String name = stackSet.getStackSetName();
+    private List<StackSetRollout.Task> removals(StackSet stackSet, InstanceTargets targets, boolean retainStacks,
+                                                String operationId) {
         Set<String> requestedDeploymentTargets = Set.copyOf(targets.organizationalUnits());
-        List<StackInstance> targetInstances = listStackInstances(name, null, null).stream()
-                .filter(instance -> targets.names(instance, Set.of())).toList();
+        List<StackInstance> targetInstances = listStackInstances(stackSet.getStackSetName(), null, null).stream()
+                .filter(instance -> targets.names(instance, Set.of()))
+                .sorted(Comparator.comparingInt(instance -> targets.regions().indexOf(instance.getRegion()))).toList();
 
-        List<StackInstance> results = new ArrayList<>();
+        List<StackSetRollout.Task> tasks = new ArrayList<>();
         for (StackInstance inst : targetInstances) {
-            String account = inst.getAccount();
-            String region = inst.getRegion();
-            String key = instanceKey(name, account, region);
             // Service-managed instances can be covered by multiple DeploymentTargets when a
             // parent OU and one of its descendants are both targeted. Removing one target must not
             // tear down the backing stack while another recorded target still covers the instance.
-            if (!requestedDeploymentTargets.isEmpty() && !targets.addsAccount(account)) {
+            if (!requestedDeploymentTargets.isEmpty() && !targets.addsAccount(inst.getAccount())) {
                 Set<String> remainingTargets = deploymentTargetsFor(inst);
                 remainingTargets.removeAll(requestedDeploymentTargets);
                 if (!remainingTargets.isEmpty()) {
                     applyDeploymentTargets(inst, remainingTargets);
-                    instances.put(key, inst);
-                    inst.setDetailedStatus("SUCCEEDED");
-                    results.add(inst);
+                    tasks.add(nothingToDo(inst, operationId));
                     continue;
                 }
             }
-            removeInstance(stackSet, inst, retainStacks);
-            results.add(inst);
+            tasks.add(removal(stackSet, inst, retainStacks, operationId));
         }
-        return results;
+        return tasks;
     }
 
     /**
@@ -1138,7 +1206,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .isPresent();
         notifyAll();
         if (!stackSetRemains) {
-            StackSetOperation operation = newOperation(name, "DELETE", operationId, preferences);
+            StackSetOperation operation = newOperation(stackSet, "DELETE", operationId, preferences);
             operation.setStatus(status);
             operation.setEndTimestamp(clock.instant());
             return operation;
@@ -1258,8 +1326,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .filter(operation -> "RUNNING".equals(operation.getStatus())).findFirst();
     }
 
-    private StackSetOperation reserveOperation(String stackSetName, String action, IdentifiedRequest request,
-                                               StackSetOperationPreferences preferences) {
+    private StackSetOperation reserveOperation(StackSet stackSet, String action, IdentifiedRequest request,
+                                               StackSetOperationPreferences preferences, Boolean retainStacks) {
+        String stackSetName = stackSet.getStackSetName();
         String operationId = request.id() == null || request.id().isBlank()
                 ? UUID.randomUUID().toString() : request.id();
         if (!OPERATION_ID.matcher(operationId).matches()) {
@@ -1271,11 +1340,12 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         runningOperation(stackSetName).ifPresent(running -> {
             throw new AwsException("OperationInProgressException", "Another Operation on StackSet "
-                    + stackSetArn(getStackSetOrThrow(stackSetName), regionResolver.getRegion()) + " is in progress: "
+                    + stackSetArn(stackSet, regionResolver.getRegion()) + " is in progress: "
                     + running.getOperationId(), 409);
         });
-        StackSetOperation operation = newOperation(stackSetName, action, operationId, preferences);
+        StackSetOperation operation = newOperation(stackSet, action, operationId, preferences);
         operation.setRequestDigest(request.digest());
+        operation.setRetainStacks(retainStacks);
         operations.put(stackSetName + ":" + operationId, operation);
         return operation;
     }
@@ -1465,15 +1535,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
      * 400.
      */
     private StackInstance updateInstance(StackSet ss, StackInstance instance) {
-        String stackStatus = cfnService.stackStatus(instance.getStackName(), instance.getRegion(),
-                instance.getAccount());
+        String stackStatus = instance.getStackName() == null ? null
+                : cfnService.stackStatus(instance.getStackName(), instance.getRegion(), instance.getAccount());
         if (CloudFormationService.refusesUpdate(stackStatus)) {
             instance.setStatus("INOPERABLE");
             instance.setDetailedStatus("FAILED");
             instance.setStatusReason("Stack instance is in " + stackStatus + " state and can not be updated");
             return instance;
         }
-        // An instance whose stack failed to create has none: that stack was deleted.
+        // An instance whose stack failed to create has none: that stack was deleted, or not begun with.
         return stackStatus == null
                 ? deployInstance(ss, instance.getAccount(), instance.getRegion(), INSTANCE_CHANGE_SET, "CREATE")
                 : deployInstance(ss, instance.getAccount(), instance.getRegion(), UPDATE_CHANGE_SET, "UPDATE");
@@ -1502,11 +1572,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             await(cfnService.executeChangeSet(stackName, changeSetName, region, account, isServiceManaged(ss)));
         }
 
-        StackInstance inst = new StackInstance();
-        inst.setStackSetId(ss.getStackSetId());
-        inst.setStackSetName(ss.getStackSetName());
-        inst.setAccount(account);
-        inst.setRegion(region);
+        StackInstance inst = newInstance(ss, account, region);
         inst.setStackName(stackName);
         // A stack that failed to create is deleted, and only its id still names it.
         String stackId = changeSet != null ? changeSet.getStackId() : null;
@@ -1525,13 +1591,22 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (nothingToChange) {
             inst.setDetailedStatus("SUCCEEDED");
         } else if (!"CREATE_COMPLETE".equals(stackStatus) && !"UPDATE_COMPLETE".equals(stackStatus)) {
-            inst.setStatus("INOPERABLE");
+            markOutdated(inst);
             inst.setDetailedStatus("FAILED");
             inst.setStatusReason(stack == null ? null : CloudFormationService.failureCause(stack));
         } else {
             inst.setDetailedStatus("SUCCEEDED");
         }
         return inst;
+    }
+
+    private static StackInstance newInstance(StackSet stackSet, String account, String region) {
+        StackInstance instance = new StackInstance();
+        instance.setStackSetId(stackSet.getStackSetId());
+        instance.setStackSetName(stackSet.getStackSetName());
+        instance.setAccount(account);
+        instance.setRegion(region);
+        return instance;
     }
 
     private static boolean isServiceManaged(StackSet stackSet) {
@@ -1551,9 +1626,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
-    private StackSetOperation newOperation(String stackSetName, String action, String operationId,
+    private StackSetOperation newOperation(StackSet stackSet, String action, String operationId,
                                            StackSetOperationPreferences preferences) {
-        StackSetOperation op = new StackSetOperation(operationId, stackSetName, action);
+        StackSetOperation op = new StackSetOperation(operationId, stackSet.getStackSetName(), action);
+        op.setStackSetId(stackSet.getStackSetId());
         op.setCreationTimestamp(clock.instant());
         op.setStatus("RUNNING");
         op.setOperationPreferences(storedPreferences(preferences));
@@ -1624,17 +1700,6 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
     private static AwsException preferenceError(String message) {
         return new AwsException("ValidationError", message, 400);
-    }
-
-    /**
-     * An operation is FAILED if any of its instances did not deploy cleanly; otherwise SUCCEEDED.
-     * Without this, a failed (INOPERABLE) instance would still report SUCCEEDED to anything polling
-     * {@code DescribeStackSetOperation}.
-     */
-    private static String deriveOperationStatus(List<StackInstance> deployedInstances) {
-        boolean anyFailed = deployedInstances.stream()
-                .anyMatch(i -> "FAILED".equals(i.getDetailedStatus()));
-        return anyFailed ? "FAILED" : "SUCCEEDED";
     }
 
     /**

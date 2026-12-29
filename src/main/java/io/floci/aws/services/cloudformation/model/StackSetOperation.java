@@ -5,12 +5,15 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.List;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class StackSetOperation {
     private String operationId;
     private String stackSetName;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String stackSetId;
     /** CREATE, UPDATE or DELETE. */
     private String action;
     private String status = "SUCCEEDED";
@@ -21,6 +24,12 @@ public class StackSetOperation {
     /** The digest of the request that started it, by which one sent again is known; null when no request did. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String requestDigest;
+    /** Whether a DELETE leaves the stacks of its instances; null for the other actions. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean retainStacks;
+    /** How it went in each account and Region; null for one stored without them. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<StackSetOperationResult> results;
 
     public StackSetOperation() {}
 
@@ -48,4 +57,13 @@ public class StackSetOperation {
     }
     public String getRequestDigest() { return requestDigest; }
     public void setRequestDigest(String requestDigest) { this.requestDigest = requestDigest; }
+
+    public String getStackSetId() { return stackSetId; }
+    public void setStackSetId(String stackSetId) { this.stackSetId = stackSetId; }
+
+    public Boolean getRetainStacks() { return retainStacks; }
+    public void setRetainStacks(Boolean retainStacks) { this.retainStacks = retainStacks; }
+
+    public List<StackSetOperationResult> getResults() { return results; }
+    public void setResults(List<StackSetOperationResult> results) { this.results = results; }
 }

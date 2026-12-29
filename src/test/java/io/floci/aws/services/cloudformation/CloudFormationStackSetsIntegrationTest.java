@@ -661,7 +661,7 @@ class CloudFormationStackSetsIntegrationTest {
         .then().statusCode(200)
             .extract().path("CreateStackInstancesResponse.CreateStackInstancesResult.OperationId");
 
-        // The instance is INOPERABLE / FAILED and names the stack, which is gone but for its history...
+        // The instance is OUTDATED / FAILED and names the stack, which is gone but for its history...
         String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackInstance")
@@ -671,6 +671,7 @@ class CloudFormationStackSetsIntegrationTest {
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
         .then().statusCode(200)
+            .body(containsString("<Status>OUTDATED</Status>"))
             .body(containsString("<DetailedStatus>FAILED</DetailedStatus>"))
             .body(containsString("<StatusReason>Missing TemplateURL</StatusReason>"))
             .extract().path("DescribeStackInstanceResponse.DescribeStackInstanceResult.StackInstance.StackId");
@@ -740,6 +741,7 @@ class CloudFormationStackSetsIntegrationTest {
         assertThat(describeOperation(setName, operationId(update)), containsString("<Status>FAILED</Status>"));
         // The instance is kept and still INOPERABLE, carrying the refusal as its reason.
         String refused = describeInstance(setName);
+        assertThat(refused, containsString("<Status>INOPERABLE</Status>"));
         assertThat(refused, containsString("<DetailedStatus>FAILED</DetailedStatus>"));
         assertThat(refused, containsString("Stack instance is in DELETE_FAILED state and can not be updated"));
         assertQueueAbsent(ACCOUNT_B, bucket);

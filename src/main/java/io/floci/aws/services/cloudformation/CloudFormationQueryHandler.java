@@ -24,6 +24,7 @@ import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cloudformation.model.StackSetAutoDeploymentTarget;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
 import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
+import io.floci.aws.services.cloudformation.model.StackSetOperationResult;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.iam.IamService;
@@ -49,6 +50,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Handles CloudFormation Query-protocol API calls (form-encoded POST, XML response).
@@ -58,6 +62,7 @@ public class CloudFormationQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(CloudFormationQueryHandler.class);
     private static final int MAX_STACK_SET_RESULTS = 100;
+    private static final String NOT_CHECKED = "NOT_CHECKED";
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_INSTANT;
     private static final String CF_NS = "http://cloudformation.amazonaws.com/doc/2010-05-15/";
 
@@ -167,6 +172,7 @@ public class CloudFormationQueryHandler {
             case "DeleteStackInstances" -> deleteStackInstances(params);
             case "ListStackSetOperations" -> listStackSetOperations(params);
             case "DescribeStackSetOperation" -> describeStackSetOperation(params);
+            case "ListStackSetOperationResults" -> listStackSetOperationResults(params);
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
             case "ListTypes" -> listTypes(params, region);
             case "DescribeType" -> describeType(params, region);
@@ -1552,9 +1558,13 @@ public class CloudFormationQueryHandler {
     private Response listStackInstances(MultivaluedMap<String, String> params) {
         try {
             String stackSetName = params.getFirst("StackSetName");
+            Predicate<StackInstance> filter = onlyFilter(params, "StackInstanceFilter", Map.of(
+                    "DETAILED_STATUS", StackInstance::getDetailedStatus,
+                    "LAST_OPERATION_ID", StackInstance::getLastOperationId,
+                    "DRIFT_STATUS", instance -> NOT_CHECKED));
             PaginatedResult<StackInstance> list = page(params, "instances/" + stackSetName,
                     stackSetService.listStackInstances(stackSetName, params.getFirst("StackInstanceAccount"),
-                            params.getFirst("StackInstanceRegion")),
+                            params.getFirst("StackInstanceRegion")).stream().filter(filter).toList(),
                     StackSetService::instanceCursor, Comparator.naturalOrder());
             XmlBuilder xml = new XmlBuilder()
                     .start("ListStackInstancesResponse", CF_NS)
@@ -1572,6 +1582,8 @@ public class CloudFormationQueryHandler {
                      .elem("DetailedStatus", inst.getDetailedStatus())
                    .end("StackInstanceStatus")
                    .elem("StatusReason", inst.getStatusReason())
+                   .elem("DriftStatus", NOT_CHECKED)
+                   .elem("LastOperationId", inst.getLastOperationId())
                    .end("member");
             }
             xml.end("Summaries").elem("NextToken", list.nextToken()).end("ListStackInstancesResult")
@@ -1596,12 +1608,15 @@ public class CloudFormationQueryHandler {
                       .elem("StackSetId", inst.getStackSetId())
                       .elem("Account", inst.getAccount())
                       .elem("Region", inst.getRegion())
+                      .elem("OrganizationalUnitId", inst.getOrganizationalUnitId())
                       .elem("StackId", inst.getStackId())
                       .elem("Status", inst.getStatus())
                       .start("StackInstanceStatus")
                         .elem("DetailedStatus", inst.getDetailedStatus())
                       .end("StackInstanceStatus")
                       .elem("StatusReason", inst.getStatusReason())
+                      .elem("DriftStatus", NOT_CHECKED)
+                      .elem("LastOperationId", inst.getLastOperationId())
                     .end("StackInstance")
                     .end("DescribeStackInstanceResult")
                     .raw(AwsQueryResponse.responseMetadata())
@@ -1645,6 +1660,8 @@ public class CloudFormationQueryHandler {
                 if (op.getEndTimestamp() != null) {
                     xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
                 }
+                appendOperationPreferences(xml, op.getOperationPreferences());
+                appendStatusDetails(xml, op);
                 xml.end("member");
             }
             xml.end("Summaries").elem("NextToken", ops.nextToken()).end("ListStackSetOperationsResult")
@@ -1665,19 +1682,99 @@ public class CloudFormationQueryHandler {
                     .start("DescribeStackSetOperationResult")
                     .start("StackSetOperation")
                       .elem("OperationId", op.getOperationId())
+                      .elem("StackSetId", op.getStackSetId())
                       .elem("Action", op.getAction())
                       .elem("Status", op.getStatus())
                       .elem("CreationTimestamp", ISO.format(op.getCreationTimestamp()));
             if (op.getEndTimestamp() != null) {
                 xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
             }
+            if (op.getRetainStacks() != null) {
+                xml.elem("RetainStacks", op.getRetainStacks().toString());
+            }
             appendOperationPreferences(xml, op.getOperationPreferences());
+            appendStatusDetails(xml, op);
             xml.end("StackSetOperation").end("DescribeStackSetOperationResult")
                .raw(AwsQueryResponse.responseMetadata())
                .end("DescribeStackSetOperationResponse");
             return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    /** The accounts and Regions an operation is for, with how it went in each. */
+    private Response listStackSetOperationResults(MultivaluedMap<String, String> params) {
+        try {
+            String stackSetName = params.getFirst("StackSetName");
+            Predicate<StackSetOperationResult> filter = onlyFilter(params, "OperationResultFilter",
+                    Map.of("OPERATION_RESULT_STATUS", StackSetOperationResult::status));
+            StackSetOperation op = stackSetService.describeStackSetOperation(stackSetName,
+                    params.getFirst("OperationId"));
+            PaginatedResult<StackSetOperationResult> results = page(params,
+                    "results/" + stackSetName + "/" + op.getOperationId(),
+                    Objects.requireNonNullElse(op.getResults(), List.<StackSetOperationResult>of()).stream()
+                            .filter(filter).toList(),
+                    result -> result.account() + ":" + result.region(), Comparator.naturalOrder());
+            XmlBuilder xml = new XmlBuilder()
+                    .start("ListStackSetOperationResultsResponse", CF_NS)
+                    .start("ListStackSetOperationResultsResult")
+                    .start("Summaries");
+            for (StackSetOperationResult result : results.items()) {
+                xml.start("member")
+                   .elem("Account", result.account())
+                   .elem("Region", result.region())
+                   .elem("Status", result.status())
+                   .elem("StatusReason", result.statusReason())
+                   .elem("OrganizationalUnitId", result.organizationalUnitId())
+                   .end("member");
+            }
+            xml.end("Summaries").elem("NextToken", results.nextToken()).end("ListStackSetOperationResultsResult")
+               .raw(AwsQueryResponse.responseMetadata())
+               .end("ListStackSetOperationResultsResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    /**
+     * What the {@code Filters} of a listing let through, of which it takes one at most.
+     *
+     * @param shape the filter's shape in the service that StackSets is behind the API, which its refusal names
+     * @param named what a filter of each name compares with its value
+     */
+    private static <T> Predicate<T> onlyFilter(MultivaluedMap<String, String> params, String shape,
+                                               Map<String, Function<T, String>> named) {
+        List<String> names = new ArrayList<>();
+        for (int i = 1; params.containsKey("Filters.member." + i + ".Name")
+                || params.containsKey("Filters.member." + i + ".Values"); i++) {
+            names.add(params.getFirst("Filters.member." + i + ".Name"));
+        }
+        if (names.isEmpty()) {
+            return any -> true;
+        }
+        if (names.size() > 1) {
+            throw SmithyValidationErrors.validationError("Value '" + IntStream.range(0, names.size())
+                    .mapToObj(i -> "com.amazonaws.maestro.service.v20160713." + shape + "@"
+                            + Integer.toHexString(Objects.hash(names.get(i), i)))
+                    .collect(Collectors.joining(", ", "[", "]"))
+                    + "' at 'filters' failed to satisfy constraint: Member must have length less than or equal to 1");
+        }
+        String name = names.getFirst();
+        if (name != null && !named.containsKey(name)) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(name,
+                    "filters.1.member.name", named.keySet().stream().sorted().toList()));
+        }
+        String value = params.getFirst("Filters.member.1.Values");
+        return name == null || value == null ? any -> true : item -> value.equals(named.get(name).apply(item));
+    }
+
+    /** How many of an operation's stack instances failed, for one stored with its results. */
+    private static void appendStatusDetails(XmlBuilder xml, StackSetOperation operation) {
+        if (operation.getResults() != null) {
+            xml.start("StatusDetails").elem("FailedStackInstancesCount", operation.getResults().stream()
+                    .filter(result -> "FAILED".equals(result.status())).count()).end("StatusDetails");
         }
     }
 

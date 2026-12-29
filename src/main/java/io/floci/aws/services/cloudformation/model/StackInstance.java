@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -16,11 +17,14 @@ public class StackInstance {
     /** Name of the backing single stack that materializes this instance's resources. */
     private String stackName;
     private String stackId;
-    /** Drift status (CURRENT, OUTDATED, INOPERABLE). */
+    /** Whether it is up to date with the stack set: CURRENT, OUTDATED or INOPERABLE. */
     private String status = "CURRENT";
-    /** Last operation status (SUCCEEDED, FAILED, ...) reported under StackInstanceStatus.DetailedStatus. */
+    /** Last operation status (SUCCEEDED, FAILED, CANCELLED) reported under StackInstanceStatus.DetailedStatus. */
     private String detailedStatus = "SUCCEEDED";
     private String statusReason;
+    /** The operation that last deployed, removed or passed over this instance. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String lastOperationId;
     private String organizationalUnitId;
     /**
      * Service-managed DeploymentTargets that currently cover this instance.
@@ -50,6 +54,9 @@ public class StackInstance {
     public void setDetailedStatus(String detailedStatus) { this.detailedStatus = detailedStatus; }
     public String getStatusReason() { return statusReason; }
     public void setStatusReason(String statusReason) { this.statusReason = statusReason; }
+
+    public String getLastOperationId() { return lastOperationId; }
+    public void setLastOperationId(String lastOperationId) { this.lastOperationId = lastOperationId; }
     public String getOrganizationalUnitId() { return organizationalUnitId; }
     public void setOrganizationalUnitId(String organizationalUnitId) { this.organizationalUnitId = organizationalUnitId; }
     public List<String> getDeploymentTargetIds() { return deploymentTargetIds; }

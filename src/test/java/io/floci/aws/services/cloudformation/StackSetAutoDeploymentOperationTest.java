@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -297,8 +298,13 @@ class StackSetAutoDeploymentOperationTest {
         when(cloudFormation.deleteStack(anyString(), eq(REGION), eq(protectedAccount), anyBoolean()))
                 .thenThrow(new AwsException("ValidationError", "Termination protection is enabled", 400));
 
+        // The three are begun with at once, so that the one that fails ends none of the others.
+        StackSetOperationPreferences atOnce = new StackSetOperationPreferences();
+        atOnce.setConcurrencyMode("SOFT_FAILURE_TOLERANCE");
+        atOnce.setMaxConcurrentCount(3);
+
         StackSetOperation operation = assertDoesNotThrow(() ->
-                service.deleteStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), false));
+                service.deleteStackInstances(SET, List.of(), List.of(REGION), List.of(TARGET), false, atOnce));
 
         assertEquals("FAILED", operation.getStatus());
         assertEquals("FAILED",
