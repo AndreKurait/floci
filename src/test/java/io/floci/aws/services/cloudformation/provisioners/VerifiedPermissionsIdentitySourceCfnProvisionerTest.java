@@ -5,10 +5,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.CedarSidecarClient;
+import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeys;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,8 +45,9 @@ class VerifiedPermissionsIdentitySourceCfnProvisionerTest {
         when(storage.create(anyString(), anyString(), any()))
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory("000000000000"));
         service = new VerifiedPermissionsService(storage, new RegionResolver(REGION, "000000000000"),
-                JacksonConfig.jsonMapper(), mock(KmsService.class), mock(CedarSidecarClient.class), null);
-        provisioner = new VerifiedPermissionsIdentitySourceCfnProvisioner(service, CfnResourceAccesses.unchecked());
+                JacksonConfig.jsonMapper(), mock(VerifiedPermissionsKeys.class), mock(CedarSidecarClient.class), null);
+        provisioner = new VerifiedPermissionsIdentitySourceCfnProvisioner(service, CfnResourceAccesses.unchecked(),
+                mock(CfnOperationCaller.class));
         store = store();
     }
 
@@ -118,7 +120,8 @@ class VerifiedPermissionsIdentitySourceCfnProvisionerTest {
     }
 
     private String store() {
-        return service.createPolicyStore(json("{\"validationSettings\":{\"mode\":\"OFF\"}}"), REGION).policyStoreId();
+        return service.createPolicyStore(json("{\"validationSettings\":{\"mode\":\"OFF\"}}"), REGION, null)
+                .policyStoreId();
     }
 
     private static JsonNode pool(String store, String client, String more) {

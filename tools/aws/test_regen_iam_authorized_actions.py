@@ -5570,6 +5570,9 @@ def test_a_forwarded_context_of_pairs_holds_what_the_arn_gives_or_the_service_do
     assert r._forwarded_context_holds({**context, "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}})
     assert r._forwarded_context_holds({**context, "pairs": {"aws:lambda:EventSourceArn": "givenOrNone"}})
     assert r._forwarded_context_holds({**context, "pairs": {"aws:backup:backup-vault": "undocumented"}})
+    # Verified Permissions sends the pairs a policy store was created with beside its own.
+    assert r._forwarded_context_holds({**context, "provided": True})
+    assert not r._forwarded_context_holds({**context, "provided": False})
     for changed in ({"pairs": {}}, {"pairs": {"aws:ebs:id": "region"}}, {"pairs": {"": "name"}}, {"key": "aws:ebs:id"},
                     {"member": None}, {"pairs": ["name"]}):
         assert not r._forwarded_context_holds({**context, **changed})
@@ -10407,6 +10410,111 @@ def test_the_vendored_opensearch_key_source_is_required(tmp_path):
 def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         opensearch_forwarded(**changed)
+
+
+# The Verified Permissions user guide on the key of a policy store, as
+# tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
+STORE_PAIR = "aws:verifiedpermissions:policy-store-arn"
+STORE_KEY_SOURCE = {
+    "service": {"actions": ["kms:Encrypt", "kms:ReEncryptTo", "kms:DescribeKey", "kms:Decrypt"]},
+    "creator": {"actions": ["kms:Decrypt", "kms:Encrypt", "kms:ReEncryptTo", "kms:DescribeKey"]},
+    "resources": {"actions": ["kms:Decrypt"]},
+    "context": {"key": STORE_PAIR, "holds": "arn:aws:verifiedpermissions::111122223333:policy-store/PSt123456789012"},
+    "viaService": "verifiedpermissions.us-east-1.amazonaws.com"}
+STORE_OPERATIONS = ("CreatePolicyStore", "UpdatePolicyStore", "DeletePolicyStore", "CreatePolicyStoreAlias",
+                    "ListPolicyStoreAliases", "GetPolicy", "PutSchema", "IsAuthorized")
+STORE_KEY_REFERENCE = [
+    {"Name": "verifiedpermissions", "Operations": [{"Name": name} for name in STORE_OPERATIONS],
+     "Resources": [{"Name": "policy-store",
+                    "ARNFormats": ["arn:${Partition}:verifiedpermissions::${Account}:policy-store/${PolicyStoreId}"]}]},
+    {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+            "kms:CallerAccount", "kms:ViaService", "kms:RequestAlias",
+            *([] if name == "DescribeKey" else ["kms:EncryptionContext:${EncryptionContextKey}",
+                                                "kms:EncryptionContextKeys"])]}
+        for name in ("Encrypt", "ReEncryptTo", "DescribeKey", "Decrypt")]}]
+STORE_HANDLERS = {"AWS::VerifiedPermissions::PolicyStore": {"handlers": {
+    "create": ["verifiedpermissions:CreatePolicyStore", *sorted(STORE_KEY_SOURCE["creator"]["actions"])],
+    "update": ["verifiedpermissions:UpdatePolicyStore", "kms:Decrypt"]}}}
+STORE_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in ("Encrypt", "ReEncrypt", "DescribeKey", "Decrypt")},
+    "shapes": {"Encrypt": {"members": {"EncryptionContext": {}}}, "Decrypt": {"members": {"EncryptionContext": {}}},
+               "ReEncrypt": {"members": {"DestinationEncryptionContext": {}}}, "DescribeKey": {"members": {}}}}
+
+
+def store_model(operations=STORE_OPERATIONS, endpoint="verifiedpermissions", settings="kmsEncryptionSettings"):
+    shapes = {"Settings": {"members": {settings: {"shape": "String"}}}, "String": {}}
+    for name in operations:
+        named = {"policyStoreId": {"shape": "String"}}
+        created = {"encryptionSettings": {"shape": "Settings"}}
+        shapes[name] = {"members": created if name == "CreatePolicyStore" else named,
+                        "required": [] if name in ("CreatePolicyStore", "ListPolicyStoreAliases") else [*named]}
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {name: {"input": {"shape": name}} for name in operations}, "shapes": shapes}
+
+
+def verifiedpermissions_forwarded(documents=STORE_KEY_REFERENCE, source=STORE_KEY_SOURCE, model=None,
+                                  kms_model=STORE_KMS_MODEL, handlers=STORE_HANDLERS):
+    return r.verifiedpermissions_forwarded(documents, source, model or store_model(), kms_model, handlers)
+
+
+def test_a_policy_store_and_what_is_inside_it_need_the_requests_the_guide_gives():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "verifiedpermissions"}
+
+    def sending(action, member="EncryptionContext"):
+        return {"action": action, **use, "context": {"member": member, "pairs": {STORE_PAIR: "arn"}, "provided": True},
+                "undocumented": ["kms:RequestAlias"]}
+    found = verifiedpermissions_forwarded()
+    # Not the store's own delete, its aliases' operations or a decision.
+    assert found == {"verifiedpermissions": {
+        "CreatePolicyStore": [sending("kms:Decrypt"), sending("kms:Encrypt"),
+                              sending("kms:ReEncryptTo", "DestinationEncryptionContext"),
+                              {"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]}],
+        "GetPolicy": [sending("kms:Decrypt")], "PutSchema": [sending("kms:Decrypt")],
+        "UpdatePolicyStore": [sending("kms:Decrypt")]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert verifiedpermissions_forwarded(STORE_KEY_REFERENCE[1:]) == {}
+    assert verifiedpermissions_forwarded(STORE_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_verified_permissions_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["verifiedpermissions"]
+    assert {name for name, uses in vendored.items() if len(uses) > 1} == {"CreatePolicyStore"}
+    actions = r.load_verifiedpermissions_kms_permissions()
+    assert [use["action"] for use in vendored["CreatePolicyStore"]] == actions["creator"]["actions"]
+    assert all([use["action"] for use in uses] == actions["resources"]["actions"]
+               for name, uses in vendored.items() if name != "CreatePolicyStore")
+    assert not {"GetPolicyStore", "DeletePolicyStore", "ListPolicyStoreAliases", "IsAuthorized"} & set(vendored)
+
+
+def test_the_vendored_policy_store_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_verifiedpermissions_kms_permissions(tmp_path / "verifiedpermissions-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**STORE_KEY_SOURCE, "viaService": "cognito-idp.us-east-1.amazonaws.com"}},
+     "not through verifiedpermissions"),
+    ({"model": store_model(endpoint="avp")}, "not through avp"),
+    ({"source": {**STORE_KEY_SOURCE, "context": {"key": STORE_PAIR, "holds": "PSt123456789012"}}}, "which is no ARN"),
+    ({"source": {**STORE_KEY_SOURCE, "service": {"actions": ["kms:Decrypt"]}}}, "and the handlers of"),
+    ({"source": {**STORE_KEY_SOURCE, "resources": {"actions": ["kms:Encrypt"]}}}, "and the handlers of"),
+    ({"handlers": {"AWS::VerifiedPermissions::PolicyStore": {"handlers": {
+        "create": ["kms:Decrypt"], "update": ["kms:Decrypt"]}}}}, "and the handlers of"),
+    ({"documents": [STORE_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        *STORE_KEY_REFERENCE[1]["Actions"][:3], {"Name": "Decrypt", "Resources": [{"Name": "alias"}]}]}]},
+     "does not give a key alone"),
+    ({"documents": [{**STORE_KEY_REFERENCE[0], "Operations": [{"Name": "CreatePolicyStore"}]},
+                    STORE_KEY_REFERENCE[1]]}, "does not list"),
+    ({"model": store_model(settings="keySettings")}, "that encrypt a policy store are"),
+    ({"model": store_model(("CreatePolicyStore", "UpdatePolicyStore"))}, "that encrypt a policy store are"),
+    ({"model": store_model(("CreatePolicyStore", "GetPolicy", "PutSchema"))}, "that encrypt a policy store are"),
+])
+def test_a_verified_permissions_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        verifiedpermissions_forwarded(**changed)
 
 
 # The AgentCore developer guide on the key of a memory, as tools/aws/fetch_agentcore_kms_permissions.py copies it.

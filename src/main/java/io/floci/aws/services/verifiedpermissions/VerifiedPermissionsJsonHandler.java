@@ -3,6 +3,7 @@ package io.floci.aws.services.verifiedpermissions;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
@@ -51,9 +52,10 @@ public class VerifiedPermissionsJsonHandler {
         }
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
+        service.requireKey(action, JsonNodes.asText(request.path("policyStoreId"), null), region, caller);
         return switch (action) {
-            case "CreatePolicyStore" -> ok(policyStoreCreate(service.createPolicyStore(request, region)));
+            case "CreatePolicyStore" -> ok(policyStoreCreate(service.createPolicyStore(request, region, caller)));
             case "GetPolicyStore" -> ok(policyStoreDetail(service.getPolicyStore(
                     VerifiedPermissionsService.requiredText(request, "policyStoreId"), region), JsonNodes.asBoolean(request.path("tags"), false)));
             case "UpdatePolicyStore" -> ok(policyStoreUpdate(service.updatePolicyStore(request, region)));
@@ -98,7 +100,7 @@ public class VerifiedPermissionsJsonHandler {
                 yield empty();
             }
             case "ListIdentitySources" -> ok(identitySourceList(service.listIdentitySources(request, region)));
-            case "BatchGetPolicy" -> ok(batchGetPolicy(request, region));
+            case "BatchGetPolicy" -> ok(batchGetPolicy(request, region, caller));
             case "IsAuthorized" -> ok(isAuthorized(request, region));
             case "BatchIsAuthorized" -> ok(batchIsAuthorized(request, region));
             case "IsAuthorizedWithToken" -> ok(isAuthorizedWithToken(request, region));
@@ -482,7 +484,7 @@ public class VerifiedPermissionsJsonHandler {
         return out;
     }
 
-    private ObjectNode batchGetPolicy(JsonNode request, String region) {
+    private ObjectNode batchGetPolicy(JsonNode request, String region, Caller caller) {
         JsonNode requests = request.get("requests");
         if (requests == null || !requests.isArray() || requests.isEmpty() || requests.size() > 100) {
             throw VerifiedPermissionsService.validation("requests must contain between 1 and 100 items.");
@@ -493,6 +495,10 @@ public class VerifiedPermissionsJsonHandler {
         for (JsonNode item : requests) {
             String store = VerifiedPermissionsService.requiredText(item, "policyStoreId");
             String policy = VerifiedPermissionsService.requiredText(item, "policyId");
+            // Each is read as GetPolicy reads it, and none of the errors an item may have is a refusal.
+            if (storeExists(store, region)) {
+                service.requireKey("GetPolicy", store, region, caller);
+            }
             try {
                 results.add(policyDetail(service.getPolicy(store, policy, region), region));
             } catch (AwsException e) {

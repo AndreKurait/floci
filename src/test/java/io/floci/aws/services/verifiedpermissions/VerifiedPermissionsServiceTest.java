@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.verifiedpermissions.model.IdempotencyRecord;
 import io.floci.aws.services.verifiedpermissions.model.IdentitySource;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
@@ -86,14 +85,15 @@ class VerifiedPermissionsServiceTest {
         when(manager.ensureReady()).thenReturn("http://127.0.0.1:" + fakeCedar.getAddress().getPort());
         CedarSidecarClient cedarClient = new CedarSidecarClient(manager, objectMapper);
         service = new VerifiedPermissionsService(policyStores, aliases, policies, templates, idempotency,
-                identitySources, new RegionResolver(REGION, ACCOUNT), objectMapper, mock(KmsService.class), cedarClient, null);
+                identitySources, new RegionResolver(REGION, ACCOUNT), objectMapper,
+                mock(VerifiedPermissionsKeys.class), cedarClient, null);
     }
 
     @Test
     void policyStoreLifecycleIsAvailableAtServiceLayer() throws Exception {
         PolicyStore created = service.createPolicyStore(json("""
                 {"validationSettings":{"mode":"OFF"},"description":"service-test"}
-                """), REGION);
+                """), REGION, null);
 
         assertEquals("OFF", created.validationMode());
         assertEquals("service-test", service.getPolicyStore(created.policyStoreId(), REGION).description());
@@ -109,7 +109,7 @@ class VerifiedPermissionsServiceTest {
     void invalidCedarSchemaIsRejectedBeforePersistence() throws Exception {
         PolicyStore store = service.createPolicyStore(json("""
                 {"validationSettings":{"mode":"OFF"}}
-                """), REGION);
+                """), REGION, null);
 
         AwsException error = assertThrows(AwsException.class, () -> service.putSchema(json("""
                 {"policyStoreId":"%s","definition":{"cedarJson":"{\\"Demo\\":{\\"entityTypes\\":[]}}"}}
@@ -128,7 +128,7 @@ class VerifiedPermissionsServiceTest {
     void policyStoreIdOfNamesTheStoreHoldingThePolicyInTheRegion() throws Exception {
         PolicyStore store = service.createPolicyStore(json("""
                 {"validationSettings":{"mode":"OFF"}}
-                """), REGION);
+                """), REGION, null);
         Policy policy = service.createPolicy(json("""
                 {"policyStoreId":"%s","definition":{"static":{"statement":"permit(principal, action, resource);"}}}
                 """.formatted(store.policyStoreId())), REGION);
