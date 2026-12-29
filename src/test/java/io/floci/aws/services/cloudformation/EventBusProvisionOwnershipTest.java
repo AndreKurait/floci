@@ -288,6 +288,27 @@ class EventBusProvisionOwnershipTest {
                 "a bus this stack no longer owns must not be deleted by rollback");
     }
 
+    /**
+     * rollbackCreatedResources skips any resource whose physicalId is still null, so identity has to
+     * be recorded before the policy call — otherwise a malformed Policy leaves a live bus that
+     * rollback cannot find, and it leaks permanently.
+     */
+    @Test
+    void busIsRollbackDeletableWhenThePolicyCallFails() {
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), eq(REGION)))
+                .thenReturn(bus(Instant.parse("2026-01-01T00:00:00Z")));
+        doThrow(new AwsException("MalformedPolicyDocumentException", "bad policy", 400))
+                .when(eventBridgeService)
+                .putPermission(anyString(), any(), any(), any(), any(), anyString(), anyString());
+
+        StackResource r = provisioner.provision("OrdersBus", "AWS::Events::EventBus", props(true),
+                engine(), REGION, "000000000000", "my-stack", null, Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals(BUS, r.getPhysicalId(), "physicalId must be recorded before the policy call");
+        assertEquals("true", r.getAttributes().get(ROLLBACK_OWNED_ATTR));
+    }
+
     @Test
     void aNewBusIsDeletedAtOnceWhenThePolicyCallFails() {
         StackResource r = provisionWithARefusedPolicy();

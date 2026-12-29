@@ -24,6 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,6 +83,14 @@ class OrganizationsCfnProvisionerTest {
 
     private ProvisionContext ctx(String priorPhysicalId) {
         return new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack", priorPhysicalId);
+    }
+
+    private StackResource resource(String type, String logicalId) {
+        StackResource r = new StackResource();
+        r.setLogicalId(logicalId);
+        r.setResourceType(type);
+        r.setAttributes(new HashMap<>());
+        return r;
     }
 
     /** An update of the account, from the template whose properties are {@code previous}. */
@@ -144,6 +153,17 @@ class OrganizationsCfnProvisionerTest {
                 r.getAttributes().get("ManagementAccountArn"));
         assertEquals("master@example.com", r.getAttributes().get("ManagementAccountEmail"));
         assertEquals(ROOT_ID, r.getAttributes().get("RootId"));
+    }
+
+    @Test
+    void organizationUpdateLeavesAnAlreadyUpgradedOrganizationAlone() {
+        when(organizations.describeOrganization(ACCOUNT)).thenReturn(organization("ALL"));
+        StackResource r = resource("AWS::Organizations::Organization", "Org");
+        r.setPhysicalId(ACCOUNT);
+
+        provisioner.provision(r, mapper.createObjectNode().put("FeatureSet", "ALL"), ctx());
+
+        verify(organizations, never()).enableAllFeatures(anyString());
     }
 
     /** AWS's handler has no call that changes the feature set, and reads a template without one as asking for ALL. */

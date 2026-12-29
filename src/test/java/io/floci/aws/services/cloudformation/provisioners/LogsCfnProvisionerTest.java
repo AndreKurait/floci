@@ -330,6 +330,18 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
+    void aGroupTheUpdateRecreatedIsDeletedOnRollback() {
+        StackResource r = provision("""
+                {"LogGroupName": "g"}
+                """, "g", Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteLogGroup("g", REGION);
+        assertEquals("g", r.getPhysicalId());
+    }
+
+    @Test
     void theDeclaredKeyReachesTheServiceAsItsArn() {
         when(keys.requireDeclared("alias/logs", null, GROUP_ARN)).thenReturn("key-arn");
 

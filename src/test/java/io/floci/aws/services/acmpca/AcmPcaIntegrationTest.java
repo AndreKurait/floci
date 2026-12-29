@@ -1,8 +1,7 @@
 package io.floci.aws.services.acmpca;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.SdkWireCapture;
+import io.floci.aws.testing.AwsSdkErrors;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -20,27 +19,23 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.interceptor.Context;
 import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
-import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acmpca.AcmPcaClient;
-import software.amazon.awssdk.services.acmpca.model.AcmPcaException;
 import software.amazon.awssdk.services.acmpca.model.CertificateAuthority;
 import software.amazon.awssdk.services.acmpca.model.CreateCertificateAuthorityRequest;
-import software.amazon.awssdk.services.acmpca.model.CreateCertificateAuthorityResponse;
 import software.amazon.awssdk.services.acmpca.model.GetCertificateResponse;
 import software.amazon.awssdk.services.acmpca.model.IssueCertificateRequest;
-import software.amazon.awssdk.services.acmpca.model.ListCertificateAuthoritiesResponse;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.StringReader;
 import java.io.StringWriter;
-import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
@@ -53,12 +48,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,215 +58,170 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(120)
 class AcmPcaIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The common name of the authorities' subject. */
+    private static final String NAME = "authority.internal";
 
-    @Test
-    void receiptFailurePreservesEarlierCleanupFailure() {
-        Owned owned = new Owned("cleanup-and-receipt-failure", "us-east-1");
-        IllegalStateException cleanupFailure = new IllegalStateException("cleanup failed");
-        owned.cleanupAssertions.add(() -> {
-            throw cleanupFailure;
-        });
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    @RegisterExtension
+    final TestAccount otherAccount = new TestAccount();
 
-        AssertionError failure = assertThrows(AssertionError.class, owned::close);
-
-        assertSame(cleanupFailure, failure.getCause());
-        assertEquals(1, cleanupFailure.getSuppressed().length);
-        assertInstanceOf(AssertionError.class, cleanupFailure.getSuppressed()[0]);
-    }
-
-    @Test
-    void receiptFailureAloneFailsCleanup() {
-        Owned owned = new Owned("receipt-failure", "us-east-1");
-
-        AssertionError failure = assertThrows(AssertionError.class, owned::close);
-
-        assertEquals("Owned CA disable/delete verification failed", failure.getMessage());
-        assertInstanceOf(AssertionError.class, failure.getCause());
-        assertEquals(0, failure.getCause().getSuppressed().length);
-    }
+    private AcmPcaClient pca = account.client(AcmPcaClient.builder());
 
     @Test
     void supplementaryTagCharactersRoundTripAtTheLimits() {
-        try (Owned owned = new Owned("unicode-tags", "us-east-1")) {
-            String ca = owned.create(owned.client, UUID.randomUUID().toString());
-            String key = "𐐀".repeat(128);
-            String value = "𐐀".repeat(256);
-            owned.client.tagCertificateAuthority(input -> input.certificateAuthorityArn(ca)
-                    .tags(tag -> tag.key(key).value(value)));
-            assertTrue(owned.client.listTags(input -> input.certificateAuthorityArn(ca)).tags().stream()
-                    .anyMatch(tag -> key.equals(tag.key()) && value.equals(tag.value())));
-            error("InvalidTagException", () -> owned.client.tagCertificateAuthority(input -> input
-                    .certificateAuthorityArn(ca).tags(tag -> tag.key(key + "𐐀").value(value))));
-            error("InvalidTagException", () -> owned.client.tagCertificateAuthority(input -> input
-                    .certificateAuthorityArn(ca).tags(tag -> tag.key(key).value(value + "𐐀"))));
-            assertTrue(owned.client.listTags(input -> input.certificateAuthorityArn(ca)).tags().stream()
-                    .anyMatch(tag -> key.equals(tag.key()) && value.equals(tag.value())));
-        }
+        String ca = create(UUID.randomUUID().toString());
+        String key = "𐐀".repeat(128);
+        String value = "𐐀".repeat(256);
+        pca.tagCertificateAuthority(input -> input.certificateAuthorityArn(ca)
+                .tags(tag -> tag.key(key).value(value)));
+        assertTrue(pca.listTags(input -> input.certificateAuthorityArn(ca)).tags().stream()
+                .anyMatch(tag -> key.equals(tag.key()) && value.equals(tag.value())));
+        error("InvalidTagException", () -> pca.tagCertificateAuthority(input -> input
+                .certificateAuthorityArn(ca).tags(tag -> tag.key(key + "𐐀").value(value))));
+        error("InvalidTagException", () -> pca.tagCertificateAuthority(input -> input
+                .certificateAuthorityArn(ca).tags(tag -> tag.key(key).value(value + "𐐀"))));
+        assertTrue(pca.listTags(input -> input.certificateAuthorityArn(ca)).tags().stream()
+                .anyMatch(tag -> key.equals(tag.key()) && value.equals(tag.value())));
     }
 
     @Test
     void activatedAuthorityReplaysRootIssuanceToken() {
-        try (Owned owned = new Owned("activation-replay", "us-east-1")) {
-            String ca = owned.create(owned.client, UUID.randomUUID().toString());
-            String csr = owned.client.getCertificateAuthorityCsr(input -> input.certificateAuthorityArn(ca)).csr();
-            String token = UUID.randomUUID().toString();
-            String issued = owned.issue(owned.client, ca, csr, owned.rootTemplate(), token, 365);
-            String certificate = owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(issued)).certificate();
-            owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificate(SdkBytes.fromUtf8String(certificate)));
-            assertEquals(issued, owned.issue(owned.client, ca, csr, owned.rootTemplate(), token, 365));
-            assertNotEquals(issued, owned.issue(owned.client, ca, csr,
-                    owned.rootTemplate(), UUID.randomUUID().toString(), 365));
-            assertEquals(certificate, owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(issued)).certificate());
-        }
+        String ca = create(UUID.randomUUID().toString());
+        String csr = csrOf(ca);
+        String token = UUID.randomUUID().toString();
+        String issued = issue(ca, csr, rootTemplate(ca), token, 365);
+        String certificate = issued(ca, issued).certificate();
+        importCertificate(ca, certificate);
+        assertEquals(issued, issue(ca, csr, rootTemplate(ca), token, 365));
+        assertNotEquals(issued, issue(ca, csr, rootTemplate(ca), UUID.randomUUID().toString(), 365));
+        assertEquals(certificate, issued(ca, issued).certificate());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "cn-north-1", "us-gov-west-1"})
     void rootAndLeafCertificatesVerifyAcrossTheLifecycle(String region) throws Exception {
-        try (Owned owned = new Owned("lifecycle-" + region, region)) {
-            Instant started = Instant.now();
-            String ca = owned.create(owned.client, UUID.randomUUID().toString());
-            String partition = region.startsWith("cn-") ? "aws-cn"
-                    : region.startsWith("us-gov-") ? "aws-us-gov" : "aws";
-            assertTrue(ca.startsWith("arn:" + partition + ":acm-pca:" + region + ":" + owned.account + ":"));
-            String csr = owned.client.getCertificateAuthorityCsr(request -> request.certificateAuthorityArn(ca)).csr();
-            PKCS10CertificationRequest request = readCsr(csr);
-            assertTrue(request.isSignatureValid(new JcaContentVerifierProviderBuilder()
-                    .build(request.getSubjectPublicKeyInfo())));
-            assertEquals("CN=" + owned.marker, request.getSubject().toString());
-            X509Certificate root = owned.activate(ca);
-            assertEquals(root.getPublicKey(), readCertificate(owned.client.getCertificateAuthorityCertificate(
-                    input -> input.certificateAuthorityArn(ca)).certificate()).getPublicKey());
-            assertNull(owned.client.getCertificateAuthorityCertificate(
-                    input -> input.certificateAuthorityArn(ca)).certificateChain());
-            root.verify(root.getPublicKey());
-            root.checkValidity();
-            assertTrue(Duration.between(started.minusSeconds(3600), root.getNotBefore().toInstant()).abs().toSeconds() < 120);
-            assertTrue(Duration.between(started.plusSeconds(365L * 86400), root.getNotAfter().toInstant()).abs()
-                    .toSeconds() < 120);
-            assertTrue(root.getBasicConstraints() >= 0);
-            assertTrue(root.getCriticalExtensionOIDs().containsAll(Set.of("2.5.29.19", "2.5.29.15")));
-            assertTrue(root.getKeyUsage()[0] && root.getKeyUsage()[5] && root.getKeyUsage()[6]);
-            assertNull(root.getExtendedKeyUsage());
-            assertNotNull(root.getExtensionValue("2.5.29.14"));
-            assertNull(root.getExtensionValue("2.5.29.35"));
-            CertificateAuthority active = owned.describe(ca);
-            assertEquals("ACTIVE", active.statusAsString());
-            assertEquals(root.getNotBefore().toInstant(), active.notBefore());
-            assertEquals(root.getNotAfter().toInstant(), active.notAfter());
+        pca = account.client(AcmPcaClient.builder(), Region.of(region));
+        Instant started = Instant.now();
+        String ca = create(UUID.randomUUID().toString());
+        String partition = region.startsWith("cn-") ? "aws-cn"
+                : region.startsWith("us-gov-") ? "aws-us-gov" : "aws";
+        assertTrue(ca.startsWith("arn:" + partition + ":acm-pca:" + region + ":" + account.id() + ":"));
+        String csr = csrOf(ca);
+        PKCS10CertificationRequest request = readCsr(csr);
+        assertTrue(request.isSignatureValid(new JcaContentVerifierProviderBuilder()
+                .build(request.getSubjectPublicKeyInfo())));
+        assertEquals("CN=" + NAME, request.getSubject().toString());
+        X509Certificate root = activate(ca);
+        assertEquals(root.getPublicKey(), readCertificate(pca.getCertificateAuthorityCertificate(
+                input -> input.certificateAuthorityArn(ca)).certificate()).getPublicKey());
+        assertNull(pca.getCertificateAuthorityCertificate(
+                input -> input.certificateAuthorityArn(ca)).certificateChain());
+        root.verify(root.getPublicKey());
+        root.checkValidity();
+        assertValidity(root, started, 365);
+        assertTrue(root.getBasicConstraints() >= 0);
+        assertTrue(root.getCriticalExtensionOIDs().containsAll(Set.of("2.5.29.19", "2.5.29.15")));
+        assertTrue(root.getKeyUsage()[0] && root.getKeyUsage()[5] && root.getKeyUsage()[6]);
+        assertNull(root.getExtendedKeyUsage());
+        assertNotNull(root.getExtensionValue("2.5.29.14"));
+        assertNull(root.getExtensionValue("2.5.29.35"));
+        CertificateAuthority active = describe(ca);
+        assertEquals("ACTIVE", active.statusAsString());
+        assertEquals(root.getNotBefore().toInstant(), active.notBefore());
+        assertEquals(root.getNotAfter().toInstant(), active.notAfter());
 
-            KeyPair leafKey = keys(2048);
-            String leafCsr = csr(leafKey, "CN=worker.internal", true);
-            String leafArn = owned.issue(owned.client, ca, leafCsr, null, UUID.randomUUID().toString(), 2);
-            GetCertificateResponse issued = owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(leafArn));
-            X509Certificate leaf = readCertificate(issued.certificate());
-            assertEquals(owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(leafArn)).certificate(), issued.certificate());
-            leaf.verify(root.getPublicKey());
-            leaf.checkValidity();
-            assertTrue(Duration.between(started.minusSeconds(3600), leaf.getNotBefore().toInstant()).abs().toSeconds() < 120);
-            assertTrue(Duration.between(started.plusSeconds(2L * 86400), leaf.getNotAfter().toInstant()).abs()
-                    .toSeconds() < 120);
-            assertFalse(leaf.getNotAfter().after(root.getNotAfter()));
-            assertEquals(leafKey.getPublic(), leaf.getPublicKey());
-            assertEquals(root.getSubjectX500Principal(), leaf.getIssuerX500Principal());
-            assertEquals(-1, leaf.getBasicConstraints());
-            assertFalse(leaf.getCriticalExtensionOIDs().contains("2.5.29.19"));
-            assertTrue(leaf.getCriticalExtensionOIDs().contains("2.5.29.15"));
-            assertNotNull(leaf.getExtensionValue("2.5.29.14"));
-            assertNotNull(leaf.getExtensionValue("2.5.29.35"));
-            assertEquals(Set.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), Set.copyOf(leaf.getExtendedKeyUsage()));
-            assertEquals(List.of(List.of(2, "worker.internal")), new ArrayList<>(leaf.getSubjectAlternativeNames()));
-            assertTrue(leaf.getKeyUsage()[0] && leaf.getKeyUsage()[2]);
-            assertEquals(root, readCertificate(issued.certificateChain()));
-            PKIXParameters validation = new PKIXParameters(Set.of(new TrustAnchor(root, null)));
-            validation.setRevocationEnabled(false);
-            CertPathValidator.getInstance("PKIX").validate(
-                    CertificateFactory.getInstance("X.509").generateCertPath(List.of(leaf)), validation);
-            Signature proof = Signature.getInstance("SHA256withRSA");
-            proof.initSign(leafKey.getPrivate());
-            proof.update(new byte[]{7, 3, 1});
-            byte[] signature = proof.sign();
-            proof.initVerify(leaf.getPublicKey());
-            proof.update(new byte[]{7, 3, 1});
-            assertTrue(proof.verify(signature));
+        KeyPair leafKey = keys(2048);
+        String leafCsr = csr(leafKey, "CN=worker.internal", true);
+        String leafArn = issue(ca, leafCsr, null, UUID.randomUUID().toString(), 2);
+        GetCertificateResponse issued = issued(ca, leafArn);
+        X509Certificate leaf = readCertificate(issued.certificate());
+        assertEquals(issued(ca, leafArn).certificate(), issued.certificate());
+        leaf.verify(root.getPublicKey());
+        leaf.checkValidity();
+        assertValidity(leaf, started, 2);
+        assertFalse(leaf.getNotAfter().after(root.getNotAfter()));
+        assertEquals(leafKey.getPublic(), leaf.getPublicKey());
+        assertEquals(root.getSubjectX500Principal(), leaf.getIssuerX500Principal());
+        assertEquals(-1, leaf.getBasicConstraints());
+        assertFalse(leaf.getCriticalExtensionOIDs().contains("2.5.29.19"));
+        assertTrue(leaf.getCriticalExtensionOIDs().contains("2.5.29.15"));
+        assertNotNull(leaf.getExtensionValue("2.5.29.14"));
+        assertNotNull(leaf.getExtensionValue("2.5.29.35"));
+        assertEquals(Set.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), Set.copyOf(leaf.getExtendedKeyUsage()));
+        assertEquals(List.of(List.of(2, "worker.internal")), new ArrayList<>(leaf.getSubjectAlternativeNames()));
+        assertTrue(leaf.getKeyUsage()[0] && leaf.getKeyUsage()[2]);
+        assertEquals(root, readCertificate(issued.certificateChain()));
+        validatePath(root, leaf);
+        Signature proof = Signature.getInstance("SHA256withRSA");
+        proof.initSign(leafKey.getPrivate());
+        proof.update(new byte[]{7, 3, 1});
+        byte[] signature = proof.sign();
+        proof.initVerify(leaf.getPublicKey());
+        proof.update(new byte[]{7, 3, 1});
+        assertTrue(proof.verify(signature));
 
-            error("InvalidStateException", () -> owned.client.deleteCertificateAuthority(
-                    input -> input.certificateAuthorityArn(ca)));
-            assertEquals(active, owned.describe(ca));
-            owned.client.updateCertificateAuthority(input -> input.certificateAuthorityArn(ca).status("DISABLED"));
-            CertificateAuthority disabled = owned.describe(ca);
-            error("InvalidStateException", () -> owned.issue(owned.client, ca, leafCsr, null, null, 1));
-            assertEquals(disabled, owned.describe(ca));
-            owned.client.updateCertificateAuthority(input -> input.certificateAuthorityArn(ca).status("ACTIVE"));
-            assertEquals(issued.certificate(), owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(leafArn)).certificate());
-            owned.client.updateCertificateAuthority(input -> input.certificateAuthorityArn(ca).status("DISABLED"));
-            owned.client.deleteCertificateAuthority(input -> input.certificateAuthorityArn(ca).permanentDeletionTimeInDays(7));
-            CertificateAuthority deleted = owned.describe(ca);
-            assertEquals("DELETED", deleted.statusAsString());
-            assertEquals(Duration.ofDays(7), Duration.between(deleted.lastStateChangeAt(), deleted.restorableUntil()));
-            error("InvalidStateException", () -> owned.client.getCertificate(
-                    input -> input.certificateAuthorityArn(ca).certificateArn(leafArn)));
-            owned.client.restoreCertificateAuthority(input -> input.certificateAuthorityArn(ca));
-            assertEquals("DISABLED", owned.describe(ca).statusAsString());
-            assertNull(owned.describe(ca).restorableUntil());
-            assertEquals(issued.certificate(), owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(leafArn)).certificate());
-        }
+        error("InvalidStateException", () -> pca.deleteCertificateAuthority(
+                input -> input.certificateAuthorityArn(ca)));
+        assertEquals(active, describe(ca));
+        setStatus(ca, "DISABLED");
+        CertificateAuthority disabled = describe(ca);
+        error("InvalidStateException", () -> issue(ca, leafCsr, null, null, 1));
+        assertEquals(disabled, describe(ca));
+        setStatus(ca, "ACTIVE");
+        assertEquals(issued.certificate(), issued(ca, leafArn).certificate());
+        setStatus(ca, "DISABLED");
+        pca.deleteCertificateAuthority(input -> input.certificateAuthorityArn(ca).permanentDeletionTimeInDays(7));
+        CertificateAuthority deleted = describe(ca);
+        assertEquals("DELETED", deleted.statusAsString());
+        assertEquals(Duration.ofDays(7), Duration.between(deleted.lastStateChangeAt(), deleted.restorableUntil()));
+        error("InvalidStateException", () -> issued(ca, leafArn));
+        pca.restoreCertificateAuthority(input -> input.certificateAuthorityArn(ca));
+        assertEquals("DISABLED", describe(ca).statusAsString());
+        assertNull(describe(ca).restorableUntil());
+        assertEquals(issued.certificate(), issued(ca, leafArn).certificate());
     }
 
     @Test
     void baseTemplatesIgnoreApiCertificateOverrides() throws Exception {
-        try (Owned owned = new Owned("ignored-passthrough", "us-east-1")) {
-            String ca = owned.create(owned.client, null);
-            String rootCsr = owned.client.getCertificateAuthorityCsr(input -> input.certificateAuthorityArn(ca)).csr();
-            String rootPem = issueIgnoringApiPassthrough(owned, ca, rootCsr, owned.rootTemplate(), 100);
-            X509Certificate root = readCertificate(rootPem);
-            assertNull(root.getSubjectAlternativeNames());
-            assertNull(root.getExtendedKeyUsage());
-            assertTrue(root.getBasicConstraints() >= 0);
-            assertTrue(root.getKeyUsage()[0] && root.getKeyUsage()[5] && root.getKeyUsage()[6]);
-            owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificate(SdkBytes.fromUtf8String(rootPem)));
-            String leafCsr = csr(keys(2048), "CN=worker.internal", true);
-            for (boolean explicit : new boolean[]{false, true}) {
-                String template = explicit ? owned.rootTemplate().replace("RootCACertificate", "EndEntityCertificate") : null;
-                X509Certificate leaf = readCertificate(issueIgnoringApiPassthrough(owned, ca, leafCsr, template, 2));
-                assertEquals(List.of(List.of(2, "worker.internal")), new ArrayList<>(leaf.getSubjectAlternativeNames()));
-                assertEquals(Set.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), Set.copyOf(leaf.getExtendedKeyUsage()));
-                assertEquals(-1, leaf.getBasicConstraints());
-                assertTrue(leaf.getKeyUsage()[0] && leaf.getKeyUsage()[2]);
-                PKIXParameters validation = new PKIXParameters(Set.of(new TrustAnchor(root, null)));
-                validation.setRevocationEnabled(false);
-                CertPathValidator.getInstance("PKIX").validate(
-                        CertificateFactory.getInstance("X.509").generateCertPath(List.of(leaf)), validation);
-            }
-            CertificateAuthority before = owned.describe(ca);
-            for (String variant : List.of("APIPassthrough", "APICSRPassthrough")) {
-                String unsupported = owned.rootTemplate().replace("RootCACertificate", "EndEntityCertificate_" + variant);
-                error("InvalidArgsException", () -> owned.issue(owned.client, ca, leafCsr, unsupported, null, 1));
-                assertEquals(before, owned.describe(ca));
-            }
+        String ca = create(null);
+        String rootCsr = csrOf(ca);
+        String rootPem = issueIgnoringApiPassthrough(ca, rootCsr, rootTemplate(ca), 100);
+        X509Certificate root = readCertificate(rootPem);
+        assertNull(root.getSubjectAlternativeNames());
+        assertNull(root.getExtendedKeyUsage());
+        assertTrue(root.getBasicConstraints() >= 0);
+        assertTrue(root.getKeyUsage()[0] && root.getKeyUsage()[5] && root.getKeyUsage()[6]);
+        importCertificate(ca, rootPem);
+        String leafCsr = csr(keys(2048), "CN=worker.internal", true);
+        for (boolean explicit : new boolean[]{false, true}) {
+            String template = explicit ? rootTemplate(ca).replace("RootCACertificate", "EndEntityCertificate") : null;
+            X509Certificate leaf = readCertificate(issueIgnoringApiPassthrough(ca, leafCsr, template, 2));
+            assertEquals(List.of(List.of(2, "worker.internal")), new ArrayList<>(leaf.getSubjectAlternativeNames()));
+            assertEquals(Set.of("1.3.6.1.5.5.7.3.1", "1.3.6.1.5.5.7.3.2"), Set.copyOf(leaf.getExtendedKeyUsage()));
+            assertEquals(-1, leaf.getBasicConstraints());
+            assertTrue(leaf.getKeyUsage()[0] && leaf.getKeyUsage()[2]);
+            validatePath(root, leaf);
+        }
+        CertificateAuthority before = describe(ca);
+        for (String variant : List.of("APIPassthrough", "APICSRPassthrough")) {
+            String unsupported = rootTemplate(ca).replace("RootCACertificate", "EndEntityCertificate_" + variant);
+            error("InvalidArgsException", () -> issue(ca, leafCsr, unsupported, null, 1));
+            assertEquals(before, describe(ca));
         }
     }
 
-    private static String issueIgnoringApiPassthrough(Owned owned, String ca, String csr, String template, long days)
+    private String issueIgnoringApiPassthrough(String ca, String csr, String template, long days)
             throws Exception {
-        CertificateAuthority before = owned.describe(ca);
+        CertificateAuthority before = describe(ca);
         long start = Instant.now().minusSeconds(3600).getEpochSecond();
         long end = Instant.now().plusSeconds(days * 86400).getEpochSecond();
         IssueCertificateRequest request = IssueCertificateRequest.builder().certificateAuthorityArn(ca)
                 .csr(SdkBytes.fromUtf8String(csr)).signingAlgorithm("SHA256WITHRSA").templateArn(template)
                 .validityNotBefore(validity -> validity.type("ABSOLUTE").value(start))
                 .validity(validity -> validity.type("ABSOLUTE").value(end)).build();
-        String originalArn = owned.client.issueCertificate(request).certificateArn();
-        String overriddenArn = owned.client.issueCertificate(request.toBuilder()
+        String originalArn = pca.issueCertificate(request).certificateArn();
+        String overriddenArn = pca.issueCertificate(request.toBuilder()
                 .apiPassthrough(api -> api.subject(subject -> subject.commonName("ignored.invalid")
                                 .organization("ignored organization"))
                         .extensions(extensions -> extensions.subjectAlternativeNames(name -> name.dnsName("ignored.invalid"))
@@ -283,10 +230,8 @@ class AcmPcaIntegrationTest {
                                 .extendedKeyUsage(usage -> usage.extendedKeyUsageType("CODE_SIGNING")))).build())
                 .certificateArn();
         assertNotEquals(originalArn, overriddenArn);
-        GetCertificateResponse original = owned.client.getCertificate(input -> input
-                .certificateAuthorityArn(ca).certificateArn(originalArn));
-        GetCertificateResponse overridden = owned.client.getCertificate(input -> input
-                .certificateAuthorityArn(ca).certificateArn(overriddenArn));
+        GetCertificateResponse original = issued(ca, originalArn);
+        GetCertificateResponse overridden = issued(ca, overriddenArn);
         X509Certificate expected = readCertificate(original.certificate());
         X509Certificate actual = readCertificate(overridden.certificate());
         assertEquals(readCsr(csr).getSubject(), new X509CertificateHolder(actual.getEncoded()).getSubject());
@@ -305,184 +250,166 @@ class AcmPcaIntegrationTest {
         assertEquals(original.certificateChain(), overridden.certificateChain());
         actual.verify(original.certificateChain() == null
                 ? actual.getPublicKey() : readCertificate(original.certificateChain()).getPublicKey());
-        assertEquals(before, owned.describe(ca));
+        assertEquals(before, describe(ca));
         return overridden.certificate();
     }
 
     @Test
-    void lostCreateResponseStillRecoversAndDeletesTheOwnedAuthority() {
-        try (Owned owned = new Owned("lost-create-response", "us-east-1")) {
-            AtomicReference<String> created = new AtomicReference<>();
-            AcmPcaClient lossy = owned.client(owned.account, owned.region, new ExecutionInterceptor() {
-                @Override
-                public void afterExecution(Context.AfterExecution context, ExecutionAttributes attributes) {
-                    if (context.response() instanceof CreateCertificateAuthorityResponse response
-                            && created.compareAndSet(null, response.certificateAuthorityArn())) {
+    void anAuthorityWhoseCreateResponseIsLostIsFoundAndDeleted() {
+        AcmPcaClient lossy = account.client(AcmPcaClient.builder().overrideConfiguration(config ->
+                config.addExecutionInterceptor(new ExecutionInterceptor() {
+                    @Override
+                    public void afterExecution(Context.AfterExecution context, ExecutionAttributes attributes) {
                         throw new IllegalStateException("deliberate loss after the CA was created");
                     }
-                }
-            });
-            assertThrows(RuntimeException.class, () -> owned.create(lossy, UUID.randomUUID().toString()));
-            String ca = created.get();
-            assertNotNull(ca);
-            assertEquals("PENDING_CERTIFICATE", owned.describe(ca).statusAsString());
-            owned.cleanupAssertions.add(() -> {
-                assertEquals("DELETED", owned.describe(ca).statusAsString());
-                error("InvalidStateException", () -> owned.client.getCertificateAuthorityCsr(
-                        input -> input.certificateAuthorityArn(ca)));
-            });
-        }
+                })));
+        assertThrows(RuntimeException.class, () -> lossy.createCertificateAuthority(createRequest(null).build()));
+        List<CertificateAuthority> created = pca.listCertificateAuthorities().certificateAuthorities();
+        assertEquals(1, created.size());
+        deletePending(created.getFirst().arn());
     }
 
     @Test
-    void unexpectedNegativeCreateSuccessStillGetsOwnedCleanup() {
-        try (Owned owned = new Owned("unexpected-create-success", "us-east-1")) {
-            AtomicReference<String> created = new AtomicReference<>();
-            assertThrows(AssertionError.class, () -> error("InvalidArgsException", () -> created.set(
-                    owned.createAttempt(owned.client, owned.createRequest(UUID.randomUUID().toString()).build()))));
-            String ca = created.get();
-            assertNotNull(ca);
-            assertEquals("PENDING_CERTIFICATE", owned.describe(ca).statusAsString());
-            owned.cleanupAssertions.add(() -> {
-                assertEquals("DELETED", owned.describe(ca).statusAsString());
-                error("InvalidStateException", () -> owned.client.getCertificateAuthorityCsr(
-                        input -> input.certificateAuthorityArn(ca)));
-            });
-        }
+    void aPendingAuthorityIsDeleted() {
+        deletePending(create(UUID.randomUUID().toString()));
+    }
+
+    private void deletePending(String ca) {
+        assertEquals("PENDING_CERTIFICATE", describe(ca).statusAsString());
+        pca.deleteCertificateAuthority(input -> input.certificateAuthorityArn(ca).permanentDeletionTimeInDays(7));
+        assertEquals("DELETED", describe(ca).statusAsString());
+        assertNotNull(describe(ca).restorableUntil());
+        error("InvalidStateException", () -> csrOf(ca));
     }
 
     @Test
     void failedImportsAndWrongRootCsrsPreserveBothAuthorities() throws Exception {
-        try (Owned owned = new Owned("failed-import", "us-east-1")) {
-            String first = owned.create(owned.client, null);
-            String second = owned.create(owned.client, null);
-            CertificateAuthority firstBefore = owned.describe(first);
-            CertificateAuthority secondBefore = owned.describe(second);
-            String secondCsr = owned.client.getCertificateAuthorityCsr(input -> input.certificateAuthorityArn(second)).csr();
-            String certificateArn = owned.issue(owned.client, second, secondCsr, owned.rootTemplate(), null, 100);
-            String certificate = owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(second).certificateArn(certificateArn)).certificate();
-            error("CertificateMismatchException", () -> owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(first).certificate(SdkBytes.fromUtf8String(certificate))));
-            error("InvalidArgsException", () -> owned.issue(owned.client, first, secondCsr, owned.rootTemplate(), null, 100));
-            error("MalformedCertificateException", () -> owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(first).certificate(SdkBytes.fromUtf8String("not a certificate"))));
-            byte[] damaged = readCertificate(certificate).getEncoded();
-            damaged[damaged.length - 1] ^= 1;
-            String damagedPem = pem(new X509CertificateHolder(damaged));
-            error("MalformedCertificateException", () -> owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(second).certificate(SdkBytes.fromUtf8String(damagedPem))));
-            assertEquals(firstBefore, owned.describe(first));
-            assertEquals(secondBefore, owned.describe(second));
-            assertEquals(certificate, owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(second).certificateArn(certificateArn)).certificate());
-            owned.client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(second).certificate(SdkBytes.fromUtf8String(certificate)));
-            assertEquals("ACTIVE", owned.describe(second).statusAsString());
-            assertEquals(firstBefore, owned.describe(first));
-        }
+        String first = create(null);
+        String second = create(null);
+        CertificateAuthority firstBefore = describe(first);
+        CertificateAuthority secondBefore = describe(second);
+        String secondCsr = csrOf(second);
+        String certificateArn = issue(second, secondCsr, rootTemplate(second), null, 100);
+        String certificate = issued(second, certificateArn).certificate();
+        error("CertificateMismatchException", () -> importCertificate(first, certificate));
+        error("InvalidArgsException", () -> issue(first, secondCsr, rootTemplate(first), null, 100));
+        error("MalformedCertificateException", () -> importCertificate(first, "not a certificate"));
+        byte[] damaged = readCertificate(certificate).getEncoded();
+        damaged[damaged.length - 1] ^= 1;
+        String damagedPem = pem(new X509CertificateHolder(damaged));
+        error("MalformedCertificateException", () -> importCertificate(second, damagedPem));
+        assertEquals(firstBefore, describe(first));
+        assertEquals(secondBefore, describe(second));
+        assertEquals(certificate, issued(second, certificateArn).certificate());
+        importCertificate(second, certificate);
+        assertEquals("ACTIVE", describe(second).statusAsString());
+        assertEquals(firstBefore, describe(first));
     }
 
     @Test
     void invalidCsrsAndOverlongValidityPreserveTheActiveIssuer() throws Exception {
-        try (Owned owned = new Owned("failed-issue", "us-east-1")) {
-            String ca = owned.create(owned.client, null);
-            owned.activate(ca);
-            CertificateAuthority before = owned.describe(ca);
-            String csr = csr(keys(2048), "CN=valid.internal", false);
-            String existing = owned.issue(owned.client, ca, csr, null, null, 1);
-            String certificate = owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(existing)).certificate();
-            error("MalformedCSRException", () -> owned.issue(owned.client, ca, "not a csr", null, null, 1));
-            byte[] damaged = readCsr(csr).getEncoded();
-            damaged[damaged.length - 1] ^= 1;
-            String badSignature = pem(new PKCS10CertificationRequest(damaged));
-            error("MalformedCSRException", () -> owned.issue(owned.client, ca, badSignature, null, null, 1));
-            String weak = csr(keys(1024), "CN=weak.internal", false);
-            error("InvalidArgsException", () -> owned.issue(owned.client, ca, weak, null, null, 1));
-            String unnamed = csr(keys(2048), "", false);
-            error("MalformedCSRException", () -> owned.issue(owned.client, ca, unnamed, null, null, 1));
-            error("InvalidArgsException", () -> owned.issue(owned.client, ca, csr, null, null, 500));
-            error("InvalidArgsException", () -> owned.issue(owned.client, ca, csr, null, null, -1));
-            error("InvalidArgsException", () -> owned.issue(owned.client, ca, csr,
-                    owned.rootTemplate().replace("RootCACertificate", "SubordinateCACertificate_PathLen4"), null, 1));
-            assertEquals(before, owned.describe(ca));
-            assertEquals(certificate, owned.client.getCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificateArn(existing)).certificate());
-        }
+        String ca = create(null);
+        activate(ca);
+        CertificateAuthority before = describe(ca);
+        String csr = csr(keys(2048), "CN=valid.internal", false);
+        String existing = issue(ca, csr, null, null, 1);
+        String certificate = issued(ca, existing).certificate();
+        error("MalformedCSRException", () -> issue(ca, "not a csr", null, null, 1));
+        byte[] damaged = readCsr(csr).getEncoded();
+        damaged[damaged.length - 1] ^= 1;
+        String badSignature = pem(new PKCS10CertificationRequest(damaged));
+        error("MalformedCSRException", () -> issue(ca, badSignature, null, null, 1));
+        String weak = csr(keys(1024), "CN=weak.internal", false);
+        error("InvalidArgsException", () -> issue(ca, weak, null, null, 1));
+        String unnamed = csr(keys(2048), "", false);
+        error("MalformedCSRException", () -> issue(ca, unnamed, null, null, 1));
+        error("InvalidArgsException", () -> issue(ca, csr, null, null, 500));
+        error("InvalidArgsException", () -> issue(ca, csr, null, null, -1));
+        error("InvalidArgsException", () -> issue(ca, csr,
+                rootTemplate(ca).replace("RootCACertificate", "SubordinateCACertificate_PathLen4"), null, 1));
+        assertEquals(before, describe(ca));
+        assertEquals(certificate, issued(ca, existing).certificate());
     }
 
     @Test
     void idempotencyPaginationAndForeignLookupsStayWithinTheirOwner() throws Exception {
-        try (Owned owned = new Owned("ownership", "us-east-1")) {
-            String token = UUID.randomUUID().toString();
-            String ca = owned.create(owned.client, token);
-            assertEquals(ca, owned.create(owned.client, token));
-            owned.activate(ca);
-            String csr = csr(keys(2048), "CN=owned.internal", false);
-            String leaf = owned.issue(owned.client, ca, csr, null, token, 1);
-            assertEquals(leaf, owned.issue(owned.client, ca, csr, null, token, 1));
-            String second = owned.create(owned.client, null);
-            AcmPcaClient foreign = owned.client(Long.toString(Long.parseLong(owned.account) + 1), "us-east-1");
-            String foreignCa = owned.create(foreign, token);
-            assertNotEquals(ca, foreignCa);
-            CertificateAuthority before = owned.describe(ca);
-            AcmPcaClient wrongRegion = owned.client(owned.account, "us-west-2");
-            AcmPcaClient wrongPartition = owned.client(owned.account, "cn-north-1");
-            for (AcmPcaClient other : List.of(foreign, wrongRegion, wrongPartition)) {
-                error("ResourceNotFoundException", () -> other.describeCertificateAuthority(
-                        input -> input.certificateAuthorityArn(ca)));
-                error("ResourceNotFoundException", () -> other.getCertificateAuthorityCsr(
-                        input -> input.certificateAuthorityArn(ca)));
-                error("ResourceNotFoundException", () -> other.deleteCertificateAuthority(
-                        input -> input.certificateAuthorityArn(ca)));
-                error("ResourceNotFoundException", () -> other.updateCertificateAuthority(
-                        input -> input.certificateAuthorityArn(ca).status("DISABLED")));
-                error("ResourceNotFoundException", () -> other.getCertificate(
-                        input -> input.certificateAuthorityArn(ca).certificateArn(leaf)));
-            }
-            error("ResourceNotFoundException", () -> owned.client.getCertificate(
-                    input -> input.certificateAuthorityArn(second).certificateArn(leaf)));
-            assertEquals(before, owned.describe(ca));
-            List<CertificateAuthority> firstPage = owned.client.listCertificateAuthorities(
-                    input -> input.maxResults(1)).certificateAuthorities();
-            String next = owned.client.listCertificateAuthorities(input -> input.maxResults(1)).nextToken();
-            assertEquals(1, firstPage.size());
-            assertNotNull(next);
-            List<CertificateAuthority> secondPage = owned.client.listCertificateAuthorities(
-                    input -> input.maxResults(1).nextToken(next)).certificateAuthorities();
-            assertEquals(Set.of(ca, second), Set.of(firstPage.getFirst().arn(), secondPage.getFirst().arn()));
-            assertNull(owned.client.listCertificateAuthorities(input -> input.maxResults(1).nextToken(next)).nextToken());
-            error("InvalidNextTokenException", () -> foreign.listCertificateAuthorities(input -> input.nextToken(next)));
-            error("InvalidNextTokenException", () -> wrongRegion.listCertificateAuthorities(input -> input.nextToken(next)));
+        String token = UUID.randomUUID().toString();
+        String ca = create(token);
+        assertEquals(ca, create(token));
+        activate(ca);
+        String csr = csr(keys(2048), "CN=owned.internal", false);
+        String leaf = issue(ca, csr, null, token, 1);
+        assertEquals(leaf, issue(ca, csr, null, token, 1));
+        String second = create(null);
+        AcmPcaClient foreign = otherAccount.client(AcmPcaClient.builder());
+        String foreignCa = foreign.createCertificateAuthority(createRequest(token).build())
+                .certificateAuthorityArn();
+        assertNotEquals(ca, foreignCa);
+        CertificateAuthority before = describe(ca);
+        AcmPcaClient wrongRegion = account.client(AcmPcaClient.builder(), Region.US_WEST_2);
+        AcmPcaClient wrongPartition = account.client(AcmPcaClient.builder(), Region.CN_NORTH_1);
+        for (AcmPcaClient other : List.of(foreign, wrongRegion, wrongPartition)) {
+            error("ResourceNotFoundException", () -> other.describeCertificateAuthority(
+                    input -> input.certificateAuthorityArn(ca)));
+            error("ResourceNotFoundException", () -> other.getCertificateAuthorityCsr(
+                    input -> input.certificateAuthorityArn(ca)));
+            error("ResourceNotFoundException", () -> other.deleteCertificateAuthority(
+                    input -> input.certificateAuthorityArn(ca)));
+            error("ResourceNotFoundException", () -> other.updateCertificateAuthority(
+                    input -> input.certificateAuthorityArn(ca).status("DISABLED")));
+            error("ResourceNotFoundException", () -> other.getCertificate(
+                    input -> input.certificateAuthorityArn(ca).certificateArn(leaf)));
         }
+        error("ResourceNotFoundException", () -> issued(second, leaf));
+        assertEquals(before, describe(ca));
+        List<CertificateAuthority> firstPage = pca.listCertificateAuthorities(
+                input -> input.maxResults(1)).certificateAuthorities();
+        String next = pca.listCertificateAuthorities(input -> input.maxResults(1)).nextToken();
+        assertEquals(1, firstPage.size());
+        assertNotNull(next);
+        List<CertificateAuthority> secondPage = pca.listCertificateAuthorities(
+                input -> input.maxResults(1).nextToken(next)).certificateAuthorities();
+        assertEquals(Set.of(ca, second), Set.of(firstPage.getFirst().arn(), secondPage.getFirst().arn()));
+        assertNull(pca.listCertificateAuthorities(input -> input.maxResults(1).nextToken(next)).nextToken());
+        error("InvalidNextTokenException", () -> foreign.listCertificateAuthorities(input -> input.nextToken(next)));
+        error("InvalidNextTokenException", () -> wrongRegion.listCertificateAuthorities(input -> input.nextToken(next)));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"elliptic", "short-lived", "crl", "ocsp", "csr-extensions"})
     void unsupportedCreateFeaturesDoNotCreateAnAuthority(String feature) {
-        try (Owned owned = new Owned("unsupported-" + feature, "us-east-1")) {
-            CreateCertificateAuthorityRequest.Builder request = owned.createRequest(null);
-            switch (feature) {
-                case "elliptic" -> request.certificateAuthorityConfiguration(config -> config.keyAlgorithm("EC_prime256v1")
-                        .signingAlgorithm("SHA256WITHECDSA").subject(subject -> subject.commonName(owned.marker)));
-                case "short-lived" -> request.usageMode("SHORT_LIVED_CERTIFICATE");
-                case "crl" -> request.revocationConfiguration(config -> config.crlConfiguration(crl -> crl.enabled(true)));
-                case "ocsp" -> request.revocationConfiguration(config -> config.ocspConfiguration(ocsp -> ocsp.enabled(true)));
-                case "csr-extensions" -> request.certificateAuthorityConfiguration(config -> config.keyAlgorithm("RSA_2048")
-                        .signingAlgorithm("SHA256WITHRSA").subject(subject -> subject.commonName(owned.marker))
-                        .csrExtensions(extensions -> extensions.keyUsage(usage -> usage.keyCertSign(true))));
-                default -> fail(feature);
-            }
-            error("InvalidArgsException", () -> owned.createAttempt(owned.client, request.build()));
-            assertTrue(owned.client.listCertificateAuthorities().certificateAuthorities().isEmpty());
+        CreateCertificateAuthorityRequest.Builder request = createRequest(null);
+        switch (feature) {
+            case "elliptic" -> request.certificateAuthorityConfiguration(config -> config.keyAlgorithm("EC_prime256v1")
+                    .signingAlgorithm("SHA256WITHECDSA").subject(subject -> subject.commonName(NAME)));
+            case "short-lived" -> request.usageMode("SHORT_LIVED_CERTIFICATE");
+            case "crl" -> request.revocationConfiguration(config -> config.crlConfiguration(crl -> crl.enabled(true)));
+            case "ocsp" -> request.revocationConfiguration(config -> config.ocspConfiguration(ocsp -> ocsp.enabled(true)));
+            case "csr-extensions" -> request.certificateAuthorityConfiguration(config -> config.keyAlgorithm("RSA_2048")
+                    .signingAlgorithm("SHA256WITHRSA").subject(subject -> subject.commonName(NAME))
+                    .csrExtensions(extensions -> extensions.keyUsage(usage -> usage.keyCertSign(true))));
+            default -> fail(feature);
         }
+        error("InvalidArgsException", () -> pca.createCertificateAuthority(request.build()));
+        assertTrue(pca.listCertificateAuthorities().certificateAuthorities().isEmpty());
     }
 
-    private static void error(String code, Runnable action) {
-        AcmPcaException failure = assertThrows(AcmPcaException.class, action::run);
-        assertEquals(400, failure.statusCode());
-        assertEquals(code, failure.awsErrorDetails().errorCode());
+    private static void assertValidity(X509Certificate certificate, Instant issued, int days) {
+        assertTrue(Duration.between(issued.minusSeconds(3600), certificate.getNotBefore().toInstant()).abs()
+                .toSeconds() < 120);
+        assertTrue(Duration.between(issued.plus(Duration.ofDays(days)), certificate.getNotAfter().toInstant()).abs()
+                .toSeconds() < 120);
+    }
+
+    private static void validatePath(X509Certificate root, X509Certificate leaf) throws Exception {
+        PKIXParameters validation = new PKIXParameters(Set.of(new TrustAnchor(root, null)));
+        validation.setRevocationEnabled(false);
+        CertPathValidator.getInstance("PKIX").validate(
+                CertificateFactory.getInstance("X.509").generateCertPath(List.of(leaf)), validation);
+    }
+
+    private static void error(String code, Executable action) {
+        AwsSdkErrors.assertAwsError(code, 400, action);
     }
 
     private static KeyPair keys(int bits) throws Exception {
@@ -524,198 +451,50 @@ class AcmPcaIntegrationTest {
         }
     }
 
-    private static final class Owned implements AutoCloseable {
-        private final String marker = "pca-" + UUID.randomUUID();
-        private final String account = Long.toString(810_000_000_000L + Integer.toUnsignedLong(UUID.randomUUID().hashCode()));
-        private final String caseName;
-        private final String region;
-        private final SdkWireCapture wire = new SdkWireCapture(1_048_576).limit(10000);
-        private final List<AcmPcaClient> clients = new ArrayList<>();
-        private final Map<String, AcmPcaClient> authorities = new LinkedHashMap<>();
-        private final Map<AcmPcaClient, String> ownerPrefixes = new LinkedHashMap<>();
-        private final Map<AcmPcaClient, List<String>> attemptedCreateTokens = new LinkedHashMap<>();
-        private final List<Runnable> cleanupAssertions = new ArrayList<>();
-        private final AcmPcaClient client;
+    private static CreateCertificateAuthorityRequest.Builder createRequest(String token) {
+        return CreateCertificateAuthorityRequest.builder().certificateAuthorityType("ROOT").idempotencyToken(token)
+                .certificateAuthorityConfiguration(config -> config.keyAlgorithm("RSA_2048")
+                        .signingAlgorithm("SHA256WITHRSA").subject(subject -> subject.commonName(NAME)));
+    }
 
-        private Owned(String caseName, String region) {
-            this.caseName = caseName;
-            this.region = region;
-            client = client(account, region);
-        }
+    private String create(String token) {
+        return pca.createCertificateAuthority(createRequest(token).build()).certificateAuthorityArn();
+    }
 
-        private AcmPcaClient client(String account, String region) {
-            return client(account, region, new ExecutionInterceptor() {});
-        }
+    private static String rootTemplate(String ca) {
+        return "arn:" + ca.split(":")[1] + ":acm-pca:::template/RootCACertificate/V1";
+    }
 
-        private AcmPcaClient client(String account, String region, ExecutionInterceptor interceptor) {
-            AcmPcaClient client = AwsTestClients.create(AcmPcaClient.builder().overrideConfiguration(config ->
-                    config.apiCallTimeout(Duration.ofSeconds(20)).apiCallAttemptTimeout(Duration.ofSeconds(15))
-                            .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)
-                            .addExecutionInterceptor(interceptor)), account, Region.of(region));
-            clients.add(client);
-            String partition = region.startsWith("cn-") ? "aws-cn"
-                    : region.startsWith("us-gov-") ? "aws-us-gov" : "aws";
-            ownerPrefixes.put(client, "arn:" + partition + ":acm-pca:" + region + ":" + account
-                    + ":certificate-authority/");
-            return client;
-        }
+    private String issue(String ca, String csr, String template, String token, long days) {
+        return pca.issueCertificate(input -> input.certificateAuthorityArn(ca).csr(SdkBytes.fromUtf8String(csr))
+                .signingAlgorithm("SHA256WITHRSA").templateArn(template).idempotencyToken(token)
+                .validity(validity -> validity.type("DAYS").value(days))).certificateArn();
+    }
 
-        private CreateCertificateAuthorityRequest.Builder createRequest(String token) {
-            return CreateCertificateAuthorityRequest.builder().certificateAuthorityType("ROOT").idempotencyToken(token)
-                    .certificateAuthorityConfiguration(config -> config.keyAlgorithm("RSA_2048")
-                            .signingAlgorithm("SHA256WITHRSA").subject(subject -> subject.commonName(marker)));
-        }
+    private String csrOf(String ca) {
+        return pca.getCertificateAuthorityCsr(input -> input.certificateAuthorityArn(ca)).csr();
+    }
 
-        private String create(AcmPcaClient client, String token) {
-            return createAttempt(client, createRequest(token).build());
-        }
+    private GetCertificateResponse issued(String ca, String certificateArn) {
+        return pca.getCertificate(input -> input.certificateAuthorityArn(ca).certificateArn(certificateArn));
+    }
 
-        private String createAttempt(AcmPcaClient client, CreateCertificateAuthorityRequest request) {
-            attemptedCreateTokens.computeIfAbsent(client, ignored -> new ArrayList<>()).add(request.idempotencyToken());
-            String arn = client.createCertificateAuthority(request).certificateAuthorityArn();
-            authorities.putIfAbsent(arn, client);
-            return arn;
-        }
+    private void importCertificate(String ca, String certificate) {
+        pca.importCertificateAuthorityCertificate(input -> input
+                .certificateAuthorityArn(ca).certificate(SdkBytes.fromUtf8String(certificate)));
+    }
 
-        private void verifyOwner(AcmPcaClient owner, CertificateAuthority authority) {
-            assertTrue(authority.arn().startsWith(ownerPrefixes.get(owner)));
-            assertEquals(marker, authority.certificateAuthorityConfiguration().subject().commonName());
-        }
+    private void setStatus(String ca, String status) {
+        pca.updateCertificateAuthority(input -> input.certificateAuthorityArn(ca).status(status));
+    }
 
-        private void recoverCreatedAuthorities(AcmPcaClient owner) {
-            String token = null;
-            Set<String> tokens = new HashSet<>();
-            for (int page = 0; page < 10; page++) {
-                String next = token;
-                ListCertificateAuthoritiesResponse response = owner.listCertificateAuthorities(input -> input.maxResults(100).nextToken(next));
-                for (CertificateAuthority candidate : response.certificateAuthorities()) {
-                    if (candidate.certificateAuthorityConfiguration() != null
-                            && candidate.certificateAuthorityConfiguration().subject() != null
-                            && marker.equals(candidate.certificateAuthorityConfiguration().subject().commonName())) {
-                        verifyOwner(owner, candidate);
-                        CertificateAuthority current = owner.describeCertificateAuthority(
-                                input -> input.certificateAuthorityArn(candidate.arn())).certificateAuthority();
-                        assertEquals(candidate.arn(), current.arn());
-                        verifyOwner(owner, current);
-                        authorities.putIfAbsent(current.arn(), owner);
-                    }
-                }
-                token = response.nextToken();
-                if (token == null) {
-                    return;
-                }
-                assertTrue(tokens.add(token), "CA cleanup pagination token repeated");
-            }
-            fail("CA cleanup discovery exceeded ten pages");
-        }
+    private X509Certificate activate(String ca) throws Exception {
+        String root = issued(ca, issue(ca, csrOf(ca), rootTemplate(ca), null, 365)).certificate();
+        importCertificate(ca, root);
+        return readCertificate(root);
+    }
 
-        private String rootTemplate() {
-            String partition = region.startsWith("cn-") ? "aws-cn"
-                    : region.startsWith("us-gov-") ? "aws-us-gov" : "aws";
-            return "arn:" + partition + ":acm-pca:::template/RootCACertificate/V1";
-        }
-
-        private String issue(AcmPcaClient client, String ca, String csr, String template, String token, long days) {
-            return client.issueCertificate(input -> input.certificateAuthorityArn(ca).csr(SdkBytes.fromUtf8String(csr))
-                    .signingAlgorithm("SHA256WITHRSA").templateArn(template).idempotencyToken(token)
-                    .validity(validity -> validity.type("DAYS").value(days))).certificateArn();
-        }
-
-        private X509Certificate activate(String ca) throws Exception {
-            String csr = client.getCertificateAuthorityCsr(input -> input.certificateAuthorityArn(ca)).csr();
-            String arn = issue(client, ca, csr, rootTemplate(), null, 365);
-            String root = client.getCertificate(input -> input.certificateAuthorityArn(ca).certificateArn(arn)).certificate();
-            client.importCertificateAuthorityCertificate(input -> input
-                    .certificateAuthorityArn(ca).certificate(SdkBytes.fromUtf8String(root)));
-            return readCertificate(root);
-        }
-
-        private CertificateAuthority describe(String ca) {
-            return client.describeCertificateAuthority(input -> input.certificateAuthorityArn(ca)).certificateAuthority();
-        }
-
-        @Override
-        public void close() {
-            Throwable failure = null;
-            for (AcmPcaClient owner : attemptedCreateTokens.keySet()) {
-                try {
-                    recoverCreatedAuthorities(owner);
-                } catch (Throwable discoveryFailure) {
-                    if (failure == null) {
-                        failure = discoveryFailure;
-                    } else {
-                        failure.addSuppressed(discoveryFailure);
-                    }
-                }
-            }
-            for (Map.Entry<String, AcmPcaClient> entry : authorities.entrySet()) {
-                try {
-                    AcmPcaClient owner = entry.getValue();
-                    String arn = entry.getKey();
-                    CertificateAuthority current = owner.describeCertificateAuthority(
-                            input -> input.certificateAuthorityArn(arn)).certificateAuthority();
-                    assertEquals(arn, current.arn());
-                    verifyOwner(owner, current);
-                    if ("ACTIVE".equals(current.statusAsString())) {
-                        owner.updateCertificateAuthority(input -> input.certificateAuthorityArn(arn).status("DISABLED"));
-                    }
-                    if (!"DELETED".equals(current.statusAsString())) {
-                        owner.deleteCertificateAuthority(input -> input.certificateAuthorityArn(arn)
-                                .permanentDeletionTimeInDays(7));
-                    }
-                    CertificateAuthority deleted = owner.describeCertificateAuthority(
-                            input -> input.certificateAuthorityArn(arn)).certificateAuthority();
-                    assertEquals(arn, deleted.arn());
-                    verifyOwner(owner, deleted);
-                    assertEquals("DELETED", deleted.statusAsString());
-                    assertNotNull(deleted.restorableUntil());
-                    error("InvalidStateException", () -> owner.getCertificateAuthorityCsr(
-                            input -> input.certificateAuthorityArn(arn)));
-                } catch (Throwable cleanupFailure) {
-                    if (failure == null) {
-                        failure = cleanupFailure;
-                    } else {
-                        failure.addSuppressed(cleanupFailure);
-                    }
-                }
-            }
-            for (Runnable assertion : cleanupAssertions) {
-                try {
-                    assertion.run();
-                } catch (Throwable cleanupFailure) {
-                    if (failure == null) {
-                        failure = cleanupFailure;
-                    } else {
-                        failure.addSuppressed(cleanupFailure);
-                    }
-                }
-            }
-            for (AcmPcaClient ownedClient : clients) {
-                try {
-                    ownedClient.close();
-                } catch (Throwable closeFailure) {
-                    if (failure == null) {
-                        failure = closeFailure;
-                    } else {
-                        failure.addSuppressed(closeFailure);
-                    }
-                }
-            }
-            try {
-                wire.save(Path.of(System.getProperty("audit.acm.pca.directory",
-                        "target/acm-pca-wire"), marker + ".json"),
-                        Map.of("case", caseName, "marker", marker,
-                                "cleanupComplete", failure == null));
-            } catch (Throwable receiptFailure) {
-                if (failure == null) {
-                    failure = receiptFailure;
-                } else {
-                    failure.addSuppressed(receiptFailure);
-                }
-            }
-            if (failure != null) {
-                throw new AssertionError("Owned CA disable/delete verification failed", failure);
-            }
-        }
+    private CertificateAuthority describe(String ca) {
+        return pca.describeCertificateAuthority(input -> input.certificateAuthorityArn(ca)).certificateAuthority();
     }
 }

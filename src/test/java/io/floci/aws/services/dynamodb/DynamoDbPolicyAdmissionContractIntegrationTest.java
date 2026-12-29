@@ -6,13 +6,12 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.io.IOException;
 import java.util.List;
 
 /**
@@ -23,8 +22,8 @@ import java.util.List;
 @TestProfile(PolicyWorkloadClockProfile.class)
 @Timeout(120)
 class DynamoDbPolicyAdmissionContractIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("policy-admission-", "dynamodb-policy-admission-contract-wire", true);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("policy-admission-");
     @Inject
     PolicyWorkloadTimeline timeline;
     @Inject
@@ -32,8 +31,7 @@ class DynamoDbPolicyAdmissionContractIntegrationTest {
 
     @BeforeEach
     void reserveOwnedFixedCapacityTable() {
-        scope.open(timeline, true);
-        scope.createTable(1L, beans);
+        scope.createTable(1L, timeline, beans);
     }
 
     @ParameterizedTest
@@ -107,10 +105,5 @@ class DynamoDbPolicyAdmissionContractIntegrationTest {
             return "For predefined metric type DynamoDB" + (read() ? "Read" : "Write") + "CapacityUtilization, "
                     + "target value must be between '10.0' and '90.0', but was '" + value + "'.";
         }
-    }
-
-    @AfterEach
-    void independentlyRemoveOwnedAdmissionResourcesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

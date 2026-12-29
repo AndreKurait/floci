@@ -30,6 +30,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1067,6 +1068,100 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(taggingRefusal("tag:TagResources", QUEUE, "\"Tags\":{\"team\":\"a\"}"),
                 equalTo(Optional.empty()));
     }
+    private static final String INTERFACE = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":network-interface/eni-0a1b2c3d";
+    private static final String VPC = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":vpc/vpc-0a1b2c3d";
+
+    /**
+     * An EC2 resource's own keys reach the role path's check of it as they reach the direct request's: a role allowed
+     * {@code ec2:CreateTags} only on its VPC's network interfaces tags one of them through the tagging API, and is
+     * refused one of another VPC.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleReadsTheKeysEc2HoldsForTheResource() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*",
+                  "Condition":{"StringEquals":{"ec2:Vpc":"%s"}}}]}""".formatted(VPC))));
+        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
+                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC));
+        assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}"),
+                equalTo(Optional.empty()));
+
+        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
+                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC + "-other"));
+        assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
+                containsString("ec2:CreateTags"));
+    }
+
+    /** A Deny conditioned on those keys refuses the role too: without them it would match nothing. */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedByADenyOnTheKeysEc2HoldsForTheResource() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:CreateTags","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:Vpc":"%s"}}}]}""".formatted(VPC))));
+        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
+                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC));
+
+        assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
+                containsString("ec2:CreateTags"));
+    }
+
+    /**
+     * The resource's tags reach the role path's check as they reach the direct request's: a role allowed
+     * {@code ec2:DeleteTags} on an instance only while it is tagged {@code team=a} untags it through the tagging API
+     * once the instance has that tag.
+     */
+    @Test
+    void aTaggingApiWriteAsARoleReadsTheTagsOfTheResource() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}]}""")));
+        assertThat(taggingRefusal("tag:UntagResources", INSTANCE, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ec2:DeleteTags"));
+
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:DeleteTags"), eq(INSTANCE),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of("aws:ResourceTag/team", List.of("a"))));
+
+        assertThat(taggingRefusal("tag:UntagResources", INSTANCE, "\"TagKeys\":[\"team\"]"),
+                equalTo(Optional.empty()));
+    }
+
+    /** A Deny conditioned on the stored tag refuses the role too: without the tag it would match nothing. */
+    @Test
+    void aTaggingApiWriteAsARoleIsRefusedByADenyOnTheTagsTheTaggingStoreKeeps() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:DeleteTags","Resource":"*",
+                   "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}""")));
+        assertThat(taggingRefusal("tag:UntagResources", INSTANCE, "\"TagKeys\":[\"team\"]"),
+                equalTo(Optional.empty()));
+
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:DeleteTags"), eq(INSTANCE),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of("aws:ResourceTag/env", List.of("prod"))));
+
+        assertThat(taggingRefusal("tag:UntagResources", INSTANCE, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ec2:DeleteTags"));
+    }
+
+    /** A grant on a tag the tagging store alone keeps refuses: the service's own tags must allow the write too. */
+    @Test
+    void aTaggingApiWriteAsARoleMustBeAllowedWithEachSetOfTheResourcesTags() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:DeleteTags","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/team":"a"}}}]}""")));
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:DeleteTags"), eq(INSTANCE),
+                eq("us-east-1"), eq(ACCOUNT))).thenReturn(List.of(Map.of(), Map.of("aws:ResourceTag/team",
+                List.of("a"))));
+
+        assertThat(taggingRefusal("tag:UntagResources", INSTANCE, "\"TagKeys\":[\"team\"]").orElseThrow(),
+                containsString("ec2:DeleteTags"));
+    }
+
+    private static Map<String, List<String>> withVpc(Map<String, List<String>> context, String vpc) {
+        Map<String, List<String>> found = new LinkedHashMap<>(context);
+        found.put("ec2:Vpc", List.of(vpc));
+        return found;
+    }
 
     /**
      * Any one of a type's tagging actions will do on the role path too, and every action it also needs is needed: a
@@ -1480,6 +1575,7 @@ class RoleResourceAccessAuthorizerTest {
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
                 providers, mock(Instance.class), arns, conditionContext, new PassedRoleLookups(null, List.of()));
     }
+    private static final String INSTANCE = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-0123456789abcdef0";
 
     private Optional<String> requestRefusal(ObjectNode invoke) {
         return authorizer.requestRefusal(ROLE, "lambda:Invoke", SentRequest.json(invoke), "aws", "us-east-1",

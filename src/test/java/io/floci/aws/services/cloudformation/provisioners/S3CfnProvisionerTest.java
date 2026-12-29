@@ -1155,6 +1155,19 @@ class S3CfnProvisionerTest {
         assertEquals(null, r.getPhysicalId());
     }
 
+    /** CreateBucket also answers in us-east-1 for a bucket the account already owns; that one stays. */
+    @Test
+    void aRejectedDestinationNeverDeletesABucketTheAttemptDidNotCreate() {
+        rejectDestinations();
+        when(s3.ownsBucket("b")).thenReturn(true);
+
+        assertThrows(AwsException.class, () -> provisionBucket("""
+                {"BucketName": "b", %s}
+                """.formatted(REJECTED_QUEUE)));
+
+        verify(s3, never()).deleteBucket(anyString());
+    }
+
     @Test
     void aBucketThatCannotBeDeletedAfterARejectionKeepsTheOriginalFailure() {
         rejectDestinations();

@@ -112,9 +112,10 @@ class CloudFormationUpdateAuditTest {
 
     /** Files that describe a stack, a point in time or a whole account, not the resource. */
     static final Pattern OTHER_FILES = Pattern.compile("cloudformation(?!-stackset(s|-instances)$)|"
-            + "cloudtrail-event|resourceexplorer2|cloudwatch-metric|(?<![a-z-])config-|tagging|billing|"
-            + "(?<!route53-)health|route53-changes|cwlogs-streams|cwalarms|sqs-messages|cloudmap-operations|"
-            + "eks-updates|codedeploy-deployment-configs|scheduler-groups|scheduler-schedule-runs|iam-sessions|"
+            + "cloudtrail-event|resourceexplorer2-(?!views)|cloudwatch-metric|"
+            + "(?<![a-z-])config-(evaluations|recorder|tags)|tagging|billing|"
+            + "(?<!route53-)health|route53-changes|cwlogs-streams|sqs-messages|cloudmap-operations|"
+            + "eks-updates|codedeploy-deployment-configs|scheduler-schedule-runs|iam-sessions|"
             + "lightsail-operations");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
@@ -216,6 +217,8 @@ class CloudFormationUpdateAuditTest {
     private static final Map<Path, StoredFile> FILES = new HashMap<>();
     /** What {@link #underWay is under way} still after the wait for it. */
     private static final Set<String> STAY_UNDER_WAY = new HashSet<>();
+    /** What stands for the generated names of the common stack. */
+    private static final Map<String, String> COMMON_NAMES = new HashMap<>();
     /** The multi-Region key of each stack that has a {@code {KEY}}: a key has one replica in a Region, deleted or not. */
     private static final Map<String, String> PRIMARY_KEYS = new HashMap<>();
     /** {@code cases.json} with the outputs of the common stack filled in. */
@@ -242,7 +245,14 @@ class CloudFormationUpdateAuditTest {
         if (deployableCases != null) {
             return;
         }
-        deployableCases = filled("update-audit/cases.json", deployTheCommonStack());
+        Map<String, String> outputs = deployTheCommonStack();
+        // A key or a subnet shows as the one it is, not as any: its id alone is no more than a generated value.
+        outputs.forEach((output, id) -> {
+            if (!id.contains(":") && !id.contains("\n") && !generated(id).equals(id)) {
+                COMMON_NAMES.put(id, "<" + output + ">");
+            }
+        });
+        deployableCases = filled("update-audit/cases.json", outputs);
         MAPPER.readTree(deployableCases).forEach(CloudFormationUpdateAuditTest::useItsAccountOnce);
     }
 
@@ -318,6 +328,7 @@ class CloudFormationUpdateAuditTest {
         FILES.clear();
         STAY_UNDER_WAY.clear();
         PRIMARY_KEYS.clear();
+        COMMON_NAMES.clear();
         deployableCases = null;
     }
 
@@ -670,6 +681,7 @@ class CloudFormationUpdateAuditTest {
     Map<String, List<Held>> held(Map<String, String> before, Map<String, String> after, String stack) {
         Map<String, String> names = new TreeMap<>(Comparator.comparing(String::length).reversed()
                 .thenComparing(Comparator.naturalOrder()));
+        names.putAll(COMMON_NAMES);
         for (StackResource resource : cloudFormation.describeStackResources(request -> request.stackName(stack))
                 .stackResources()) {
             String id = resource.physicalResourceId();
@@ -717,7 +729,11 @@ class CloudFormationUpdateAuditTest {
         for (Map.Entry<String, String> name : names.entrySet()) {
             plain = plain.replace(name.getKey(), name.getValue());
         }
-        plain = plain.replace(stack, "<S>");
+        return generated(plain.replace(stack, "<S>"));
+    }
+
+    private static String generated(String text) {
+        String plain = text;
         for (Map.Entry<Pattern, String> generated : GENERATED.entrySet()) {
             plain = generated.getKey().matcher(plain).replaceAll(generated.getValue());
         }

@@ -10,6 +10,7 @@ import org.mockito.InOrder;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 class Ec2StartupServiceTest {
@@ -28,6 +29,13 @@ class Ec2StartupServiceTest {
         assertTrue(hook.startupOrder() > StartupOrder.STORAGE_LOAD, "the stored instances must be loaded");
         assertTrue(hook.startupOrder() < loadBalancers.startupOrder(), "the health checks must find them restored");
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void startupSeedsThroughTheSameEntryPointAsReset() {
+        hook.onStartup();
+
+        verify(service).seedDefaultRegionIfEnabled();
     }
 
     @Test

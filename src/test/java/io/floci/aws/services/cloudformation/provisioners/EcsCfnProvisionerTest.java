@@ -29,6 +29,7 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -44,6 +45,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1452,6 +1454,29 @@ class EcsCfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    @Test
+    void aClusterThatAlreadyExistsRefusesACreateAndAReplacementAndIsLeftAlone() {
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster("web")));
+        StackResource added = resource("AWS::ECS::Cluster", "Cluster");
+        StackResource renamed = resource("AWS::ECS::Cluster", "Cluster");
+        renamed.setPhysicalId("old");
+        ObjectNode props = clusterWithInsights("enabled");
+        ObjectNode previous = clusterWithInsights("enabled").put("ClusterName", "old");
+
+        for (Executable provision : List.<Executable>of(
+                () -> provisioner.provision(added, props, ctx()),
+                () -> provisioner.provision(renamed, props, ctx("old", previous)))) {
+            assertEquals("AlreadyExists", assertThrows(AwsException.class, provision).getErrorCode());
+        }
+
+        // Without an id, neither a create rollback nor an update that added this resource deletes it.
+        assertNull(added.getPhysicalId());
+        assertEquals("old", renamed.getPhysicalId());
+        verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
+    }
+
     // Catches: a create or a rename that goes on with the cluster the idempotent CreateCluster returns.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -2172,6 +2197,14 @@ class EcsCfnProvisionerTest {
         ProvisionContext base = ctx(priorPhysicalId);
         return new ProvisionContext(base.engine(), REGION, "000000000000", "my-stack", priorPhysicalId,
                 event -> {}, priorProperties);
+    }
+
+    private StackResource resource(String type, String logicalId) {
+        StackResource r = new StackResource();
+        r.setLogicalId(logicalId);
+        r.setResourceType(type);
+        r.setAttributes(new HashMap<>());
+        return r;
     }
 
     private ObjectNode serviceProps() {

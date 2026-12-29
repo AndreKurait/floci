@@ -19,8 +19,8 @@ import java.util.stream.Collectors;
 
 /**
  * A CloudFormation stack a test creates and updates through the SDK, and the SDK clients the test
- * reads its resources back through, all with the {@code test} credentials in {@code us-east-1}. After
- * each test the stack is deleted, once the test created it, and the clients are closed.
+ * reads its resources back through, all with the {@code test} credentials in {@code us-east-1}, or the
+ * Region {@link #in} names. After each test the stack is deleted, once the test created it, and the clients are closed.
  *
  * <pre>{@code
  * @RegisterExtension
@@ -34,6 +34,7 @@ public final class CfnTestStack implements AfterEachCallback {
 
     private final String name;
     private final Map<Class<?>, SdkClient> clients = new LinkedHashMap<>();
+    private Region region = Region.US_EAST_1;
     private boolean created;
 
     /** A stack named {@code namePrefix} plus a suffix unique to the test. */
@@ -43,6 +44,11 @@ public final class CfnTestStack implements AfterEachCallback {
 
     public String name() {
         return name;
+    }
+
+    /** Has the test's stack and clients in {@code region}; called before anything else. */
+    public void in(Region region) {
+        this.region = region;
     }
 
     /** Creates the stack from {@code template} and waits for CREATE_COMPLETE. */
@@ -83,6 +89,14 @@ public final class CfnTestStack implements AfterEachCallback {
         return CfnStackWaits.updateStack(client(CloudFormationClient.builder()), name, template, expectedStatus);
     }
 
+    /** The same with {@code value} for the template's {@code parameter}. */
+    public Stack update(String template, String parameter, String value, String expectedStatus) {
+        CloudFormationClient client = client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(name).templateBody(template)
+                .parameters(given -> given.parameterKey(parameter).parameterValue(value)));
+        return CfnStackWaits.awaitStatus(client, name, expectedStatus);
+    }
+
     /** The same with {@code DisableRollback}, so that a failed update stays as it is. */
     public Stack updateWithoutRollback(String template, String expectedStatus) {
         CloudFormationClient client = client(CloudFormationClient.builder());
@@ -121,14 +135,16 @@ public final class CfnTestStack implements AfterEachCallback {
     @SuppressWarnings("unchecked")
     public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C extends SdkClient> C client(B builder) {
         return (C) clients.computeIfAbsent(builder.getClass(),
-                type -> AwsTestClients.create(builder, "test", Region.US_EAST_1));
+                type -> AwsTestClients.create(builder, "test", region));
     }
 
     @Override
     public void afterEach(ExtensionContext context) {
         try {
-            if (created) {
+            if (created && region.equals(Region.US_EAST_1)) {
                 CfnStackWaits.deleteStack(name);
+            } else if (created) {
+                CfnStackWaits.deleteStack(client(CloudFormationClient.builder()), name);
             }
         } finally {
             clients.values().forEach(SdkClient::close);

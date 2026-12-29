@@ -5,18 +5,17 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.ManualClock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.model.GetMetricStatisticsResponse;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -36,8 +35,8 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 @Timeout(210)
 class DynamoDbPeriodicCapacityMetricsIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("periodic-capacity-", "dynamodb-periodic-capacity-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("periodic-capacity-");
     @Inject
     DynamoDbService tables;
     @Inject
@@ -51,8 +50,6 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
     void createOwnedProvisionedTableAndIndex(TestInfo testInfo) {
         boolean onDemand = testInfo.getTestMethod().orElseThrow().getName()
                 .equals("freshOnDemandTableDoesNotPublishProvisionedSamples");
-        scope.observations.put("billingMode", onDemand ? "PAY_PER_REQUEST" : "PROVISIONED");
-        scope.open(null, false);
         start = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
         GlobalSecondaryIndex.Builder index = GlobalSecondaryIndex.builder().indexName(INDEX)
                 .keySchema(key -> key.attributeName("gk").keyType("HASH"))
@@ -73,7 +70,6 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
 
     @Test
     void activeProvisionedTableAndIndexPublishTheirActualDistinctCapacity() {
-        scope.observations.put("operation", "provisioned-gauges");
         await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(500)).untilAsserted(() -> assertAll(
                 () -> gauge("ProvisionedReadCapacityUnits", false, 3),
                 () -> gauge("ProvisionedWriteCapacityUnits", false, 7),
@@ -84,13 +80,9 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
 
     @Test
     void anObservedIdleMinutePublishesZeroOnlyAfterItCompletes() {
-        scope.observations.put("operation", "complete-idle-minute");
         // Keep the controlled observer's interval separate from the normal scheduler's current minute.
         Instant fullMinute = Instant.ofEpochSecond((Instant.now().getEpochSecond() / 60 - 3) * 60);
         Instant end = fullMinute.plusSeconds(60);
-        scope.observations.put("fullMinuteStart", fullMinute.toString());
-        scope.observations.put("fullMinuteEnd", end.toString());
-        scope.observations.put("controlledObserverClock", true);
         ManualClock clock = new ManualClock(fullMinute.minusSeconds(1));
         DynamoDbService ownedTables = mock(DynamoDbService.class);
         when(ownedTables.capacitySnapshots()).thenAnswer(ignored -> tables.capacitySnapshots().stream()
@@ -124,8 +116,6 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
 
     @Test
     void freshOnDemandTableDoesNotPublishProvisionedSamples() {
-        scope.observations.put("operation", "fresh-on-demand-no-provisioned");
-        scope.observations.put("observationStartedAt", Instant.now().toString());
         // The first pass discovers the table, where a provisioned one publishes its gauges at once; the second is
         // where a changed or newly due gauge would follow.
         capacityMetrics.tick();
@@ -135,14 +125,11 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
                 () -> absentProvisioned("ProvisionedWriteCapacityUnits", false),
                 () -> absentProvisioned("ProvisionedReadCapacityUnits", true),
                 () -> absentProvisioned("ProvisionedWriteCapacityUnits", true));
-        scope.observations.put("observationFinishedAt", Instant.now().toString());
         assertEquals(configuration(scope.initialTable), configuration(scope.describe()));
     }
 
     @Test
     void updatingTableStillPublishesSuccessfulSdkRequestUsage() {
-        scope.observations.put("operation", "updating-request-usage");
-        scope.observations.put("controlledTableStatus", "UPDATING");
         RequestScopes.runAs(scope.account, Region.US_EAST_1.id(), () -> {
             synchronized (tables.tableControlLock(scope.table, Region.US_EAST_1.id())) {
                 tables.describeTable(scope.table, Region.US_EAST_1.id()).setTableStatus("UPDATING");
@@ -183,10 +170,5 @@ class DynamoDbPeriodicCapacityMetricsIntegrationTest {
                                                    int period, String statistic) {
         return scope.metrics.getMetricStatistics(request -> request.namespace("AWS/DynamoDB").metricName(metric)
                 .dimensions(scope.dimensions(index)).startTime(from).endTime(to).period(period).statisticsWithStrings(statistic));
-    }
-
-    @AfterEach
-    void removeOwnedTablesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

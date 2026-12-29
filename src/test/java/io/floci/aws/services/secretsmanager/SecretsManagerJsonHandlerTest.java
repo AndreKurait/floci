@@ -2609,6 +2609,32 @@ class SecretsManagerJsonHandlerTest {
         assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
     }
 
+    @Test
+    void rotateSecretRejectsARateFasterThanFourHours() {
+        // AWS: "You can rotate a secret as often as every four hours."
+        createSecret("rot-fast");
+        ObjectNode req = rotateRequest("rot-fast", r -> r.put("ScheduleExpression", "rate(1 hours)"));
+        assertThat(expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
+    }
+
+    @Test
+    void rotateSecretRejectsRateUnitsSecretsManagerDoesNotSupport() {
+        // Secrets Manager rate() is hours or days only, unlike EventBridge Scheduler.
+        createSecret("rot-units");
+        for (String expression : new String[] { "rate(30 minutes)", "rate(2 weeks)" }) {
+            ObjectNode req = rotateRequest("rot-units", r -> r.put("ScheduleExpression", expression));
+            assertThat("expression " + expression,
+                    expectAwsException("RotateSecret", req).getErrorCode(), is("InvalidParameterException"));
+        }
+    }
+
+    @Test
+    void rotateSecretAcceptsAFourHourRate() {
+        createSecret("rot-four");
+        ObjectNode req = rotateRequest("rot-four", r -> r.put("ScheduleExpression", "rate(4 hours)"));
+        assertThat(handler.handle("RotateSecret", req, REGION).getStatus(), is(200));
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "rate(3 hours) | | Rate in hour should be least 4 and less than 24.",
