@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
@@ -138,6 +140,42 @@ class IamCaseInsensitiveLegacyNamesTest {
         assertEquals("RenameSource", source.getGroupName());
         assertEquals("/source/", source.getPath());
         assertEquals(originalId, legacyId(ResourceType.GROUP));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ResourceType.class, names = "POLICY", mode = EnumSource.Mode.EXCLUDE)
+    void aNameInOtherLettersLeadsToTheStoredOne(ResourceType type) {
+        IamService service = serviceFor(OTHER_ACCOUNT);
+        IamResourceType stored = IamResourceType.valueOf(type.name());
+
+        assertEquals(Optional.of(LEGACY_NAME), service.storedName(stored, DEFAULT_ACCOUNT, "LEGACYname"));
+        assertEquals(Optional.empty(), service.storedName(stored, DEFAULT_ACCOUNT, LEGACY_NAME));
+        assertEquals(Optional.empty(), service.storedName(stored, DEFAULT_ACCOUNT, "LegacyName2"));
+        assertEquals(Optional.empty(), service.storedName(stored, OTHER_ACCOUNT, "LEGACYname"));
+    }
+
+    @Test
+    void aNameThatTwoStoredOnesDifferFromInCaseAloneLeadsToNeither() {
+        users.put("LEGACYNAME", new IamUser("AIDASECOND", "LEGACYNAME", "/",
+                "arn:aws:iam::000000000000:user/LEGACYNAME"));
+        IamService service = serviceFor(DEFAULT_ACCOUNT);
+
+        assertEquals(Optional.empty(), service.storedName(IamResourceType.USER, "legacyname"));
+        assertEquals("AIDASECOND", service.getUser("LEGACYNAME").getUserId());
+    }
+
+    @Test
+    void aPolicyArnWithItsNameInOtherLettersLeadsToTheStoredOne() {
+        IamService service = serviceFor(DEFAULT_ACCOUNT);
+        String path = "arn:aws:iam::000000000000:policy/legacy/";
+        String administrator = AwsManagedPolicies.arnPrefix("aws") + "/AdministratorAccess";
+
+        assertEquals(Optional.of(LEGACY_POLICY_ARN), service.storedPolicyArn(path + "legacyNAME"));
+        assertEquals(Optional.of(LEGACY_POLICY_ARN), service.storedPolicyArn(LEGACY_POLICY_ARN));
+        assertEquals(Optional.empty(), service.storedPolicyArn(path + "LegacyName2"));
+        assertEquals(Optional.empty(), service.storedPolicyArn(OTHER_ACCOUNT, path + "legacyNAME"));
+        assertEquals(Optional.of(administrator),
+                service.storedPolicyArn(AwsManagedPolicies.arnPrefix("aws") + "/administratoraccess"));
     }
 
     @SuppressWarnings("unchecked")

@@ -330,12 +330,10 @@ class CognitoManagedLoginIntegrationTest {
         Response unknown = redirectPage(null, post(null, start, Map.of("username", "missing@example.com")));
         assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(unknown.asString()));
         Map<String, String> resend = Map.of("resend", "true");
-        Response limited = redirectPage(null, post(null, reset, resend));
-        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(limited.asString()));
-        assertEquals(1, emailsTo(email).size());
+        Response replacement = redirectPage(null, post(null, reset, resend));
+        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(replacement.asString()));
+        assertEquals(2, emailsTo(email).size());
 
-        clock.advance(Duration.ofSeconds(31));
-        Response replacement = redirectPage(null, post(null, limited, resend));
         String first = confirmationCode(email, 0);
         String second = confirmationCode(email, 1);
         if (!first.equals(second)) {

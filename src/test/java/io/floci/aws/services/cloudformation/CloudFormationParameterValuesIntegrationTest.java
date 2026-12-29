@@ -7,6 +7,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
@@ -421,18 +423,22 @@ class CloudFormationParameterValuesIntegrationTest {
 
     /**
      * A nested stack is created with the values its resource passes, so a child parameter left
-     * without one fails that resource, as the child's CreateStack would, and the parent rolls
-     * back. The child stack is never created.
+     * without one, or a value the child's template does not take, fails that resource, as the
+     * child's CreateStack would, and the parent rolls back. The child stack is never created.
      */
-    @Test
-    void aNestedStackWithoutAValueFailsItsResource() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{} | Parameters: [Env] must have values",
+        "{\"Env\": \"dev\", \"Bogus\": \"x\"} | Parameters: [Bogus] do not exist in the template"
+    })
+    void aNestedStackWithRefusedParametersFailsItsResource(String parameters, String reason) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-param-nested-" + suffix;
         String stackName = "cfn-param-nested-" + suffix;
         String templateUrl = hostChildTemplate(bucket);
         try {
             cfn("CreateStack", stackName)
-                .formParam("TemplateBody", parentTemplate(templateUrl, "{}"))
+                .formParam("TemplateBody", parentTemplate(templateUrl, parameters))
             .when()
                 .post("/")
             .then()
@@ -445,7 +451,7 @@ class CloudFormationParameterValuesIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .body(containsString("<ResourceStatusReason>Parameters: [Env] must have values</ResourceStatusReason>"));
+                .body(containsString("<ResourceStatusReason>" + reason + "</ResourceStatusReason>"));
             describeStacks(stackName + "-Child").then().statusCode(400);
         } finally {
             deleteStack(stackName);

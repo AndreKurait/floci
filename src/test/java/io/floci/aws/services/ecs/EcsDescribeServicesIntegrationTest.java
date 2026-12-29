@@ -336,7 +336,8 @@ class EcsDescribeServicesIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", containsString("InvalidParameterException"))
-                .body("message", containsString("DAEMON"));
+                .body("message", equalTo("The daemon scheduling strategy does not support the FARGATE launch type."
+                        + " Change the launch type and try again"));
         given().contentType(CT).header("X-Amz-Target", TARGET + "CreateService")
                 .body("{\"cluster\":\"dep-cluster-23\",\"serviceName\":\"dep-svc-23b\","
                         + "\"taskDefinition\":\"dep-td-23\",\"launchType\":\"EC2\","

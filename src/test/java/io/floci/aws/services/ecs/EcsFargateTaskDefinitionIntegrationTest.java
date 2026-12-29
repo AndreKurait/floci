@@ -92,6 +92,7 @@ class EcsFargateTaskDefinitionIntegrationTest {
     @Test
     void registerTaskDefinitionRoundTripsTypedContainerMembers() {
         register("{\"family\":\"fargate-container-members\",\"requiresCompatibilities\":[\"FARGATE\"],"
+                + "\"executionRoleArn\":\"arn:aws:iam::000000000000:role/ecs-registry\","
                 + "\"networkMode\":\"awsvpc\",\"cpu\":\"256\",\"memory\":\"512\","
                 + "\"containerDefinitions\":["
                 + "{\"name\":\"init\",\"image\":\"busybox\",\"essential\":false},"
@@ -122,6 +123,7 @@ class EcsFargateTaskDefinitionIntegrationTest {
     @Test
     void registerTaskDefinitionRoundTripsSidecarMembersTogether() {
         register("{\"family\":\"fargate-sidecar-members\",\"requiresCompatibilities\":[\"FARGATE\"],"
+                + "\"executionRoleArn\":\"arn:aws:iam::000000000000:role/ecs-registry\","
                 + "\"networkMode\":\"awsvpc\",\"cpu\":\"256\",\"memory\":\"1024\","
                 + "\"volumes\":[{\"name\":\"tmp\"}],"
                 + "\"containerDefinitions\":["
@@ -188,9 +190,9 @@ class EcsFargateTaskDefinitionIntegrationTest {
     @Test
     void registerTaskDefinitionRejectsEphemeralStorageOutsideTheFargateRange() {
         register(fargateTaskDefinition("fargate-storage-small", ",\"ephemeralStorage\":{\"sizeInGiB\":10}"), 400)
-                .then().body("message", containsString("ephemeral storage"));
+                .then().body("message", containsString("EphemeralStorage size should be at "));
         register(fargateTaskDefinition("fargate-storage-large", ",\"ephemeralStorage\":{\"sizeInGiB\":300}"), 400)
-                .then().body("message", containsString("ephemeral storage"));
+                .then().body("message", containsString("EphemeralStorage size should be at "));
     }
 
     @Test
@@ -202,11 +204,11 @@ class EcsFargateTaskDefinitionIntegrationTest {
         register(prefix + "\"privileged\":true}]}", 400)
                 .then().body("message", containsString("privileged"));
         register(prefix + "\"links\":[\"other\"]}]}", 400)
-                .then().body("message", containsString("links"));
+                .then().body("message", equalTo("Links are not supported when networkMode=awsvpc."));
         register(prefix + "\"disableNetworking\":true}]}", 400)
                 .then().body("message", containsString("disableNetworking"));
-        register(prefix + "\"dnsServers\":[\"10.0.0.2\"]}]}", 400)
-                .then().body("message", containsString("dnsServers"));
+        register(prefix + "\"dnsServers\":[\"10.0.0.2\"]}]}", 400).then()
+                .body("message", equalTo("DNS servers are not supported on container when networkMode=awsvpc."));
         register(fargateTaskDefinition("fargate-ipc", ",\"ipcMode\":\"host\""), 400)
                 .then().body("message", containsString("ipcMode"));
         register(fargateTaskDefinition("fargate-host-volume",
@@ -260,7 +262,8 @@ class EcsFargateTaskDefinitionIntegrationTest {
         Response response = register("{\"family\":\"fargate-8vcpu-bad\",\"requiresCompatibilities\":[\"FARGATE\"],"
                 + "\"networkMode\":\"awsvpc\",\"cpu\":\"8192\",\"memory\":\"18432\","
                 + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 400);
-        assertEquals("No Fargate configuration exists for given values.",
+        assertEquals("No Fargate configuration exists for given values: 8192 CPU, 18432 memory. See the Amazon ECS"
+                        + " documentation for the valid values.",
                 response.jsonPath().getString("message"));
     }
 

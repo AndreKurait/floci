@@ -606,8 +606,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         // Checked against the template and parameters the update leaves the stack set with, before
         // either is changed or an operation is recorded.
-        String keptTemplate = templateBody != null && !templateBody.isBlank() ? templateBody : ss.getTemplateBody();
-        requireValidTemplate(keptTemplate);
+        boolean isTemplateGiven = templateBody != null && !templateBody.isBlank();
+        String keptTemplate = isTemplateGiven ? templateBody : ss.getTemplateBody();
+        if (isTemplateGiven && !templateBody.equals(ss.getTemplateBody())) {
+            requireValidTemplate(templateBody);
+        }
         Map<String, String> updatedParameters = replaceSettings
                 ? (parameters == null ? Map.of() : parameters)
                 : (parameters != null && !parameters.isEmpty() ? parameters : ss.getParameters());
@@ -1776,6 +1779,19 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (!overrides.isEmpty()) {
             parameters = new LinkedHashMap<>(parameters);
             parameters.putAll(overrides);
+        }
+        String updatedStack = "UPDATE".equals(changeSetType) ? stackName : null;
+        Optional<String> refusal = cfnService.instanceParameterRefusal(updatedStack, ss.getTemplateBody(), parameters,
+                region, account);
+        if (refusal.isPresent()) {
+            Stack former = updatedStack == null ? null : deployedStack(updatedStack, region, account);
+            StackInstance refused = newInstance(ss, account, region);
+            refused.setStackName(stackName);
+            refused.setStackId(former == null ? null : former.getStackId());
+            markOutdated(refused);
+            refused.setDetailedStatus("FAILED");
+            refused.setStatusReason(refusal.get());
+            return refused;
         }
         // The change set is made in the target account, as the instance, so AWS::AccountId-based conditions
         // and the parameters it reads are those of the account the instance executes in.

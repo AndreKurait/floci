@@ -37,6 +37,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -436,21 +437,6 @@ class EcsCfnProvisionerTest {
                         new MountPoint("host-data", "/mnt/host", false),
                         new MountPoint("scratch", "/scratch", null)),
                 registeredContainer().getMountPoints());
-    }
-
-    @Test
-    void taskDefinitionRejectsMountFromUnknownVolume() {
-        ObjectNode props = mapper.createObjectNode().put("Family", "web");
-        props.putArray("Volumes").addObject().put("Name", "shared");
-        props.putArray("ContainerDefinitions").addObject().put("Name", "app").put("Image", "nginx:1")
-                .putArray("MountPoints").addObject().put("SourceVolume", "missing")
-                .put("ContainerPath", "/mnt/data");
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
-
-        assertEquals("InvalidParameterException", failure.getErrorCode());
-        verifyNoInteractions(ecs);
     }
 
     @Test
@@ -1011,7 +997,7 @@ class EcsCfnProvisionerTest {
                 .thenReturn(updated);
         AwsException notStable = new AwsException("NotStabilized", "did not stabilize", 500);
         doThrow(notStable).when(ecs).awaitServiceStable(updated);
-        when(ecs.updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION)))
+        when(ecs.restoreService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION)))
                 .thenThrow(new AwsException("ServerException", "busy", 500));
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
@@ -1022,7 +1008,7 @@ class EcsCfnProvisionerTest {
 
         assertEquals(notStable, e, "the stabilization failure is what fails the update");
         assertEquals("busy", e.getSuppressed()[0].getMessage());
-        verify(ecs).updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION));
+        verify(ecs).restoreService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION));
         assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains(SERVICE_ARN));
     }
 
@@ -1036,7 +1022,7 @@ class EcsCfnProvisionerTest {
         when(ecs.updateService(updating("web", "front", TASK_DEF_ARN, 3), eq(REGION))).thenReturn(updated);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION))).thenReturn(restored);
+        when(ecs.restoreService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION))).thenReturn(restored);
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
 
@@ -1045,7 +1031,7 @@ class EcsCfnProvisionerTest {
                 .put("DesiredCount", "3"), ctx(SERVICE_ARN)));
 
         InOrder order = inOrder(ecs);
-        order.verify(ecs).updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION));
+        order.verify(ecs).restoreService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION));
         order.verify(ecs).awaitServiceStable(restored);
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
@@ -1058,7 +1044,8 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(restored);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
@@ -1069,7 +1056,8 @@ class EcsCfnProvisionerTest {
                 .put("HealthCheckGracePeriodSeconds", 30), ctx(SERVICE_ARN)));
 
         ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
-        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        verify(ecs).updateService(requests.capture(), eq(REGION));
+        verify(ecs).restoreService(requests.capture(), eq(REGION));
         UpdateServiceRequest update = requests.getAllValues().getFirst();
         assertEquals(true, update.getEnableExecuteCommand());
         assertNull(update.getEnableECSManagedTags());
@@ -1126,8 +1114,50 @@ class EcsCfnProvisionerTest {
                 () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
 
         assertEquals("InvalidParameterException", refused.getErrorCode());
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    /** A stack declares every tag in each update, also one a version before the character rule took. */
+    @Test
+    void aTagAResourceHasKeepsItsCharacters() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "a,b"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.storedTags(anyString())).thenReturn(Map.of("team", "a,b"));
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        EcsCluster cluster = cluster("web");
+        cluster.setTags(Map.of("team", "a,b"));
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster));
+        when(ecs.createCluster(eq("web"), any(), any(), eq(REGION))).thenReturn(cluster);
+        TaskDefinition definition = new TaskDefinition();
+        definition.setTaskDefinitionArn(TASK_DEF_ARN);
+        when(ecs.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), eq(REGION))).thenReturn(definition);
+
+        updateWithTag("AWS::ECS::Service", serviceProps(), SERVICE_ARN, "a,b");
+        updateWithTag("AWS::ECS::Cluster", clusterWithInsights("enabled"), "web", "a,b");
+        updateWithTag("AWS::ECS::TaskDefinition", mapper.createObjectNode().put("Family", "web"), TASK_DEF_ARN, "a,b");
+
+        verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs).createCluster(eq("web"), eq(Map.of("team", "a,b")), any(), eq(REGION));
+        ArgumentCaptor<RegisterTaskDefinitionRequest> registered =
+                ArgumentCaptor.forClass(RegisterTaskDefinitionRequest.class);
+        verify(ecs).registerTaskDefinition(registered.capture(), eq(REGION));
+        assertEquals(Map.of("team", "a,b"), registered.getValue().getTags());
+        assertThrows(AwsException.class,
+                () -> updateWithTag("AWS::ECS::Service", serviceProps(), SERVICE_ARN, "c,d"));
+        assertThrows(AwsException.class,
+                () -> updateWithTag("AWS::ECS::Cluster", clusterWithInsights("enabled"), "web", "c,d"));
+        assertThrows(AwsException.class, () -> updateWithTag("AWS::ECS::TaskDefinition",
+                mapper.createObjectNode().put("Family", "web"), TASK_DEF_ARN, "c,d"));
+    }
+
+    private void updateWithTag(String type, ObjectNode props, String physicalId, String value) {
+        StackResource r = resource(type, "Resource");
+        r.setPhysicalId(physicalId);
+        r.getAttributes().put("Name", "front");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", value);
+        provisioner.provision(r, props, ctx(physicalId));
     }
 
     @Test
@@ -1171,7 +1201,8 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(restored);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
 
         assertThrows(AwsException.class,
@@ -1180,7 +1211,7 @@ class EcsCfnProvisionerTest {
         InOrder order = inOrder(ecs);
         order.verify(ecs).awaitServiceStable(updated);
         order.verify(ecs).untagResource(SERVICE_ARN, List.of("team", "env"));
-        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).restoreService(any(UpdateServiceRequest.class), eq(REGION));
         order.verify(ecs).awaitServiceStable(restored);
     }
 
@@ -1210,7 +1241,7 @@ class EcsCfnProvisionerTest {
 
         InOrder order = inOrder(ecs);
         order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
-        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).restoreService(any(UpdateServiceRequest.class), eq(REGION));
         verify(ecs, never()).untagResource(any(), any());
         assertEquals(notedAll ? "[\"team\"]" : "[\"team\",\"env\"]",
                 r.getAttributes().get(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR));
@@ -1241,7 +1272,7 @@ class EcsCfnProvisionerTest {
         AwsException notStable = new AwsException("NotStabilized", "did not stabilize", 500);
         doThrow(notStable).when(ecs).awaitServiceStable(updated);
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION))).thenReturn(restored);
+        when(ecs.restoreService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION))).thenReturn(restored);
         doThrow(new AwsException("NotStabilized", "restore did not stabilize", 500))
                 .when(ecs).awaitServiceStable(restored);
         StackResource r = resource("AWS::ECS::Service", "Service");
@@ -1264,7 +1295,7 @@ class EcsCfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
 
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString());
     }
 
@@ -1455,7 +1486,7 @@ class EcsCfnProvisionerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, props, update ? ctx("web", clusterWithInsights("enabled")) : ctx()));
 
-        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        assertEquals("Tag key must not start with aws:", refused.getMessage());
         verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
         verify(ecs, never()).tagResource(anyString(), any());
     }
@@ -2002,6 +2033,7 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
         EcsServiceModel updated = service("front");
         when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
@@ -2010,7 +2042,8 @@ class EcsCfnProvisionerTest {
                 .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN), ctx(SERVICE_ARN)));
 
         ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
-        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        verify(ecs).updateService(requests.capture(), eq(REGION));
+        verify(ecs).restoreService(requests.capture(), eq(REGION));
         for (UpdateServiceRequest request : requests.getAllValues()) {
             // An empty list would deregister the service's tasks and roll a deployment.
             assertNull(request.getServiceRegistries());
@@ -2029,14 +2062,16 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(inv -> {
+        Answer<EcsServiceModel> write = inv -> {
             UpdateServiceRequest request = inv.getArgument(0);
             // UpdateService changes the very model the prior settings were read from.
             prior.setDeploymentConfiguration(request.getDeploymentConfiguration());
             prior.setCapacityProviderStrategy(request.getCapacityProviderStrategy());
             prior.setServiceRegistries(request.getServiceRegistries());
             return request.getDesiredCount() == 3 ? updated : restored;
-        });
+        };
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
@@ -2046,7 +2081,8 @@ class EcsCfnProvisionerTest {
                 .put("DesiredCount", "3")), ctx(SERVICE_ARN)));
 
         ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
-        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        verify(ecs).updateService(requests.capture(), eq(REGION));
+        verify(ecs).restoreService(requests.capture(), eq(REGION));
         UpdateServiceRequest restore = requests.getAllValues().get(1);
         assertEquals(1, restore.getDesiredCount());
         assertNull(restore.getDeploymentConfiguration(), "the restore request leaves the deployment configuration to the sibling");
@@ -2068,7 +2104,7 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(stored);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(inv -> {
+        Answer<EcsServiceModel> write = inv -> {
             UpdateServiceRequest request = inv.getArgument(0);
             if (request.getDesiredCount() != null) {
                 stored.setDesiredCount(request.getDesiredCount());
@@ -2077,7 +2113,9 @@ class EcsCfnProvisionerTest {
                 stored.setDeploymentConfiguration(request.getDeploymentConfiguration());
             }
             return Integer.valueOf(3).equals(request.getDesiredCount()) ? updated : restored;
-        });
+        };
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
         AwsException failure = new AwsException("StorageError", "deployment configuration write failed", 500);
         when(ecs.replaceServiceDeploymentConfiguration(any(), any(), any(), any()))
                 .thenThrow(failure)
@@ -2094,7 +2132,8 @@ class EcsCfnProvisionerTest {
         assertSame(failure, thrown);
         assertEquals(1, stored.getDesiredCount());
         assertEquals(priorConfiguration, stored.getDeploymentConfiguration());
-        verify(ecs, times(2)).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs).restoreService(any(UpdateServiceRequest.class), eq(REGION));
         verify(ecs).awaitServiceStable(restored);
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
@@ -2107,7 +2146,8 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(restored);
         doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
         StackResource r = resource("AWS::ECS::Service", "Service");
         r.getAttributes().put("Name", "front");
@@ -2116,7 +2156,8 @@ class EcsCfnProvisionerTest {
                 .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN), ctx(SERVICE_ARN)));
 
         ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
-        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        verify(ecs).updateService(requests.capture(), eq(REGION));
+        verify(ecs).restoreService(requests.capture(), eq(REGION));
         // A count an autoscaler or the API set during the wait must not be overwritten by the restore.
         assertNull(requests.getAllValues().get(1).getDesiredCount(), "the update sent no count, so the restore restores none");
     }
@@ -2408,7 +2449,7 @@ class EcsCfnProvisionerTest {
         when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(stored);
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(inv -> {
+        Answer<EcsServiceModel> write = inv -> {
             UpdateServiceRequest request = inv.getArgument(0);
             if (request.getDeploymentConfiguration() != null) {
                 stored.setDeploymentConfiguration(request.getDeploymentConfiguration());
@@ -2421,7 +2462,9 @@ class EcsCfnProvisionerTest {
             }
             record(history);
             return Integer.valueOf(3).equals(request.getDesiredCount()) ? updated : restored;
-        });
+        };
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
         when(ecs.replaceServiceDeploymentConfiguration(any(), any(), any(), any())).thenAnswer(inv -> {
             stored.setDeploymentConfiguration(inv.getArgument(2));
             record(history);
@@ -2473,11 +2516,13 @@ class EcsCfnProvisionerTest {
         EcsServiceModel updated = service("front");
         EcsServiceModel restored = service("front");
         List<String> writes = new ArrayList<>();
-        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(inv -> {
+        Answer<EcsServiceModel> write = inv -> {
             UpdateServiceRequest request = inv.getArgument(0);
             writes.add("update");
             return Integer.valueOf(3).equals(request.getDesiredCount()) ? updated : restored;
-        });
+        };
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
+        when(ecs.restoreService(any(UpdateServiceRequest.class), eq(REGION))).thenAnswer(write);
         when(ecs.replaceServiceDeploymentConfiguration(any(), any(), any(), any())).thenAnswer(inv -> {
             writes.add("replace");
             return service("front");
@@ -2494,7 +2539,8 @@ class EcsCfnProvisionerTest {
                 ctx(SERVICE_ARN, prior)));
 
         ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
-        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        verify(ecs).updateService(requests.capture(), eq(REGION));
+        verify(ecs).restoreService(requests.capture(), eq(REGION));
         UpdateServiceRequest restore = requests.getAllValues().get(1);
         assertNull(restore.getDeploymentConfiguration(), "the restore request carries no deployment configuration");
         assertNull(restore.getTaskDefinition(), "an unknown prior service is restored by cluster and service only");

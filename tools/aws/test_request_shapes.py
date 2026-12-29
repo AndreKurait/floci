@@ -56,6 +56,7 @@ import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_elasticbeanstalk_shapes
+import regen_elbv2_shapes
 import regen_globalaccelerator_shapes
 import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
@@ -339,6 +340,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_dynamodb_shapes, "dynamodb/2012-08-10", "dynamodb-request-shapes.json", {"required": True}),
     (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json",
      {"constraints": True, "prepare": regen_dynamodbstreams_shapes.prepare}),
+    (regen_elbv2_shapes, "elbv2/2015-12-01", "elbv2-request-shapes.json",
+     {"constraints": True, "prepare": regen_elbv2_shapes.prepare}),
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
@@ -588,7 +591,7 @@ def test_build_constraints_output_is_stable():
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
-     {"prepare": regen_iam_shapes.prepare}),
+     {"prepare": regen_iam_shapes.prepare, "sensitive": True}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",
      {"sensitive": True, "extend": regen_sts_shapes.readings}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),

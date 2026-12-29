@@ -118,7 +118,8 @@ class CloudFormationExecutionRoleIntegrationTest {
         String consuming = create(fixture.consumer(), "consumer", template(fixture, "initial"), fixture.execution());
         assertEquals("CREATE_COMPLETE", terminal(fixture.consumer(), consuming).stackStatusAsString());
         fixture.owner().updateStack(request -> request.stackName(fixture.producer()).templateBody("""
-                {"Outputs":{"VpcId":{"Value":"vpc-refreshed"}}}"""));
+                {"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs":{"VpcId":{"Value":"vpc-refreshed"}}}"""));
         assertEquals("UPDATE_COMPLETE", terminal(fixture.owner(), fixture.producer()).stackStatusAsString());
 
         fixture.consumer().updateStack(request -> request.stackName(consuming).usePreviousTemplate(true)
@@ -157,7 +158,8 @@ class CloudFormationExecutionRoleIntegrationTest {
         String consuming = create(fixture.consumer(), "consumer", template(fixture, "initial"), fixture.execution());
         assertEquals("CREATE_COMPLETE", terminal(fixture.consumer(), consuming).stackStatusAsString());
         fixture.owner().updateStack(request -> request.stackName(fixture.producer()).templateBody("""
-                {"Outputs":{"VpcId":{"Value":"vpc-after-role-change"}}}"""));
+                {"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs":{"VpcId":{"Value":"vpc-after-role-change"}}}"""));
         assertEquals("UPDATE_COMPLETE", terminal(fixture.owner(), fixture.producer()).stackStatusAsString());
         fixture.consumer().createChangeSet(request -> request.stackName(consuming).changeSetName("replace-role")
                 .changeSetType("UPDATE").usePreviousTemplate(true).roleARN(replacement)
@@ -229,7 +231,8 @@ class CloudFormationExecutionRoleIntegrationTest {
         IamClient ownerIam = iam(OWNER);
         String execution = role(consumerIam, "execution", SERVICE_TRUST, executionPolicy);
         String producer = create(owner, "producer", """
-                {"Outputs":{"VpcId":{"Value":"vpc-execution-role"}}}""", null);
+                {"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs":{"VpcId":{"Value":"vpc-execution-role"}}}""", null);
         assertEquals("CREATE_COMPLETE", terminal(owner, producer).stackStatusAsString());
         String producerId = owner.describeStacks(request -> request.stackName(producer)).stacks().getFirst().stackId();
         String reader = role(ownerIam, "reader", readerTrust(execution), """

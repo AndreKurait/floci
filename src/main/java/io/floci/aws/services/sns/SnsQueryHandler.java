@@ -42,11 +42,13 @@ public class SnsQueryHandler {
 
     private final SnsService snsService;
     private final SnsKeyAuthorizer keyAuthorizer;
+    private final SnsCallerArns callerArns;
 
     @Inject
-    public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer) {
+    public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, SnsCallerArns callerArns) {
         this.snsService = snsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.callerArns = callerArns;
     }
 
     /**
@@ -89,7 +91,7 @@ public class SnsQueryHandler {
             case "ListOriginationNumbers" -> handleListOriginationNumbers(params);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(params);
-            case "Subscribe" -> handleSubscribe(params, region);
+            case "Subscribe" -> handleSubscribe(params, region, caller);
             case "Unsubscribe" -> handleUnsubscribe(params, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(params, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(params, region);
@@ -342,15 +344,16 @@ public class SnsQueryHandler {
         }
     }
 
-    private Response handleSubscribe(MultivaluedMap<String, String> params, String region) {
+    private Response handleSubscribe(MultivaluedMap<String, String> params, String region, Caller caller) {
         String topicArn = getParam(params, "TopicArn");
         String protocol = getParam(params, "Protocol");
         String endpoint = getParam(params, "Endpoint");
         Map<String, String> attributes = extractSnsAttributes(params, "Attributes");
         try {
-            Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
+            Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes,
+                    callerArns.of(caller));
 
-            boolean pending = "true".equals(sub.getAttributes().get("PendingConfirmation"));
+            boolean pending = SnsService.isPending(sub);
             String arn = pending && !Boolean.parseBoolean(getParam(params, "ReturnSubscriptionArn"))
                     ? "pending confirmation" : sub.getSubscriptionArn();
             String result = new XmlBuilder().elem("SubscriptionArn", arn).build();
@@ -399,13 +402,18 @@ public class SnsQueryHandler {
         }
     }
 
+    /** The ARN a list shows of a subscription, which one that waits for its confirmation has not. */
+    static String listedArn(Subscription subscription) {
+        return SnsService.isPending(subscription) ? "PendingConfirmation" : subscription.getSubscriptionArn();
+    }
+
     private Response buildSubscriptionListResponse(String action, PaginatedResult<Subscription> page) {
         XmlBuilder xml = new XmlBuilder().start("Subscriptions");
         for (Subscription s : page.items()) {
             xml.start("member")
                .elem("TopicArn", s.getTopicArn())
                .elem("Protocol", s.getProtocol())
-               .elem("SubscriptionArn", s.getSubscriptionArn())
+               .elem("SubscriptionArn", listedArn(s))
                .elem("Owner", s.getOwner() != null ? s.getOwner() : "")
                .elem("Endpoint", s.getEndpoint() != null ? s.getEndpoint() : "")
                .end("member");
@@ -440,10 +448,11 @@ public class SnsQueryHandler {
 
         try {
             requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
-            String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
-                    messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
+            SnsService.PublishedMessage published = snsService.publishMessage(topicArn, targetArn, phoneNumber,
+                    message, subject, messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
 
-            String result = new XmlBuilder().elem("MessageId", messageId).build();
+            String result = new XmlBuilder().elem("MessageId", published.messageId())
+                    .elem("SequenceNumber", published.sequenceNumber()).build();
             return Response.ok(AwsQueryResponse.envelope("Publish", AwsNamespaces.SNS, result)).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
@@ -606,7 +615,7 @@ public class SnsQueryHandler {
 
             XmlBuilder xml = new XmlBuilder().start("Successful");
             for (String[] s : result.successful()) {
-                xml.start("member").elem("Id", s[0]).elem("MessageId", s[1]).end("member");
+                xml.start("member").elem("Id", s[0]).elem("MessageId", s[1]).elem("SequenceNumber", s[2]).end("member");
             }
             xml.end("Successful").start("Failed");
             for (String[] f : result.failed()) {
@@ -662,8 +671,8 @@ public class SnsQueryHandler {
 
     private Response handleTagResource(MultivaluedMap<String, String> params, String region) {
         String resourceArn = getParam(params, "ResourceArn");
-        Map<String, String> tags = extractSnsTags(params);
         try {
+            Map<String, String> tags = extractSnsTags(params);
             snsService.tagResource(resourceArn, tags, region);
             return Response.ok(AwsQueryResponse.envelopeEmptyResult("TagResource", AwsNamespaces.SNS)).build();
         } catch (AwsException e) {
@@ -680,6 +689,7 @@ public class SnsQueryHandler {
             tagKeys.add(key);
         }
         try {
+            SnsSubscriptionChecks.requireTagKeys(tagKeys);
             snsService.untagResource(resourceArn, tagKeys, region);
             return Response.ok(AwsQueryResponse.envelopeEmptyResult("UntagResource", AwsNamespaces.SNS)).build();
         } catch (AwsException e) {
@@ -720,14 +730,14 @@ public class SnsQueryHandler {
     }
 
     private Map<String, String> extractSnsTags(MultivaluedMap<String, String> params) {
-        Map<String, String> tags = new HashMap<>();
+        List<SnsSubscriptionChecks.GivenTag> tags = new ArrayList<>();
         for (int i = 1; ; i++) {
             String key = getParam(params, "Tags.member." + i + ".Key");
             String value = getParam(params, "Tags.member." + i + ".Value");
             if (key == null) break;
-            tags.put(key, value);
+            tags.add(new SnsSubscriptionChecks.GivenTag(key, value));
         }
-        return tags;
+        return SnsSubscriptionChecks.tags(tags);
     }
 
     private String getParam(MultivaluedMap<String, String> params, String name) {

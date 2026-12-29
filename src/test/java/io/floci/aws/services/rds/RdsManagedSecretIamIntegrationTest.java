@@ -227,6 +227,42 @@ class RdsManagedSecretIamIntegrationTest {
     }
 
     @Test
+    void havingAnInstanceManageOrRotateItsPasswordLaterNeedsTheSamePermissions() {
+        root.createDBInstance(request -> request.dbInstanceIdentifier(id).engine("postgres")
+                .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserPassword("the-first-password"));
+        String key = key();
+        Runnable manage = () -> caller.modifyDBInstance(request -> request.dbInstanceIdentifier(id)
+                .manageMasterUserPassword(true).masterUserSecretKmsKeyId(key)
+                .enableIAMDatabaseAuthentication(true).applyImmediately(true));
+        Runnable rotate = () -> caller.modifyDBInstance(request -> request.dbInstanceIdentifier(id)
+                .rotateMasterUserPassword(true).applyImmediately(true));
+
+        allow();
+        assertDenied(TAG_RESOURCE, manage);
+        for (String action : KEY_ACTIONS) {
+            allow(STORE, statement("Allow", "kms:*", "*"), statement("Deny", action, key));
+            assertKeyRefused(key, manage);
+        }
+        assertNull(instance().masterUserSecret());
+        assertNotEquals(Boolean.TRUE, instance().iamDatabaseAuthenticationEnabled());
+        assertTrue(storedSecrets().isEmpty());
+
+        allowKey(key);
+        manage.run();
+        String secret = instance().masterUserSecret().secretArn();
+        assertStored(secret);
+        assertEquals(key, instance().masterUserSecret().kmsKeyId());
+
+        String first = value(secret);
+        assertDenied(ROTATE_SECRET, rotate);
+        assertEquals(first, value(secret));
+        allow(statement("Allow", ROTATE_SECRET, secret));
+        rotate.run();
+        assertNotEquals(first, value(secret));
+    }
+
+    @Test
     void movingAManagedPasswordToAnotherKeyNeedsThatKey() {
         DBCluster cluster = createCluster(root, null);
         String secret = cluster.masterUserSecret().secretArn();
@@ -340,6 +376,10 @@ class RdsManagedSecretIamIntegrationTest {
 
     private DBCluster cluster() {
         return root.describeDBClusters(request -> request.dbClusterIdentifier(id)).dbClusters().getFirst();
+    }
+
+    private DBInstance instance() {
+        return root.describeDBInstances(request -> request.dbInstanceIdentifier(id)).dbInstances().getFirst();
     }
 
     /** A customer managed key of the account, whose default policy leaves who may use it to IAM policies. */

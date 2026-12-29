@@ -262,6 +262,25 @@ Floci stops are not sent later.
 
 Floci does not watch the triggers' alarms and does not end a stack's creation after `TimeoutInMinutes`.
 
+## What change sets keep and return
+
+`DescribeChangeSet` returns the `Description`, `Capabilities`, `Parameters`, `Tags`, `IncludeNestedStacks` and
+`OnStackFailure` of the request that made the change set, the value of a `NoEcho` parameter as `****`. A change that
+takes a resource from the stack has a `PolicyAction`: `Delete`, `Retain` or `Snapshot` by the `DeletionPolicy` of a
+resource that the template no longer has, `ReplaceAndDelete`, `ReplaceAndRetain` or `ReplaceAndSnapshot` by the
+`UpdateReplacePolicy` of one that is replaced. `ListChangeSets` lists the change sets that `CreateChangeSet` made, and
+one that a refused `UpdateStack` left to be executed; it refuses a stack that is not there.
+
+`OnStackFailure` says what becomes of the stack when the execution of the change set fails: `ROLLBACK`, `DO_NOTHING` or,
+with the type `CREATE` alone, `DELETE`. `ExecuteChangeSet` then takes no `DisableRollback`.
+
+A name belongs to one change set of a stack until that one is executed or deleted. A `CreateChangeSet` with the same
+`ClientToken` and the same request returns the change set that is there. One with another token, template or other
+parameters is refused with `AlreadyExistsException`; one that is equal and has no token makes the change set anew.
+
+Not covered: the changes inside nested stacks (`IncludeNestedStacks` is kept and returned, and the parent's change alone
+is listed), property values (`IncludePropertyValues`) and pages of `DescribeChangeSet`.
+
 ## Request constraints
 
 Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before
@@ -2547,8 +2566,8 @@ runs with.
 `AWS::RDS::DBInstance` sends `KmsKeyId` (with `StorageEncrypted`), `PerformanceInsightsKMSKeyId`, `PubliclyAccessible`,
 `DeletionProtection`, `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create. On update it sends
 `PerformanceInsightsKMSKeyId`, `PubliclyAccessible` and `DeletionProtection`. `KmsKeyId` is create-only, so an update that
-changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBInstance` does not change the managed password
-or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
+changes it replaces the instance, as it does for `StorageEncrypted`. An update of an instance does not change its managed
+password or its secret's key: one that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
 changes. `AWS::RDS::DBCluster` sends `KmsKeyId` on create, and `ManageMasterUserPassword` and
 `MasterUserSecret.KmsKeyId` on create and update. An update that drops
 `PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
@@ -3423,6 +3442,33 @@ the [permissions of a document in S3](#permissions-for-a-stacks-resources); with
 `ValidationError` `S3 error: Access Denied`. A presigned URL is read the same way: Floci takes only the bucket and key
 from it, so it does not lend its signer's permissions.
 
+## Template shape
+
+`ValidateTemplate`, `GetTemplateSummary`, `CreateStack`, `UpdateStack`, `CreateChangeSet`, `CreateStackSet`,
+`UpdateStackSet` and a nested stack's resource refuse a template of another shape than AWS takes, with
+`ValidationError` and AWS's text, before anything is created or changed:
+
+- a [section](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/template-anatomy.html) or a resource
+  attribute that there is not, no resource, a resource without a `Type`, an output without a `Value`, a logical name
+  with other characters than letters and digits;
+- more than 500 resources, or more than 200 parameters, mappings, attributes of a mapping's key or outputs, and a
+  `Description` of more than 1,024 characters
+  ([quotas](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html));
+- a parameter type, a `DeletionPolicy` or an `UpdateReplacePolicy` that there is not;
+- an intrinsic function with other arguments than it takes, such as `Fn::Cidr` with two;
+- a `Condition` that the template does not define, a condition that refers to a resource, and an export or import
+  whose name depends on one.
+
+What `ValidateTemplate` leaves to the operation that deploys is refused there: a condition that is no comparison or
+combination of conditions, conditions that read each other, an `Fn::If` by an undefined condition, and an export name
+that is given twice, is longer than 256 characters or has other characters than letters, digits, colons and hyphens.
+
+Of a template with a macro, such as a SAM template, only the format version, the description and the parameters are
+checked this way. A template that a stack or a stack set has already stays usable: an update that gives
+`UsePreviousTemplate` or the same template, a rollback, a new instance of the stack set and `GetTemplateSummary` do not
+check it again. Known differences: `Unrecognized resource types` is not
+reported by these checks, and `Fn::FindInMap` takes a `DefaultValue` without `AWS::LanguageExtensions`.
+
 ## Template Parameters
 
 Parameters passed to `CreateStack` / `UpdateStack` (and echoed back by `DescribeStacks`) are resolved
@@ -3462,6 +3508,27 @@ before provisioning:
   refuses `CreateStackSet` and `UpdateStackSet`, and fails a nested stack's resource whose
   `Parameters` leave a child parameter without a value. A parameter that an `AWS::Include` defines
   is not checked, nor is any parameter in a section that carries an `AWS::Include` of its own.
+- **A value must be one its parameter takes.** `CreateStack`, `UpdateStack`, `CreateChangeSet` and a
+  nested stack's resource are refused with `ValidationError` before anything changes when a value
+
+    - belongs to no parameter of the template: `Parameters: [Env] do not exist in the template`;
+    - of a `Number` or `List<Number>` is no number;
+    - is not one of the `AllowedValues`, does not match the `AllowedPattern` as a whole, or is outside
+      `MinLength`, `MaxLength`, `MinValue` or `MaxValue`;
+    - has more than 4,096 characters.
+
+  The error is the parameter's `ConstraintDescription` where it has one:
+  `Parameter Env failed to satisfy constraint: Env is prod or dev.` Each member of a list is checked, and of an
+  `AWS::SSM::Parameter::Value<...>` parameter the name of the SSM parameter, not its value. A `Default` is checked
+  too, by `ValidateTemplate` as well. In YAML an allowed value without quotes can be a number or a boolean, so
+  `AllowedValues: [1.29, 1.30]` takes `1.30` and `1.3`, and `[yes, no]` takes `yes` and `true`. A `Default` without
+  quotes, or a value a parent template gives its nested stack so, is taken for an allowed value that reads the same,
+  and is not held against `AllowedPattern`, `MinLength` and `MaxLength`: the `Default` `000000000000` is `0` once it is
+  read. A value that a stack has already is not refused again at its next update for what its deployed template
+  refuses too: an earlier version of Floci may have taken it. A constraint that is new in the template is checked. A
+  rollback puts a nested stack back without this check. Known differences: that the resources of an AWS-specific type
+  such as `AWS::EC2::Subnet::Id` exist is not checked, and `CreateStackSet` takes a refused value, which then fails
+  each of its instances. Such an instance counts for `FailureToleranceCount` as any other that fails.
 - **A parameter declared with [`NoEcho`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/parameters-section-structure.html)**
   has the value `****` in `DescribeStacks` and `DescribeStackSet`; its resources and `UsePreviousValue` get the
   real one. As on AWS, `Outputs` and `Metadata` that refer to it are not masked.

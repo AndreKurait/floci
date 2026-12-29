@@ -35,8 +35,10 @@ class SnsUnsignedUnsubscribeTest {
 
     private final SnsBatchFixture fixture = new SnsBatchFixture();
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final SnsQueryHandler query = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class));
-    private final SnsJsonHandler json = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class), mapper);
+    private final SnsQueryHandler query = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+            mock(SnsCallerArns.class));
+    private final SnsJsonHandler json = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+            mock(SnsCallerArns.class), mapper);
 
     // Catches: the flag dropped at the confirmation, and a header that is no signature for SNS taken as one.
     @ParameterizedTest
@@ -51,6 +53,10 @@ class SnsUnsignedUnsubscribeTest {
         Subscription byJson = pending();
         json.handle("ConfirmSubscription", mapper.valueToTree(Map.of("TopicArn", byJson.getTopicArn(), "Token",
                 token(byJson), "AuthenticateOnUnsubscribe", "true")), REGION, SIGNED_FOR_SNS);
+
+        // The link of the confirmation message, opened once more without a signature.
+        assertEquals(200, query.handle("ConfirmSubscription", confirmation(byQuery), REGION, authorization)
+                .getStatus());
 
         for (String arn : List.of(byQuery.getSubscriptionArn(), byJson.getSubscriptionArn())) {
             assertEquals("true", fixture.snsService.getSubscriptionAttributes(arn, REGION)

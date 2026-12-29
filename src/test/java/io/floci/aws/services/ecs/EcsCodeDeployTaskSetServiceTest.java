@@ -9,6 +9,7 @@ import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskSet;
 import io.floci.aws.services.ecs.model.TaskStatus;
@@ -265,6 +266,7 @@ class EcsCodeDeployTaskSetServiceTest {
         container.setName("app");
         container.setImage(image);
         container.setEssential(true);
+        container.setPortMappings(List.of(new PortMapping(80)));
         return service.registerTaskDefinition("app", List.of(container), null, null, null,
                 null, null, List.of(), REGION);
     }

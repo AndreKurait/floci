@@ -337,9 +337,15 @@ aws secretsmanager validate-resource-policy \
 
 - **Rotation schedules fire.** A background sweep (see the config table) rotates any secret whose
   `NextRotationDate` has passed. `AutomaticallyAfterDays`, `rate()` and `cron()` are all honoured.
+- **A secret another service owns is changed by that service.** `UpdateSecret`, `PutSecretValue` and
+  `CancelRotateSecret` answer `InvalidRequestException` for one, and so does `DeleteSecret` with
+  `ForceDeleteWithoutRecovery`. With a recovery window it is deleted, as on AWS. The owner deletes it with its resource.
 - **Redshift-owned master secrets rotate with their cluster.** `RotateSecret` and scheduled
   rotation change the provisioned Redshift cluster password, then publish the matching secret
   version. The cluster must be available, and a rotation Lambda is not used.
+- **RDS-owned master secrets rotate with their database.** They are made with rotation on, every seven days, and
+  `RotateSecret` and scheduled rotation change the password of the DB instance or cluster; see
+  [RDS](rds.md#rotation-of-managed-passwords).
 - **`RotateSecret` also needs `lambda:InvokeFunction` under IAM enforcement.** As on AWS, the caller
   must be allowed to invoke the rotation function as well as to call `RotateSecret`. A caller that
   is not gets `AccessDeniedException` with HTTP 400, as Secrets Manager reports it, and the secret is
@@ -436,7 +442,7 @@ aws secretsmanager validate-resource-policy \
 - **A rotation that failed can be run again**, as on AWS. Its version stays `AWSPENDING` and refuses another rotation
   until `RotateSecret` repeats its `ClientRequestToken`, or `CancelRotateSecret` turned rotation off. The next
   `RotateSecret` then runs all four steps under the token of the one that failed, and answers its `VersionId`. The
-  background sweep does not try it again by itself.
+  background sweep does not try it again by itself, except for a secret that another service owns and rotates.
 - **`DeleteSecret` turns rotation off**, and `RestoreSecret` does not turn it on again, as on AWS. The secret keeps its
   rotation function and rules, so a `RotateSecret` that names neither starts it again.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's

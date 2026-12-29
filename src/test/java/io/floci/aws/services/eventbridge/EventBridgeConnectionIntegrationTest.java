@@ -2,9 +2,11 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.*;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 @QuarkusTest
@@ -14,6 +16,7 @@ class EventBridgeConnectionIntegrationTest {
     private static final String EB_CT = "application/x-amz-json-1.1";
 
     private static String connectionArn;
+    private static String secretArn;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -109,6 +112,26 @@ class EventBridgeConnectionIntegrationTest {
     }
 
     @Test
+    @Order(4)
+    void theSecretOfTheConnectionIsEventBridges() {
+        secretArn = events("DescribeConnection", "test-http-ingress-connection").then().statusCode(200)
+                .extract().jsonPath().getString("SecretArn");
+        secrets("DescribeSecret", "").then().statusCode(200)
+                .body("ARN", equalTo(secretArn))
+                .body("Name", startsWith("events!connection/test-http-ingress-connection/"))
+                .body("OwningService", equalTo("events"))
+                .body("VersionIdsToStages", aMapWithSize(1));
+        assertThat(secretValue(), containsString(
+                "\"api_key_name\":\"x-api-key\",\"api_key_value\":\"super-secret-value\""));
+
+        secrets("DeleteSecret", ",\"ForceDeleteWithoutRecovery\":true").then().statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"))
+                .body(containsString("Operation is not allowed on secret owned by events"));
+        secrets("PutSecretValue", ",\"SecretString\":\"another\"").then().statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"));
+    }
+
+    @Test
     @Order(5)
     void updateChangingAuthTypeWithoutAuthParametersFails() {
         given()
@@ -155,7 +178,14 @@ class EventBridgeConnectionIntegrationTest {
                 .body("Description", equalTo("Updated description"))
                 .body("AuthorizationType", equalTo("BASIC"))
                 .body("AuthParameters.BasicAuthParameters.Username", equalTo("user"))
-                .body("AuthParameters.BasicAuthParameters.Password", nullValue());
+                .body("AuthParameters.BasicAuthParameters.Password", nullValue())
+                .body("SecretArn", equalTo(secretArn));
+
+        secrets("DescribeSecret", "").then().statusCode(200)
+                .body("VersionIdsToStages", aMapWithSize(2))
+                .body("VersionIdsToStages.values().flatten()", containsInAnyOrder("AWSCURRENT", "AWSPREVIOUS"));
+        assertThat(secretValue(), allOf(containsString("\"password\":\"pass\""),
+                not(containsString("super-secret-value"))));
     }
 
     @Test
@@ -225,6 +255,9 @@ class EventBridgeConnectionIntegrationTest {
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundException"));
+        secrets("DescribeSecret", "").then().statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body(containsString("Secrets Manager can't find the specified secret."));
     }
 
     @Test
@@ -266,5 +299,20 @@ class EventBridgeConnectionIntegrationTest {
                 .body("{\"Name\":\"test-omitted-secret-flag-connection\"}")
                 .when().post("/")
                 .then().statusCode(200);
+    }
+
+    private static Response events(String action, String name) {
+        return given().contentType(EB_CT).header("X-Amz-Target", "AWSEvents." + action)
+                .body("{\"Name\":\"" + name + "\"}").post("/");
+    }
+
+    /** Sends {@code action} for the connection's secret, {@code more} its other members. */
+    private static Response secrets(String action, String more) {
+        return given().contentType(EB_CT).header("X-Amz-Target", "secretsmanager." + action)
+                .body("{\"SecretId\":\"" + secretArn + "\"" + more + "}").post("/");
+    }
+
+    private static String secretValue() {
+        return secrets("GetSecretValue", "").then().statusCode(200).extract().jsonPath().getString("SecretString");
     }
 }

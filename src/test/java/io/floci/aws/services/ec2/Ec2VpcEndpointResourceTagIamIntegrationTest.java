@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -132,8 +133,8 @@ class Ec2VpcEndpointResourceTagIamIntegrationTest {
     private Ec2Client servicePolicyClient() throws Exception {
         try (IamClient iam = iamClient()) {
             String version = iam.getPolicy(request -> request.policyArn(SLR_POLICY)).policy().defaultVersionId();
-            String document = iam.getPolicyVersion(request -> request.policyArn(SLR_POLICY).versionId(version))
-                    .policyVersion().document();
+            String document = IamDocuments.decoded(iam.getPolicyVersion(
+                    request -> request.policyArn(SLR_POLICY).versionId(version)).policyVersion().document());
             SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "vpce-policy-");
             Ec2Client client = client(user);
             String policy = iam.createPolicy(request -> request.policyName("vpce-policy-" + UUID.randomUUID())

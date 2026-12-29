@@ -659,7 +659,7 @@ public class EcsResponseWriter {
         n.put("serviceArn", s.getServiceArn());
         n.put("serviceName", s.getServiceName());
         n.put("clusterArn", s.getClusterArn());
-        n.put("taskDefinition", s.getTaskDefinition());
+        if (s.getTaskDefinition() != null) { n.put("taskDefinition", s.getTaskDefinition()); }
         n.put("desiredCount", s.getDesiredCount());
         n.put("runningCount", s.getRunningCount());
         n.put("pendingCount", s.getPendingCount());

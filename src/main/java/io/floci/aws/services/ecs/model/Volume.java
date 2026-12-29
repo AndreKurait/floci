@@ -35,4 +35,9 @@ public record Volume(String name, String hostSourcePath, EfsVolumeConfiguration 
     public Volume(String name, String hostSourcePath, EfsVolumeConfiguration efs) {
         this(name, hostSourcePath, efs, null);
     }
+
+    /** Whether a task or a service configures the volume when it is launched. */
+    public boolean configuredAtLaunch() {
+        return unparsed != null && Boolean.TRUE.equals(unparsed.get("configuredAtLaunch"));
+    }
 }

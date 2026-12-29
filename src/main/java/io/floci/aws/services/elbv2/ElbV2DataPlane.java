@@ -3184,7 +3184,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         switch (action.getType() != null ? action.getType() : "") {
             case "forward" -> executeForward(req, client, action, compiled.transforms, region, listenerArn,
                     accessLog);
-            case "redirect" -> executeRedirect(req, action);
+            case "redirect" -> executeRedirect(req, action, listenerArn);
             case "fixed-response" -> executeFixedResponse(req, action);
             default -> req.response().setStatusCode(502).end("Unsupported action type");
         }
@@ -3207,7 +3207,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         accessLog.targetGroup(tgArn, "GRPC".equalsIgnoreCase(tg.getProtocolVersion()));
 
         ListenerBinding binding = listenerBindings.get(listenerArn);
-        int listenerPort = binding != null ? binding.port() : req.localAddress().port();
+        int listenerPort = listenerPort(req, binding);
         ElbV2ForwardedHeaders forwarded = ElbV2ForwardedHeaders.of(req, client, listenerPort,
                 loadBalancerAttribute(listenerArn, region, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE),
                 Boolean.parseBoolean(
@@ -4002,17 +4002,21 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         }));
     }
 
-    private void executeRedirect(HttpServerRequest req, Action action) {
-        String reqHost = RequestHost.of(req);
-        String reqPort = "";
-        if (reqHost != null && reqHost.contains(":")) {
-            String[] parts = reqHost.split(":", 2);
-            reqHost = parts[0];
-            reqPort = parts[1];
-        }
+    private static int listenerPort(HttpServerRequest req, ListenerBinding binding) {
+        return binding != null ? binding.port() : req.localAddress().port();
+    }
+
+    private void executeRedirect(HttpServerRequest req, Action action, String listenerArn) {
+        String named = Objects.requireNonNullElse(RequestHost.of(req), "");
+        int colon = named.lastIndexOf(':');
+        boolean namesPort = colon > named.lastIndexOf(']');
+        String reqHost = namesPort ? named.substring(0, colon) : named;
+        // Where Floci's container publishes the listener's port as another, only the client's own port leads back.
+        String reqPort = namesPort ? named.substring(colon + 1)
+                : String.valueOf(listenerPort(req, listenerBindings.get(listenerArn)));
         String reqPath = req.path() != null ? req.path() : "/";
         String reqQuery = req.query();
-        String reqProtocol = "HTTP";
+        String reqProtocol = RequestTransport.isSecure(req) ? "HTTPS" : "HTTP";
 
         String protocol = action.getRedirectProtocol() != null ? action.getRedirectProtocol() : reqProtocol;
         String host = action.getRedirectHost() != null ? action.getRedirectHost() : reqHost;
@@ -4020,15 +4024,13 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         String path = action.getRedirectPath() != null ? action.getRedirectPath() : reqPath;
         String query = action.getRedirectQuery() != null ? action.getRedirectQuery() : (reqQuery != null ? reqQuery : "");
 
-        final String finalReqHost = reqHost;
-        final String finalReqPort = reqPort;
         String pathWithoutLeadingSlash = reqPath.startsWith("/") ? reqPath.substring(1) : reqPath;
 
-        protocol = substitute(protocol, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
-        host = substitute(host, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
-        portStr = substitute(portStr, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
-        path = substitute(path, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
-        query = substitute(query, finalReqHost, finalReqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        protocol = substitute(protocol, reqHost, reqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        host = substitute(host, reqHost, reqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        portStr = substitute(portStr, reqHost, reqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        path = substitute(path, reqHost, reqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
+        query = substitute(query, reqHost, reqPort, pathWithoutLeadingSlash, reqProtocol, reqQuery);
 
         StringBuilder location = new StringBuilder(protocol.toLowerCase()).append("://").append(host);
         if (!portStr.isEmpty()) {
@@ -4073,9 +4075,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         } catch (NumberFormatException ignored) {
         }
         req.response().setStatusCode(statusCode);
-        if (action.getFixedResponseContentType() != null) {
-            req.response().putHeader("Content-Type", action.getFixedResponseContentType());
-        }
+        req.response().putHeader("Content-Type",
+                Objects.requireNonNullElse(action.getFixedResponseContentType(), "text/plain"));
         String body = action.getFixedResponseMessageBody() != null ? action.getFixedResponseMessageBody() : "";
         req.response().end(body);
     }

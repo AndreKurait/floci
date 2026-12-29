@@ -8,7 +8,8 @@ package io.floci.aws.services.cognito.verification;
  */
 public final class VerificationCodeException extends RuntimeException {
 
-    public enum Kind { MISMATCH, EXPIRED, RATE_LIMIT, NOT_FOUND }
+    /** {@code SPENT}: wrong codes used the code up. */
+    public enum Kind { MISMATCH, EXPIRED, RATE_LIMIT, NOT_FOUND, SPENT }
 
     private final Kind kind;
 

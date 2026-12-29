@@ -23,6 +23,7 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.SnsException;
+import software.amazon.awssdk.services.sns.model.Subscription;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -31,6 +32,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -98,7 +100,10 @@ class SnsSqsConfirmationSdkIntegrationTest {
 
             SnsException badToken = assertThrows(SnsException.class, () -> anonymous.confirmSubscription(
                     request -> request.topicArn(topic).token("invalid")));
-            assertEquals("AuthorizationError", badToken.awsErrorDetails().errorCode());
+            assertEquals("InvalidParameter", badToken.awsErrorDetails().errorCode());
+            assertEquals("Invalid token", badToken.awsErrorDetails().errorMessage());
+            assertEquals(List.of("PendingConfirmation"), owner.listSubscriptionsByTopic(request ->
+                    request.topicArn(topic)).subscriptions().stream().map(Subscription::subscriptionArn).toList());
             assertThrows(SnsException.class, () -> anonymous.confirmSubscription(
                     request -> request.topicArn(topic).token(token).authenticateOnUnsubscribe("true")));
             assertThrows(SnsException.class, () -> owner.setSubscriptionAttributes(request ->
@@ -164,26 +169,27 @@ class SnsSqsConfirmationSdkIntegrationTest {
             Message message = recipient.receiveMessage(request -> request.queueUrl(queue)).messages().getFirst();
             JsonNode confirmation = JSON.readTree(message.body());
             String token = confirmation.path("Token").asString();
-            String actual = owner.listSubscriptionsByTopic(request -> request.topicArn(topic))
-                    .subscriptions().getFirst().subscriptionArn();
+            String actual;
             if ("query-get".equals(protocol)) {
                 URI link = URI.create(confirmation.path("SubscribeURL").asString());
                 given().baseUri(endpoint.toString()).queryParam("Action", "ConfirmSubscription")
                         .queryParam("TopicArn", topic).queryParam("Token", "wrong")
-                        .get("/").then().statusCode(403);
-                given().baseUri(endpoint.toString()).get("/?" + link.getRawQuery())
-                        .then().statusCode(200)
-                        .body("ConfirmSubscriptionResponse.ConfirmSubscriptionResult.SubscriptionArn", equalTo(actual));
+                        .get("/").then().statusCode(400).body("ErrorResponse.Error.Code", equalTo("InvalidParameter"));
+                actual = given().baseUri(endpoint.toString()).get("/?" + link.getRawQuery())
+                        .then().statusCode(200).extract()
+                        .path("ConfirmSubscriptionResponse.ConfirmSubscriptionResult.SubscriptionArn");
             } else {
                 given().baseUri(endpoint.toString()).contentType("application/x-amz-json-1.0")
                         .header("X-Amz-Target", "SNS_20100331.ConfirmSubscription")
                         .body(Map.of("TopicArn", topic, "Token", token, "AuthenticateOnUnsubscribe", "true"))
                         .post("/").then().statusCode(403);
-                given().baseUri(endpoint.toString()).contentType("application/x-amz-json-1.0")
+                actual = given().baseUri(endpoint.toString()).contentType("application/x-amz-json-1.0")
                         .header("X-Amz-Target", "SNS_20100331.ConfirmSubscription")
                         .body(Map.of("TopicArn", topic, "Token", token))
-                        .post("/").then().statusCode(200).body("SubscriptionArn", equalTo(actual));
+                        .post("/").then().statusCode(200).extract().path("SubscriptionArn");
             }
+            assertEquals(List.of(actual), owner.listSubscriptionsByTopic(request -> request.topicArn(topic))
+                    .subscriptions().stream().map(Subscription::subscriptionArn).toList());
             assertEquals("false", owner.getSubscriptionAttributes(request -> request.subscriptionArn(actual))
                     .attributes().get("PendingConfirmation"));
         }

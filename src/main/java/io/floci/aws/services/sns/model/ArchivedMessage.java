@@ -12,10 +12,12 @@ import java.util.Map;
  *
  * @param publishedAt the message's {@code Timestamp}, in milliseconds as notifications show it
  * @param kmsKey the key the topic was encrypted with then, or null
+ * @param sequenceNumber its {@code SequenceNumber}, or null for one published to a standard topic or archived before
+ *        Floci gave them
  */
 @RegisterForReflection
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ArchivedMessage(String topicArn, String messageId, Instant publishedAt, String message, String subject,
                               String messageStructure, Map<String, MessageAttributeValue> attributes,
-                              String messageGroupId, String deduplicationId, String kmsKey) {
+                              String messageGroupId, String deduplicationId, String kmsKey, String sequenceNumber) {
 }

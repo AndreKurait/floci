@@ -32,6 +32,7 @@ public class CreateServiceRequest {
     private String roleArn;
     /** Members Floci does not act on, such as placement constraints and strategies. */
     private Map<String, Object> unparsed;
+    private ClientToken clientToken;
 
     public String getCluster() { return cluster; }
     public void setCluster(String cluster) { this.cluster = cluster; }
@@ -118,4 +119,7 @@ public class CreateServiceRequest {
 
     public Map<String, Object> getUnparsed() { return unparsed; }
     public void setUnparsed(Map<String, Object> unparsed) { this.unparsed = unparsed; }
+
+    public ClientToken getClientToken() { return clientToken; }
+    public void setClientToken(ClientToken clientToken) { this.clientToken = clientToken; }
 }

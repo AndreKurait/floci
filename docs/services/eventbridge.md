@@ -645,6 +645,7 @@ aws events put-targets \
 - Query string and header parameters from both the Connection and the Target are merged and forwarded on the outgoing HTTP request. Connection `BodyParameters` are merged into the event body when it is a JSON object.
 - `OAUTH_CLIENT_CREDENTIALS` connections run the RFC 6749 client-credentials exchange against `AuthorizationEndpoint` for each delivery: the client ID and secret go in a `Basic` `Authorization` header, the body is form-encoded `grant_type=client_credentials` plus any `BodyParameters`, and the returned `access_token` is sent as `Authorization: <token_type> <access_token>`. Tokens are not cached.
 - If the connection is missing, or its authorization cannot be obtained, the delivery is dropped instead of being sent unauthenticated.
+- `CreateConnection` puts what the connection signs in with into a Secrets Manager secret, `events!connection/<name>/<id>`, whose ARN `DescribeConnection` returns as `SecretArn`. An API key is stored as `{"api_key_name": "...", "api_key_value": "..."}`, as on AWS; the members of the other kinds of authorization, and `invocation_http_parameters`, are in snake case too, which has not been compared with AWS. `UpdateConnection` writes another version of the same secret where the value changes, and `DeleteConnection` deletes it. Secrets Manager refuses `PutSecretValue` and a delete without recovery to anyone else, as EventBridge owns it. A delivery uses the connection's own parameters, not the secret. With IAM enforcement off, a connection may name a KMS key that isn't there or is disabled; its secret goes without it. A connection made by an earlier version of Floci gets its secret with its next `UpdateConnection`.
 - Requests to link-local and AWS metadata endpoints (such as `169.254.0.0/16`) are blocked for SSRF protection, including for the OAuth endpoint. The host is resolved once for the check and again when the request is sent, so DNS rebinding is not fully prevented.
 - A delivery that fails with a connection error or HTTP 401, 407, 409, 429 or 5xx is retried and dead-lettered like any other target (see Target Retry and Dead-Letter Queues). Any other failure is permanent and goes straight to the dead-letter queue: another non-2xx response, an invalid or blocked URL, a missing connection, or an OAuth token request that fails.
 - A `Retry-After` header in such an answer, seconds or a date, puts the retry off when it asks for a longer wait than the backoff, up to the event's maximum age. A negative number ends the retries.
@@ -776,6 +777,14 @@ key's policy alone, of `events.amazonaws.com`:
 | `UpdateArchive` | as `CreateArchive`, `kms:ReEncryptTo`, `kms:ReEncryptFrom` | as `CreateArchive` |
 | `CreateConnection` | `kms:DescribeKey`, `kms:GenerateDataKey`, `kms:Decrypt` | |
 | `UpdateConnection` | as `CreateConnection`, `kms:Encrypt` | |
+
+A connection needs permissions on its secret as well, with or without a key: `secretsmanager:CreateSecret`,
+`secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` for `CreateConnection`, and
+`secretsmanager:UpdateSecret` in place of the first for `UpdateConnection`. The user guide says "To successfully create
+or update a connection, you must use an account that has permission to use Secrets
+Manager" ([connections](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-target-connection-auth.html)), the
+actions are those AWS's handlers of the CloudFormation type need, and `AmazonEventBridgeFullAccess` has all of them for
+these secrets. A caller without one gets `AccessDeniedException`.
 
 - The caller's permissions for an event bus are in the user guide's [page on event
   buses](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html), and those for an

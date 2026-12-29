@@ -107,7 +107,12 @@ class EcsNullMembersIntegrationTest {
 
     /** The answer to the creation of the service {@code web}, with two tasks and a load balancer. */
     private Map<String, Object> service(String cluster) {
-        String taskDefinition = EcsRequests.taskDefinition(cleanup, AUTH, "nulls-update");
+        String taskDefinition = ecs(AUTH, "RegisterTaskDefinition", Map.of("family", "nulls-update",
+                "containerDefinitions", List.of(Map.of("name", "runner", "image", "floci-test/runner:latest",
+                        "memory", 128, "portMappings", List.of(Map.of("containerPort", 8080))))))
+                .statusCode(200).extract().path("taskDefinition.taskDefinitionArn");
+        cleanup.register(() -> ecs(AUTH, "DeregisterTaskDefinition", Map.of("taskDefinition", taskDefinition))
+                .statusCode(200));
         Map<String, Object> service = ecs(AUTH, "CreateService", Map.of("cluster", cluster, "serviceName", "web",
                 "taskDefinition", taskDefinition, "desiredCount", 2, "loadBalancers", List.of(Map.of(
                         "targetGroupArn", TARGET_GROUP, "containerName", "runner", "containerPort", 8080))))

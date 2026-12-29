@@ -137,7 +137,8 @@ public class PassedRoleLookups {
                 }
                 // A role's name holds no slash, so one prefixed with its path names the role of that name and path.
                 int name = roleName.lastIndexOf('/');
-                return iamService.findRole(accountId, roleName.substring(name + 1))
+                return IamService.named(iamService, IamResourceType.ROLE, accountId, roleName.substring(name + 1),
+                                iamService::findRole)
                         .filter(role -> name < 0 || roleName.substring(0, name + 1).equals(role.getPath()))
                         .map(IamRole::getArn);
             }

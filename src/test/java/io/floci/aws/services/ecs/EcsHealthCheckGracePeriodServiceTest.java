@@ -7,6 +7,7 @@ import io.floci.aws.services.ecs.model.EcsLoadBalancer;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +85,7 @@ class EcsHealthCheckGracePeriodServiceTest {
         ContainerDefinition app = new ContainerDefinition();
         app.setName("app");
         app.setImage("app:1");
+        app.setPortMappings(List.of(new PortMapping(8080)));
         String definition = ecs.registerTaskDefinition("web", List.of(app), null, null, null, null, null, List.of(),
                 REGION).getTaskDefinitionArn();
         EcsLoadBalancer loadBalancer = new EcsLoadBalancer();

@@ -105,7 +105,8 @@ class ElbV2SharedTlsPinIntegrationTest {
                                 .sorted().collect(Collectors.joining())))
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         targetGroup = elb.createTargetGroup(r -> r.name("mutual-tls").protocol(ProtocolEnum.HTTP)
-                .port(target.actualPort()).targetType(TargetTypeEnum.IP)).targetGroups().getFirst().targetGroupArn();
+                .port(target.actualPort()).targetType(TargetTypeEnum.IP).vpcId("vpc-0a1b2c3d4e5f60718"))
+                .targetGroups().getFirst().targetGroupArn();
         cleanup.register(() -> elb.deleteTargetGroup(r -> r.targetGroupArn(targetGroup)));
         elb.registerTargets(r -> r.targetGroupArn(targetGroup)
                 .targets(t -> t.id("127.0.0.1").port(target.actualPort())));
@@ -294,7 +295,8 @@ class ElbV2SharedTlsPinIntegrationTest {
 
     private String targetGroupFor(String name, HttpServer server) {
         String arn = elb.createTargetGroup(r -> r.name(name).protocol(ProtocolEnum.HTTP)
-                .port(server.actualPort()).targetType(TargetTypeEnum.IP)).targetGroups().getFirst().targetGroupArn();
+                .port(server.actualPort()).targetType(TargetTypeEnum.IP).vpcId("vpc-0a1b2c3d4e5f60718"))
+                .targetGroups().getFirst().targetGroupArn();
         elb.registerTargets(r -> r.targetGroupArn(arn).targets(t -> t.id("127.0.0.1").port(server.actualPort())));
         return arn;
     }

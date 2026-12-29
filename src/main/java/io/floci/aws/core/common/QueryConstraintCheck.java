@@ -355,8 +355,9 @@ public final class QueryConstraintCheck {
 
     /**
      * A list's member as a message quoting the whole list writes it: its value, or a structure's name with the members
-     * the model gives it, {@code Tag(key=team, value=blue)}, one the request leaves out as {@code null} and one the
-     * model marks sensitive as {@code ***}.
+     * the model gives it, {@code Tag(key=team, value=blue)}, one the request leaves out as {@code null}, or not at all
+     * where {@link SmithyValidationErrors.Violations#leavesOutAbsent} says so, and one the model marks sensitive as
+     * {@code ***}.
      */
     private String written(String shapeName, String param, MultivaluedMap<String, String> params) {
         JsonNode shape = shapes.path(shapeName);
@@ -364,6 +365,7 @@ public final class QueryConstraintCheck {
             return JsonNodes.asBoolean(shape.path("sensitive"), false) ? "***" : params.getFirst(param);
         }
         return shape.path("members").propertyStream()
+                .filter(member -> !messages.leavesOutAbsent() || carries(params, param + "." + member.getKey()))
                 .map(member -> VendoredShapes.memberName(member.getKey()) + "="
                         + written(JsonNodes.asText(member.getValue()), param + "." + member.getKey(), params))
                 .collect(Collectors.joining(", ", shapeName + "(", ")"));

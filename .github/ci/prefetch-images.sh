@@ -412,9 +412,15 @@ starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransac
 # Redpanda broker, that broker's open monitoring node exporter served through relays on EC2's socat image, a managed
 # OpenSearch exporter on the configured elasticsearch_exporter image against an OpenSearch domain (its image above),
 # and an anomaly detector's forest on the configured Random Cut Forest sidecar image. The Floci container check pulls them
-# through the Floci it runs, which reads the same configuration.
+# through the Floci it runs, which reads the same configuration. The CloudFormation classes give a workspace
+# settings that Cortex takes, so their stacks start it and wait for its image.
 starts ApsCortexDockerNightlyIntegrationTest ApsScraperDockerNightlyIntegrationTest \
     ApsAnomalyDetectorDockerNightlyIntegrationTest ApsScraperFlociContainerNightlyIntegrationTest \
+    CloudFormationUnchangedTaggedSettingsIamIntegrationTest CloudFormationRequestChoiceIamIntegrationTest \
+    CloudFormationHalfMadeUpdateRollbackFirstTest CloudFormationHalfMadeUpdateRollbackSecondTest \
+    CloudFormationHalfMadeUpdateNextOperationFirstTest CloudFormationHalfMadeUpdateNextOperationSecondTest \
+    CloudFormationHalfMadeUpdateContinuedRollbackFirstTest CloudFormationHalfMadeUpdateContinuedRollbackSecondTest \
+    CloudFormationReplacementDecidedOnUpdateTest CloudFormationUpdateBesideOutsideChangeTest \
     && configured_image aps cortex-image
 starts ApsAnomalyDetectorDockerNightlyIntegrationTest ApsRcfBackendNetworkDockerNightlyIntegrationTest \
     && configured_image aps rcf-image

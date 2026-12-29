@@ -30,7 +30,7 @@ import java.util.function.Predicate;
  * may differ. A provisioner that skips a write on UNCHANGED then skips only what did not move, and
  * does not compare the two templates itself.
  */
-public record PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement) {
+public record PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement, boolean goesBack) {
 
     public enum Kind { ADDED, CHANGED, DROPPED, UNCHANGED }
 
@@ -45,6 +45,10 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         byName = byName == null
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(byName));
+    }
+
+    public PropertyChanges(Map<String, PropertyChange> byName, boolean requiresReplacement) {
+        this(byName, requiresReplacement, false);
     }
 
     /** Changes that do not replace the resource. */
@@ -139,7 +143,7 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
                     ? new PropertyChange(found.name(), to, found.prior(), found.current(), found.createOnly())
                     : found);
         }
-        return new PropertyChanges(answered, requiresReplacement);
+        return new PropertyChanges(answered, requiresReplacement, goesBack);
     }
 
     private static PropertyChange change(String resourceType, String name, Kind kind,
@@ -169,7 +173,12 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         Map<String, PropertyChange> changes = new LinkedHashMap<>(byName);
         changes.replaceAll((name, change) -> change.kind() == Kind.UNCHANGED && !change.createOnly()
                 ? new PropertyChange(name, Kind.CHANGED, change.prior(), change.current(), false) : change);
-        return new PropertyChanges(changes, requiresReplacement);
+        return new PropertyChanges(changes, requiresReplacement, goesBack);
+    }
+
+    /** The same changes, made because the whole stack goes back to its last stable state. */
+    public PropertyChanges goingBack() {
+        return new PropertyChanges(byName, requiresReplacement, true);
     }
 
     /** The kind of {@code name}, or null when it is in neither template. */

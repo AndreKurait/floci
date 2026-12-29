@@ -57,6 +57,8 @@ reports or CloudWatch delivery logs.
 `AddPermission` and `RemovePermission` edit the topic's `Policy` attribute the way AWS does: the
 label becomes the statement's `Sid` and each account becomes its `root` principal. A topic with no
 policy set starts from the default one AWS gives a new topic, and `GetTopicAttributes` returns it.
+A label the policy has is refused, unless the request asks for the statement it stands for: that one
+is taken and changes nothing.
 That policy is the one the
 [SNS developer guide's `get-topic-attributes` example](https://docs.aws.amazon.com/sns/latest/dg/example_sns_GetTopicAttributes_section.html)
 prints, its version, ids, principal and actions in its order, naming the topic as its `Resource` and
@@ -312,9 +314,34 @@ delivered message, is refused with `AuthorizationError` for it, with IAM enforce
 signed one removes it. Other subscriptions are removed by either.
 
 `Subscribe` returns `pending confirmation` for a pending subscription unless
-`ReturnSubscriptionArn=true`. Confirmation state and tokens cannot be changed through subscription
+`ReturnSubscriptionArn=true`, and `ListSubscriptions` and `ListSubscriptionsByTopic` show
+`PendingConfirmation` in place of its ARN. HTTP, HTTPS and email endpoints have to confirm; a phone
+number does not. A subscription that needed no confirmation reports
+`ConfirmationWasAuthenticated=true`, since the request that made it was signed. `SubscriptionPrincipal` is the ARN
+of the identity that sent the `Subscribe`, the one `GetCallerIdentity` answers; a subscription made by a stack, or
+before Floci kept the identity, has none. Confirmation state, tokens and the principal cannot be changed through subscription
 attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
 the confirmation, allowing recovery after the recipient fixes its queue policy.
+
+A confirmation token belongs to one subscription. As on AWS, `ConfirmSubscription` sent again with it returns the same
+ARN, and the token confirms its own subscription when the request names another topic; in Floci that topic has to be of
+the same account and Region. The first confirmation decides `AuthenticateOnUnsubscribe`, a later one changes nothing.
+Once the subscription is removed the token is refused with `NotFound`, and a token SNS never sent with
+`InvalidParameter`. AWS's tokens are valid for two days, Floci's do not expire.
+
+As on AWS, `Subscribe` and `SetSubscriptionAttributes` refuse with `InvalidParameter` a protocol SNS does not
+have, a queue subscription without an endpoint, a Lambda endpoint that is no ARN, a `RawMessageDelivery` other than
+`true` or `false` or one that is `true` for a Lambda function, and a `FilterPolicy` that is not JSON or compares
+with `numeric` something that is no number. A `Subscribe` without a protocol is a `ValidationError`. The protocol
+may be written in any letter case and is kept, and compared with the condition key `sns:Protocol`, in lower case.
+A subscription stored before with such a value keeps it, and a CloudFormation stack that goes back to its last
+state puts it back.
+
+`Unsubscribe` succeeds for a subscription that is gone and refuses one that waits for its confirmation. Deleting the topic removes it, and so does
+the stack that made it.
+
+A tag key has 1 to 128 characters and a value up to 256; `CreateTopic`, `TagResource` and `UntagResource` answer
+`ValidationError` for another one.
 
 With IAM enforcement enabled, both confirmation and notification delivery require the destination
 queue's policy to allow `sqs:SendMessage` for the SNS service principal. The policy receives the
@@ -470,6 +497,10 @@ A FIFO topic can deliver to both FIFO and standard SQS queues. SNS passes the de
 For a standard queue, SNS omits it from both raw and wrapped deliveries. A standard subscription dead-letter
 queue also receives the message without a `MessageDeduplicationId`. Topic deduplication still applies.
 
+`Publish` and `PublishBatch` answer a `SequenceNumber` for each message of a FIFO topic, 20 digits that rise with every
+message, and its notification carries the number too. A raw delivery is the message alone, so it has none. The messages
+of a standard topic have no number.
+
 `CreateTopic` needs `FifoTopic=true` for a name ending in `.fifo`, and refuses it for any other name. A name and
 `FifoTopic` that do not match fail with `InvalidParameter` (`Invalid parameter: Topic Name`), also when a topic of
 that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:
@@ -539,7 +570,7 @@ aws sns subscribe --topic-arn $TOPIC_ARN --protocol sqs --notification-endpoint 
   `SetSubscriptionAttributes` stores it, and nothing is replayed.
 - After a replay with an `EndingPoint` the subscription is paused: it gets no message published at that time or later
   until its replay policy is changed, or removed with `{}`.
-- A replayed message keeps its `MessageId`, `Timestamp` and deduplication ID, and its notification has
+- A replayed message keeps its `MessageId`, `SequenceNumber`, `Timestamp` and deduplication ID, and its notification has
   `"Replayed": true`. A raw delivery is not marked. An SQS FIFO queue drops one it got in the last five minutes.
 - `GetSubscriptionAttributes` returns `ReplayStatus`: `Completed`, `Failed`, or `Pending` before the confirmation.
   Floci replays within the request, so it never returns `In progress`.

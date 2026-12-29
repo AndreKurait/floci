@@ -53,7 +53,7 @@ class EcsServiceContainerSecretsTest {
         app.setImage("app:latest");
         app.setSecrets(List.of(new Secret("MISSING", "/missing")));
         service.registerTaskDefinition("secret-task", List.of(app), NetworkMode.bridge, null, null,
-                null, null, null, "us-east-1");
+                null, "arn:aws:iam::000000000000:role/execution", null, "us-east-1");
 
         service.registerContainerInstance("test-cluster", null, null, "us-east-1");
         List<EcsTask> tasks = service.runTask("test-cluster", "secret-task", 1,

@@ -35,12 +35,15 @@ public class SnsJsonHandler {
 
     private final SnsService snsService;
     private final SnsKeyAuthorizer keyAuthorizer;
+    private final SnsCallerArns callerArns;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
+    public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, SnsCallerArns callerArns,
+                          ObjectMapper objectMapper) {
         this.snsService = snsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.callerArns = callerArns;
         this.objectMapper = objectMapper;
     }
 
@@ -80,7 +83,7 @@ public class SnsJsonHandler {
             case "ListOriginationNumbers" -> handleListOriginationNumbers(request);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(request);
-            case "Subscribe" -> handleSubscribe(request, region);
+            case "Subscribe" -> handleSubscribe(request, region, caller);
             case "Unsubscribe" -> handleUnsubscribe(request, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(request, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(request, region);
@@ -125,17 +128,20 @@ public class SnsJsonHandler {
     private Response handleCreateTopic(JsonNode request, String region) {
         String name = JsonNodes.asText(request.path("Name"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
-        Map<String, String> tags = new HashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
-            }
-        }
+        Map<String, String> tags = givenTags(request);
         Topic topic = snsService.createTopic(name, attributes, tags, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TopicArn", topic.getTopicArn());
         return Response.ok(response).build();
+    }
+
+    private static Map<String, String> givenTags(JsonNode request) {
+        List<SnsSubscriptionChecks.GivenTag> tags = new ArrayList<>();
+        for (JsonNode tag : request.path("Tags")) {
+            tags.add(new SnsSubscriptionChecks.GivenTag(JsonNodes.asText(tag.path("Key")),
+                    JsonNodes.asText(tag.path("Value"))));
+        }
+        return SnsSubscriptionChecks.tags(tags);
     }
 
     private Response handleDeleteTopic(JsonNode request, String region) {
@@ -281,14 +287,15 @@ public class SnsJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handleSubscribe(JsonNode request, String region) {
+    private Response handleSubscribe(JsonNode request, String region, Caller caller) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         String protocol = JsonNodes.asText(request.path("Protocol"), null);
         String endpoint = JsonNodes.asText(request.path("Endpoint"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
-        Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
+        Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes,
+                callerArns.of(caller));
         ObjectNode response = objectMapper.createObjectNode();
-        boolean pending = "true".equals(sub.getAttributes().get("PendingConfirmation"));
+        boolean pending = SnsService.isPending(sub);
         response.put("SubscriptionArn", pending && !request.path("ReturnSubscriptionArn").asBoolean(false)
                 ? "pending confirmation" : sub.getSubscriptionArn());
         return Response.ok(response).build();
@@ -348,22 +355,19 @@ public class SnsJsonHandler {
         Map<String, MessageAttributeValue> attributes = SnsMessageAttributes.parse(request.path("MessageAttributes"));
 
         requireProducerKey(caller, topicArn != null ? topicArn : targetArn);
-        String messageId = snsService.publish(topicArn, targetArn, phoneNumber, message, subject,
-                messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
+        SnsService.PublishedMessage published = snsService.publishMessage(topicArn, targetArn, phoneNumber, message,
+                subject, messageStructure, attributes, messageGroupId, messageDeduplicationId, region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("MessageId", messageId);
+        response.put("MessageId", published.messageId());
+        if (published.sequenceNumber() != null) {
+            response.put("SequenceNumber", published.sequenceNumber());
+        }
         return Response.ok(response).build();
     }
 
     private Response handleTagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("ResourceArn"), null);
-        Map<String, String> tags = new HashMap<>();
-        JsonNode tagsNode = request.path("Tags");
-        if (tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
-            }
-        }
+        Map<String, String> tags = givenTags(request);
         snsService.tagResource(resourceArn, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -377,6 +381,7 @@ public class SnsJsonHandler {
                 tagKeys.add(JsonNodes.asText(key));
             }
         }
+        SnsSubscriptionChecks.requireTagKeys(tagKeys);
         snsService.untagResource(resourceArn, tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -429,6 +434,9 @@ public class SnsJsonHandler {
             ObjectNode item = objectMapper.createObjectNode();
             item.put("Id", s[0]);
             item.put("MessageId", s[1]);
+            if (s[2] != null) {
+                item.put("SequenceNumber", s[2]);
+            }
             successful.add(item);
         }
         ArrayNode failed = response.putArray("Failed");
@@ -475,7 +483,7 @@ public class SnsJsonHandler {
 
     private ObjectNode subscriptionToNode(Subscription s) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("SubscriptionArn", s.getSubscriptionArn());
+        node.put("SubscriptionArn", SnsQueryHandler.listedArn(s));
         node.put("TopicArn", s.getTopicArn());
         node.put("Protocol", s.getProtocol());
         node.put("Endpoint", s.getEndpoint() != null ? s.getEndpoint() : "");

@@ -173,9 +173,12 @@ a log group ARN with the trailing `:*`, the ARN appears in `FailedResourcesMap`
 with that service's error and no tags are stored for it. A log group ARN with
 the trailing `:*` is rejected this way whether or not the group exists, as in
 AWS, and so is any other ARN ending in `:*` whose service registers a tag
-handler, such as an SQS queue ARN. Every other ARN, including
-one the owning service does not list such as an API Gateway deployment ARN,
-goes to the tagging store and the owning service is not called.
+handler, such as an SQS queue ARN. A secret's tags always go to Secrets Manager: an ARN
+that is not the whole ARN of a secret of the account, a deleted secret's
+included, appears in `FailedResourcesMap` with `ResourceNotFoundException`, and
+one scheduled for deletion with `InvalidRequestException`. Every other ARN,
+including one the owning service does not list such as an API Gateway deployment
+ARN, goes to the tagging store and the owning service is not called.
 `UntagResources` routes the same way, and also removes the keys from the
 tagging store for every ARN, including one the owning service rejects but not
 one reported as unresolved, from another account or refused by IAM, so a copy

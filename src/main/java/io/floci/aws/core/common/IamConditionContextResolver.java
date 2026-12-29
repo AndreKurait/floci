@@ -2051,10 +2051,16 @@ public class IamConditionContextResolver {
         IamConditionKeys.members(action).forEach((key, member) -> {
             String value = request.get(member);
             if (value != null) {
-                conditions.put(key, List.of(value));
+                conditions.put(key, List.of(storedPolicyArn(value)));
             }
         });
         return conditions;
+    }
+
+    /** {@code value} as it is, or where it is a managed policy's ARN in other letters, the ARN that policy has. */
+    private String storedPolicyArn(String value) {
+        return AwsArnUtils.isArn(value) && iamService.isResolvable()
+                ? iamService.get().storedPolicyArn(requestContext.getAccountId(), value).orElse(value) : value;
     }
 
     private Map<String, List<String>> iamConditionContext(String action, ContainerRequestContext ctx) {
@@ -2136,9 +2142,12 @@ public class IamConditionContextResolver {
             return null;
         }
         String account = requestContext.getAccountId();
+        IamService iam = iamService.get();
         return switch (target) {
-            case "RoleName" -> iamService.get().findRole(account, name).map(roleValue).orElse(null);
-            case "UserName" -> iamService.get().findUser(account, name).map(userValue).orElse(null);
+            case "RoleName" -> IamService.named(iam, IamResourceType.ROLE, account, name, iam::findRole)
+                    .map(roleValue).orElse(null);
+            case "UserName" -> IamService.named(iam, IamResourceType.USER, account, name, iam::findUser)
+                    .map(userValue).orElse(null);
             default -> throw new IllegalStateException("Unknown IAM condition key target: " + target);
         };
     }
@@ -5832,7 +5841,8 @@ public class IamConditionContextResolver {
             ownId(variables, filling).flatMap(id -> ec2Service.get()
                             .heldAccount(filling.getOrDefault("Region", region), spec.arn(), id))
                     .ifPresent(holder -> filling.put("Account", holder));
-            String arn = filledArn(spec.arn(), variables, filling, region, accountId);
+            String arn = RequestResources.filledArn("ec2", spec.arn(), variables, filling, region, accountId,
+                    regionResolver::partitionForRegion);
             if (arn != null) {
                 result.put(key, List.of(arn));
             }
@@ -5856,29 +5866,6 @@ public class IamConditionContextResolver {
             }
         });
         return keys;
-    }
-
-    /**
-     * The ARN of EC2's type {@code type}, each of its {@code variables} taking its value in {@code filling}, the
-     * Region and account those of {@code region} and {@code accountId} it leaves out, in the partition of the Region
-     * it takes; null when it leaves out another variable, or when a Region or account it is given would move the
-     * ARN's other parts (a {@code PeerRegion} of {@code eu-west-1:111111111111:vpc/x} is no Region).
-     */
-    private String filledArn(String type, Set<String> variables, Map<String, String> filling, String region,
-                             String accountId) {
-        Map<String, String> others = new HashMap<>(filling);
-        String arnRegion = others.remove("Region");
-        String arnAccount = others.remove("Account");
-        if (!others.keySet().containsAll(variables.stream()
-                .filter(variable -> !"Region".equals(variable) && !"Account".equals(variable)).toList())) {
-            return null;
-        }
-        arnRegion = arnRegion == null ? region : arnRegion;
-        arnAccount = arnAccount == null ? accountId : arnAccount;
-        String arn = RequestResources.filledArn("ec2", type, others, regionResolver.partitionForRegion(arnRegion),
-                arnRegion, arnAccount);
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return parsed.region().equals(arnRegion) && parsed.accountId().equals(arnAccount) ? arn : null;
     }
 
     private void addTargetTags(Map<String, List<String>> conditions, String action, String resourceId) {
@@ -5977,7 +5964,8 @@ public class IamConditionContextResolver {
                 return;
             }
             String given = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
-                    : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
+                    : RequestResources.structureArn("ec2", spec, RecordMembers.member(resource, spec.member()),
+                            region, account, regionResolver::partitionForRegion);
             String value = given == null || given.isBlank() ? spec.unset() : given;
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
@@ -5996,36 +5984,10 @@ public class IamConditionContextResolver {
                 ? ec2Service.get().sharedOwnerAccount(region, type, id).orElse(account) : account;
     }
 
-    /**
-     * The ARN a structure key's {@code structure} gives, each variable of its type filled by the field the key's
-     * {@code fill} names; null when the structure is absent or leaves a field out.
-     */
-    private String structureArn(JsonNode structure, RequestResourceMembers.ResourceKey spec, String region,
-                                String accountId) {
-        if (structure == null || !structure.isObject()) {
-            return null;
-        }
-        Map<String, String> filling = new HashMap<>();
-        spec.fill().forEach((variable, field) -> {
-            String value = memberValue(structure, field);
-            if (value != null && !value.isBlank()) {
-                filling.put(variable, value);
-            }
-        });
-        return filling.size() == spec.fill().size()
-                ? filledArn(spec.arn(), spec.fill().keySet(), filling, region, accountId) : null;
-    }
-
     /** The alias the resource holds in the key's {@code alias} member, else what it holds in its {@code member}. */
     private static String aliasOrMemberValue(JsonNode resource, RequestResourceMembers.ResourceKey spec) {
-        String alias = spec.alias() == null ? null : memberValue(resource, spec.alias());
-        return alias != null && !alias.isBlank() ? alias : memberValue(resource, spec.member());
-    }
-
-    /** The scalar the resource holds in the botocore member {@code member}, its field of that name, case aside. */
-    private static String memberValue(JsonNode resource, String member) {
-        JsonNode value = RecordMembers.member(resource, member);
-        return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
+        String alias = spec.alias() == null ? null : RecordMembers.scalar(resource, spec.alias());
+        return alias != null && !alias.isBlank() ? alias : RecordMembers.scalar(resource, spec.member());
     }
 
     private void putStoredTags(Map<String, List<String>> conditions, String region, String resourceId,

@@ -75,6 +75,7 @@ import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.rds.proxy.RdsProxyTlsCertificates;
 import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.KilledProcess;
@@ -169,6 +170,7 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -6417,6 +6419,302 @@ class RdsServiceTest {
                 .rotateMasterPassword(any(), any(), any(), any(), eq("original-password"), eq("replacement-password"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aManagedRotationChangesTheRunningDatabaseAndGoesBackWhereItIsNotStored(boolean cluster) {
+        when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.probeContainer(any())).thenReturn(ContainerLiveness.RUNNING);
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), realSecretsForOptOut());
+        String arn = managedDatabase(service, cluster);
+        Supplier<String> stored = () -> cluster ? service.getDbCluster("rotated").getMasterPassword()
+                : service.getDbInstance("rotated").getMasterPassword();
+        String original = stored.get();
+        clearInvocations(containerManager, proxyManager);
+
+        service.rotate(arn, "us-east-1", (change, rollback) -> {
+            assertTrue(change.get().contains("\"password\":\"" + stored.get() + "\""));
+            assertNotEquals(original, stored.get());
+            verify(containerManager).rotateMasterPassword(any(), any(), any(), any(), eq(original), eq(stored.get()));
+            verify(proxyManager).updateMasterPassword(any(), eq(stored.get()));
+        });
+        String rotated = stored.get();
+        service.rotate(arn, "us-east-1", (change, rollback) -> {
+            change.get();
+            rollback.run();
+        });
+
+        assertEquals(rotated, stored.get());
+        verify(containerManager, times(2)).rotateMasterPassword(any(), any(), any(), any(), any(), eq(rotated));
+        verify(proxyManager, times(2)).updateMasterPassword(any(), eq(rotated));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,NOT_RUNNING", "false,NOT_RUNNING", "true,UNKNOWN", "false,UNKNOWN"})
+    void aDatabaseThatIsNotKnownToRunKeepsItsManagedPassword(boolean cluster, ContainerLiveness liveness) {
+        when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.probeContainer(any())).thenReturn(liveness);
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), realSecretsForOptOut());
+        String arn = managedDatabase(service, cluster);
+
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.reserve(arn, "us-east-1")).getErrorCode());
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.rotate(arn, "us-east-1", (change, rollback) -> change.get())).getErrorCode());
+
+        verify(containerManager, never()).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aManagedRotationTheDatabaseRefusesChangesNothing() {
+        when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.probeContainer(any())).thenReturn(ContainerLiveness.RUNNING);
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), realSecretsForOptOut());
+        String arn = managedDatabase(service, true);
+        String original = service.getDbCluster("rotated").getMasterPassword();
+        doThrow(new IllegalStateException("backend rotation failed"))
+                .when(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+        clearInvocations(proxyManager);
+
+        service.rotate(arn, "us-east-1", (change, rollback) -> {
+            assertThrows(IllegalStateException.class, change::get);
+            rollback.run();
+        });
+
+        assertEquals(original, service.getDbCluster("rotated").getMasterPassword());
+        verify(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+        verify(proxyManager, never()).updateMasterPassword(any(), any());
+    }
+
+    @Test
+    void aCutOffManagedRotationKeepsItsPasswordAndGoesOnWithIt() {
+        when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.probeContainer(any())).thenReturn(ContainerLiveness.RUNNING);
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), realSecretsForOptOut());
+        String arn = managedDatabase(service, false);
+        String original = service.getDbInstance("rotated").getMasterPassword();
+        doThrow(new RdsContainerManager.UnconfirmedPasswordException(new IllegalStateException("cut off")))
+                .when(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+        AtomicReference<String> pending = new AtomicReference<>();
+        ManagedSecretRotator.Rotation rotation = new ManagedSecretRotator.Rotation() {
+            @Override
+            public void stage(String value) {
+                pending.set(value);
+            }
+
+            @Override
+            public String staged() {
+                return pending.get();
+            }
+
+            @Override
+            public void commit(Supplier<String> change, Runnable rollback) {
+                assertNotNull(pending.get(), "the new value is kept before the database has it");
+                try {
+                    assertEquals(pending.get(), change.get());
+                } catch (RdsContainerManager.UnconfirmedPasswordException e) {
+                    assertThrows(IllegalStateException.class, rollback::run);
+                }
+            }
+        };
+
+        service.rotate(arn, "us-east-1", rotation);
+
+        String kept = pending.get();
+        assertEquals(original, service.getDbInstance("rotated").getMasterPassword());
+        doNothing().when(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+
+        service.rotate(arn, "us-east-1", rotation);
+
+        assertEquals(kept, pending.get());
+        String rotated = service.getDbInstance("rotated").getMasterPassword();
+        assertNotEquals(original, rotated);
+        assertTrue(kept.contains("\"password\":\"" + rotated + "\""));
+        verify(containerManager, times(2)).rotateMasterPassword(any(), any(), any(), any(), eq(original),
+                eq(rotated));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDatabaseThatRefusesTheManagedPasswordKeepsItsOwnAndGetsNoSecret(boolean cluster) {
+        when(rdsConfig.mock()).thenReturn(false);
+        SecretsManagerService secrets = realSecretsForOptOut();
+        RdsService service = newService(containerManager, proxyManager,
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), secrets);
+        unmanagedDatabase(service, cluster);
+        doThrow(new IllegalStateException("backend rotation failed"))
+                .when(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+        clearInvocations(proxyManager);
+
+        assertThrows(IllegalStateException.class,
+                () -> changeManagedPassword(service, "unmanaged", cluster, true, null, false));
+
+        assertEquals("the-first-password", cluster ? service.getDbCluster("unmanaged").getMasterPassword()
+                : service.getDbInstance("unmanaged").getMasterPassword());
+        assertNull(cluster ? service.getDbCluster("unmanaged").getMasterUserSecretArn()
+                : service.getDbInstance("unmanaged").getMasterUserSecretArn());
+        assertTrue(secrets.listAllSecrets().isEmpty());
+        verify(proxyManager, never()).updateMasterPassword(any(), any());
+    }
+
+    // Catches: the only copy of the password a database has, deleted with its secret or stored nowhere.
+    @ParameterizedTest
+    @CsvSource({"true,false", "false,false", "true,true", "false,true"})
+    void aCutOffModificationKeepsTheDatabasesPasswordInItsSecretAndGoesOnWithIt(boolean cluster, boolean rotates) {
+        SigningDatabase database = new SigningDatabase(cluster, rotates);
+        String original = database.password.get();
+        database.cutsOff = true;
+
+        assertThrows(IllegalStateException.class, () -> database.change(rotates ? null : true, null, rotates));
+
+        String changed = database.password.get();
+        assertNotEquals(original, changed);
+        assertEquals(changed, database.secretPassword("AWSPENDING"));
+        assertEquals(original, database.secretPassword("AWSCURRENT"));
+        assertEquals(original, database.storedPassword());
+
+        // An SDK sends the request again.
+        database.change(rotates ? null : true, null, rotates);
+
+        assertEquals(changed, database.password.get());
+        assertEquals(changed, database.secretPassword("AWSCURRENT"));
+        assertEquals(changed, database.storedPassword());
+        assertFalse(database.secrets.hasIncompleteRotation(database.secretArn(), "us-east-1"));
+    }
+
+    // Catches: the secret deleted for an own password the database never got, as it took the managed one before.
+    @ParameterizedTest
+    @CsvSource({"true,the-first-password", "false,the-first-password", "true,another-password",
+            "false,another-password"})
+    void anOwnPasswordReachesTheDatabaseAfterACutOffModification(boolean cluster, String own) {
+        SigningDatabase database = new SigningDatabase(cluster, false);
+        database.cutsOff = true;
+        assertThrows(IllegalStateException.class, () -> database.change(true, null, false));
+
+        database.change(false, own, false);
+
+        assertEquals(own, database.password.get());
+        assertEquals(own, database.storedPassword());
+        assertNull(database.secretArn());
+        assertTrue(database.secrets.listAllSecrets().isEmpty());
+    }
+
+    /**
+     * A running database that takes a new master password only from one signed in with the password it has, or with the
+     * new one. While {@code cutsOff}, it takes the password and the change is reported as cut off.
+     */
+    private final class SigningDatabase {
+
+        private final boolean cluster;
+        private final SecretsManagerService secrets = realSecretsForOptOut();
+        private final AtomicReference<String> password = new AtomicReference<>();
+        private final AtomicReference<String> storedSecret = new AtomicReference<>();
+        private final RdsService service;
+        private final String id;
+        private boolean cutsOff;
+
+        SigningDatabase(boolean cluster, boolean managed) {
+            this.cluster = cluster;
+            when(rdsConfig.mock()).thenReturn(false);
+            InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+            InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+            doAnswer(put -> {
+                storedSecret.set(put.<DbInstance>getArgument(1).getMasterUserSecretArn());
+                return put.callRealMethod();
+            }).when(instances).put(any(), any());
+            doAnswer(put -> {
+                storedSecret.set(put.<DbCluster>getArgument(1).getMasterUserSecretArn());
+                return put.callRealMethod();
+            }).when(clusters).put(any(), any());
+            service = newService(containerManager, proxyManager, instances, clusters,
+                    new InMemoryStorage<>(), new InMemoryStorage<>(), secrets);
+            if (managed) {
+                managedDatabase(service, cluster);
+            } else {
+                unmanagedDatabase(service, cluster);
+            }
+            id = managed ? "rotated" : "unmanaged";
+            password.set(storedPassword());
+            doAnswer(change -> {
+                String from = change.getArgument(4);
+                String to = change.getArgument(5);
+                if (!Set.of(from, to).contains(password.get())) {
+                    throw new IllegalStateException("Access denied");
+                }
+                password.set(to);
+                if (cutsOff) {
+                    cutsOff = false;
+                    assertEquals(secretArn(), storedSecret.get(), "the database's record names the secret already");
+                    assertEquals(to, secretPassword("AWSPENDING"));
+                    throw new RdsContainerManager.UnconfirmedPasswordException(new IllegalStateException("cut off"));
+                }
+                return null;
+            }).when(containerManager).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+        }
+
+        void change(Boolean manage, String newPassword, boolean rotate) {
+            changeManagedPassword(service, id, cluster, manage, newPassword, rotate);
+        }
+
+        String storedPassword() {
+            return cluster ? service.getDbCluster(id).getMasterPassword()
+                    : service.getDbInstance(id).getMasterPassword();
+        }
+
+        String secretArn() {
+            return cluster ? service.getDbCluster(id).getMasterUserSecretArn()
+                    : service.getDbInstance(id).getMasterUserSecretArn();
+        }
+
+        String secretPassword(String stage) {
+            return JacksonConfig.jsonMapper().readTree(secrets.getSecretValue(secretArn(), null, stage, "us-east-1")
+                    .getSecretString()).path("password").asString();
+        }
+    }
+
+    private static void changeManagedPassword(RdsService service, String id, boolean cluster, Boolean manage,
+                                              String password, boolean rotate) {
+        if (cluster) {
+            service.modifyDbCluster(id, password, null, null, null, null, manage, null, null, rotate, true,
+                    "us-east-1");
+        } else {
+            service.modifyDbInstance(id, password, null, null, null, null, "us-east-1", null,
+                    DbInstanceSettings.unchanged(), null, DbInstanceScalingChanges.unchanged(), null, null,
+                    new ManagedPasswordChange(manage, null, rotate, true, null));
+        }
+    }
+
+    /** Creates {@code unmanaged}, a cluster or an instance with the password {@code the-first-password}. */
+    private static void unmanagedDatabase(RdsService service, boolean cluster) {
+        if (cluster) {
+            service.createDbCluster("unmanaged", "aurora-postgresql", "16.3",
+                    "admin", "the-first-password", "dbname", false, null, null, null, false, "us-east-1");
+        } else {
+            service.createDbInstance("unmanaged", "postgres", "13", "admin", "the-first-password", "dbname",
+                    "db.t3.micro", 20, true, null, null, null);
+        }
+    }
+
+    /** Creates {@code rotated}, a cluster or an instance with a managed password, and gives its secret's ARN. */
+    private static String managedDatabase(RdsService service, boolean cluster) {
+        if (cluster) {
+            return service.createDbCluster("rotated", "aurora-postgresql", "16.3",
+                    "admin", null, "dbname", false, null, null, null, false, "us-east-1",
+                    null, null, null, true, null).getMasterUserSecretArn();
+        }
+        return service.createDbInstance("rotated", "postgres", "13",
+                "admin", null, "dbname", "db.t3.micro",
+                20, true, null, null, null, true, null).getMasterUserSecretArn();
+    }
+
     private SecretsManagerService realSecretsForOptOut() {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<Secret>create(eq("secretsmanager"), any(), any()))
@@ -6494,7 +6792,7 @@ class RdsServiceTest {
             return put.callRealMethod();
         }).when(clusters).put(any(), any());
         IllegalStateException refused = new IllegalStateException("the database refused the password");
-        doThrow(refused).when(secretsManager).rotateManagedSecretAfter(any(), any(), any(), any(), any());
+        doThrow(refused).when(secretsManager).rotateManagedSecret(any(), any(), any(), any());
 
         assertSame(refused, assertThrows(IllegalStateException.class, () -> service.modifyDbCluster("cluster1", null,
                 null, null, null, null, null, "kms-key-2", null, true, true, "us-east-1")));

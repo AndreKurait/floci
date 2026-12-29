@@ -4318,7 +4318,7 @@ class IamServiceTest {
     void createOpenIDConnectProviderRequiresHttps() {
         AwsException error = assertThrows(AwsException.class, () -> iamService.createOpenIDConnectProvider(
                 "http://oidc.example.com/id/1", List.of(), List.of(), Map.of()));
-        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("InvalidInput", error.getErrorCode());
     }
 
     @Test

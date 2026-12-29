@@ -226,7 +226,8 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
         submitTemplate("CreateStack", name, """
             {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
               "Family": "%s-stack",
-              "NetworkMode": "bridge",
+              "NetworkMode": "host",
+              "ExecutionRoleArn": "arn:aws:iam::000000000000:role/execution",
               "PidMode": "task",
               "IpcMode": "task",
               "EnableFaultInjection": "true",
@@ -283,7 +284,8 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
         ecs("RegisterTaskDefinition", """
             {
               "family": "%s-api",
-              "networkMode": "bridge",
+              "networkMode": "host",
+              "executionRoleArn": "arn:aws:iam::000000000000:role/execution",
               "pidMode": "task",
               "ipcMode": "task",
               "enableFaultInjection": true,

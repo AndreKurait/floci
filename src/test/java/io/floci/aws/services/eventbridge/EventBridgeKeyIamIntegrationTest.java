@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * With IAM enforcement on, whoever gives an event bus, an archive or a connection a customer managed key needs what AWS
  * lists for the request on that key, and the key's policy has to let EventBridge use it for an event bus or an archive.
- * A request refused for either makes and changes nothing, and a stack is asked as its caller is.
+ * A request refused for either makes and changes nothing, and a stack is asked as its caller is. A connection needs the
+ * permissions of AWS Secrets Manager on its secret too.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -196,6 +197,40 @@ class EventBridgeKeyIamIntegrationTest {
         allow(statement("Allow", needed(request), key));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
+    }
+
+    // Catches: a connection whose secret is made or written for a caller who may not, one of the permissions not asked
+    // for.
+    @ParameterizedTest
+    @EnumSource(names = {"CREATE_CONNECTION", "UPDATE_CONNECTION"})
+    void aConnectionNeedsThePermissionsOnItsSecret(EventBridgeKeyRequest request) {
+        List<String> onSecret = List.of(request == EventBridgeKeyRequest.CREATE_CONNECTION
+                ? "secretsmanager:CreateSecret" : "secretsmanager:UpdateSecret", "secretsmanager:GetSecretValue",
+                "secretsmanager:PutSecretValue");
+        String secret = request.encrypts(account, name);
+        request.prepare(root, name);
+        for (String missing : onSecret) {
+            allowAlone("events:*", statement("Allow", without(onSecret, missing), secret),
+                    statement("Allow", missing, secret.replace(name, name + "-other")));
+            EventBridgeException refused = refusal(request, null);
+            assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+            assertEquals(400, refused.statusCode());
+            assertTrue(refused.awsErrorDetails().errorMessage().contains(
+                    refused(missing, secret.substring(0, secret.length() - 1))), refused.getMessage());
+            assertUntouched(request, missing);
+        }
+        allowAlone("events:*", statement("Allow", onSecret, secret));
+        request.send(caller, name, null);
+        assertTrue(request.isMade(root, name));
+    }
+
+    // Catches: a connection refused to a user with AWS's own policy for EventBridge.
+    @Test
+    void theManagedPolicyForEventBridgeIsEnoughForAConnection() {
+        EnforcementFixtures.query(RestAssured.port, auth(account, "iam"), "AttachUserPolicy", "UserName", user,
+                "PolicyArn", "arn:aws:iam::aws:policy/AmazonEventBridgeFullAccess").statusCode(200);
+        EventBridgeKeyRequest.CREATE_CONNECTION.send(caller, name, null);
+        EventBridgeKeyRequest.UPDATE_CONNECTION.send(caller, name, null);
     }
 
     // Catches: a key taken off an event bus by whoever may not use it.
@@ -372,7 +407,15 @@ class EventBridgeKeyIamIntegrationTest {
 
     /** Gives the user the permissions of EventBridge and CloudFormation and {@code statements} alone. */
     private void allow(String... statements) {
-        String own = statement("Allow", List.of("events:*", "secretsmanager:*", "cloudformation:*"), "*");
+        put(statement("Allow", List.of("events:*", "secretsmanager:*", "cloudformation:*"), "*"), statements);
+    }
+
+    /** Gives the user {@code own} on everything and {@code statements} alone. */
+    private void allowAlone(String own, String... statements) {
+        put(statement("Allow", own, "*"), statements);
+    }
+
+    private void put(String own, String... statements) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
                 policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
     }

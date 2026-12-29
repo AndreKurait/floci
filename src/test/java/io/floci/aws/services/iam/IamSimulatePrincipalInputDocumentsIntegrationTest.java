@@ -267,9 +267,10 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 () -> assertEquals("explicitDeny", notPrincipalDenyWithBoundary,
                         "NotPrincipal deny for a listed user with a permissions boundary"),
                 () -> assertEquals("implicitDeny", conditionalResult.getString(DECISION)),
-                () -> assertEquals(List.of("aws:SourceVpce"), strings(conditionalResult,
+                () -> assertEquals(List.of(), strings(conditionalResult,
                         "SimulatePrincipalPolicyResponse.SimulatePrincipalPolicyResult"
-                                + ".EvaluationResults.member.MissingContextValues.member")));
+                                + ".EvaluationResults.member.MissingContextValues.member"),
+                        "A resource policy's keys are not named"));
     }
 
     @Test
@@ -508,17 +509,14 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         + " " + (PAST_THE_MAXIMUM - 1)));
     }
 
-    /**
-     * The custom simulator keeps the sentence it answers an empty list with, which is why the
-     * member is carried by hand in the generated constraints there and read from the model here:
-     * it is required on that operation and optional on this one.
-     */
+    /** The list is optional on the principal simulation and required on the custom one. */
     @Test
-    void theCustomSimulatorKeepsItsOwnWordingForAnEmptyList() {
+    void theCustomSimulatorRequiresTheList() {
         iam("SimulateCustomPolicy")
                 .formParam("ActionNames.member.1", "s3:GetObject")
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, equalTo("At least one PolicyInputList member is required."));
+                .body(MESSAGE, equalTo("1 validation error detected: Value null at 'policyInputList' failed to"
+                        + " satisfy constraint: Member must not be null"));
     }
 }

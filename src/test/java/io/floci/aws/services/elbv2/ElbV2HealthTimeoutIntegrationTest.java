@@ -25,12 +25,13 @@ class ElbV2HealthTimeoutIntegrationTest {
             String name = "timeout-rejected-" + Math.abs(timeout);
             ElasticLoadBalancingV2Exception createError = assertThrows(ElasticLoadBalancingV2Exception.class,
                     () -> client.createTargetGroup(b -> b.name(name).targetType("ip").protocol("HTTP")
-                            .port(80).healthCheckTimeoutSeconds(timeout)));
+                            .vpcId("vpc-0a1b2c3d4e5f60718").port(80).healthCheckTimeoutSeconds(timeout)));
             assertEquals("ValidationError", createError.awsErrorDetails().errorCode());
             assertTrue(client.describeTargetGroups().targetGroups().stream()
                     .noneMatch(group -> name.equals(group.targetGroupName())));
             String arn = client.createTargetGroup(b -> b.name(name).targetType("ip").protocol("HTTP")
-                    .port(80).healthCheckPath("/original")).targetGroups().getFirst().targetGroupArn();
+                    .vpcId("vpc-0a1b2c3d4e5f60718").port(80).healthCheckPath("/original"))
+                    .targetGroups().getFirst().targetGroupArn();
             try {
                 ElasticLoadBalancingV2Exception modifyError = assertThrows(ElasticLoadBalancingV2Exception.class,
                         () -> client.modifyTargetGroup(b -> b.targetGroupArn(arn)

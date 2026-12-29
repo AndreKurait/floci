@@ -44,12 +44,21 @@ final class VpcRoutingCommands {
      * Compares the routes in {@code $wanted} with those the kernel has: {@code $changes} are the lines for
      * {@code ip -batch} that make the difference, {@code $closed} their destinations, each followed by a comma. The
      * shell splits both lists itself: BusyBox's {@code read} forgets the part of a line that it has when a child ends
-     * while it waits for the rest, and what is left of an address can be another one.
+     * while it waits for the rest, and what is left of an address can be another one. A list with anything but a whole
+     * address in front of a route ends the script before it changes anything.
      */
     private static final String ROUTE_CHANGES = """
             line='
             '
             kept=' ' closed= changes=
+            whole() {
+              case "$destination" in
+                *[!0-9.]*|.*|*.|*..*|*.*.*.*.*) ;;
+                *.*.*.*) return 0 ;;
+              esac
+              printf 'A route without a whole address: %s\\n' "$route" >&2
+              exit 1
+            }
             found=$(ip -4 route show table main proto 186)
             set -f
             IFS=$line
@@ -57,6 +66,7 @@ final class VpcRoutingCommands {
               route=${route% }
               destination=${route%% *} way=${route#* }
               destination=${destination%/32}
+              whole
               case "$wanted" in
                 *"$line$destination $way$line"*) kept="$kept$destination "; continue ;;
                 *"$line$destination "*) ;;
@@ -66,6 +76,7 @@ final class VpcRoutingCommands {
             done
             for route in $wanted; do
               destination=${route%% *} way=${route#* }
+              whole
               case "$kept" in *" $destination "*) continue ;; esac
               changes="${changes}route replace $destination/32 $way proto 186$line"
               case " $closed" in *" $destination, "*) ;; *) closed="$closed$destination, " ;; esac

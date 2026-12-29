@@ -89,7 +89,8 @@ class SnsMessageArchiveIntegrationTest {
         assertEquals(List.of("first", "second", "third", "fourth", "fifth"), texts(replayed));
         for (int i = 0; i < original.size(); i++) {
             assertTrue(replayed.get(i).path("Replayed").asBoolean());
-            for (String kept : List.of("MessageId", "Timestamp", "TopicArn")) {
+            for (String kept : List.of("MessageId", "SequenceNumber", "Timestamp", "TopicArn")) {
+                assertTrue(original.get(i).has(kept), kept);
                 assertEquals(original.get(i).path(kept), replayed.get(i).path(kept), kept);
             }
         }
@@ -197,10 +198,15 @@ class SnsMessageArchiveIntegrationTest {
         List<JsonNode> sent = notifications(recipient, queue.url());
         assertEquals(List.of("SubscriptionConfirmation"), sent.stream().map(node -> node.path("Type").asString())
                 .toList());
-        sns.confirmSubscription(request -> request.topicArn(topic).token(sent.getFirst().path("Token").asString()));
+        String token = sent.getFirst().path("Token").asString();
+        sns.confirmSubscription(request -> request.topicArn(topic).token(token));
 
         assertEquals(List.of("archived"), texts(notifications(recipient, queue.url())));
         assertEquals("Completed", subscriptionAttributes(subscription).get("ReplayStatus"));
+
+        assertEquals(subscription, sns.confirmSubscription(request -> request.topicArn(topic).token(token))
+                .subscriptionArn());
+        assertEquals(List.of(), texts(notifications(recipient, queue.url())), "replayed once more");
     }
 
     @Test

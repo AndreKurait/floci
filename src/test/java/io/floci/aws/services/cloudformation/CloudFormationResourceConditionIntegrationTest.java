@@ -1415,6 +1415,7 @@ class CloudFormationResourceConditionIntegrationTest {
         String updatedTemplate = """
                 {
                   "Resources": {
+                    "Handle": { "Type": "AWS::CloudFormation::WaitConditionHandle" }
                   }
                 }
                 """;

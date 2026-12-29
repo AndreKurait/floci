@@ -14,7 +14,6 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
@@ -512,9 +511,9 @@ class ElbV2ListenerCertificateIntegrationTest {
                 .formParam("Certificates.member.2.CertificateArn", second)
             .when().post("/").then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Code", equalTo("TooManyCertificates"))
                 .body("ErrorResponse.Error.Message",
-                        equalTo("You must provide exactly one certificate."));
+                        equalTo("Up to '1' certificate ARNs can be specified, but '2' were specified"));
 
         assertTrue(listenersOf(lb).isEmpty(), "a refused create must leave no listener");
     }
@@ -532,21 +531,32 @@ class ElbV2ListenerCertificateIntegrationTest {
                 .formParam("Certificates.member.2.CertificateArn", second)
             .when().post("/").then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
+                .body("ErrorResponse.Error.Code", equalTo("TooManyCertificates"));
 
         assertEquals(List.of(first), listenerCertificates(listener));
     }
 
     @Test
-    void addListenerCertificatesTakesMoreThanOneCertificateInACall() {
-        // The member reads as one certificate per call, while the Application Load Balancers
-        // guide adds three in a call of its own, and the guide's example is the one to follow.
+    void aCallAddsOrRemovesOneCertificate() {
         String first = uploadCertificate();
         String second = uploadCertificate();
         String third = uploadCertificate();
         String listener = listenerServing(first);
 
-        addCertificates(listener, List.of(second, third)).statusCode(200);
+        addCertificates(listener, List.of(second, third)).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message",
+                        equalTo("Up to '1' certificate ARNs can be specified, but '2' were specified"));
+        assertEquals(List.of(first), listenerCertificates(listener));
+        addCertificates(listener, List.of(second)).statusCode(200);
+        addCertificates(listener, List.of(third)).statusCode(200);
+        given().header("Authorization", ELB_AUTH)
+                .formParam("Action", "RemoveListenerCertificates")
+                .formParam("ListenerArn", listener)
+                .formParam("Certificates.member.1.CertificateArn", second)
+                .formParam("Certificates.member.2.CertificateArn", third)
+            .when().post("/").then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
         assertEquals(List.of(first, second, third), listenerCertificates(listener));
 
         // "Information about the certificates in the certificate list", which the default is not
@@ -624,11 +634,9 @@ class ElbV2ListenerCertificateIntegrationTest {
         // certificate list holding it or not.
         String loadBalancer = loadBalancer();
         String listener = httpsListenerOn(loadBalancer, 443, requestAcmCertificate("EC_prime256v1"));
-        List<String> filling = new ArrayList<>();
         for (int i = 0; i < ElbV2Service.CERTIFICATES_PER_LOAD_BALANCER; i++) {
-            filling.add(requestAcmCertificate("EC_prime256v1"));
+            addCertificates(listener, List.of(requestAcmCertificate("EC_prime256v1"))).statusCode(200);
         }
-        addCertificates(listener, filling).statusCode(200);
         String theDefault = listenerCertificates(listener).getFirst();
 
         // The default is excluded from the count, so the list can still take it at the ceiling.
@@ -641,8 +649,8 @@ class ElbV2ListenerCertificateIntegrationTest {
         String overTheQuota = requestAcmCertificate("EC_prime256v1");
         addCertificates(listener, List.of(overTheQuota)).statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("TooManyCertificates"))
-                .body("ErrorResponse.Error.Message", equalTo("You've reached the limit on the "
-                        + "number of certificates per load balancer."));
+                .body("ErrorResponse.Error.Message",
+                        equalTo("The maximum number of certificates has been reached"));
         assertFalse(listenerCertificates(listener).contains(overTheQuota),
                 "a refused add must leave the certificate list as it was");
 
@@ -661,11 +669,9 @@ class ElbV2ListenerCertificateIntegrationTest {
         String loadBalancer = loadBalancer();
         String theDefault = requestAcmCertificate("EC_prime256v1");
         String listener = httpsListenerOn(loadBalancer, 443, theDefault);
-        List<String> filling = new ArrayList<>();
         for (int i = 0; i < ElbV2Service.CERTIFICATES_PER_LOAD_BALANCER; i++) {
-            filling.add(requestAcmCertificate("EC_prime256v1"));
+            addCertificates(listener, List.of(requestAcmCertificate("EC_prime256v1"))).statusCode(200);
         }
-        addCertificates(listener, filling).statusCode(200);
         addCertificates(listener, List.of(theDefault)).statusCode(200);
 
         given().header("Authorization", ELB_AUTH)

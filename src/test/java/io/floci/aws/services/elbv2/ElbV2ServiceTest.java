@@ -1000,7 +1000,8 @@ class ElbV2ServiceTest {
                 List.of(), List.of(), List.of(), Map.of());
         clearInvocations(dataPlane);
         AwsException error = assertThrows(AwsException.class, () -> service.modifyListener(REGION,
-                listener.getListenerArn(), "HTTPS", port, "changed", List.of(HELD_CERTIFICATE), null, null));
+                listener.getListenerArn(), "HTTPS", port, "ELBSecurityPolicy-2016-08",
+                List.of(HELD_CERTIFICATE), null, null));
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals(8080, listener.getPort());
         assertEquals("HTTP", listener.getProtocol());
@@ -1126,7 +1127,8 @@ class ElbV2ServiceTest {
                 List.of(), List.of(), List.of(), Map.of());
         clearInvocations(dataPlane);
         AwsException rejected = assertThrows(AwsException.class, () -> service.modifyListener(
-                REGION, listener.getListenerArn(), "HTTPS", 9443, "unchanged", certificates, null, null));
+                REGION, listener.getListenerArn(), "HTTPS", 9443, "ELBSecurityPolicy-TLS13-1-2-2021-06",
+                certificates, null, null));
         assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
         assertEquals("HTTP", listener.getProtocol());
         assertEquals(8080, listener.getPort());
@@ -1479,7 +1481,7 @@ class ElbV2ServiceTest {
 
         AwsException createError = assertThrows(AwsException.class, () -> service.createListener(
                 REGION, lbArn, "GENEVE", port, null, List.of(), List.of(), List.of(), Map.of()));
-        assertEquals("InvalidConfigurationRequest", createError.getErrorCode());
+        assertEquals("ValidationError", createError.getErrorCode());
         assertTrue(service.describeListeners(REGION, lbArn, null).isEmpty());
         verifyNoInteractions(dataPlane);
 
@@ -1489,7 +1491,7 @@ class ElbV2ServiceTest {
         clearInvocations(dataPlane);
         AwsException modifyError = assertThrows(AwsException.class, () -> service.modifyListener(
                 REGION, listener.getListenerArn(), "TCP", port, null, null, null, null));
-        assertEquals("InvalidConfigurationRequest", modifyError.getErrorCode());
+        assertEquals("ValidationError", modifyError.getErrorCode());
         assertNull(listener.getPort());
         assertEquals(originalProtocol, listener.getProtocol());
         verifyNoInteractions(dataPlane);
@@ -1505,7 +1507,7 @@ class ElbV2ServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> service.createListener(
                 REGION, lbArn, protocol, null, null, List.of(), List.of(), List.of(), Map.of()));
 
-        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("ValidationError", error.getErrorCode());
         assertTrue(service.describeListeners(REGION, lbArn, null).isEmpty());
         verifyNoInteractions(dataPlane);
     }
@@ -1523,7 +1525,7 @@ class ElbV2ServiceTest {
         AwsException error = assertThrows(AwsException.class, () -> service.modifyListener(
                 REGION, listener.getListenerArn(), protocol, null, null, null, null, null));
 
-        assertEquals("InvalidConfigurationRequest", error.getErrorCode());
+        assertEquals("ValidationError", error.getErrorCode());
         assertEquals(originalProtocol, listener.getProtocol());
         assertNull(listener.getPort());
         verifyNoInteractions(dataPlane);
@@ -1575,7 +1577,7 @@ class ElbV2ServiceTest {
         String listenerArn = service.createListener(REGION, lbArn, "HTTP", 80, null, List.of(),
                 List.of(), List.of(), Map.of()).getListenerArn();
         Listener prior = copy(listenerArn);
-        service.modifyListener(REGION, listenerArn, "HTTP", 8080, "ELBSecurityPolicy-2016-08",
+        service.modifyListener(REGION, listenerArn, "HTTPS", 8080, "ELBSecurityPolicy-2016-08",
                 List.of(HELD_CERTIFICATE), List.of(), List.of("HTTP1Only"));
 
         service.restoreListenerSettings(REGION, listenerArn, prior);
@@ -1905,15 +1907,15 @@ class ElbV2ServiceTest {
 
         AwsException tooLow = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "1")));
-        assertEquals("InvalidConfigurationRequest", tooLow.getErrorCode());
+        assertEquals("ValidationError", tooLow.getErrorCode());
 
         AwsException tooHigh = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "6001")));
-        assertEquals("InvalidConfigurationRequest", tooHigh.getErrorCode());
+        assertEquals("ValidationError", tooHigh.getErrorCode());
 
         AwsException nonNumeric = assertThrows(AwsException.class, () ->
                 service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "abc")));
-        assertEquals("InvalidConfigurationRequest", nonNumeric.getErrorCode());
+        assertEquals("ValidationError", nonNumeric.getErrorCode());
 
         service.modifyListenerAttributes(REGION, listenerArn, Map.of("tcp.idle_timeout.seconds", "120"));
         assertEquals("120", service.describeListenerAttributes(REGION, listenerArn).get("tcp.idle_timeout.seconds"));
@@ -2309,9 +2311,10 @@ class ElbV2ServiceTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 65535})
-    void lambdaTargetsDoNotInheritGroupPort(int port) {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-group-port", null, null, port,
+    void lambdaTargetsDoNotInheritAPortTheirGroupHasFromBefore(int port) {
+        TargetGroup group = service.createTargetGroup(REGION, "lambda-group-port", null, null, null,
                 null, "lambda", null, null, false, null, null, null, null, null, null, null, Map.of());
+        group.setPort(port);
         String arn = group.getTargetGroupArn();
         String id = "arn:aws:lambda:us-west-2:000000000000:function:target";
         service.registerTargets(REGION, arn, List.of(target(id, null)));
@@ -2351,7 +2354,7 @@ class ElbV2ServiceTest {
     @ValueSource(strings = {"instance", "ip", "alb"})
     void nonLambdaHealthChecksCannotBeDisabledAtCreate(String targetType) {
         AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(
-                REGION, "network-disabled", "HTTP", "HTTP1", 80, "vpc-a", targetType,
+                REGION, "network-disabled", "alb".equals(targetType) ? "TCP" : "HTTP", null, 80, "vpc-a", targetType,
                 "HTTP", "traffic-port", false, "/", 30, 5, 5, 2, "200", "ipv4", Map.of()));
         assertEquals("InvalidConfigurationRequest", error.getErrorCode());
         assertEquals("Health check enabled must be true for target groups with target type '"
@@ -2364,8 +2367,8 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"instance", "ip", "alb"})
     void nonLambdaDisableRejectsAllChangesBeforeMutation(String targetType) {
-        TargetGroup group = service.createTargetGroup(REGION, "network-enabled", "HTTP", "HTTP1", 80,
-                "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
+        TargetGroup group = service.createTargetGroup(REGION, "network-enabled",
+                "alb".equals(targetType) ? "TCP" : "HTTP", null, 80, "vpc-a", targetType, "HTTP", "traffic-port", null, "/", 30, 5, 5, 2,
                 "200", "ipv4", Map.of());
         assertTrue(group.getHealthCheckEnabled());
         clearInvocations(healthChecker);
@@ -2490,7 +2493,7 @@ class ElbV2ServiceTest {
     @ValueSource(ints = {2, 120})
     void healthTimeoutBoundariesAndOmittedUpdateRemainValid(int timeout) {
         TargetGroup group = service.createTargetGroup(REGION, "timeout-boundary", "HTTP", "HTTP1", 80,
-                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", 30, timeout, 5, 2,
+                "vpc-a", "ip", "HTTP", "traffic-port", true, "/", 120, timeout, 5, 2,
                 "200", "ipv4", Map.of());
         assertEquals(timeout, group.getHealthCheckTimeoutSeconds());
         service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, null,

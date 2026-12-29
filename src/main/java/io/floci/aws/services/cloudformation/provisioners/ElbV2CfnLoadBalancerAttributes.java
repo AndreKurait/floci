@@ -78,13 +78,17 @@ final class ElbV2CfnLoadBalancerAttributes {
                     }
                 },
                 () -> {
+                    Map<String, String> changed = desired;
                     if (!created) {
                         Map<String, String> current = service.describeLoadBalancerAttributes(ctx.region(), arn);
+                        changed = ElbV2CfnTargetGroupAttributes.changed(desired, current);
                         Map<String, String> previous = new LinkedHashMap<>();
-                        desired.keySet().forEach(key -> previous.put(key, current.get(key)));
+                        changed.keySet().forEach(key -> previous.put(key, current.get(key)));
                         resource.getAttributes().put(SNAPSHOT, MAPPER.valueToTree(previous).toString());
                     }
-                    service.modifyLoadBalancerAttributes(ctx.region(), arn, desired);
+                    if (!changed.isEmpty()) {
+                        service.modifyLoadBalancerAttributes(ctx.region(), arn, changed);
+                    }
                 });
         if (!ctx.isUpdate()) {
             resource.getAttributes().remove(SNAPSHOT);

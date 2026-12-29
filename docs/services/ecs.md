@@ -116,11 +116,11 @@ reported.
 
 A revision goes ACTIVE, then INACTIVE on `DeregisterTaskDefinition` (which stamps
 `deregisteredAt`), then `DELETE_IN_PROGRESS` on `DeleteTaskDefinitions` (which stamps
-`deleteRequestedAt`). Deleting a revision that has not been deregistered is refused, as is a
-reference that names only the family: `DeleteTaskDefinitions` takes a revision, at most 10 per
-call. A deleted revision is not dropped, because AWS keeps describing it and the tasks already on
-it keep running; it just cannot start anything new, so `RunTask`, `CreateService` and
-`UpdateService` refuse it.
+`deleteRequestedAt`). `DeleteTaskDefinitions` deletes the revisions it can and answers one that is
+still `ACTIVE` or does not exist under `failures`, in AWS's words. A reference that names only the
+family is refused: the call takes revisions, at most 10. A deleted revision is not dropped, because
+AWS keeps describing it and the tasks already on it keep running; it just cannot start anything new,
+so `RunTask`, `CreateService` and `UpdateService` refuse it.
 
 `ListTaskDefinitions` lists only `ACTIVE` revisions unless another `status` is asked for, orders
 them lexicographically by family and then numerically by revision (`sort: DESC` reverses it, so
@@ -319,6 +319,25 @@ cycles involving both volume inheritance and log routing are rejected before con
 
 `RegisterTaskDefinition` without a `family` is refused with `ClientException`, `Family should not be null or empty.`
 
+A definition Amazon ECS does not take is refused with `ClientException` and AWS's message, and adds no revision to its
+family. Stored definitions are not checked again. Whatever the launch type:
+
+- One to ten containers, at least one of them essential, each with a unique `name` and an `image`. A family, a
+  container and a volume have a name of up to 255 letters, digits, underscores and hyphens.
+- A task-level `cpu` of at least 128, no less than what the containers reserve together, a container's `memory` no
+  larger than the task's and no smaller than its own `memoryReservation`.
+- A `healthCheck` within AWS's bounds: `interval` 5 to 300, `timeout` 2 to 60, `retries` 1 to 10, `startPeriod` 0 to
+  300.
+- `mountPoints` name volumes of the definition, `volumesFrom` its containers. A `dependsOn` with `HEALTHY` waits for a
+  container with a `healthCheck`, one with `SUCCESS` or `COMPLETE` for a container that is not essential.
+- With `awsvpc` or `host`, a `hostPort` is left out or the `containerPort`. With `awsvpc`, no `links`, `hostname`,
+  `dnsServers` or `extraHosts`
+  ([AWS](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html)).
+- An execution role with `secrets` or `repositoryCredentials`, and a role of the caller's own account (`Role is
+  not valid`).
+- No `dockerLabels` under `com.amazonaws.ecs`, no soft `ulimits` limit above the hard one, `systemControls` of the
+  container's own namespaces, a FireLens router with the `awsfirelens` log driver.
+
 ### Tasks
 
 | Operation | Description |
@@ -342,9 +361,13 @@ at registration:
   32768 (the 32 vCPU tier offers only 60 GB, 120 GB and 244 GB), in CPU units or the `1 vCPU` and
   `1 GB` string forms. Windows rules out the sub-vCPU sizes.
 - An `ephemeralStorage.sizeInGiB` between 21 and 200.
+- An execution role for an image of an ECR repository and for the `awslogs` log driver
+  ([AWS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html)), which also needs
+  an `awslogs-stream-prefix`.
+- A `stopTimeout` between 2 and 120.
 - None of the parameters that are not valid in a Fargate task: `disableNetworking`,
-  `dnsSearchDomains`, `dnsServers`, `dockerSecurityOptions`, `extraHosts`, a `GPU`
-  `resourceRequirements` entry, `ipcMode`, `links`, `placementConstraints`, `privileged`,
+  `dnsSearchDomains`, `dockerSecurityOptions`, a `GPU`
+  `resourceRequirements` entry, `ipcMode`, `placementConstraints`, `privileged`,
   `linuxParameters.devices` (an empty list passes), `linuxParameters.sharedMemorySize`,
   `linuxParameters.maxSwap`, `linuxParameters.swappiness`, a `linuxParameters.capabilities.add`
   entry other than `SYS_PTRACE` as written (`sys_ptrace` is refused by name), a `pidMode` other
@@ -394,6 +417,24 @@ hyphens and underscores, or is longer than 255 characters, with AWS's `InvalidPa
 `AWS::ECS::Service` without a `ServiceName` gets a generated one. A service that an earlier version of Floci
 stored under such a name can still be read, updated and deleted.
 
+`CreateService` and `UpdateService` refuse what Amazon ECS refuses, with its message and nothing of the request stored.
+What a service has stored already is not checked again, and an update may name it once more, as a stack's update does
+with every property. `CreateService` needs a `desiredCount` for a `REPLICA` service
+([AWS](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CreateService.html)) and an active task
+definition, and both hold a request to these:
+
+- One of `launchType` and `capacityProviderStrategy`. A definition whose `requiresCompatibilities` names other launch
+  types alone does not run on `FARGATE`. One that names none does, where AWS asks whether it could have named it.
+- On `FARGATE`, no `DAEMON` service, `placementStrategy`, `placementConstraints` or Classic Load Balancer. On `EC2`, no
+  `platformVersion` and no `assignPublicIp` of `ENABLED`. At most 5 strategies and 10 constraints.
+- An `awsvpcConfiguration` with 1 to 16 `subnets` for an `awsvpc` definition, and none for another.
+- A `maximumPercent` of at least 100 and a `minimumHealthyPercent` from 0 to 100, not both 100. A
+  `deploymentCircuitBreaker` and `alarms` are turned on with the `ECS` deployment controller alone.
+- A load balancer's `containerName` and `containerPort` are the definition's, and so are those of a `serviceRegistries`
+  entry, which `bridge` and `host` tasks need.
+- The task definition and the network configuration of a service with the `CODE_DEPLOY` controller change through
+  CodeDeploy.
+
 A created service reports the documented defaults: `propagateTags` is `NONE` and
 `healthCheckGracePeriodSeconds` is `0` when the request sets neither. A `role` is accepted only on
 a load-balanced service whose task definition does not use `awsvpc`, which is the only case AWS
@@ -416,6 +457,18 @@ container instance in its cluster reports that it `was unable to place a task` a
 trying, at once when an instance registers; any other one still converging reports none. Each `deployments` entry carries the placement it runs under, its
 `launchType` or `capacityProviderStrategy`, `platformVersion`, `platformFamily` and
 `networkConfiguration`, not only its id and counts.
+
+`RunTask` and `StartTask` refuse what Amazon ECS refuses, with its `InvalidParameterException`, before a task starts:
+an inactive task definition, `overrides` whose containers no longer fit in the task or whose `memory` is under the
+`memoryReservation`, more than 8,192 characters of them, a `clientToken` of more than 64, and a `volumeConfigurations`
+entry for a volume the definition does not have as `configuredAtLaunch`. `RunTask` also refuses what `CreateService`
+does of a launch type, placement, network configuration and platform version.
+
+A `RunTask` repeated with its `clientToken` answers the tasks of the first request instead of starting others, and
+another request with that token gets a `ConflictException` whose `resourceIds` name those tasks. A token counts in its
+cluster, [for 24 hours](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/ECS_Idempotency.html) or until an hour
+after the last of its tasks stopped. A repeated `CreateService` or `CreateTaskSet` answers what the first one created,
+until that is deleted. Floci forgets the tokens when it restarts.
 
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
 service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the
@@ -855,10 +908,11 @@ Known differences from AWS:
   stale tasks first when their fixed published ports conflict with the replacement's ports.
   See [stable-port replacement](#stable-port-replacement) below.
 - `deployments` is reported for every service. AWS omits it for services that use the
-  `CODE_DEPLOY` or `EXTERNAL` deployment controller; Floci records and echoes
-  `deploymentController` (along with `schedulingStrategy` and
-  `availabilityZoneRebalancing`; AWS defaults `ECS` / `REPLICA` / `ENABLED` on create) but
-  still synthesises the `deployments` list regardless of the controller type.
+  `CODE_DEPLOY` or `EXTERNAL` deployment controller; Floci answers an empty list for a `CODE_DEPLOY`
+  service and for an `EXTERNAL` one without a task definition, and one deployment for an `EXTERNAL`
+  service with one.
+  `deploymentController`, `schedulingStrategy` and `availabilityZoneRebalancing` are kept and
+  reported; `CreateService` without them stores `ECS`, `REPLICA` and `ENABLED`, as AWS does.
 - `DAEMON` scheduling runs exactly one task per `ACTIVE` container instance and derives
   `desiredCount` from that count, so a `desiredCount` in the request has no effect; it is rejected
   for the Fargate launch type and for the `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS.
@@ -1106,6 +1160,13 @@ creating a task set nothing will place. A deleted service refuses one with
 `ServiceNotActiveException`. `launchType` and `capacityProviderStrategy` are mutually
 exclusive, and a request naming neither takes the cluster's `defaultCapacityProviderStrategy`,
 falling back to `EC2`. `scale` accepts only the `PERCENT` unit.
+
+A service with the `EXTERNAL` controller needs no `taskDefinition`, as each of its task sets names one. Such a service
+reports none, has no deployments and no service revisions, starts no tasks of its own, and a stack doesn't wait for its
+`DesiredCount`. `UpdateService` with a `taskDefinition` answers `InvalidParameterException` for it: a changed definition
+[takes a new task set](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html). Floci still
+takes an `EXTERNAL` service with a `taskDefinition`, which Amazon ECS refuses, and runs its tasks like those of a
+rolling service.
 
 The task set round-trips `networkConfiguration` (defaulting to the service's), `loadBalancers`,
 `serviceRegistries`, `platformVersion` and `tags`, and reports `platformFamily`, `startedBy`
@@ -1356,7 +1417,9 @@ recorded. Both describes report an ARN that resolves to nothing as a `MISSING` f
 
 Every operation that takes `tags` holds it to the limits ECS documents: at most 50 tags, a key of
 1 to 128 characters and a value of up to 256. The count is taken from the request rather than the
-parsed map, so 51 entries that collapse to fewer distinct keys are still rejected.
+parsed map, so 51 entries that collapse to fewer distinct keys are still rejected. Keys and values take letters,
+numbers, spaces and `_ . / = + - : @`. A tag stored with other characters stays, also through the updates of a
+stack that declares it unchanged.
 
 ### Account Settings & Attributes
 

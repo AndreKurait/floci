@@ -79,8 +79,7 @@ class CloudFormationTaskSetIntegrationTest {
                 "Task": {"Type": "AWS::ECS::TaskDefinition", "Properties": {"Family": "%1$s",
                   "ContainerDefinitions": [{"Name": "app", "Image": "busybox", "Memory": 64}]}},
                 "Service": {"Type": "AWS::ECS::Service", "Properties": {"ServiceName": "%1$s",
-                  "Cluster": {"Ref": "Cluster"}, "TaskDefinition": {"Ref": "Task"},
-                  "DesiredCount": 0, "DeploymentController": {"Type": "EXTERNAL"}}}"""
+                  "Cluster": {"Ref": "Cluster"}, "DesiredCount": 2, "DeploymentController": {"Type": "EXTERNAL"}}}"""
                 .formatted(name);
     }
 

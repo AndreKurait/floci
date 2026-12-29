@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
-import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,14 +46,6 @@ class Ec2LaunchTemplateInputsTest {
         return template;
     }
 
-    private static MultivaluedMap<String, String> request(String... pairs) {
-        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
-        for (int i = 0; i < pairs.length; i += 2) {
-            request.putSingle(pairs[i], pairs[i + 1]);
-        }
-        return request;
-    }
-
     @Test
     void aTemplatesPlacementGroupIsTakenWhereTheRequestNamesNoneAndTheRestOfItsPlacementIsNot() {
         LaunchTemplateData template = template();
@@ -63,8 +55,8 @@ class Ec2LaunchTemplateInputsTest {
         template.getPlacement().setTenancy("host");
         template.getPlacement().setHostId("h-0123456789abcdef0");
         template.getPlacement().setAffinity("host");
-        for (MultivaluedMap<String, String> request : List.of(request(),
-                request("Placement.GroupName", "", "Placement.GroupId", " ", "Placement.Tenancy", "dedicated"))) {
+        for (MultivaluedMap<String, String> request : List.of(params(),
+                params("Placement.GroupName", "", "Placement.GroupId", " ", "Placement.Tenancy", "dedicated"))) {
             LaunchTemplateData.Placement taken = Ec2LaunchTemplateInputs.taken(template, request).getPlacement();
             assertEquals("pg-0123456789abcdef0", taken.getGroupId());
             assertEquals(2, taken.getPartitionNumber());
@@ -73,15 +65,15 @@ class Ec2LaunchTemplateInputsTest {
             assertNull(taken.getAffinity());
         }
         for (String own : List.of("Placement.GroupName", "Placement.GroupId")) {
-            assertNull(Ec2LaunchTemplateInputs.taken(template, request(own, "pg-own")).getPlacement(), own);
+            assertNull(Ec2LaunchTemplateInputs.taken(template, params(own, "pg-own")).getPlacement(), own);
         }
         template.getPlacement().setGroupId(null);
-        assertNull(Ec2LaunchTemplateInputs.taken(template, request()).getPlacement());
+        assertNull(Ec2LaunchTemplateInputs.taken(template, params()).getPlacement());
     }
 
     @Test
     void aLaunchGivingNothingTakesTheResourcesTheHandlerAppliesAndNoOthers() {
-        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(), request());
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(), params());
         assertEquals("ami-template", taken.getImageId());
         assertEquals("kp-template", taken.getKeyName());
         // The interfaces' groups are the launch's own groups, so they travel there and not on the interface.
@@ -99,18 +91,18 @@ class Ec2LaunchTemplateInputsTest {
     @Test
     void aBlankValueOrAListNumberedPastOneIsNotTheRequestsOwn() {
         LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(),
-                request("ImageId", "", "KeyName", " ", "SecurityGroupId.2", "sg-gap"));
+                params("ImageId", "", "KeyName", " ", "SecurityGroupId.2", "sg-gap"));
         assertEquals("ami-template", taken.getImageId());
         assertEquals("kp-template", taken.getKeyName());
         assertEquals(List.of("sg-template"), taken.getSecurityGroupIds());
         // The SDK's own spelling of the list is not the wire name the handler reads.
         assertEquals(List.of("sg-template"), Ec2LaunchTemplateInputs.taken(template(),
-                request("SecurityGroupIds.1", "sg-forged")).getSecurityGroupIds());
+                params("SecurityGroupIds.1", "sg-forged")).getSecurityGroupIds());
     }
 
     @Test
     void whatTheRequestGivesItselfIsNotTaken() {
-        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(), request("ImageId", "ami-own",
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(), params("ImageId", "ami-own",
                 "KeyName", "kp-own", "SecurityGroupId.1", "sg-own",
                 "CapacityReservationSpecification.CapacityReservationPreference", "none"));
         assertNull(taken.getImageId());
@@ -131,16 +123,16 @@ class Ec2LaunchTemplateInputsTest {
         template.setBlockDeviceMappings(List.of(mapping("/dev/sdf", "snap-f"), mapping("/dev/sdg", "snap-g"),
                 mapping("/dev/sdh", "snap-h")));
         assertEquals(List.of("snap-f", "snap-g", "snap-h"),
-                snapshots(Ec2LaunchTemplateInputs.taken(template, request())));
+                snapshots(Ec2LaunchTemplateInputs.taken(template, params())));
         // A size alone keeps the template's snapshot, a snapshot replaces it, and no device drops the volume; a
         // device the template does not map, spelled as the template's ("sdh"), is merged into it.
-        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template, request(
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template, params(
                 "BlockDeviceMapping.1.DeviceName", "/dev/sdf", "BlockDeviceMapping.1.Ebs.VolumeSize", "20",
                 "BlockDeviceMapping.2.DeviceName", "/dev/sdg", "BlockDeviceMapping.2.NoDevice", "",
                 "BlockDeviceMapping.3.DeviceName", "sdh", "BlockDeviceMapping.3.Ebs.SnapshotId", "snap-own"));
         assertEquals(Arrays.asList("snap-f", null), snapshots(taken));
         // Mappings the launch refuses, a device named twice, make no volume and give no snapshot.
-        assertTrue(Ec2LaunchTemplateInputs.taken(template, request(
+        assertTrue(Ec2LaunchTemplateInputs.taken(template, params(
                 "BlockDeviceMapping.1.DeviceName", "/dev/sdk", "BlockDeviceMapping.1.Ebs.VolumeSize", "8",
                 "BlockDeviceMapping.2.DeviceName", "/dev/sdk", "BlockDeviceMapping.2.Ebs.VolumeSize", "9"))
                 .getBlockDeviceMappings().isEmpty());
@@ -165,13 +157,13 @@ class Ec2LaunchTemplateInputsTest {
         // A secondary interface of the request's, with no groups: the template's interfaces do not place the launch,
         // and its groups are still the launch's.
         LaunchTemplateData secondary = Ec2LaunchTemplateInputs.taken(template(),
-                request("NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-own",
+                params("NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-own",
                         "NetworkInterface.1.SecurityGroupId.1", "sg-secondary"));
         assertTrue(secondary.getNetworkInterfaces().isEmpty());
         assertEquals(List.of("sg-template"), secondary.getSecurityGroupIds());
         // A primary interface of the request's with its groups gives the launch those.
         LaunchTemplateData primary = Ec2LaunchTemplateInputs.taken(template(),
-                request("NetworkInterface.1.DeviceIndex", "00", "NetworkInterface.1.SecurityGroupId.1", "sg-own"));
+                params("NetworkInterface.1.DeviceIndex", "00", "NetworkInterface.1.SecurityGroupId.1", "sg-own"));
         assertTrue(primary.getNetworkInterfaces().isEmpty());
         assertTrue(primary.getSecurityGroupIds().isEmpty());
     }
@@ -188,7 +180,7 @@ class Ec2LaunchTemplateInputsTest {
         withoutAddress.setInterfaceType("efa-only");
         template.setNetworkInterfaces(new ArrayList<>(List.of(second, withoutAddress,
                 template.primaryNetworkInterface())));
-        for (LaunchTemplateData taken : List.of(Ec2LaunchTemplateInputs.taken(template, request()),
+        for (LaunchTemplateData taken : List.of(Ec2LaunchTemplateInputs.taken(template, params()),
                 Ec2LaunchTemplateInputs.fleetTaken(template, Ec2LaunchTemplateInputs.FleetOverride.NONE))) {
             assertEquals(List.of("sg-template"), taken.getSecurityGroupIds());
             assertEquals(List.of("subnet-template", "subnet-secondary"), taken.getNetworkInterfaces().stream()
@@ -200,7 +192,7 @@ class Ec2LaunchTemplateInputsTest {
     /** A launch and its authorization find the primary interface at number 1, wherever the request lists it. */
     @Test
     void aRequestsPrimaryInterfaceIsReadFirst() {
-        MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(request(
+        MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(params(
                 "NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-second",
                 "NetworkInterface.1.SecurityGroupId.1", "sg-second", "NetworkInterface.2.DeviceIndex", "0",
                 "NetworkInterface.2.SubnetId", "subnet-first", "NetworkInterface.3.DeviceIndex", "2",
@@ -215,7 +207,7 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals(List.of(1, 2), Ec2LaunchTemplateInputs.furtherNetworkInterfaces(request).stream()
                 .map(LaunchTemplateData.NetworkInterface::getDeviceIndex).toList());
         // An interface without an index at number 1 is the primary one.
-        assertEquals("subnet-plain", Ec2LaunchTemplateInputs.primaryFirst(request("NetworkInterface.1.SubnetId",
+        assertEquals("subnet-plain", Ec2LaunchTemplateInputs.primaryFirst(params("NetworkInterface.1.SubnetId",
                 "subnet-plain", "NetworkInterface.2.DeviceIndex", "1")).getFirst("NetworkInterface.1.SubnetId"));
     }
 
@@ -224,14 +216,14 @@ class Ec2LaunchTemplateInputsTest {
     void aRequestsInterfacesEndAtTheFirstMissingNumber() {
         for (String unread : List.of("NetworkInterface.3", "NetworkInterface.member.1", "NetworkInterface.member.2",
                 "NetworkInterface.0")) {
-            MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(request(
+            MultivaluedMap<String, String> request = Ec2LaunchTemplateInputs.primaryFirst(params(
                     "NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.SubnetId", "subnet-read",
                     unread + ".DeviceIndex", "0", unread + ".SubnetId", "subnet-unread"));
             assertEquals("subnet-read", request.getFirst("NetworkInterface.1.SubnetId"), unread);
             assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherInterfaces(request), unread);
             assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherNetworkInterfaces(request), unread);
         }
-        MultivaluedMap<String, String> withoutFirst = Ec2LaunchTemplateInputs.primaryFirst(request(
+        MultivaluedMap<String, String> withoutFirst = Ec2LaunchTemplateInputs.primaryFirst(params(
                 "NetworkInterface.2.DeviceIndex", "0", "NetworkInterface.2.SubnetId", "subnet-unread"));
         assertNull(withoutFirst.getFirst("NetworkInterface.1.SubnetId"));
         assertEquals(List.of(), Ec2LaunchTemplateInputs.furtherInterfaces(withoutFirst));
@@ -241,13 +233,13 @@ class Ec2LaunchTemplateInputsTest {
     void aLaunchOntoAnExistingInterfaceTakesNoGroupsNorSubnetFromTheTemplate() {
         // The request's existing interface brings its own groups.
         LaunchTemplateData requested = Ec2LaunchTemplateInputs.taken(template(),
-                request("NetworkInterface.1.DeviceIndex", "0", "NetworkInterface.1.NetworkInterfaceId", "eni-own"));
+                params("NetworkInterface.1.DeviceIndex", "0", "NetworkInterface.1.NetworkInterfaceId", "eni-own"));
         assertTrue(requested.getSecurityGroupIds().isEmpty());
         assertTrue(requested.getNetworkInterfaces().isEmpty());
         // So does the template's, and its subnet is the interface's, not the one the template names beside it.
         LaunchTemplateData template = template();
         template.primaryNetworkInterface().setNetworkInterfaceId("eni-template");
-        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template, request());
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template, params());
         assertTrue(taken.getSecurityGroupIds().isEmpty());
         assertEquals("eni-template", taken.primaryNetworkInterface().getNetworkInterfaceId());
         assertNull(taken.primaryNetworkInterface().getSubnetId());
@@ -259,22 +251,22 @@ class Ec2LaunchTemplateInputsTest {
         LaunchTemplateData template = template();
         template.setTagSpecifications(List.of(tags("instance"), tags("volume"), tags("network-interface")));
         assertEquals(List.of("instance", "volume", "network-interface"),
-                tagged(Ec2LaunchTemplateInputs.taken(template, request())));
+                tagged(Ec2LaunchTemplateInputs.taken(template, params())));
         assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template,
-                request("NetworkInterface.1.NetworkInterfaceId", "eni-own"))));
+                params("NetworkInterface.1.NetworkInterfaceId", "eni-own"))));
         assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.fleetTaken(
                 template, Ec2LaunchTemplateInputs.FleetOverride.NONE)));
         template.primaryNetworkInterface().setNetworkInterfaceId("eni-template");
-        assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template, request())));
+        assertEquals(List.of("instance", "volume"), tagged(Ec2LaunchTemplateInputs.taken(template, params())));
         assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.taken(
-                template, request("NetworkInterface.1.SubnetId", "subnet-own"))));
+                template, params("NetworkInterface.1.SubnetId", "subnet-own"))));
         // An interface made beside the existing one gets them.
         assertEquals(List.of("instance", "volume", "network-interface"), tagged(Ec2LaunchTemplateInputs.taken(
-                template, request("NetworkInterface.1.NetworkInterfaceId", "eni-own", "NetworkInterface.2.SubnetId",
+                template, params("NetworkInterface.1.NetworkInterfaceId", "eni-own", "NetworkInterface.2.SubnetId",
                         "subnet-own"))));
         template.getNetworkInterfaces().getLast().setNetworkInterfaceId(null);
         assertEquals(List.of("instance", "volume", "network-interface"),
-                tagged(Ec2LaunchTemplateInputs.taken(template, request())));
+                tagged(Ec2LaunchTemplateInputs.taken(template, params())));
     }
 
     private static LaunchTemplateData.TagSpecification tags(String type) {
@@ -334,7 +326,7 @@ class Ec2LaunchTemplateInputsTest {
      */
     @Test
     void aFleetsConfigsAndOverridesAreReadAsTheFleetLaunchesThem() {
-        List<Ec2LaunchTemplateInputs.FleetConfig> configs = Ec2LaunchTemplateInputs.fleetConfigs(request(
+        List<Ec2LaunchTemplateInputs.FleetConfig> configs = Ec2LaunchTemplateInputs.fleetConfigs(params(
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "2",
                 "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
@@ -353,14 +345,14 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("web", configs.getLast().launchTemplateName());
         assertEquals(List.of(Ec2LaunchTemplateInputs.FleetOverride.NONE), configs.getLast().launches());
         // ModifyFleet's name for its list is not CreateFleet's.
-        assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(request(
+        assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(params(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1")).isEmpty());
     }
 
     /** An override's block device mappings are read with it, as the fleet merges them over its template's. */
     @Test
     void aFleetOverridesBlockDeviceMappingsAreReadWithIt() {
-        List<Ec2LaunchTemplateInputs.FleetOverride> launches = Ec2LaunchTemplateInputs.fleetConfigs(request(
+        List<Ec2LaunchTemplateInputs.FleetOverride> launches = Ec2LaunchTemplateInputs.fleetConfigs(params(
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
                 "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
                 "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.DeviceName", "/dev/sdf",

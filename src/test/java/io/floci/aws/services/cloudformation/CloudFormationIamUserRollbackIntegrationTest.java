@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.IamDocuments;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -212,8 +213,8 @@ class CloudFormationIamUserRollbackIntegrationTest {
                 iam().listAttachedUserPolicies(r -> r.userName(userName)).attachedPolicies().stream()
                         .map(AttachedPolicy::policyArn).collect(Collectors.toSet()),
                 iam().listUserPolicies(r -> r.userName(userName)).policyNames().stream()
-                        .collect(Collectors.toMap(Function.identity(), name -> iam().getUserPolicy(
-                                r -> r.userName(userName).policyName(name)).policyDocument())),
+                        .collect(Collectors.toMap(Function.identity(), name -> IamDocuments.decoded(iam().getUserPolicy(
+                                r -> r.userName(userName).policyName(name)).policyDocument()))),
                 iam().listGroupsForUser(r -> r.userName(userName)).groups().stream().map(Group::groupName)
                         .map(name -> name.substring(stack.name().length() + 1)).collect(Collectors.toSet()),
                 iam().listUserTags(r -> r.userName(userName)).tags().stream()

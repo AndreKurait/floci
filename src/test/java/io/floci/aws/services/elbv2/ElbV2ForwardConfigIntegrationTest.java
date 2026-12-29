@@ -163,7 +163,8 @@ class ElbV2ForwardConfigIntegrationTest {
     }
 
     private void assertWeighted(Action action) {
-        assertNull(action.targetGroupArn());
+        // AWS names the one group of a forward here too.
+        assertEquals(targetGroupArn, action.targetGroupArn());
         assertNotNull(action.forwardConfig());
         assertEquals(1, action.forwardConfig().targetGroups().size());
         TargetGroupTuple group = action.forwardConfig().targetGroups().getFirst();

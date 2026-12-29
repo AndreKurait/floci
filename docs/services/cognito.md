@@ -38,6 +38,10 @@ A function without that is not invoked: the request fails with `UnexpectedLambda
 `<Trigger> invocation failed due to error AccessDeniedException.`, as on AWS, and what it stored before the trigger
 stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked migrates no user.
 
+A sign-in with a password for a username the pool does not hold invokes the pool's `UserMigration` trigger with
+`UserMigration_Authentication`: `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, and `USER_AUTH` with
+`PREFERRED_CHALLENGE` `PASSWORD` and the `PASSWORD` in the request.
+
 `ForgotPassword` for a username the pool does not hold invokes the pool's `UserMigration` trigger with
 `UserMigration_ForgotPassword`, as
 [AWS does](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html). The function
@@ -851,6 +855,16 @@ anew, and so do 15 minutes without an attempt. Tokens, refreshes and other users
 wrong code or custom challenge answer count. A client with `PreventUserExistenceErrors` `ENABLED` gets the same
 answers for a username that does not exist. A restart of Floci ends every lock.
 
+Wrong codes are limited per user and hour, by [AWS's quotas](https://docs.aws.amazon.com/cognito/latest/developerguide/quotas.html):
+20 with `ConfirmForgotPassword`, where AWS allows 5 to 20 depending on the risk it sees, 15 with `ConfirmSignUp` and
+15 with `VerifyUserAttribute`. After that every code of the user, the right one too, is refused with
+`LimitExceededException` (`Attempt limit exceeded, please try after some time.`) until the first of the wrong ones is
+an hour old. A new code does not lift the limit, and right codes do not count. One code allows five wrong answers.
+`ConfirmSignUp` refuses the next with `CodeMismatchException`
+(`Exceed max confirmation code attempts. Please resend confirmation code and retry.`), also when the user was sent
+no code. A client with `PreventUserExistenceErrors` `ENABLED` gets the same answers of `ConfirmForgotPassword` for a
+username that does not exist. A restart of Floci ends every limit.
+
 An app client only accepts the flows in its `ExplicitAuthFlows`: `ALLOW_USER_PASSWORD_AUTH`,
 `ALLOW_USER_SRP_AUTH`, `ALLOW_CUSTOM_AUTH`, `ALLOW_USER_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH` and
 `ALLOW_REFRESH_TOKEN_AUTH`, or the legacy `USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH` and
@@ -870,11 +884,16 @@ an incorrect password. `USER_SRP_AUTH`, through `InitiateAuth` or `AdminInitiate
 unknown username with a simulated `PASSWORD_VERIFIER` challenge whose `SALT` is the same on every
 call for that username until Floci restarts, and the password proof then fails with the same
 `NotAuthorizedException`.
+`USER_AUTH` answers each step for an unknown username as for a user with a password, an email address
+and a phone number: a preferred or selected challenge that the pool's sign-in policy allows starts, a
+code's `CODE_DELIVERY_DESTINATION` is made up, and a password, SRP proof or code is refused as a wrong
+one. Without a `PREFERRED_CHALLENGE` it gets one of the policy's factors at random. No code is sent.
 `ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
 an email address or a `+`-prefixed phone number picks its own medium, and any other username the
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an
 unknown username as it answers a known one: with `ExpiredCodeException` until `ForgotPassword` was
-called for it, and with `CodeMismatchException` afterwards. With `LEGACY`, or when the setting is
+called for it, and with `CodeMismatchException` afterwards. Both answer a disabled user, and one without a
+verified email address or phone number, in the same way. With `LEGACY`, or when the setting is
 omitted, an unknown username returns
 `UserNotFoundException`. See [AWS's user-existence error behavior](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-managing-errors.html).
 
