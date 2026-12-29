@@ -538,6 +538,7 @@ import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
 import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.sagemaker.SageMakerDomainService;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess;
 import io.floci.aws.services.sagemaker.SageMakerModelPackageGroupService;
 import io.floci.aws.services.sagemaker.SageMakerNotebookService;
 import io.floci.aws.services.sagemaker.SageMakerService;
@@ -928,8 +929,10 @@ final class CfnProvisionerFixture {
                     mock(CloudFrontService.class)));
             discovered.add(new GlobalAcceleratorCfnProvisioner(mock(GlobalAcceleratorService.class)));
             discovered.add(new NetworkFirewallCfnProvisioner(mock(NetworkFirewallService.class)));
-            discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class)));
-            discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class)));
+            discovered.add(new SageMakerCfnProvisioner(mock(SageMakerService.class), mock(SageMakerKeyAccess.class),
+                    mock(CfnOperationCaller.class)));
+            discovered.add(new SageMakerDomainCfnProvisioner(mock(SageMakerDomainService.class),
+                    mock(SageMakerKeyAccess.class), mock(CfnOperationCaller.class)));
             discovered.add(new SageMakerNamedResourceCfnProvisioner(mock(SageMakerNotebookService.class),
                     mock(SageMakerModelPackageGroupService.class), mock(CfnOperationCaller.class), access));
             discovered.add(new DmsCfnProvisioner(mock(DmsService.class), mock(DmsKeyAccess.class),

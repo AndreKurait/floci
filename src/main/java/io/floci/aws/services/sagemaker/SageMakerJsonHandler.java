@@ -17,16 +17,18 @@ public class SageMakerJsonHandler {
     private final SageMakerNotebookService notebooks;
     private final SageMakerModelPackageGroupService groups;
     private final SageMakerAsyncInference asyncInference;
+    private final SageMakerKeyAccess keys;
 
     @Inject
     public SageMakerJsonHandler(SageMakerService service, SageMakerDomainService domainService,
                                 SageMakerNotebookService notebooks, SageMakerModelPackageGroupService groups,
-                                SageMakerAsyncInference asyncInference) {
+                                SageMakerAsyncInference asyncInference, SageMakerKeyAccess keys) {
         this.service = service;
         this.domainService = domainService;
         this.notebooks = notebooks;
         this.groups = groups;
         this.asyncInference = asyncInference;
+        this.keys = keys;
     }
 
     public Response handle(String action, JsonNode request, String region, Caller caller) {
@@ -39,16 +41,19 @@ public class SageMakerJsonHandler {
             case "DescribeEndpointConfig" -> service.describeEndpointConfig(request, region);
             case "DeleteEndpointConfig" -> service.deleteEndpointConfig(request, region);
             case "ListEndpointConfigs" -> service.listEndpointConfigs(request, region);
-            case "CreateEndpoint" -> started(service.createEndpoint(request, region), request, region);
+            case "CreateEndpoint" -> started(service.createEndpoint(request, region, keys.by(caller, action)),
+                    request, region);
             case "DescribeEndpoint" -> service.describeEndpoint(request, region);
             case "DeleteEndpoint" -> service.deleteEndpoint(request, region);
             case "ListEndpoints" -> service.listEndpoints(request, region);
-            case "UpdateEndpoint" -> started(service.updateEndpoint(request, region), request, region);
-            case "CreateTrainingJob" -> service.createTrainingJob(request, region);
+            case "UpdateEndpoint" -> started(service.updateEndpoint(request, region, keys.by(caller, action)),
+                    request, region);
+            case "CreateTrainingJob" -> service.createTrainingJob(request, region,
+                    keys.ofTrainingJob(caller, SageMakerService.text(request, "RoleArn")));
             case "DescribeTrainingJob" -> service.describeTrainingJob(request, region);
             case "ListTrainingJobs" -> service.listTrainingJobs(request, region);
             case "StopTrainingJob" -> service.stopTrainingJob(request, region);
-            case "CreateDomain" -> domainService.createDomain(request, region);
+            case "CreateDomain" -> domainService.createDomain(request, region, keys.by(caller, action));
             case "DescribeDomain" -> domainService.describeDomain(request, region);
             case "ListDomains" -> domainService.listDomains(request, region);
             case "UpdateDomain" -> domainService.updateDomain(request, region);

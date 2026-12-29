@@ -642,6 +642,9 @@ BEDROCK_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-kms-permissions
 # What Amazon Redshift does with the AWS KMS key of an encrypted cluster, and the encryption context of its requests:
 # the AWS KMS developer guide's page, as tools/aws/fetch_redshift_kms_permissions.py copies it.
 REDSHIFT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/redshift-kms-permissions.json"
+# What the caller of an Amazon SageMaker AI operation needs of AWS KMS for the key it names: the developer guide's API
+# permissions reference, as tools/aws/fetch_sagemaker_kms_permissions.py copies it.
+SAGEMAKER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sagemaker-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2740,6 +2743,13 @@ def load_redshift_kms_permissions(source: Path = REDSHIFT_KMS_PERMISSIONS) -> di
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_sagemaker_kms_permissions(source: Path = SAGEMAKER_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS KMS part of the Amazon SageMaker AI developer guide's API permissions reference, with what the
+    guide says of the grant for a training job's volume. The file is required: without it a caller could have SageMaker
+    encrypt with any key it names."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_dms_kms_permissions(source: Path = DMS_KMS_PERMISSIONS) -> dict:
     """The vendored AWS DMS user guide's AWS KMS permissions of whoever uses DMS with a customer managed key, with what
     DMS encrypts with it and the kind of key it takes. The file is required: without it a caller could have DMS encrypt
@@ -3313,6 +3323,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
             **bedrock_forwarded(documents, load_bedrock_kms_permissions(), via_services),
             **redshift_forwarded(documents, load_redshift_kms_permissions(), via_services),
+            **sagemaker_forwarded(documents, load_sagemaker_kms_permissions(), via_services),
             **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
             **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
                                      {"elasticache": load_elasticache_kms_permissions()}),
@@ -7213,10 +7224,11 @@ def role_keys(documents: list[dict], source: dict, model: dict | None = None) ->
 
 
 def resource_role_keys(documents: list[dict]) -> dict[str, dict[str, list[dict]]]:
-    """The requests of every resource whose own role uses its key: a pipe's (`role_keys`) and a gateway's
-    (`agentcore_role_keys`)."""
+    """The requests of every resource whose own role uses its key: a pipe's (`role_keys`), a gateway's
+    (`agentcore_role_keys`) and a training job's (`sagemaker_role_keys`)."""
     return {**agentcore_role_keys(documents, load_agentcore_kms_permissions()),
-            **role_keys(documents, load_pipes_kms_permissions())}
+            **role_keys(documents, load_pipes_kms_permissions()),
+            **sagemaker_role_keys(documents, load_sagemaker_kms_permissions())}
 
 
 def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
@@ -9691,6 +9703,110 @@ def redshift_forwarded(documents: list[dict], source: dict, via_services: dict[s
                 name: _undocumented_uses(by_name, shared, endpoint, kind)
                 for name in called(kind, "redshift-serverless", serverless, member)}
     return {namespace: dict(sorted(operations.items())) for namespace, operations in found.items()}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names SageMaker, the Service Reference's name of a training
+# job, the request that makes an endpoint's configuration with botocore's name of the key it gives, and what botocore
+# says of that key.
+SAGEMAKER_VIA_SERVICE_NAME = "Amazon SageMaker AI"
+SAGEMAKER_JOB = "training-job"
+SAGEMAKER_CONFIG = "CreateEndpointConfig"
+SAGEMAKER_KEY_MEMBER = "KmsKeyId"
+SAGEMAKER_KEY_POLICY_RE = re.compile(r"<p>The KMS key policy must grant permission to the IAM role that you specify in "
+                                     r"your (?P<operations><code>\w+</code>(?:, <code>\w+</code>)*) requests\.")
+
+
+def sagemaker_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                        models=None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon SageMaker AI makes as the caller on the key a request, or the endpoint configuration
+    it names, gives a volume or a domain, for each operation of botocore's model (`models` reads one by its name,
+    `_botocore_model` unless given).
+
+    The developer guide's API permissions reference says which permissions (`source`,
+    `load_sagemaker_kms_permissions`), and spells one of them in letters of another case than the Service Reference,
+    whose name is taken: IAM compares an action's name without regard to case. It lists nothing of AWS KMS for the
+    request that gives an endpoint another configuration. Botocore's documentation of the configuration's key names that
+    request beside the one that makes an endpoint, as those whose permission the key's policy has to grant, so it needs
+    the same.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of SageMaker's row in the AWS KMS guide (`via_services`, `load_via_services`), which is the name its
+    requests are signed for. The grant for a training job's volume has the operations the guide lists
+    (`_sagemaker_volume_grant`); what the job's role needs in the caller's place is `sagemaker_role_keys`'s. No page
+    says anything else of the requests (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than botocore's signing name, an operation botocore doesn't know, other words on the key of a
+    configuration, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "sagemaker" not in by_name or "kms" not in by_name:
+        return {}
+    read = models or _botocore_model
+    model = read("sagemaker")
+    signing_name = model["metadata"].get("signingName", model["metadata"]["endpointPrefix"])
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(SAGEMAKER_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != signing_name:
+        raise ValueError(f"the AWS KMS guide gives SageMaker the ViaService value "
+                         f"{via_services.get(SAGEMAKER_VIA_SERVICE_NAME)}, not one of {signing_name}")
+    spelled = {f"kms:{action['Name']}".lower(): f"kms:{action['Name']}" for action in by_name["kms"]["Actions"]}
+    needed = {operation: [spelled.get(action.lower(), action) for action in row["actions"]]
+              for operation, row in source["operations"].items()}
+    if not needed or not set(needed) <= set(model["operations"]):
+        raise ValueError(f"the SageMaker guide gives {sorted(needed)} permissions of AWS KMS, not each an operation of "
+                         f"botocore's")
+    asked = model["shapes"][model["operations"][SAGEMAKER_CONFIG]["input"]["shape"]]["members"]
+    policy = SAGEMAKER_KEY_POLICY_RE.search(asked[SAGEMAKER_KEY_MEMBER].get("documentation", ""))
+    held = re.findall(r"<code>(\w+)</code>", policy.group("operations")) if policy else []
+    listed = [operation for operation in held if operation in needed]
+    if len(listed) != 1 or not set(held) <= set(model["operations"]):
+        raise ValueError(f"botocore says of the key of {SAGEMAKER_CONFIG} that its policy grants {held}, not one of "
+                         f"the operations the guide lists beside others of botocore's")
+    needed.update(dict.fromkeys(held, needed[listed[0]]))
+    found = {operation: _undocumented_uses(by_name, needed[operation], via.group("endpoint"),
+                                           f"SageMaker's {operation}")
+             for operation in sorted(needed)}
+    grant = _sagemaker_volume_grant(source, read("kms"))
+    found[grant["operation"]][0]["request"]["Operations"] = list(grant["allows"])
+    return {"sagemaker": found}
+
+
+def _sagemaker_volume_grant(source: dict, kms: dict) -> dict:
+    """What SageMaker's guide says of the grant for the volume of a training job (`source`), which has to be what the
+    API permissions reference requires for the operation where the job's role has no permission for it, and to allow
+    operations botocore's model of AWS KMS (`kms`) knows."""
+    grant = source["volumeGrant"]
+    row = source["operations"].get(grant["operation"], {})
+    if not row.get("orRole") or [*row["actions"], grant["action"]] != [CREATE_GRANT, CREATE_GRANT] \
+            or not set(grant["allows"]) <= set(kms["shapes"]["GrantOperation"]["enum"]):
+        raise ValueError(f"the SageMaker guide gives the volume of a training job {grant}, not a grant its operation "
+                         f"needs of the caller or the role")
+    return grant
+
+
+def sagemaker_role_keys(documents: list[dict], source: dict, models=None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request Amazon SageMaker AI makes as the execution role of a training job on the key of the job's
+    volume, as `role_keys` gives a pipe's: the grant the developer guide says it creates with that role before it tries
+    the caller's credentials (`source`, `load_sagemaker_kms_permissions`).
+
+    The guide says that the request comes through no service, so it carries no `ViaService` key. The grant has the
+    operations the guide lists, and no page says anything else of it (`_undocumented_uses`).
+
+    An operation the Service Reference gives no training job, or a grant `_sagemaker_volume_grant` refuses, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "sagemaker" not in by_name or "kms" not in by_name:
+        return {}
+    read = models or _botocore_model
+    grant, metadata = _sagemaker_volume_grant(source, read("kms")), read("sagemaker")["metadata"]
+    kinds = _action_and_types(by_name, f"sagemaker:{grant['operation']}")[1]
+    if SAGEMAKER_JOB not in kinds:
+        raise ValueError(f"the Service Reference gives {grant['operation']} the resource types {kinds}, no "
+                         f"{SAGEMAKER_JOB}")
+    uses = _undocumented_uses(by_name, [grant["action"]], metadata.get("signingName", metadata["endpointPrefix"]),
+                              f"the role of a {SAGEMAKER_JOB}")
+    for use in uses:
+        use.pop("viaService", None)
+        use["request"]["Operations"] = list(grant["allows"])
+    return {"sagemaker": {SAGEMAKER_JOB: uses}}
 
 
 # How the AWS KMS guide's table of `kms:ViaService` values names DMS, the CloudFormation type whose handlers name AWS
@@ -14797,6 +14913,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_codeartifact_kms_permissions
                 import fetch_bedrock_kms_permissions
                 import fetch_redshift_kms_permissions
+                import fetch_sagemaker_kms_permissions
                 import fetch_dms_kms_permissions
                 import fetch_dsql_kms_permissions
                 import fetch_opensearch_kms_permissions
@@ -14890,6 +15007,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_bedrock_kms_permissions.fetch_all, "Amazon Bedrock user guide"),
                     (REDSHIFT_KMS_PERMISSIONS, load_redshift_kms_permissions(), fetch_redshift_kms_permissions,
                      fetch_redshift_kms_permissions.fetch_all, "AWS KMS developer guide"),
+                    (SAGEMAKER_KMS_PERMISSIONS, load_sagemaker_kms_permissions(), fetch_sagemaker_kms_permissions,
+                     fetch_sagemaker_kms_permissions.fetch_all, "Amazon SageMaker AI developer guide"),
                     (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
                      fetch_dms_kms_permissions.fetch_all, "AWS DMS user guide"),
                     (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,

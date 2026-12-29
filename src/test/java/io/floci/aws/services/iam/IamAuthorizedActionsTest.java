@@ -351,6 +351,24 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock:DeleteGuardrail"));
     }
 
+    /** SageMaker's API permissions reference, and for an update of an endpoint botocore's words on the key. */
+    @Test
+    void theOperationsThatGiveSageMakerAKeyNeedWhatItsReferenceLists() {
+        Map<String, List<String>> expected = Map.of(
+                "CreateDomain", List.of("kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey",
+                        "kms:GenerateDataKeyWithoutPlaintext"),
+                "CreateEndpoint", List.of("kms:CreateGrant"), "UpdateEndpoint", List.of("kms:CreateGrant"),
+                "CreateTrainingJob", List.of("kms:CreateGrant"),
+                "CreateNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "StartNotebookInstance", List.of("kms:DescribeKey", "kms:CreateGrant"),
+                "DeleteNotebookInstance", List.of("kms:DescribeKey"));
+        expected.forEach((operation, actions) -> {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("sagemaker:" + operation);
+            assertEquals(actions, uses.stream().map(IamAuthorizedActions.Forwarded::action).toList(), operation);
+            assertTrue(uses.stream().allMatch(use -> "sagemaker".equals(use.endpoint())), operation);
+        });
+    }
+
     /** AWS's handlers of a Redshift cluster, an integration and a serverless namespace need these on the key. */
     @Test
     void theOperationsThatGiveRedshiftAKeyNeedTheKeyActionsOfItsHandlers() {
@@ -417,6 +435,21 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.roleKey("pipes:pipe").stream()
                         .map(IamAuthorizedActions.Forwarded::action).toList());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
+    }
+
+    /** SageMaker "calls CreateGrant directly with the execution role, not through another AWS service", says AWS. */
+    @Test
+    void theRoleOfATrainingJobMakesTheGrantOfItsVolumeThroughNoService() {
+        IamAuthorizedActions.Forwarded role = IamAuthorizedActions.roleKey("sagemaker:training-job").getFirst();
+        IamAuthorizedActions.Forwarded caller =
+                IamAuthorizedActions.forwarded("sagemaker:CreateTrainingJob").getFirst();
+        assertEquals("kms:CreateGrant", role.action());
+        assertNull(role.viaService());
+        assertFalse(role.unknown().contains("kms:ViaService"));
+        assertEquals("kms:ViaService", caller.viaService());
+        assertEquals(List.of("Encrypt", "Decrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKeyWithoutPlaintext",
+                "CreateGrant"), role.members().get("Operations"));
+        assertEquals(role.members(), caller.members());
     }
 
     /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */

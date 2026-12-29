@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Request;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.FakeSageMakerContainer;
@@ -100,7 +101,7 @@ class SageMakerAsyncInferenceIamIntegrationTest {
                    "ClientConfig": {"MaxConcurrentInvocationsPerInstance": 1}}}
                 """.formatted(name, success, error)), REGION);
         service.createEndpoint(MAPPER.readTree("""
-                {"EndpointName": "%1$s", "EndpointConfigName": "%1$s"}""".formatted(name)), REGION);
+                {"EndpointName": "%1$s", "EndpointConfigName": "%1$s"}""".formatted(name)), REGION, KeyUse.UNASKED);
         EndpointResource run = service.endpoint(REGION, name).orElseThrow();
         EndpointResource served = container.endpoint(name);
         run.endpointStatus = served.endpointStatus;

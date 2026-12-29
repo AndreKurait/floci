@@ -53,8 +53,12 @@ public class ForwardedRequestAuthorizer {
         record Signer(String authorization) implements Caller {
         }
 
-        /** The role an integration or a task calls the service as. */
-        record Role(String roleArn) implements Caller {
+        /**
+         * The role an integration or a task calls the service as, or, where the request is made {@code directly}, one
+         * whose credentials the service has and sends it with, so that it comes through no service and has none of the
+         * keys of a request made with a forward access session.
+         */
+        record Role(String roleArn, boolean directly) implements Caller {
         }
 
         /**
@@ -78,7 +82,11 @@ public class ForwardedRequestAuthorizer {
         }
 
         static Caller role(String roleArn) {
-            return new Role(roleArn);
+            return new Role(roleArn, false);
+        }
+
+        static Caller directRole(String roleArn) {
+            return new Role(roleArn, true);
         }
 
         static Caller session(CallerContext policies, IamService.CallerArns session) {
@@ -199,6 +207,9 @@ public class ForwardedRequestAuthorizer {
             Optional<String> refusal = switch (caller) {
                 case Caller.Signer signer -> iamEnforcementFilter.forwardedRefusal(signer.authorization(), use,
                         target.get(), region, request);
+                case Caller.Role role when role.directly() -> roleAccess.refusal(role.roleArn(), use.action(),
+                        target.get(), region, directKeys(use, target.get(), region,
+                                AwsArnUtils.parse(role.roleArn()).accountId(), request), request);
                 case Caller.Role role -> roleAccess.forwardedRefusal(role.roleArn(), use, target.get(),
                         region, request);
                 case Caller.Session session -> roleAccess.forwardedSessionRefusal(session.policies(),
@@ -332,15 +343,22 @@ public class ForwardedRequestAuthorizer {
     }
 
     /**
-     * Why the policy of {@code target} refuses {@code service} the request, which it makes itself: with the keys the
-     * request carries and those the resource gives it, but not those of a request made for a principal.
+     * The keys of a request sent with its sender's own credentials: those it carries and those the resource gives it,
+     * but not those of a request made for a principal.
      */
-    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target, String region,
-                                            String account, JsonNode request) {
+    private Map<String, List<String>> directKeys(Forwarded use, String target, String region, String account,
+                                                 JsonNode request) {
         Map<String, List<String>> keys = conditions.withResourceContext(
                 conditions.carriedConditions(use, request, region, account), use.action(), target);
+        return keys == null ? Map.of() : keys;
+    }
+
+    /** Why the policy of {@code target} refuses {@code service} the request, which it makes itself. */
+    private Optional<String> serviceRefusal(Caller.Service service, Forwarded use, String target, String region,
+                                            String account, JsonNode request) {
         return serviceCalls.authorize(service.principal(), use.action(), target, service.sourceArn(),
-                service.sourceAccount(), keys == null ? Map.of() : keys) == IamPolicyEvaluator.Decision.ALLOW
+                service.sourceAccount(), directKeys(use, target, region, account, request))
+                == IamPolicyEvaluator.Decision.ALLOW
                 ? Optional.empty()
                 : Optional.of(AccessDeniedMessages.notAuthorized(ServicePrincipals.of(service.principal()),
                         use.action(), target, PolicyType.RESOURCE_BASED_POLICY.noAllow(use.action())));

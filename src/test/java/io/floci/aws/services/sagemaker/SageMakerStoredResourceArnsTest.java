@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfileResource;
 import org.junit.jupiter.api.Test;
@@ -44,7 +45,7 @@ class SageMakerStoredResourceArnsTest {
                 new RegionResolver("us-east-1", ACCOUNT), mapper, Clock.systemUTC());
         String domainId = domains.createDomain(mapper.readTree("""
                 {"DomainName":"studio","AuthMode":"IAM","DefaultUserSettings":{}}
-                """), TARGET_REGION).path("DomainId").asText();
+                """), TARGET_REGION, KeyUse.UNASKED).path("DomainId").asText();
         String alice = domains.createUserProfile(mapper.readTree("""
                 {"DomainId":"%s","UserProfileName":"Alice"}
                 """.formatted(domainId)), TARGET_REGION).path("UserProfileArn").asText();

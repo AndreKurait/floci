@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.VolumeKey;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -20,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +44,7 @@ import static org.mockito.Mockito.verify;
 class SageMakerServiceTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "111111111111";
+    private static final VolumeKey ANY_KEY = (jobArn, key) -> Optional.empty();
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -84,11 +88,11 @@ class SageMakerServiceTest {
                 """), "us-east-1").path("EndpointConfigArn").asString();
         String endpoint = service.createEndpoint(mapper.readTree("""
                 {"EndpointName":"same","EndpointConfigName":"same","Tags":[{"Key":"kind","Value":"endpoint"}]}
-                """), "us-east-1").path("EndpointArn").asString();
+                """), "us-east-1", KeyUse.UNASKED).path("EndpointArn").asString();
         String job = service.createTrainingJob(mapper.readTree("""
                 {"TrainingJobName":"same","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"Tags":[{"Key":"kind","Value":"job"}]}
-                """), "us-east-1").path("TrainingJobArn").asString();
+                """), "us-east-1", ANY_KEY).path("TrainingJobArn").asString();
 
         assertEquals(Map.of("kind", "model"), service.storedTags(model));
         assertEquals(Map.of("kind", "config"), service.storedTags(config));
@@ -141,7 +145,7 @@ class SageMakerServiceTest {
                 job.set("VpcConfig", vpc);
             }
             service.createModel(model, "us-east-1");
-            service.createTrainingJob(job, "us-east-1");
+            service.createTrainingJob(job, "us-east-1", ANY_KEY);
 
             JsonNode expected = inVpc ? vpc : MissingNode.getInstance();
             assertEquals(expected, service.describeModel(model, "us-east-1").path("VpcConfig"));
@@ -397,7 +401,7 @@ class SageMakerServiceTest {
                     {"TrainingJobName":"%s",
                      "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                      "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
-                    """.formatted(name)), "us-east-1");
+                    """.formatted(name)), "us-east-1", ANY_KEY);
         }
         JsonNode filtered = service.listTrainingJobs(mapper.readTree("{\"NameContains\":\"job-\"}"), "us-east-1");
         assertEquals(2, filtered.path("TrainingJobSummaries").size());
@@ -427,11 +431,41 @@ class SageMakerServiceTest {
                 {"TrainingJobName":"with-role","RoleArn":"arn:aws:iam::000000000000:role/train",
                  "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
-                """), "us-east-1");
+                """), "us-east-1", ANY_KEY);
 
         assertEquals("arn:aws:iam::000000000000:role/train", jobs.scan(key -> true).get(0).roleArn);
         assertEquals("arn:aws:iam::000000000000:role/train", service.describeTrainingJob(
                 mapper.readTree("{\"TrainingJobName\":\"with-role\"}"), "us-east-1").path("RoleArn").asString());
+    }
+
+    // Catches: a key AWS refuses at the call, "SageMaker AI checks the key format, Region ... when you call
+    // CreateTrainingJob", stored for the volume of a job that runs.
+    @Test
+    void theKeyOfATrainingJobsVolumeIsNoAliasAndNotOfAnotherRegion() {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        String alias = "VolumeKmsKeyId can not be Key Alias";
+        Map<String, String> refused = Map.of("alias/volumes", alias,
+                "arn:aws:kms:us-east-1:111111111111:alias/volumes", alias,
+                "arn:aws:kms:eu-west-1:000000000000:key/1234abcd", "Cross-region keys are not supported");
+        refused.forEach((key, message) -> {
+            AwsException refusal = assertThrows(AwsException.class,
+                    () -> service.createTrainingJob(keyed(key), "us-east-1", ANY_KEY), key);
+            assertEquals("ValidationException", refusal.getErrorCode());
+            assertEquals(message, refusal.getMessage());
+        });
+        assertTrue(jobs.scan(key -> true).isEmpty());
+        for (String key : List.of("1234abcd", "arn:aws:kms:us-east-1:111111111111:key/1234abcd")) {
+            service.createTrainingJob(keyed(key), "us-east-1", ANY_KEY);
+        }
+        assertEquals(2, jobs.scan(key -> true).size());
+    }
+
+    private JsonNode keyed(String key) {
+        return mapper.readTree("""
+                {"TrainingJobName":"keyed-%s","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"ResourceConfig":{"VolumeKmsKeyId":"%s"}}
+                """.formatted(key.length(), key));
     }
 
     @Test
@@ -443,7 +477,7 @@ class SageMakerServiceTest {
                  "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
                 """;
-        service.createTrainingJob(mapper.readTree(request), "us-east-1");
+        service.createTrainingJob(mapper.readTree(request), "us-east-1", ANY_KEY);
         TrainingJobResource run = jobs.scan(key -> true).get(0);
 
         run.trainingJobStatus = "Completed";
@@ -458,7 +492,7 @@ class SageMakerServiceTest {
         assertThrows(AwsException.class, () -> describeStatus(service, "reset-job"));
 
         // A same-named job created after the reset is not overwritten by the old run.
-        service.createTrainingJob(mapper.readTree(request), "us-east-1");
+        service.createTrainingJob(mapper.readTree(request), "us-east-1", ANY_KEY);
         TrainingJobResource recreated = jobs.scan(key -> true).get(0);
         run.creationTime = recreated.creationTime - 1;
         assertFalse(service.updateTrainingJob(run));
@@ -592,7 +626,7 @@ class SageMakerServiceTest {
         verify(manager).startEndpointAsync(restoreRun.capture(), eq(service));
 
         service.updateEndpoint(mapper.readTree("""
-                {"EndpointName":"demo-ep","EndpointConfigName":"demo-cfg"}"""), "us-east-1");
+                {"EndpointName":"demo-ep","EndpointConfigName":"demo-cfg"}"""), "us-east-1", KeyUse.UNASKED);
         restoreRun.getValue().endpointStatus = "InService";
         restoreRun.getValue().invokeHost = "172.17.0.9";
 
@@ -615,14 +649,14 @@ class SageMakerServiceTest {
         service.createEndpointConfig(mapper.readTree(config.formatted(async)), "us-east-1");
         JsonNode endpoint = mapper.readTree("""
                 {"EndpointName": "e", "EndpointConfigName": "c"}""");
-        service.createEndpoint(endpoint, "us-east-1");
+        service.createEndpoint(endpoint, "us-east-1", KeyUse.UNASKED);
 
         service.deleteEndpointConfig(mapper.readTree("{\"EndpointConfigName\": \"c\"}"), "us-east-1");
         service.createEndpointConfig(mapper.readTree(config.formatted("")), "us-east-1");
 
         assertEquals("s3://results/out", service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow())
                 .orElseThrow().path("OutputConfig").path("S3OutputPath").stringValue());
-        service.updateEndpoint(endpoint, "us-east-1");
+        service.updateEndpoint(endpoint, "us-east-1", KeyUse.UNASKED);
         assertTrue(service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow()).isEmpty());
     }
 

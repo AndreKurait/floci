@@ -11,6 +11,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfileResource;
 import io.floci.core.storage.StorageBackend;
@@ -68,7 +69,8 @@ public class SageMakerDomainService {
         this.clock = clock;
     }
 
-    public synchronized ObjectNode createDomain(JsonNode request, String region) {
+    /** Makes a domain whose volumes {@code keyUse} admits the request's key for. */
+    public synchronized ObjectNode createDomain(JsonNode request, String region, KeyUse keyUse) {
         String name = SageMakerService.required(request, "DomainName");
         validateResourceName(name, "DomainName");
         String authMode = SageMakerService.required(request, "AuthMode");
@@ -95,6 +97,11 @@ public class SageMakerDomainService {
             domain.domainId = "d-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         } while (domain(account, region, domain.domainId).isPresent());
         domain.domainArn = arn(region, account, "domain/" + domain.domainId);
+        domain.homeEfsFileSystemKmsKeyId = SageMakerService.text(request, "HomeEfsFileSystemKmsKeyId");
+        domain.kmsKeyId = SageMakerService.text(request, "KmsKeyId");
+        // "This parameter has been deprecated. Use KmsKeyId", so where it is given alone it is the key.
+        keyUse.requireNamed(domain.domainArn, domain.kmsKeyId == null || domain.kmsKeyId.isBlank()
+                ? domain.homeEfsFileSystemKmsKeyId : domain.kmsKeyId);
         domain.domainName = name;
         domain.authMode = authMode;
         domain.status = "InService";
@@ -105,8 +112,6 @@ public class SageMakerDomainService {
         domain.vpcId = SageMakerService.text(request, "VpcId");
         domain.subnetIds = strings(request.path("SubnetIds"));
         domain.appNetworkAccessType = accessType == null ? "PublicInternetOnly" : accessType;
-        domain.homeEfsFileSystemKmsKeyId = SageMakerService.text(request, "HomeEfsFileSystemKmsKeyId");
-        domain.kmsKeyId = SageMakerService.text(request, "KmsKeyId");
         domain.appSecurityGroupManagement = SageMakerService.text(request, "AppSecurityGroupManagement");
         domain.homeEfsFileSystemCreation = defaultValue(request, "HomeEfsFileSystemCreation", "Enabled");
         domain.tagPropagation = defaultValue(request, "TagPropagation", "DISABLED");

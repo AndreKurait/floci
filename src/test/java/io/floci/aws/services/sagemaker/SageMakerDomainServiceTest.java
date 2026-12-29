@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfileResource;
 import io.floci.core.storage.InMemoryStorage;
@@ -45,7 +46,7 @@ class SageMakerDomainServiceTest {
     private String aliceInEuWest1(SageMakerDomainService service) throws Exception {
         String domainId = service.createDomain(mapper.readTree("""
                 {"DomainName":"studio","AuthMode":"IAM","DefaultUserSettings":{}}
-                """), "eu-west-1").path("DomainId").asText();
+                """), "eu-west-1", KeyUse.UNASKED).path("DomainId").asText();
         return service.createUserProfile(mapper.readTree("""
                 {"DomainId":"%s","UserProfileName":"Alice","Tags":[{"Key":"team","Value":"a"}]}
                 """.formatted(domainId)), "eu-west-1").path("UserProfileArn").asText();
@@ -89,7 +90,7 @@ class SageMakerDomainServiceTest {
                 new RegionResolver(REGION, "000000000000"), mapper, clock);
         String domainId = service.createDomain(mapper.readTree("""
                 {"DomainName":"cursor-domain","AuthMode":"IAM","DefaultUserSettings":{}}
-                """), REGION).path("DomainId").asText();
+                """), REGION, KeyUse.UNASKED).path("DomainId").asText();
         List<String> profiles = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             now.addAndGet(1_000);

@@ -3991,6 +3991,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   cluster's: see [KMS keys](redshift.md#kms-keys). A Redshift Serverless namespace takes a cluster's, as its own handlers
   list every action on a key; nothing says which encryption context those requests have: see
   [KMS keys](redshift-serverless.md#kms-keys).
+  Amazon SageMaker's come from its API permissions reference, for a domain, an endpoint, a training job and a notebook
+  instance: see [KMS keys](sagemaker.md#kms-keys).
   Amazon Bedrock's for a guardrail come from its user guide, which lists them for whoever creates and manages one and
   for whoever uses it. The handlers of `AWS::Bedrock::Guardrail` and `AWS::Bedrock::GuardrailVersion` say which of them
   a create, an update, a version and a read need: see [Guardrail KMS keys](bedrock.md#guardrail-kms-keys).

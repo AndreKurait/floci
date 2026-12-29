@@ -13,6 +13,9 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.VolumeKey;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -290,7 +293,8 @@ public class SageMakerService {
         }, "EndpointConfigs");
     }
 
-    public synchronized ObjectNode createEndpoint(JsonNode request, String region) {
+    /** Makes an endpoint whose volumes {@code keyUse} admits the configuration's key for. */
+    public synchronized ObjectNode createEndpoint(JsonNode request, String region, KeyUse keyUse) {
         String name = required(request, "EndpointName");
         if (endpoint(region, name).isPresent()) {
             throw new AwsException("ValidationException", "Cannot create already existing endpoint \"" + name + "\".", 400);
@@ -301,6 +305,7 @@ public class SageMakerService {
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
         ep.endpointArn = arn(region, SageMakerResourceType.ENDPOINT.prefix() + name);
+        keyUse.requireNamed(ep.endpointArn, volumeKey(config));
         ep.endpointConfigName = cfgName;
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
@@ -317,12 +322,19 @@ public class SageMakerService {
         return out;
     }
 
-    public synchronized ObjectNode updateEndpoint(JsonNode request, String region) {
+    /** The key a configuration gives the volumes of its endpoints, null for none. */
+    private static String volumeKey(EndpointConfigResource config) {
+        return config.settings.get("KmsKeyId") instanceof String key ? key : null;
+    }
+
+    /** Gives an endpoint a configuration, whose key {@code keyUse} admits for its volumes. */
+    public synchronized ObjectNode updateEndpoint(JsonNode request, String region, KeyUse keyUse) {
         String name = required(request, "EndpointName");
         EndpointResource ep = endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
         String cfgName = required(request, "EndpointConfigName");
         EndpointConfigResource config = endpointConfig(region, cfgName)
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
+        keyUse.requireNamed(ep.endpointArn, volumeKey(config));
         if (ep.containerId != null) {
             endpointManager.stopEndpoint(ep);
         }
@@ -390,7 +402,8 @@ public class SageMakerService {
         }, "Endpoints");
     }
 
-    public synchronized ObjectNode createTrainingJob(JsonNode request, String region) {
+    /** Starts a training job, or fails it where {@code volumeKey} gives a reason for its {@code VolumeKmsKeyId}. */
+    public synchronized ObjectNode createTrainingJob(JsonNode request, String region, VolumeKey volumeKey) {
         String name = required(request, "TrainingJobName");
         if (trainingJob(region, name).isPresent()) {
             throw new AwsException("ResourceInUse", "Training job already exists: " + name, 400);
@@ -407,6 +420,11 @@ public class SageMakerService {
             if (s3DataSource.isObject()) {
                 validateS3Uri(text(s3DataSource, "S3Uri"), "InputDataConfig[].DataSource.S3DataSource.S3Uri");
             }
+        }
+        String key = text(request.path("ResourceConfig"), "VolumeKmsKeyId");
+        boolean keyed = key != null && !key.isBlank();
+        if (keyed) {
+            validateVolumeKey(key, region);
         }
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = name;
@@ -425,11 +443,40 @@ public class SageMakerService {
         job.vpcConfig = vpcConfig(request);
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
+        Optional<String> failure = keyed ? volumeKey.failure(job.trainingJobArn, key) : Optional.empty();
+        if (failure.isPresent()) {
+            job.trainingJobStatus = "Failed";
+            job.secondaryStatus = "Failed";
+            job.failureReason = failure.get();
+            job.trainingEndTime = job.creationTime;
+        }
         trainingJobStore.put(regionKey(region, name), job);
-        trainingRunner.runAsync(job, this);
+        if (failure.isEmpty()) {
+            trainingRunner.runAsync(job, this);
+        }
         ObjectNode out = mapper.createObjectNode();
         out.put("TrainingJobArn", job.trainingJobArn);
         return out;
+    }
+
+    /**
+     * Refuses the key of a training job's volume for what the developer guide says SageMaker checks when it is called,
+     * the key's format and Region, in the words of its
+     * <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training-troubleshoot.html">list of
+     * errors</a>.
+     */
+    private static void validateVolumeKey(String key, String region) {
+        String resource = key;
+        if (AwsArnUtils.isArnFor(key, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(key);
+            if (!region.equals(arn.region())) {
+                throw validation("Cross-region keys are not supported");
+            }
+            resource = arn.resource();
+        }
+        if (resource.startsWith(KmsResourceType.ALIAS.prefix())) {
+            throw validation("VolumeKmsKeyId can not be Key Alias");
+        }
     }
 
     public ObjectNode describeTrainingJob(JsonNode request, String region) {

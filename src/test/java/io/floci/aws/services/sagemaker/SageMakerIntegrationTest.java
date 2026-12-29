@@ -1,5 +1,6 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -10,10 +11,12 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.sagemaker.SageMakerClient;
 import software.amazon.awssdk.services.sagemaker.model.ListModelsResponse;
 
 import java.net.URI;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
@@ -70,6 +73,48 @@ class SageMakerIntegrationTest {
     void trainingJobValidationErrorsUseAwsJsonErrorShape() {
         post("SageMaker.CreateTrainingJob", "{\"TrainingJobName\":\"bad\"}")
                 .then().statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    // Catches: a training job run with a key of its volume that isn't there or is disabled, IAM enforcement being off.
+    @Test
+    void aTrainingJobFailsForAKeyOfItsVolumeThatCannotBeUsed() {
+        String missing = "00000000-0000-0000-0000-000000000000";
+        String disabled;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "000000000000", Region.US_EAST_1)) {
+            String key = kms.createKey().keyMetadata().arn();
+            kms.disableKey(disable -> disable.keyId(key));
+            disabled = key;
+        }
+        Map<String, String> reasons = Map.of(missing, "KMS Key not found",
+                disabled, "Unable to use KMS key " + disabled + ", please check KMS key state");
+        reasons.forEach((key, reason) -> {
+            String job = "keyed-" + Long.toString(System.nanoTime(), 36);
+            post("SageMaker.CreateTrainingJob", """
+                    {"TrainingJobName":"%s","AlgorithmSpecification":{"TrainingImage":"registry.example/trains:1"},
+                     "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"ResourceConfig":{"VolumeKmsKeyId":"%s"}}
+                    """.formatted(job, key)).then().statusCode(200);
+            post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then()
+                    .statusCode(200).body("TrainingJobStatus", equalTo("Failed"))
+                    .body("FailureReason", equalTo(reason));
+        });
+    }
+
+    // Catches: a key given as an alias or one of another Region taken for a training job's volume.
+    @Test
+    void theKeyOfATrainingJobsVolumeIsNoAliasAndNotOfAnotherRegion() {
+        String job = "keyed-" + Long.toString(System.nanoTime(), 36);
+        Map<String, String> refusals = Map.of(
+                "alias/mine", "VolumeKmsKeyId can not be Key Alias",
+                "arn:aws:kms:us-east-1:000000000000:alias/mine", "VolumeKmsKeyId can not be Key Alias",
+                "arn:aws:kms:us-west-2:000000000000:key/00000000-0000-0000-0000-000000000000",
+                "Cross-region keys are not supported");
+        refusals.forEach((key, text) -> post("SageMaker.CreateTrainingJob", """
+                {"TrainingJobName":"%s","AlgorithmSpecification":{"TrainingImage":"registry.example/trains:1"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"ResourceConfig":{"VolumeKmsKeyId":"%s"}}
+                """.formatted(job, key)).then().statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(text)));
+        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then()
+                .statusCode(400);
     }
 
     @Test

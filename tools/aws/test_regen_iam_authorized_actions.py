@@ -11262,6 +11262,122 @@ def test_a_redshift_source_the_generator_cannot_read_fails_rather_than_dropping_
         redshift_forwarded(**changed)
 
 
+SAGEMAKER_KEY_REFERENCE = [
+    {"Name": "sagemaker", "Operations": [], "Actions": [
+        {"Name": "CreateTrainingJob", "Resources": [{"Name": "training-job"}, {"Name": "training-plan"}]}]},
+    {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
+                                key_action("GenerateDataKeyWithoutPlaintext", "kms:EncryptionContextKeys")]}]
+SAGEMAKER_KEY_NEEDS = {"CreateDomain": ["kms:CreateGrant", "kms:GenerateDataKeyWithoutPlainText"],
+                       "CreateEndpoint": ["kms:CreateGrant"], "CreateTrainingJob": ["kms:CreateGrant"]}
+SAGEMAKER_VOLUME_GRANT = {"operation": "CreateTrainingJob", "action": "kms:CreateGrant",
+                          "allows": ["Encrypt", "CreateGrant"]}
+SAGEMAKER_KEY_POLICY = ("<p>The key.</p> <p>The KMS key policy must grant permission to the IAM role that you specify "
+                        "in your <code>CreateEndpoint</code>, <code>UpdateEndpoint</code> requests. More.</p>")
+
+
+def sagemaker_model(signing="sagemaker", documentation=SAGEMAKER_KEY_POLICY,
+                    operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob", "UpdateEndpoint")):
+    return {"sagemaker": {"metadata": {"endpointPrefix": "api.sagemaker", "signingName": signing},
+                          "operations": {"CreateEndpointConfig": {"input": {"shape": "Config"}},
+                                         **{name: {} for name in operations}},
+                          "shapes": {"Config": {"members": {"KmsKeyId": {"documentation": documentation}}}}},
+            "kms": {"shapes": {"GrantOperation": {"enum": ["Decrypt", "Encrypt", "CreateGrant"]}}}}.__getitem__
+
+
+def sagemaker_source(needs=None, grant=None, roles=("CreateTrainingJob",)):
+    return {"operations": {name: {"actions": actions, "orRole": name in roles}
+                           for name, actions in (SAGEMAKER_KEY_NEEDS if needs is None else needs).items()},
+            "volumeGrant": {**SAGEMAKER_VOLUME_GRANT, **(grant or {})}}
+
+
+def sagemaker_forwarded(documents=SAGEMAKER_KEY_REFERENCE, needs=None, via=None, models=None):
+    return r.sagemaker_forwarded(
+        documents, sagemaker_source(needs),
+        {"Amazon SageMaker AI": "sagemaker.AWS_region.amazonaws.com"} if via is None else via,
+        models or sagemaker_model())
+
+
+def sagemaker_role_keys(documents=SAGEMAKER_KEY_REFERENCE, **source):
+    return r.sagemaker_role_keys(documents, sagemaker_source(**source), sagemaker_model())
+
+
+def test_what_sagemaker_encrypts_needs_what_its_reference_lists_on_the_key():
+    found = sagemaker_forwarded()
+    grant = {"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "sagemaker",
+             "request": dict.fromkeys([*r.UNDOCUMENTED_GRANT, "Operations"])}
+    # The Service Reference's spelling, and the update of an endpoint as botocore's words on the key name it.
+    assert found == {"sagemaker": {"CreateDomain": [grant, {
+        "action": "kms:GenerateDataKeyWithoutPlaintext", "type": "key", "viaService": "kms:ViaService",
+        "endpoint": "sagemaker", "undocumented": ["kms:EncryptionContextKeys"]}],
+        "CreateEndpoint": [grant], "UpdateEndpoint": [grant],
+        "CreateTrainingJob": [{**grant, "request": {**grant["request"], "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_forwarded(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_table_holds_what_a_sagemaker_key_needs():
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["forwarded"]["sagemaker"]
+    source = r.load_sagemaker_kms_permissions()["operations"]
+    assert set(vendored) == {*source, "UpdateEndpoint"}
+    assert {name: [use["action"].lower() for use in vendored[name]] for name in source} == {
+        name: [action.lower() for action in row["actions"]] for name, row in source.items()}
+
+
+def test_the_role_of_a_training_job_makes_the_grant_for_its_volume_through_no_service():
+    found = sagemaker_role_keys()
+    assert found == {"sagemaker": {"training-job": [{
+        "action": "kms:CreateGrant", "type": "key", "endpoint": "sagemaker",
+        "request": {**dict.fromkeys(r.UNDOCUMENTED_GRANT), "Operations": ["Encrypt", "CreateGrant"]}}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    assert sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[:1]) == sagemaker_role_keys(SAGEMAKER_KEY_REFERENCE[1:]) == {}
+    vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    use, = vendored["roleKeys"]["sagemaker"]["training-job"]
+    caller, = vendored["forwarded"]["sagemaker"]["CreateTrainingJob"]
+    assert use["request"]["Operations"] == r.load_sagemaker_kms_permissions()["volumeGrant"]["allows"]
+    assert caller == {**use, "viaService": "kms:ViaService"}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"roles": ()}, "not a grant its operation needs"),
+    ({"grant": {"action": "kms:RetireGrant"}}, "not a grant its operation needs"),
+    ({"grant": {"allows": ["Encrypt", "Undo"]}}, "not a grant its operation needs"),
+    ({"grant": {"operation": "CreateStudio"}}, "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:CreateGrant", "kms:Decrypt"]}},
+     "not a grant its operation needs"),
+    ({"documents": [{"Name": "sagemaker", "Operations": []}, SAGEMAKER_KEY_REFERENCE[1]]}, "the resource types"),
+])
+def test_a_grant_for_a_volume_that_its_operation_does_not_need_fails(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_role_keys(**changed)
+
+
+def test_the_vendored_sagemaker_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_sagemaker_kms_permissions(tmp_path / "sagemaker-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not one of sagemaker"),
+    ({"models": sagemaker_model(signing="studio")}, "not one of studio"),
+    ({"needs": {}}, "not each an operation"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateStudio": ["kms:CreateGrant"]}}, "not each an operation"),
+    ({"needs": {"CreateDomain": ["kms:CreateGrant"]}}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(documentation="<p>The key.</p>")}, "not one of the operations the guide lists"),
+    ({"models": sagemaker_model(operations=("CreateDomain", "CreateEndpoint", "CreateTrainingJob"))},
+     "not one of the operations the guide lists"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateTrainingJob": ["kms:GenerateDataKeyWithoutPlainText"]}},
+     "not a grant its operation needs"),
+    ({"needs": {**SAGEMAKER_KEY_NEEDS, "CreateDomain": ["kms:Sign"]}}, "kms:Sign"),
+])
+def test_a_sagemaker_source_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        sagemaker_forwarded(**changed)
+
+
 BEDROCK_KEY_REFERENCE = [
     {"Name": "bedrock", "Operations": []},
     {"Name": "kms", "Actions": [key_action("CreateGrant", "kms:GrantOperations"),
