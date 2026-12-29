@@ -1567,7 +1567,8 @@ public class AthenaService {
         String bucket = extractBucket(location);
         Map<String, List<String>> requestKeys = writeConditions(configured, bucket);
         requireS3Permission(PUT_OBJECT, bucket + "/" + extractKey(location), requestKeys);
-        for (String action : S3ObjectActions.settingActions(PUT_OBJECT, configured::header)) {
+        for (String action : S3ObjectActions.settingActions(PUT_OBJECT, configured::header, () -> s3Service.fixedAcl(
+                regionResolver.buildGlobalArn("s3", "", bucket + "/" + extractKey(location))))) {
             requireS3Permission(action, bucket + "/" + extractKey(location), requestKeys);
         }
         if (!s3Service.bucketExists(bucket)) {

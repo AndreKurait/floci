@@ -2278,7 +2278,8 @@ public class S3Controller {
         }
         Optional<RequestTagChecks> tags = RequestTagChecks.of(operation, httpHeaders::getHeaderString,
                 ResteasyRequests.queryParameters(uriInfo), null);
-        List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
+        List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString,
+                () -> s3Service.fixedAcl(regionResolver.buildGlobalArn("s3", "", bucket + "/" + key)));
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
                 S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString, clock.instant()), null,
                 s3Service.findBucketRegion(bucket).orElse(null));

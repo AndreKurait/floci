@@ -578,6 +578,9 @@ COGNITO_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cognito-kms-permissions
 # What the service principal that maintains S3 Tables' tables needs on the AWS KMS key of a new one: the Amazon S3 user
 # guide's page, as tools/aws/fetch_s3tables_kms_permissions.py copies it.
 S3TABLES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-kms-permissions.json"
+# The action of S3 Tables each S3 API of a table's objects needs, from the Amazon S3 user guide's page, as
+# tools/aws/fetch_s3tables_data_actions.py copies it.
+S3TABLES_DATA_ACTIONS = REPO_ROOT / "tools/aws/sources/s3tables-data-actions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2487,6 +2490,13 @@ def load_s3tables_kms_permissions(source: Path = S3TABLES_KMS_PERMISSIONS) -> di
     """The vendored Amazon S3 user guide's sentences on what the service principal that maintains S3 Tables' tables needs
     on the AWS KMS key of a new table, with what the requests carry (`fetch_s3tables_kms_permissions`). The file is
     required: without it a table would be made under a key whose policy keeps S3 Tables out."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_s3tables_data_actions(source: Path = S3TABLES_DATA_ACTIONS) -> dict:
+    """The vendored Amazon S3 user guide's table of the actions of S3 Tables that S3's APIs on a table's objects need
+    (`fetch_s3tables_data_actions`). The file is required: without it a table's data would be open to whoever may read
+    or write the objects of any bucket."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -9828,6 +9838,38 @@ def s3tables_principal_keys(documents: list[dict], source: dict, model: dict | N
     return {principal: {names[0]: uses}}
 
 
+def held_data_actions(documents: list[dict], source: dict, authorized: dict,
+                      versioned: dict) -> dict[str, dict[str, str]]:
+    """The action of S3 Tables that a request taking an action of S3 on an object of a table's warehouse needs in its
+    place, by S3 Tables and the action of S3: the Amazon S3 user guide (`source`, `load_s3tables_data_actions`) gives
+    each S3 API of a table's objects one, in a "unique IAM namespace: s3tables". Which actions of S3 an API takes is
+    what the vendored file gives it (`authorized`, its `authorizedActions`, and `versioned`): GetObject's are
+    s3:GetObject and, for a version, s3:GetObjectVersion. An action of S3 on an object that is none of these has no
+    entry, for the guide has no action of S3 Tables permit it.
+
+    An action the Service Reference doesn't give S3 Tables or S3, or one of S3 that two APIs give different actions,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if S3TABLES not in by_name or "s3" not in by_name:
+        return {}
+    known = {name: {f"{name}:{action.get('Name')}" for action in by_name[name].get("Actions") or []}
+             for name in (S3TABLES, "s3")}
+    found: dict[str, str] = {}
+    for needed, operations in source["actions"].items():
+        for operation in operations:
+            choice = versioned.get("s3", {}).get(operation)
+            taken = [choice["without"], choice["with"]] if choice \
+                else [authorized.get("s3", {}).get(operation, f"s3:{operation}")]
+            if needed not in known[S3TABLES] or not known["s3"].issuperset(taken):
+                raise ValueError(f"the S3 guide has {operation}, which takes {taken}, need {needed} on a table's data, "
+                                 f"and the Service Reference does not list them all")
+            for action in taken:
+                if found.setdefault(action, needed) != needed:
+                    raise ValueError(f"the S3 guide has {action} need both {found[action]} and {needed} on a table's "
+                                     f"data")
+    return {S3TABLES: dict(sorted(found.items()))}
+
+
 def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
     """The actions the Service Reference gives AWS KMS that a policy's `pattern` allows, read without regard to case."""
     found = sorted(action for action in (f"kms:{entry.get('Name')}" for entry in by_name["kms"].get("Actions") or [])
@@ -12847,6 +12889,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "roleKeys": resource_role_keys(documents),
         "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
         "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+        "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), renamed,
+                                             sections["versioned"]),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -13245,6 +13289,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
+    for namespace, actions in (document.get("heldDataActions") or {}).items():
+        for action, needed in (actions.items() if isinstance(actions, dict) else []):
+            if not ACTION_RE.match(action) or action.startswith(namespace + ":") or not action_of(namespace, needed):
+                problems.append(f"heldDataActions {namespace}:{action} is not another namespace's action with the one "
+                                f"of {namespace} needed in its place")
     for section, namespace, operations in [(section, *each)
                                            for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
                                                            "atRestKeys", "principalKeys")
@@ -14592,6 +14641,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_agentcore_kms_permissions
                 import fetch_verifiedpermissions_kms_permissions
                 import fetch_cognito_kms_permissions
+                import fetch_s3tables_data_actions
                 import fetch_s3tables_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
@@ -14663,6 +14713,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_cognito_kms_permissions.fetch_all, "Amazon Cognito developer guide"),
                     (S3TABLES_KMS_PERMISSIONS, load_s3tables_kms_permissions(), fetch_s3tables_kms_permissions,
                      fetch_s3tables_kms_permissions.fetch_all, "Amazon S3 user guide on S3 Tables' keys"),
+                    (S3TABLES_DATA_ACTIONS, load_s3tables_data_actions(), fetch_s3tables_data_actions,
+                     fetch_s3tables_data_actions.fetch_all, "Amazon S3 user guide on S3 Tables' data"),
                     (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
                      fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
                      "Amazon Verified Permissions user guide"),
@@ -15126,6 +15178,8 @@ def main(argv: list[str] | None = None) -> int:
                     "roleKeys": resource_role_keys(documents),
                     "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
                     "principalKeys": s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+                    "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), upstream,
+                                                         named["versioned"]),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

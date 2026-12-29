@@ -112,6 +112,37 @@ keeps the encryption it was created with.
 configuration, as AWS applies the bucket's default encryption to new tables.
 A missing table or namespace returns `NotFoundException`.
 
+### Permissions on table data {#table-data-permissions}
+
+With IAM enforcement on, S3's operations on the objects of a warehouse are checked as actions of S3 Tables on the
+table, the ones the S3 user guide lists under
+[Access management for S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-setting-up.html):
+
+| Action on the table | S3 operations |
+|---|---|
+| `s3tables:GetTableData` | `GetObject`, `HeadObject`, `ListParts` |
+| `s3tables:PutTableData` | `PutObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload` |
+
+An action of S3, `s3:*` included, permits nothing there, and neither does the policy or a tag of the warehouse bucket:
+the policies of the table and of its table bucket decide, `s3tables:namespace`, `s3tables:tableName` and
+`aws:ResourceTag` hold the table's own values, and a refusal names the action of S3 Tables and the table. The same goes
+for a copy's source and destination, for a request through an access point, and for a role or a caller a service reads or
+writes the objects as, Redshift's `COPY` and `UNLOAD` among them. A request made through a gateway endpoint of S3 needs
+that endpoint's policy to allow the action of S3 Tables too, as in the guide's
+[example](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-VPC.html).
+
+An operation on an object that the guide lists for neither action, such as `DeleteObject`, `PutObjectTagging` or
+`PutObjectAcl`, is refused for every caller; the S3 API reference does not list them among the
+[operations S3 Tables supports](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html)
+either. That page gives every file of a table the ACL `bucket-owner-full-control`, which can't be changed: a write that
+names it needs no other permission, and one that names another ACL or a grant is refused as `PutObjectAcl` is. Floci lets
+a write name `private` too, as for any object.
+
+Requests on the warehouse bucket itself, `ListObjectsV2` and `HeadBucket` among them, are still checked as S3's own
+actions on the bucket. So a read of an object that does not exist answers 404 to a caller with `s3:ListBucket` on the
+warehouse, and 403 to any other. With only S3's own access checks on (`FLOCI_SERVICES_S3_ENFORCE_AUTH`), the warehouse
+bucket's policy decides, as for any bucket, and the role of a Redshift `COPY` or `UNLOAD` needs the actions above.
+
 ### KMS keys {#kms-keys}
 
 The key of a table bucket has to be there, in the table bucket's Region, whether or not IAM is enforced:

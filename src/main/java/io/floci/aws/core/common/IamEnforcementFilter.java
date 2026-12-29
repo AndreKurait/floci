@@ -140,6 +140,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(IamEnforcementFilter.class);
     /**
+     * The refusal of a request on data a service keeps with another that none of that service's actions permits
+     * ({@link IamConditionContextResolver.HeldData}).
+     */
+    private static final DecisionRecord NO_ACTION_PERMITS = new DecisionRecord(Outcome.IMPLICIT_DENY,
+            PolicyLayer.IDENTITY, null, new Refusal(Outcome.IMPLICIT_DENY, PolicyLayer.IDENTITY, null));
+    /**
      * What an instance-identity credential may do with no identity policy of its own: register its instance for Default
      * Host Management Configuration. Service control policies and explicit Denies are evaluated beside it.
      */
@@ -648,7 +654,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // table (TagOnCreate). Generated URLs grant only their object operation (and GetObject for
             // conditional writes), so such an unsigned header must not add permissions to the scoped session.
             List<String> creationActions = new ArrayList<>(
-                    S3ObjectActions.settingActions(resolvedOperation.operation(), ctx::getHeaderString));
+                    S3ObjectActions.settingActions(resolvedOperation.operation(), ctx::getHeaderString,
+                            Optional::empty));
             TagOnCreate.of(resolvedOperation.operation(), ctx, restXml)
                     .ifPresent(tagging -> creationActions.addAll(tagging.actions()));
             if (!creationActions.isEmpty()) {
@@ -945,6 +952,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // on one of them: a CreateExport of the COST_AND_USAGE_REPORT table needs cur:PutReportDefinition.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
+        List<String> created = checkedOn;
         for (Companion companion : companions) {
             if (companion.held() != null) {
                 if (!companion.leftOut(member ->
@@ -990,7 +998,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
                     || !companion.actsOn(checkedOn)
-                    || S3ObjectActions.isDefaultPrivateAcl(companion, ctx::getHeaderString)) {
+                    || S3ObjectActions.isDefaultAcl(companion, ctx::getHeaderString,
+                            () -> S3ObjectActions.fixedAcl(arnBuilder.storedResourceArns("s3"),
+                                    created.stream().map(this::reachedResource).toList()))) {
                 continue;
             }
             boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
@@ -2211,8 +2221,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return contexts;
     }
 
-    /** A check that refused: the action, the resource, the account owning it, and what the evaluator decided. */
-    private record Denial(String action, String resource, String resourceOwnerAccountId, DecisionRecord decided) {
+    /**
+     * A check that refused: the action, the resource, the account owning it, what the evaluator decided, and the
+     * resource the request names, which is another one where that is data of {@code resource}.
+     */
+    private record Denial(String action, String resource, String resourceOwnerAccountId, DecisionRecord decided,
+                          String named) {
+
+        private Denial(String action, String resource, String resourceOwnerAccountId, DecisionRecord decided) {
+            this(action, resource, resourceOwnerAccountId, decided, resource);
+        }
     }
 
     /**
@@ -2231,6 +2249,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         int targetIndex = 0;
         for (int resourceIndex = 0; resourceIndex < resources.size(); resourceIndex++) {
             String resource = resources.get(resourceIndex);
+            Optional<IamConditionContextResolver.HeldData> held =
+                    conditionContextResolver.heldData(action, resource);
+            if (held.isPresent()) {
+                Denial denial = heldDataDenial(ctx, caller, principal, action, operationAction, credentialScope,
+                        resource, held.get(), targetContexts, region, accountId);
+                if (denial != null) {
+                    return denial;
+                }
+                continue;
+            }
             String policyScope = action.equals(operationAction) ? credentialScope
                     : catalog.canonicalCredentialScope(action.split(":", 2)[0]);
             List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies = action.equals(operationAction)
@@ -2349,7 +2377,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     requestContext.decidedOnForwardedConnectionKeys(
                             IamConditionContextResolver.forwardedConnectionKeys(effectiveContext));
                 }
-                RequestConnection checkedConnection = action.equals(operationAction) ? connection
+                RequestConnection checkedConnection = action.equals(operationAction)
+                        || IamAuthorizedActions.permitsHeldData(action) ? connection
                         : decidedConnection(requestConnection(), action,
                                 regionCalled(action, resource, endpointRegion), effectiveContext);
                 ResourcePolicyDecision resourcePolicyDecision = evaluator.evaluateResourcePolicyFor(
@@ -2384,6 +2413,27 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return null;
+    }
+
+    /**
+     * As {@link #firstDenial}, for {@code named}, an object that is data another service keeps there: {@code held}'s
+     * action on that service's resource decides the request, on the connection to the service the request is made to,
+     * whose endpoint's policy decides it too: "all object-level operations that read or write the data and metadata
+     * files continue to be routed through an S3 service endpoint" (S3 User Guide, "VPC connectivity for S3 Tables").
+     */
+    private Denial heldDataDenial(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                  String action, String operationAction, String credentialScope, String named,
+                                  IamConditionContextResolver.HeldData held,
+                                  List<Map<String, List<String>>> targetContexts, String region, String accountId) {
+        if (held.action() == null) {
+            return new Denial(action, named, AwsArnUtils.parse(held.holder()).accountId(), NO_ACTION_PERMITS);
+        }
+        List<Map<String, List<String>>> contexts = targetContexts.stream().map(context ->
+                conditionContextResolver.withDataHolder(context, action, held)).toList();
+        Denial denial = firstDenial(ctx, caller, principal, held.action(), operationAction, credentialScope,
+                List.of(held.holder()), contexts, region, accountId, null);
+        return denial == null ? null : new Denial(denial.action(), denial.resource(), denial.resourceOwnerAccountId(),
+                denial.decided(), named);
     }
 
     /**
@@ -2435,10 +2485,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String reason = refusalReason(denial.decided(), caller, akid, action);
             s3Message = refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
                     reason);
-            emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
+            emitS3DenialIfApplicable(akid, denial.named(), ctx, region, s3Message);
         }
         abortIamAware(ctx, s3Message != null
-                        ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(reachedResource(resource)))
+                        ? s3XmlAccessDenied(s3Message, formatS3ResourcePath(reachedResource(denial.named())))
                         : accessDeniedForRequest(action, credentialScope, ctx, resource,
                                 policyRefusal(ctx, credentialScope, caller, akid, accountId, action, resource,
                                         denial.decided())),
@@ -3743,9 +3793,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String callerArn = callerArn(caller.arns().orElse(null), accountId, akid);
             LOG.infov("IAM enforcement DENY: akid={0} caller={1} action={2} resource={3}", loggable(akid),
                     loggable(callerArn), loggable(action), loggable(resource));
-            String reason = refusalReason(decided.explained(), caller.context(), akid, action);
-            String denyMessage = refusalMessage(callerArn, accountId, decided.resourceOwnerAccountId(), action,
-                    resource, reason);
+            String reason = refusalReason(decided.explained(), caller.context(), akid, decided.action());
+            String denyMessage = refusalMessage(callerArn, accountId, decided.resourceOwnerAccountId(),
+                    decided.action(), decided.resource(), reason);
             if (deniedEvent != null) {
                 emitS3Denial(akid, deniedEvent.name(), Map.of(), null, resource, deniedEvent.region(), denyMessage);
             }
@@ -4202,8 +4252,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     + "caller", loggable(akid), loggable(user), loggable(request.action()),
                     loggable(request.resource()), asked.words());
             String reason = AccessDeniedMessages.reason(decided.explained().refusal(), caller.context(),
-                    iamService.heldPolicies(akid).orElse(null), request.action());
-            return Optional.of(AccessDeniedMessages.notAuthorized(user, request.action(), request.resource(), reason));
+                    iamService.heldPolicies(akid).orElse(null), decided.action());
+            return Optional.of(AccessDeniedMessages.notAuthorized(user, decided.action(), decided.resource(), reason));
         }
         return Optional.empty();
     }
@@ -4213,10 +4263,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * A decision as its record explains it, and the resource's owner as the decision resolved it, which a refusal
-     * names.
+     * A decision as its record explains it, and what a refusal names: the resource's owner as the decision resolved
+     * it, and the action and the resource it decided, another service's for data that service keeps there.
      */
-    private record Decided(DecisionRecord explained, String resourceOwnerAccountId) {
+    private record Decided(DecisionRecord explained, String resourceOwnerAccountId, String action, String resource) {
 
         private Decision decision() {
             return explained.decision();
@@ -4251,7 +4301,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** Whether S3 tells the caller nothing more: the bucket's owner is outside the caller's organization. */
     private boolean toldAccessDeniedAlone(String accountId, String resourceOwnerAccountId, String action) {
-        return action.startsWith("s3:") && resourceOwnerAccountId != null && !resourceOwnerAccountId.equals(accountId)
+        return (action.startsWith("s3:") || IamAuthorizedActions.permitsHeldData(action))
+                && resourceOwnerAccountId != null && !resourceOwnerAccountId.equals(accountId)
                 && !sameOrganization(accountId, resourceOwnerAccountId);
     }
 
@@ -4430,6 +4481,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * the bucket's Region; {@code region} otherwise, and when the resource's is not known.
      */
     private String regionCalled(String action, String resource, String region) {
+        if (AwsArnUtils.isArn(resource) && IamAuthorizedActions.permitsHeldData(action)) {
+            return AwsArnUtils.parse(resource).region();
+        }
         if (resource == null || !calledInResourceRegion(action)) {
             return region;
         }
@@ -4533,12 +4587,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * As above, for an {@code action} a request of {@code operationAction} needs besides its own, decided as
-     * {@link #firstDenial} decides one: by what the resource's policies and settings say of the operation.
+     * {@link #firstDenial} decides one: by what the resource's policies and settings say of the operation. An object
+     * that is data another service keeps there is decided by that service's action on its resource and by that
+     * resource's policies ({@link IamConditionContextResolver#heldData}), whatever the caller resolved of the
+     * object's bucket.
      */
     private Decided decideAs(Caller caller, String accountId, String region, String action, String operationAction,
                              String resource, Map<String, List<String>> conditionContext,
                              ResourcePolicyDecision resourcePolicyDecision, String resourceOwnerAccountId,
                              List<String> providedPolicyDocuments, RequestConnection connection, JsonNode request) {
+        IamConditionContextResolver.HeldData held = conditionContextResolver.heldData(action, resource).orElse(null);
+        if (held != null) {
+            return held.action() == null
+                    ? new Decided(NO_ACTION_PERMITS, AwsArnUtils.parse(held.holder()).accountId(), action, resource)
+                    : decideAs(caller, accountId, region, held.action(), operationAction, held.holder(),
+                            conditionContextResolver.withDataHolder(conditionContext, action, held), null, null,
+                            null, connection, request);
+        }
         ResourcePolicyDecision effectiveDecision = resourcePolicyDecision;
         String effectiveOwnerAccountId = resourceOwnerAccountId;
         List<String> policyDocs = providedPolicyDocuments;
@@ -4565,7 +4630,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String calledIn = regionCalled(action, resource, endpointRegion(operationAction, region));
         Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                 conditionContext, resource, calledIn, accountId, effectiveOwnerAccountId, action);
-        RequestConnection routedConnection = decidedConnection(connection, action, calledIn, effectiveContext);
+        RequestConnection routedConnection = decidedConnection(connection,
+                IamAuthorizedActions.permitsHeldData(action) ? operationAction : action, calledIn, effectiveContext);
         IamConditionContextResolver.putConnectionKeys(effectiveContext, routedConnection, action);
         RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null
@@ -4591,7 +4657,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
                 accountRelationship, action, resource, effectiveContext), routedConnection, principal, action,
-                resource, effectiveContext), effectiveOwnerAccountId);
+                resource, effectiveContext), effectiveOwnerAccountId, action, resource);
     }
 
     /**

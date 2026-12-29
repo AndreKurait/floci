@@ -411,6 +411,22 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("s3tables:CreateTable"));
     }
 
+    /**
+     * The Amazon S3 user guide's table of the actions of S3 Tables that S3's operations on a table's objects need. No
+     * action it gives an operation permits another of S3's, such as s3:DeleteObject.
+     */
+    @Test
+    void aTablesDataNeedsTheActionsOfTheS3Guide() {
+        assertEquals(Map.of("s3tables", Map.of(
+                "s3:GetObject", "s3tables:GetTableData",
+                "s3:GetObjectVersion", "s3tables:GetTableData",
+                "s3:ListMultipartUploadParts", "s3tables:GetTableData",
+                "s3:PutObject", "s3tables:PutTableData",
+                "s3:AbortMultipartUpload", "s3tables:PutTableData")), IamAuthorizedActions.heldDataActions());
+        assertTrue(IamAuthorizedActions.permitsHeldData("s3tables:PutTableData"));
+        assertFalse(IamAuthorizedActions.permitsHeldData("s3:PutObject"));
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();

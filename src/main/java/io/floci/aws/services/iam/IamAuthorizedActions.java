@@ -182,7 +182,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
                  Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
-                 Map<String, List<Forwarded>> principalKeys,
+                 Map<String, List<Forwarded>> principalKeys, Map<String, Map<String, String>> heldDataActions,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -2498,6 +2498,20 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * For each service that keeps its data in objects of another, the action of its own that a request on such an
+     * object needs in place of each action of that other service: {@code s3tables:GetTableData} in place of
+     * {@code s3:GetObject}, for S3 Tables. An action it gives none for is one no action of the service permits.
+     */
+    public static Map<String, Map<String, String>> heldDataActions() {
+        return Holder.TABLE.heldDataActions();
+    }
+
+    /** Whether {@code action} is one that permits requests on data its service keeps with another. */
+    public static boolean permitsHeldData(String action) {
+        return heldDataActions().values().stream().anyMatch(actions -> actions.containsValue(action));
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -3151,7 +3165,7 @@ public final class IamAuthorizedActions {
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
                 forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
-                forwarded(document.path("principalKeys")),
+                forwarded(document.path("principalKeys")), heldDataActions(document.path("heldDataActions")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4598,6 +4612,17 @@ public final class IamAuthorizedActions {
                     new OwnerAccount(operation.getKey(), outside.path("status").asInt(),
                             outside.path("code").asString(), rule.path("rootPastPolicy").asBoolean()));
         }));
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, Map<String, String>> heldDataActions(JsonNode namespaces) {
+        Map<String, Map<String, String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> {
+            Map<String, String> actions = new LinkedHashMap<>();
+            namespace.getValue().properties().forEach(action -> actions.put(action.getKey(),
+                    actionOf(namespace.getKey(), action.getKey(), action.getValue())));
+            found.put(namespace.getKey(), Map.copyOf(actions));
+        });
         return Map.copyOf(found);
     }
 

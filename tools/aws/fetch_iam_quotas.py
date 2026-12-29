@@ -40,7 +40,7 @@ from pathlib import Path
 
 import vendored_sources
 from fetch_eks_conditions import fetch_url
-from fetch_glue_catalog_arns import tables
+from fetch_glue_catalog_arns import table
 from fetch_iam_identifiers import sentences, text
 
 GUIDE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html"
@@ -68,19 +68,6 @@ WHITE_SPACE_RE = re.compile(r"^IAM (?P<counts>doesn['\u2019]t count|counts) whit
                             r"policy against these limits\.$")
 SIZE_MENTION_RE = re.compile(r"\bpolicy size can\b")
 WHITE_SPACE_MENTION = "white space"
-
-
-def table(page: str, url: str, header: list[str]) -> list[list[str]]:
-    """The rows of the one table of the page whose header row is `header`, as the markup of their cells; refused when
-    the page has none, or more than one, or a row has another number of cells."""
-    found = [rows[1:] for rows in tables(page) if rows and [text(cell) for cell in rows[0]] == header]
-    if len(found) != 1:
-        raise ValueError(f"{url} has {len(found)} tables with the columns {header}, not one: its layout changed")
-    for row in found[0]:
-        if len(row) != len(header):
-            raise ValueError(f"{url} gives a row of its table with the columns {header} as "
-                             f"{[text(cell) for cell in row]}: its layout changed")
-    return found[0]
 
 
 def account_quota(row: dict) -> dict:

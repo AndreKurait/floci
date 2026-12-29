@@ -51,11 +51,14 @@ import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 import io.floci.aws.services.iam.RequestPrincipal;
+import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -203,6 +206,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * storage, not a general purpose bucket, so it is left out of {@code ListBuckets} as on AWS.
      */
     public static final String TABLE_WAREHOUSE_BUCKET_SUFFIX = "--table-s3";
+    /**
+     * The canned ACL of a file of an S3 Tables table: "the default value is bucket-owner-full-control and it can't be
+     * changed" (https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html).
+     */
+    private static final String TABLE_FILE_ACL = "bucket-owner-full-control";
     private static final String LOG_DELIVERY_GROUP_URI = "http://acs.amazonaws.com/groups/s3/LogDelivery";
     static final String S3_XML_SCHEMA_ERROR =
             "The XML you provided was not well-formed or did not validate against our published schema.";
@@ -530,6 +538,17 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      */
     @Inject
     Instance<S3Replication> replications;
+
+    /**
+     * Finds the objects that are data another service keeps in a bucket. Absent in the package-private test
+     * constructors, where no object is such.
+     */
+    @Inject
+    Instance<IamConditionContextResolver> conditionContexts;
+
+    /** The policies of the resources {@link #conditionContexts} finds; absent where that is. */
+    @Inject
+    Instance<ResourcePolicyProvider> resourcePolicyProviders;
 
     /**
      * The evaluator every other service asks, which knows the members of the service principals a policy names. The
@@ -3555,6 +3574,47 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 .filter(policy -> policy != null && !policy.isBlank())
                 .map(policy -> policyEvaluator.evaluateResourcePolicyFor(List.of(policy), principal, action, resourceArn,
                         context));
+    }
+
+    /**
+     * The canned ACL the object {@code objectArn} has whatever a request names, that of a table's file
+     * ({@link IamConditionContextResolver#heldData}); empty for any other object.
+     */
+    public Optional<String> fixedAcl(String objectArn) {
+        return conditionContexts == null ? Optional.empty() : conditionContexts.get()
+                .heldData(S3ObjectActions.forOperation("PutObject"), objectArn).map(held -> TABLE_FILE_ACL);
+    }
+
+    /**
+     * Whether {@code caller}, {@code principal} of {@code accountId} to a resource's policy, may take {@code action} on
+     * {@code resourceArn} where that is an object another service keeps its data in, for a call Floci makes on a
+     * principal's behalf and checks outside S3, such as a Redshift {@code COPY}: as that service's own action on its
+     * resource ({@link IamConditionContextResolver#heldData}), whose policy decides beside the caller's own, a caller
+     * of no known account being one of another account. Empty for any other object, which S3's action decides.
+     */
+    public Optional<Boolean> permitsHeldData(CallerContext caller, RequestPrincipal principal, String accountId,
+                                             String action, String resourceArn, Map<String, List<String>> context) {
+        if (conditionContexts == null) {
+            return Optional.empty();
+        }
+        IamConditionContextResolver resolver = conditionContexts.get();
+        return resolver.heldData(action, resourceArn).map(held -> {
+            if (held.action() == null) {
+                return false;
+            }
+            AwsArnUtils.Arn holder = AwsArnUtils.parse(held.holder());
+            List<ResourcePolicyProvider.ResourcePolicy> policies = ResourcePolicyProviders.policiesFor(
+                    resourcePolicyProviders, holder.service(), held.action(), held.holder());
+            Map<String, List<String>> keys = IamConditionContextResolver.withGlobalContext(
+                    resolver.withDataHolder(context, action, held), held.holder(), holder.region(), accountId,
+                    holder.accountId(), held.action());
+            ResourcePolicyDecision decision = ResourcePolicyProviders.decide(resourcePolicyProviders, policyEvaluator,
+                    policies, principal, held.action(), held.holder(), keys);
+            return policyEvaluator.evaluateResolvedResourcePolicy(caller, decision,
+                    holder.accountId().equals(accountId) ? ResourceAccountRelationship.SAME_ACCOUNT
+                            : ResourceAccountRelationship.CROSS_ACCOUNT, held.action(), held.holder(), keys)
+                    == IamPolicyEvaluator.Decision.ALLOW;
+        });
     }
 
     private static boolean isUnsignedRequest(RequestAuthorization authorization) {

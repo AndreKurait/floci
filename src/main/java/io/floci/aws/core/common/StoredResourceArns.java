@@ -170,6 +170,29 @@ public interface StoredResourceArns {
     }
 
     /**
+     * A resource whose data is an object of another service: its ARN, and the values of the condition keys its own
+     * service gives a request on that data, by key, since a request naming the object names none of them.
+     */
+    record DataHolder(String arn, Map<String, String> keys) {
+    }
+
+    /**
+     * The resource whose data the object {@code arn} of another service is, whichever account asks: the S3 Tables
+     * table of an object in a table's warehouse. Empty when the service keeps none there.
+     */
+    default Optional<DataHolder> dataHolder(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The canned ACL the object {@code arn} has whatever a request names, so that a request naming it sets no ACL: that
+     * of a file of an S3 Tables table. Empty for an object whose ACL a request sets.
+     */
+    default Optional<String> fixedAcl(String arn) {
+        return Optional.empty();
+    }
+
+    /**
      * The ARN with the name in it spelled as the service stores it, for a service that finds a resource by any
      * spelling of its name (Glue's databases, tables and functions, in lower case); empty when the ARN is as given.
      * Unlike {@link #resolveStoredArn}, it says nothing about whose resource the ARN names, so one of another account

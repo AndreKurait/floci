@@ -14143,6 +14143,15 @@
       ]
     }
   },
+  "heldDataActions": {
+    "s3tables": {
+      "s3:AbortMultipartUpload": "s3tables:PutTableData",
+      "s3:GetObject": "s3tables:GetTableData",
+      "s3:GetObjectVersion": "s3tables:GetTableData",
+      "s3:ListMultipartUploadParts": "s3tables:GetTableData",
+      "s3:PutObject": "s3tables:PutTableData"
+    }
+  },
   "heldForwarded": {
     "dynamodb": {
       "BatchExecuteStatement": [
