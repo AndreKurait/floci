@@ -13,6 +13,8 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -25,6 +27,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * With {@code iam.enforcement-enabled=true}, a KMS operation that names a key is authorized
@@ -633,6 +636,59 @@ class KmsKeyArnEnforcementIntegrationTest {
         accountCall("RevokeGrant", "{\"KeyId\": \"" + keyArn + "\", \"GrantId\": \"" + encryptGrant + "\"}")
                 .then().statusCode(200);
         keyCall(grantee, "Encrypt", encrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    /**
+     * IAM User Guide, "AWS JSON policy elements: Principal": a role's ARN "transforms to the role's unique principal ID
+     * when you save the policy", so once the role is deleted "The policy no longer applies, even if you recreate the
+     * role".
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:iam::%s:role/%s", "arn:aws:sts::%s:assumed-role/%s/sx"})
+    void aRoleMadeAgainUnderItsNameIsNotGrantedWhatTheKeyPolicyGrantedTheOneBefore(String principalForm) {
+        String name = EnforcementFixtures.uniqueName("kms-again-");
+        String principal = principalForm.formatted(ACCOUNT, name);
+        String session = principal.endsWith("/sx") ? ":sx" : "";
+        Session before = sessionOf(name);
+        String id = roleId(name);
+        String policy = EnforcementFixtures.policyOf("""
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"kms:Encrypt","Resource":"*"},
+                {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":["kms:DescribeKey",
+                 "kms:GetKeyPolicy","kms:PutKeyPolicy"],"Resource":"*"}""".formatted(principal, ACCOUNT));
+        String keyArn = createKeyWithPolicy(policy);
+        String encrypt = encryptBody(keyArn);
+        keyCall(before, "Encrypt", encrypt).then().statusCode(200);
+        assertEquals(policy, keyPolicy(keyArn));
+
+        EnforcementFixtures.removeRole(baseUri.getPort(), auth(ACCOUNT, "iam"), name);
+        assertEquals(id + session, firstPrincipal(keyArn));
+        Session again = sessionOf(name);
+
+        keyCall(again, "Encrypt", encrypt).then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        assertEquals(id + session, firstPrincipal(keyArn));
+        putKeyPolicy(keyArn, policy);
+        keyCall(again, "Encrypt", encrypt).then().statusCode(200);
+    }
+
+    /** A session named {@code sx} of a new role {@code name} with no KMS permission of its own. */
+    private Session sessionOf(String name) {
+        return EnforcementFixtures.assumeRole(baseUri.getPort(), ACCOUNT, EnforcementFixtures.createRole(cleanup,
+                baseUri.getPort(), ACCOUNT, "/", name, EnforcementFixtures.policyOf(
+                        EnforcementFixtures.statement("Allow", "sts:GetCallerIdentity", "*"))));
+    }
+
+    private String roleId(String name) {
+        return EnforcementFixtures.query(baseUri.getPort(), auth(ACCOUNT, "iam"), "GetRole", "RoleName", name)
+                .statusCode(200).extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.RoleId");
+    }
+
+    private String keyPolicy(String keyArn) {
+        return accountCall("GetKeyPolicy", "{\"KeyId\": \"" + keyArn + "\"}").then().statusCode(200)
+                .extract().path("Policy");
+    }
+
+    private String firstPrincipal(String keyArn) {
+        return JSON.readTree(keyPolicy(keyArn)).at("/Statement/0/Principal/AWS").stringValue();
     }
 
     /** A key policy delegating exactly {@code actions}, a JSON list's items, to the account and to no one else. */

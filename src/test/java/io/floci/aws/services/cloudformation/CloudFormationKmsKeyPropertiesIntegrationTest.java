@@ -7,6 +7,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -223,6 +224,39 @@ class CloudFormationKmsKeyPropertiesIntegrationTest {
         CfnRequests.deploy("UpdateStack", stack, template("v2", rotation), auth, "UPDATE_COMPLETE");
 
         assertEquals(120, rotationPeriod(account, keyId));
+    }
+
+    /**
+     * The policy an undo puts back is the one the key showed, so a user deleted since the policy was set, whom IAM can
+     * no longer resolve, doesn't stop the rollback, and one made again under the name isn't named by it.
+     */
+    @Test
+    void aRolledBackUpdateRestoresAPolicyWhoseUserIsGone() {
+        String account = TestAccounts.randomId();
+        String stack = "kms-cfn-gone-" + account;
+        String auth = EnforcementFixtures.auth(account, "cloudformation");
+        String userId = user(account, "CreateUser").xmlPath()
+                .getString("CreateUserResponse.CreateUserResult.User.UserId");
+        CfnRequests.deploy("CreateStack", stack, template("v1", "\"KeyPolicy\": " + POLICY_ONE.replace(
+                "{\"AWS\": \"*\"}", "{\"AWS\": [\"*\", \"arn:aws:iam::" + account + ":user/reader\"]}")),
+                auth, "CREATE_COMPLETE");
+        String key = "{\"KeyId\":\"%s\"}".formatted(CfnRequests.physicalId(stack, KEY_RESOURCE, auth));
+        user(account, "DeleteUser");
+
+        String failing = failing(template("v2", "\"KeyPolicy\": " + POLICY_TWO)).replace("\"BadSecret\": {",
+                "\"BadSecret\": {\"DependsOn\": \"" + KEY_RESOURCE + "\", ");
+        CfnRequests.deploy("UpdateStack", stack, failing, auth, "UPDATE_ROLLBACK_COMPLETE");
+        user(account, "CreateUser");
+
+        JsonPath policy = JsonPath.from(kms(account, "GetKeyPolicy", key).getString("Policy"));
+        assertEquals("PolicyOne", policy.getString("Statement[0].Sid"));
+        assertEquals(List.of("*", userId), policy.getList("Statement[0].Principal.AWS"));
+    }
+
+    private static Response user(String account, String action) {
+        return given().header("Authorization", EnforcementFixtures.auth(account, "iam"))
+                .formParam("Action", action).formParam("UserName", "reader")
+                .when().post("/").then().statusCode(200).extract().response();
     }
 
     /** A new name replaces the queue, whose ARN the key policy reads with the same text as before. */

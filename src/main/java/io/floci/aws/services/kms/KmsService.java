@@ -27,6 +27,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.kms.keytype.KmsKeyType;
 import io.floci.aws.services.kms.keytype.KmsKeyTypes;
 import io.floci.aws.services.kms.model.KmsAlias;
@@ -114,6 +115,8 @@ public class KmsService implements ResourceProvider {
     private final KmsKeyTypes keyTypes;
     private final boolean blockAwsManagedKeyGrants;
     private final Predicate<String> principalExists;
+    /** Holds the principals key policies name; null where nothing does, as in tests of the keys alone. */
+    private IamService iamService;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -144,6 +147,7 @@ public class KmsService implements ResourceProvider {
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
         this(storageFactory, regionResolver, true,
                 arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
+        this.iamService = iamService;
     }
 
     @Inject
@@ -151,6 +155,7 @@ public class KmsService implements ResourceProvider {
                        IamService iamService) {
         this(storageFactory, regionResolver, config.services().kms().blockAwsManagedKeyGrants(),
                 arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
+        this.iamService = iamService;
     }
 
     private KmsService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -324,7 +329,7 @@ public class KmsService implements ResourceProvider {
         key.setDescription(description == null ? "" : description);
         key.setKeyUsage(effectiveUsage);
         key.setKeySpec(effectiveSpec);
-        key.setPolicy(policy != null ? policy : buildDefaultKeyPolicy());
+        givePolicy(key, policy != null ? policy : buildDefaultKeyPolicy());
         key.getTags().putAll(ReservedTags.stripReservedTags(tags));
         key.setOrigin(resolveOrigin(origin, effectiveSpec));
         key.setMultiRegion(multiRegion);
@@ -545,7 +550,7 @@ public class KmsService implements ResourceProvider {
             replica.setDescription(description == null ? "" : description);
             replica.setKeyUsage(primary.getKeyUsage());
             replica.setKeySpec(primary.getKeySpec());
-            replica.setPolicy(policy == null ? buildDefaultKeyPolicy() : policy);
+            givePolicy(replica, policy == null ? buildDefaultKeyPolicy() : policy);
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
@@ -1147,6 +1152,17 @@ public class KmsService implements ResourceProvider {
         return result;
     }
 
+    /** Gives {@code key} the policy, with the unique ids of the principals it names. */
+    private void givePolicy(KmsKey key, String policy) {
+        key.setPolicy(policy);
+        key.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, policy));
+    }
+
+    /** The policy given to {@code key} as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    public String shownPolicy(KmsKey key) {
+        return PolicyPrincipalIds.shownBy(iamService, key.getPolicy(), key.getPolicyPrincipalIds());
+    }
+
     /**
      * The key policy of {@code key}, held in the account and Region given. An AWS managed key's is the one
      * {@link #awsManagedKeyPolicy} gives its reserved alias, whatever was stored for it before, since no caller can
@@ -1154,7 +1170,7 @@ public class KmsService implements ResourceProvider {
      */
     private String policyOf(KmsKey key, String account, String region) {
         if (!AWS_KEY_MANAGER.equals(key.getKeyManager())) {
-            return key.getPolicy();
+            return shownPolicy(key);
         }
         return AccountAwareStorageBackend.readAllInAccount(aliasStore, account,
                         storageKey -> storageKey.startsWith(region + "::" + AwsManagedKeys.RESERVED_ALIAS_PREFIX))
@@ -1224,7 +1240,7 @@ public class KmsService implements ResourceProvider {
             // on a copy and the copy is stored, so a refused write leaves the stored key, and every reader of it, on
             // the policy it held, and a reader never sees a policy the store has not accepted.
             KmsKey updated = new KmsKey(key);
-            updated.setPolicy(policy);
+            givePolicy(updated, policy);
             keyStore.put(region + "::" + updated.getKeyId(), updated);
             LOG.infov("Updated key policy for KMS key: {0} in {1}", updated.getKeyId(), region);
         }

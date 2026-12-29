@@ -336,7 +336,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         boolean rotationNow = key.isKeyRotationEnabled();
         int periodNow = rotationPeriodOf(key);
         String descriptionNow = key.getDescription();
-        String policyNow = key.getPolicy();
+        String policyNow = kmsService.shownPolicy(key);
         boolean enabled = wantEnabled == null ? enabledNow : wantEnabled;
         boolean rotation = wantRotation == null ? rotationNow : wantRotation;
         if (description != null && !Objects.equals(description, descriptionNow)) {
@@ -419,8 +419,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                         CfnRollback.snapshotText(before, "region"))) : before) : Map.of();
     }
 
-    private static ObjectNode put(ObjectNode snapshot, KmsKey key) {
-        return snapshot.put("description", key.getDescription()).put("policy", key.getPolicy())
+    private ObjectNode put(ObjectNode snapshot, KmsKey key) {
+        return snapshot.put("description", key.getDescription()).put("policy", kmsService.shownPolicy(key))
                 .put("enabled", key.isEnabled()).put("rotation", key.isKeyRotationEnabled())
                 .put("rotationPeriod", rotationPeriodOf(key));
     }
