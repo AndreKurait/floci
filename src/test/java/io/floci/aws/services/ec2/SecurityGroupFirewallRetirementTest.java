@@ -734,6 +734,31 @@ class SecurityGroupFirewallRetirementTest {
     }
 
     @Test
+    void helpersWhoseRoutesAreWithdrawnTogetherDoNotWaitForARoutingPassOfTheirOwn() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 2; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        // The second one may still arrive, so it asks again.
+        when(routing.prepareNamespaceRemovals(Set.of(fixture.helper(0), fixture.helper(1))))
+                .thenReturn(Set.of(fixture.helper(0)));
+        @SuppressWarnings("unchecked")
+        Instance<VpcRoutingManager> routingInstance = mock(Instance.class);
+        when(routingInstance.get()).thenReturn(routing);
+        manager.vpcRouting = routingInstance;
+
+        manager.unregisterAll(List.of("eni-0", "eni-1"));
+
+        verify(routing, never()).prepareNamespaceRemoval(fixture.helper(0));
+        verify(routing).prepareNamespaceRemoval(fixture.helper(1));
+        assertTrue(fixture.deletedInterfaces(fixture.helper(0)));
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(1));
+    }
+
+    @Test
     void failedRouteRetirementCanBeRetriedAfterTheHelpersWereRemoved() {
         SecurityGroupFirewallPeerFixture fixture = fixture();
         SecurityGroupFirewallManager manager = fixture.manager();
