@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -62,6 +63,7 @@ class AmplifyStartJobTest {
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);
+    private final AmplifySourceAccess sourceAccess = allowing(AmplifySourceAccess.class);
     private final AmplifyBuilder builder = mock(AmplifyBuilder.class);
     private final PreSignedUrlGenerator urls = mock(PreSignedUrlGenerator.class);
     private AmplifyService amplify;
@@ -78,8 +80,8 @@ class AmplifyStartJobTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), jobs, new AmplifyVisits(),
                 mock(AmplifyDomainStore.class), regions, mock(TlsCertificateManager.class), mock(WafV2Service.class));
-        deployments = new AmplifyDeploymentService(amplify, jobs, new AmplifySiteFiles(s3, new ZipExtractor()), builder,
-                urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
+        deployments = new AmplifyDeploymentService(amplify, jobs,
+                new AmplifySiteFiles(s3, new ZipExtractor(), sourceAccess), builder, urls, regions, Clock.systemUTC(), workers::add, "http://floci.example");
         when(s3.ownsBucket(anyString())).thenReturn(true);
         when(s3.headObject(anyString(), endsWith("/cache.tar"))).thenThrow(new AwsException("NoSuchKey", "none", 404));
         appId = app("{\"name\":\"site\",\"repository\":\"" + REPOSITORY + "\",\"oauthToken\":\"t\","

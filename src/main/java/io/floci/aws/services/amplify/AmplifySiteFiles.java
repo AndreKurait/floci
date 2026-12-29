@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -64,16 +65,19 @@ public class AmplifySiteFiles {
 
     private final S3Service s3Service;
     private final ZipExtractor zipExtractor;
+    private final AmplifySourceAccess sourceAccess;
     private final long maxBytes;
 
     @Inject
-    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor) {
-        this(s3Service, zipExtractor, MAX_BYTES);
+    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor, AmplifySourceAccess sourceAccess) {
+        this(s3Service, zipExtractor, sourceAccess, MAX_BYTES);
     }
 
-    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor, long maxBytes) {
+    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor, AmplifySourceAccess sourceAccess,
+                     long maxBytes) {
         this.s3Service = s3Service;
         this.zipExtractor = zipExtractor;
+        this.sourceAccess = Objects.requireNonNull(sourceAccess);
         this.maxBytes = maxBytes;
     }
 
@@ -130,9 +134,35 @@ public class AmplifySiteFiles {
         }
     }
 
-    /** As {@link #exists}, and false for a bucket of another account, whose files are not the caller's to deploy. */
-    boolean sourceExists(String bucket, String key) {
-        return s3Service.ownsBucket(bucket) && exists(bucket, key);
+    /**
+     * As {@link #exists}, for a file the branch {@code branchArn} is to be deployed from, and false for a bucket of
+     * another account, whose files are not the caller's to deploy.
+     *
+     * @throws AwsException {@link AmplifySourceAccess#refusal} where Amplify may not read the file, whether there is
+     *                      one or not
+     */
+    boolean sourceExists(String bucket, String key, String branchArn) {
+        if (!s3Service.ownsBucket(bucket)) {
+            return false;
+        }
+        S3Object file;
+        try {
+            file = s3Service.headObject(bucket, key);
+        } catch (AwsException e) {
+            if (e.getHttpStatus() != 404) {
+                throw e;
+            }
+            requireAccess(sourceAccess.mayTellMissing(bucket, key, branchArn));
+            return false;
+        }
+        requireAccess(sourceAccess.mayRead(file, branchArn));
+        return true;
+    }
+
+    private static void requireAccess(boolean allowed) {
+        if (!allowed) {
+            throw AmplifySourceAccess.refusal();
+        }
     }
 
     private S3Location ownSource(Job job) throws IOException {
@@ -154,14 +184,14 @@ public class AmplifySiteFiles {
             zip(site, zip);
         } else if (AmplifyDeploymentService.BUCKET_PREFIX.equals(job.sourceUrlType())) {
             Files.createDirectories(site);
-            downloadPrefix(download, ownSource(job), site);
+            downloadPrefix(download, ownSource(job), job.branchArn(), site);
             zip(site, zip);
         } else {
             if (job.sourceUrl() == null) {
                 download(download, bucket, AmplifyJobStore.deployKey(job, ARTIFACT), zip);
             } else if (isS3(job.sourceUrl())) {
                 S3Location source = ownSource(job);
-                download(download, source.bucket(), source.key(), zip);
+                downloadSource(download, source.bucket(), source.key(), job.branchArn(), zip);
             } else {
                 downloadHttp(download, job.sourceUrl(), zip);
             }
@@ -254,9 +284,23 @@ public class AmplifySiteFiles {
                 name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), DEFAULT_CONTENT_TYPE);
     }
 
-    private void downloadPrefix(Download download, S3Location source, Path site) throws IOException {
+    private void downloadPrefix(Download download, S3Location source, String branchArn, Path site)
+            throws IOException {
+        requireAccess(sourceAccess.mayList(source.bucket(), source.key(), branchArn));
         for (String name : namesUnder(source.bucket(), source.key())) {
-            download(download, source.bucket(), source.key() + name, inside(site, name));
+            downloadSource(download, source.bucket(), source.key() + name, branchArn, inside(site, name));
+        }
+    }
+
+    /** As {@link #download}, of a file of the source bucket, which Amplify reads as itself. */
+    private void downloadSource(Download download, String bucket, String key, String branchArn, Path target)
+            throws IOException {
+        Files.createDirectories(target.getParent());
+        try (S3Service.ObjectRead read = s3Service.openObjectForService(bucket, key, null,
+                object -> sourceAccess.mayRead(object, branchArn))) {
+            download.copy(read.body(), target);
+        } catch (AwsException e) {
+            throw "AccessDenied".equals(e.getErrorCode()) ? AmplifySourceAccess.refusal() : e;
         }
     }
 
