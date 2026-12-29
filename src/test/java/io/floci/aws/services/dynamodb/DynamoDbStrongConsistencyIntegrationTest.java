@@ -23,6 +23,8 @@ import static org.hamcrest.Matchers.nullValue;
 class DynamoDbStrongConsistencyIntegrationTest {
 
     private static final String STRONG = ",\"MultiRegionConsistency\":\"STRONG\"";
+    private static final String REPLICA_COUNT =
+            "Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.";
 
     @BeforeAll
     static void readTheJson10ResponsesAsJson() {
@@ -44,15 +46,15 @@ class DynamoDbStrongConsistencyIntegrationTest {
             .body("Table.GlobalTableWitnesses.RegionName", contains("us-west-2"))
             .body("Table.GlobalTableWitnesses.WitnessStatus", contains("ACTIVE"));
 
-        refused(update(table, replicas("Delete", "us-east-2")), "remove all others in one request");
+        refused(update(table, replicas("Delete", "us-east-2")), REPLICA_COUNT);
         refused(update(table, witness("Delete", "us-west-2")), "At least one of ProvisionedThroughput");
         refused(update(table, replicas("Delete", "us-east-2") + witness("Delete", "eu-west-1")),
-                "has no witness in Region eu-west-1");
-        refused(update(table, replicas("Create", "eu-west-1")), "cannot be added");
+                REPLICA_COUNT);
+        refused(update(table, replicas("Create", "eu-west-1")), REPLICA_COUNT);
         refused(update(table, replicas("Create", "us-east-2") + ",\"MultiRegionConsistency\":\"EVENTUAL\""),
                 "which cannot be changed");
         refused(call("UpdateGlobalTable", "{\"GlobalTableName\":\"" + table + "\"" + replicas("Create", "eu-west-1")
-                + "}"), "cannot be added");
+                + "}"), REPLICA_COUNT);
 
         update(table, replicas("Delete", "us-east-2") + witness("Delete", "us-west-2")).then().statusCode(200);
         describe(table).then().statusCode(200)
@@ -72,10 +74,10 @@ class DynamoDbStrongConsistencyIntegrationTest {
         update(table, replicas("Create", "eu-west-1")).then().statusCode(200);
 
         describe(table).then().body("Table.MultiRegionConsistency", is("EVENTUAL"));
-        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "which cannot be changed");
+        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), REPLICA_COUNT);
         refused(update(table, witness("Create", "us-west-2")), "At least one of ProvisionedThroughput");
         refused(update(table, replicas("Delete", "eu-west-1") + witness("Delete", "us-west-2")),
-                "has no witness and can have none");
+                "MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.");
         describe(table).then()
             .body("Table.MultiRegionConsistency", is("EVENTUAL"))
             .body("Table.Replicas.RegionName", containsInAnyOrder("us-east-1", "eu-west-1"));
@@ -86,9 +88,9 @@ class DynamoDbStrongConsistencyIntegrationTest {
         "us-east-2, -, -, Unsupported replica count",
         "us-east-2, us-west-2, eu-west-1, Unsupported replica count",
         "us-east-2, -, us-east-2, Cannot target multiple regions with the same action",
-        "us-east-2, -, us-east-1, another Region than the replicas",
-        "us-east-2, sa-east-1, -, Region sa-east-1 does not support",
-        "us-east-2, -, us-west-1, Region us-west-1 does not support"})
+        "us-east-2, -, us-east-1, Unsupported replica count",
+        "us-east-2, sa-east-1, -, MultiRegionConsistency set to STRONG: [sa-east-1]",
+        "us-east-2, -, us-west-1, MultiRegionConsistency set to STRONG: [us-west-1]"})
     void otherRegionsAreRefusedAndChangeNothing(String replica, String second, String witness, String message) {
         String table = createTable("regions", "");
         String replicas = second == null ? replicas("Create", replica) : replicas("Create", replica, second);
@@ -134,7 +136,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         String table = createTable("ttl", "");
         String on = ",\"TimeToLiveSpecification\":{\"Enabled\":true,\"AttributeName\":\"expires\"}}";
         call("UpdateTimeToLive", "{\"TableName\":\"" + table + "\"" + on).then().statusCode(200);
-        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "Time to Live must be disabled");
+        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "Unsupported TimeToLive");
 
         String strong = strongTable("ttl2");
         refused(call("UpdateTimeToLive", "{\"TableName\":\"" + strong + "\"" + on), "Time to Live is not supported");
@@ -147,7 +149,8 @@ class DynamoDbStrongConsistencyIntegrationTest {
                 + "{\"AttributeName\":\"other\",\"KeyType\":\"RANGE\"}],"
                 + "\"Projection\":{\"ProjectionType\":\"ALL\"}}]");
 
-        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "local secondary index");
+        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG),
+                "Unsupported local secondary indexes");
     }
 
     @Test
@@ -177,7 +180,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         refused(update(table, ",\"DisassociationProtectionEnabled\":false"),
                 "Disassociation protection is not supported");
         refused(update(table, ",\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"us-east-1\","
-                + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"), "Disassociating a replica is not supported");
+                + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"), REPLICA_COUNT);
         describe(table).then().statusCode(200)
             .body("Table.MultiRegionConsistency", is("STRONG"))
             .body("Table.Replicas.RegionName", containsInAnyOrder("us-east-1", "us-east-2", "us-west-2"));

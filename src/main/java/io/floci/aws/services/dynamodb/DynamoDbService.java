@@ -4217,11 +4217,13 @@ public class DynamoDbService implements AccountPurgeable {
                 throw new AwsException("ValidationException",
                         "Replica specified in the Replica Disassociate action of the request was not found.", 400);
             }
+            if (DynamoDbConsistencyChange.strong(table)) {
+                throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+            }
             requireNotCreatingOrDeleting(table);
             if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
                 throw beingUpdated(table);
             }
-            DynamoDbConsistencyChange.requireSupported(table, "Disassociating a replica");
             if (table.isDisassociationProtectionEnabled()) {
                 throw new AwsException("ValidationException", "Cannot disassociate table " + table.getTableName()
                         + " in region " + region + " because it has disassociate protection enabled. "
@@ -4425,7 +4427,7 @@ public class DynamoDbService implements AccountPurgeable {
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         requireReplicas(updateRegions, table);
         consistency.requireAllowed(table, addRegions != null ? addRegions : List.of(),
-                removeRegions != null ? removeRegions : List.of(), region);
+                removeRegions != null ? removeRegions : List.of(), region, unknownRegionsAllowed);
         return table;
     }
 

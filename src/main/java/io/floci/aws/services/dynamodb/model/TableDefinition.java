@@ -403,6 +403,14 @@ public class TableDefinition {
         this.multiRegionConsistency = multiRegionConsistency;
     }
 
+    /** Reads a table that was stored with a flag instead of its mode. */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    public void setStronglyConsistent(boolean stronglyConsistent) {
+        if (stronglyConsistent) {
+            multiRegionConsistency = "STRONG";
+        }
+    }
+
     public String getWitnessRegion() { return witnessRegion; }
     public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 

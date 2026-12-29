@@ -2483,7 +2483,10 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request);
+        boolean hasWitness = request.hasNonNull("GlobalTableWitnessUpdates")
+                && dynamoDbService.findTable(tableName, region)
+                        .filter(table -> table.getWitnessRegion() != null).isPresent();
+        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request, hasWitness);
         TableSettings settings = parseTableSettings(request);
         requireStreamViewTypeToMatchStatus(settings);
 
@@ -2536,9 +2539,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static DynamoDbConsistencyChange consistencyChange(JsonNode request) {
-        JsonNode witness = request.path("GlobalTableWitnessUpdates").path(0);
-        String added = textOrNull(witness.path("Create"), "RegionName");
-        String removed = textOrNull(witness.path("Delete"), "RegionName");
+        String added = DynamoDbUpdateTableChecks.witnessRegion(request, "Create");
+        String removed = DynamoDbUpdateTableChecks.witnessRegion(request, "Delete");
         if (added != null && removed != null) {
             throw new AwsException("ValidationException",
                     "GlobalTableWitnessUpdates can create or delete a witness, not both", 400);
@@ -3244,15 +3246,24 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static void addWitnessViolations(JsonNode updates, List<String> violations) {
-        String size = updates.isArray()
-                ? SmithyValidationErrors.sizeOutOfRange("globalTableWitnessUpdates", updates.size(), 1, 1) : null;
-        if (size != null) {
-            violations.add(size);
+        if (updates.isArray() && updates.size() != 1) {
+            List<String> entries = new ArrayList<>();
+            for (JsonNode update : updates) {
+                entries.add("GlobalTableWitnessGroupUpdate(create=" + witnessAction(update, "Create")
+                        + ", delete=" + witnessAction(update, "Delete") + ")");
+            }
+            violations.add(SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange("globalTableWitnessUpdates",
+                    entries.toString(), entries.size(), 1, 1));
         }
         forEachMember(updates, "globalTableWitnessUpdates", (update, member) -> {
             addMissingRegionError(update, "Create", member + ".create", violations);
             addMissingRegionError(update, "Delete", member + ".delete", violations);
         });
+    }
+
+    private static String witnessAction(JsonNode update, String action) {
+        return update.hasNonNull(action) ? action + "GlobalTableWitnessGroupMemberAction(regionName="
+                + textOrNull(update.get(action), "RegionName") + ")" : null;
     }
 
     private static List<String> sseSpecificationViolations(JsonNode sse) {

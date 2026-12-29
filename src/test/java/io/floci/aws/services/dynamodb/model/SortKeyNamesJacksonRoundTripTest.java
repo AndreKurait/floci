@@ -70,4 +70,17 @@ class SortKeyNamesJacksonRoundTripTest {
 
         assertEquals("SK", reloaded.getSortKeyName());
     }
+
+    @Test
+    void aTableStoredWithAFlagKeepsItsStrongConsistency() {
+        TableDefinition reloaded = assertDoesNotThrow(() -> mapper.readValue("""
+                {"tableName":"orders","replicaRegions":["us-east-2"],"stronglyConsistent":true,"witnessRegion":"us-west-2"}
+                """, TableDefinition.class));
+
+        assertEquals("STRONG", reloaded.getMultiRegionConsistency());
+        String json = assertDoesNotThrow(() -> mapper.writeValueAsString(reloaded));
+        TableDefinition again = assertDoesNotThrow(() -> mapper.readValue(json, TableDefinition.class));
+        assertEquals("STRONG", again.getMultiRegionConsistency());
+        assertEquals("us-west-2", again.getWitnessRegion());
+    }
 }

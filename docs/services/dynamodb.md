@@ -1220,7 +1220,7 @@ replica from one table, so what the mode changes here is which requests are refu
 `ValidationException`, in Floci's own words where AWS's are not known:
 
 - **Three Regions.** The request adds two replicas, or one replica and a witness, all in the Regions
-  AWS supports for this mode.
+  AWS supports for this mode, the Region of the request among them.
 - **Fixed once made.** A replica or witness cannot be added later, and the others are removed
   together in one request, which makes the table a single-Region table again. A global table with
   eventual consistency cannot be changed to strong consistency.
