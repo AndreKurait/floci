@@ -780,7 +780,9 @@ A connection needs permissions on its secret as well, with or without a key: `se
 or update a connection, you must use an account that has permission to use Secrets
 Manager" ([connections](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-target-connection-auth.html)), the
 actions are those AWS's handlers of the CloudFormation type need, and `AmazonEventBridgeFullAccess` has all of them for
-these secrets. A caller without one gets `AccessDeniedException`.
+these secrets. A caller without one gets `AccessDeniedException`. An `UpdateConnection` that names no key and changes
+what the connection signs in with needs the permissions of `CreateConnection` on the key the connection has: the new
+value is encrypted with it.
 
 - The caller's permissions for an event bus are in the user guide's [page on event
   buses](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-event-bus-cmkey.html), and those for an

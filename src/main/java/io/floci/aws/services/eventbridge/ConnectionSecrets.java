@@ -91,11 +91,20 @@ public class ConnectionSecrets {
     }
 
     private void writeValue(String secretArn, String value, String region) {
-        Secret secret = secrets.describeSecret(secretArn, region);
-        SecretVersion current = secret.getVersions().get(secret.getCurrentVersionId());
-        if (current == null || !value.equals(current.getSecretString())) {
+        if (!holds(secretArn, value, region)) {
             secrets.putSecretValue(secretArn, value, null, null, region, null);
         }
+    }
+
+    /** Whether the secret {@code secretArn} has the parameters of {@code connection} already. */
+    boolean holdsValueOf(Connection connection, String secretArn, String region) {
+        return holds(secretArn, valueOf(connection), region);
+    }
+
+    private boolean holds(String secretArn, String value, String region) {
+        Secret secret = secrets.describeSecret(secretArn, region);
+        SecretVersion current = secret.getVersions().get(secret.getCurrentVersionId());
+        return current != null && value.equals(current.getSecretString());
     }
 
     private static void warnOfKey(Connection connection, AwsException refusal) {

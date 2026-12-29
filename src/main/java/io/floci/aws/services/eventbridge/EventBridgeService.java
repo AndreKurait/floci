@@ -3326,8 +3326,19 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         connection.setConnectionState(ConnectionState.AUTHORIZED);
         connection.setLastModifiedTime(now);
         connection.setLastAuthorizedTime(now);
+        requireWrite(keyUse, kmsKeyIdentifier, connection, secretName, secretArn, region);
         saveWithSecret(key, connection, secretName, secretArn, region);
         return connection;
+    }
+
+    /** Asks for the key {@code connection} keeps, where the request names none and has a new value put under it. */
+    private void requireWrite(KeyUse keyUse, String requestedKey, Connection connection, String secretName,
+                              String secretArn, String region) {
+        String kept = connection.getKmsKeyIdentifier();
+        if (requestedKey == null && kept != null && !kept.isBlank() && (secretArn == null
+                || secrets().map(secrets -> !secrets.holdsValueOf(connection, secretArn, region)).orElse(false))) {
+            keyUse.requireWrite(secretArn != null ? secretArn : secretArn(secretName, region), kept);
+        }
     }
 
     /** The ARN of the secret of {@code connection}, null where it needs a new one. */
