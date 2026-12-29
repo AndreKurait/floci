@@ -1,12 +1,17 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.amplifygen3.Gen3GitConnectController;
+import io.floci.aws.services.amplifygen3.Gen3GitWebhookController;
+import io.floci.aws.services.codebuild.CodeBuildWebhookController;
 import io.floci.aws.services.s3.S3Controller;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -47,6 +52,23 @@ class ServiceEnabledFilterTest {
         XmlPath body = XmlPath.from((String) refused.getValue().getEntity());
         assertThat(body.getString("ErrorResponse.Error.Code"), equalTo("ServiceNotAvailableException"));
         assertThat(body.getString("ErrorResponse.RequestId"), matchesPattern(S3_REQUEST_ID));
+    }
+
+    /** No signature names the service of these, so they are off with it only when its descriptor lists them. */
+    @ParameterizedTest
+    @ValueSource(classes = {
+        Gen3GitConnectController.class, Gen3GitWebhookController.class, CodeBuildWebhookController.class,
+    })
+    void anUnsignedRouteIsOffWithItsService(Class<?> controller) {
+        ServiceEnabledFilter filter = new ServiceEnabledFilter(mock(ServiceConfigAccess.class),
+                new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
+        filter.resourceInfo = mock(ResourceInfo.class);
+        doReturn(controller).when(filter.resourceInfo).getResourceClass();
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+
+        filter.filter(ctx);
+
+        verify(ctx).abortWith(any());
     }
 
     @Test

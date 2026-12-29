@@ -296,6 +296,7 @@ that is made again keeps both. The provider has to reach Floci at that address, 
 
 - On GitHub choose the content type `application/json` and the events for pushes and pull requests, and on GitLab push
   events and merge request events.
+- A delivery of more than 25 MB, the most that GitHub and GitLab.com send, is refused with status 413.
 - A push is deployed to the environments that track its branch and have `PUSH`, and a pull request to those that track
   the branch it merges from and have `PULL_REQUEST`. `*` in a pattern stands for any text, and a branch that a pattern
   with `!` matches is left out.

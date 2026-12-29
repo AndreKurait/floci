@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.LinkSigner;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.WebhookBody;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
@@ -26,6 +27,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -41,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class Gen3GitDeliveriesTest {
@@ -236,6 +241,18 @@ class Gen3GitDeliveriesTest {
         assertTrue(all("preview").isEmpty());
     }
 
+    // Catches: anyone who finds the address filling Floci's memory, as the body is read before its sender is known.
+    @Test
+    void noMoreIsReadThanAProviderDelivers() throws IOException {
+        InputStream unread = mock(InputStream.class);
+        assertEquals(404, webhook.receive("other", "push", null, null, null, unread).getStatus());
+        verifyNoInteractions(unread);
+
+        CountingStream endless = new CountingStream();
+        assertEquals(413, webhook.receive("hub", "push", null, null, null, endless).getStatus());
+        assertEquals(WebhookBody.MAX_BYTES + 1, endless.read);
+    }
+
     @Test
     void aRepositoryIsOnlyReadByItsOwnConnection() {
         String other = pushBody("dev", COMMIT, "one").replace("ann/shop", "ann/other");
@@ -337,11 +354,29 @@ class Gen3GitDeliveriesTest {
     }
 
     private static String signature(String body) {
-        return "sha256=" + new LinkSigner(bytes("secret")).sign(body);
+        return "sha256=" + new LinkSigner("secret".getBytes(StandardCharsets.UTF_8)).sign(body);
     }
 
-    private static byte[] bytes(String text) {
-        return text.getBytes(StandardCharsets.UTF_8);
+    /** A body without an end, which counts what is read of it. */
+    private static final class CountingStream extends InputStream {
+
+        private long read;
+
+        @Override
+        public int read() {
+            read++;
+            return 'a';
+        }
+
+        @Override
+        public int read(byte[] into, int offset, int length) {
+            read += length;
+            return length;
+        }
+    }
+
+    private static InputStream bytes(String text) {
+        return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
     }
 
     private boolean accept(String commit, String pullRequest) {
