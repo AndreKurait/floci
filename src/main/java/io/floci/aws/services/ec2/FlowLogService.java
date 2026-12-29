@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.FlowLogExtras;
+import io.floci.aws.services.ec2.model.FlowLogSettings;
 import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -41,7 +42,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
@@ -80,42 +80,13 @@ public class FlowLogService {
             "${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} "
             + "${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status}";
 
-    /**
-     * Every field a flow log record can carry, against the format version that introduced it.
-     *
-     * <p>The version a record reports is the highest of the versions its selected fields belong
-     * to, which is how AWS numbers a format. A record of version 2 fields alone reports 2, and one
-     * naming any version 5 field reports 5.
-     */
-    private static final Map<String, Integer> FIELD_VERSIONS = Map.ofEntries(
-            Map.entry("version", 2), Map.entry("account-id", 2), Map.entry("interface-id", 2),
-            Map.entry("srcaddr", 2), Map.entry("dstaddr", 2), Map.entry("srcport", 2),
-            Map.entry("dstport", 2), Map.entry("protocol", 2), Map.entry("packets", 2),
-            Map.entry("bytes", 2), Map.entry("start", 2), Map.entry("end", 2),
-            Map.entry("action", 2), Map.entry("log-status", 2),
-            Map.entry("vpc-id", 3), Map.entry("subnet-id", 3), Map.entry("instance-id", 3),
-            Map.entry("tcp-flags", 3), Map.entry("type", 3), Map.entry("pkt-srcaddr", 3),
-            Map.entry("pkt-dstaddr", 3),
-            Map.entry("region", 4), Map.entry("az-id", 4), Map.entry("sublocation-type", 4),
-            Map.entry("sublocation-id", 4),
-            Map.entry("pkt-src-aws-service", 5), Map.entry("pkt-dst-aws-service", 5),
-            Map.entry("flow-direction", 5), Map.entry("traffic-path", 5));
-
     private static final Pattern FLOW_LOG_ID = Pattern.compile("fl-[0-9a-f]+");
-
-    /**
-     * One ${field-name} token of a LogFormat.
-     *
-     * <p>Deliberately not restricted to the fields below. A token this emulator does not recognise
-     * still names a column the caller asked for, and matching it keeps that column in place.
-     */
-    private static final Pattern FIELD_TOKEN = Pattern.compile("\\$\\{([^}\\s]+)\\}");
 
     /**
      * The fields a flow log created without a LogFormat delivers, read from the same constant the
      * describe reports rather than repeated, so the two cannot drift apart.
      */
-    static final List<String> DEFAULT_FIELDS = tokensOf(DEFAULT_LOG_FORMAT);
+    static final List<String> DEFAULT_FIELDS = FlowLogFields.named(DEFAULT_LOG_FORMAT);
 
     private static final DateTimeFormatter DAY_FMT =
             DateTimeFormatter.ofPattern("yyyy/MM/dd/").withZone(ZoneOffset.UTC);
@@ -195,33 +166,6 @@ public class FlowLogService {
         return fileFormat != null && !fileFormat.isBlank() ? fileFormat : "plain-text";
     }
 
-    private static void validateTagFieldSpecifications(List<FlowLogTagFieldSpecification> specifications) {
-        if (specifications.isEmpty()) {
-            return;
-        }
-        if (specifications.size() > 3) {
-            throw new AwsException("InvalidParameterValue",
-                    "TagFieldSpecification accepts at most 3 entries, but " + specifications.size() + " were given.", 400);
-        }
-        for (FlowLogTagFieldSpecification specification : specifications) {
-            if (specification.getResourceType() == null
-                    || !TAG_FIELD_RESOURCE_TYPES.contains(specification.getResourceType())) {
-                throw new AwsException("InvalidParameterValue", "Value (" + specification.getResourceType()
-                        + ") for parameter TagFieldSpecification.ResourceType is invalid.", 400);
-            }
-            if (specification.getTagKeys().isEmpty() || specification.getTagKeys().size() > 2) {
-                throw new AwsException("InvalidParameterValue",
-                        "TagFieldSpecification.TagKey accepts 1 or 2 keys for each resource type.", 400);
-            }
-            for (String tagKey : specification.getTagKeys()) {
-                if (tagKey == null || tagKey.isEmpty() || tagKey.length() > 128) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Value (" + tagKey + ") for parameter TagFieldSpecification.TagKey is invalid.", 400);
-                }
-            }
-        }
-    }
-
     private static List<FlowLogTagFieldSpecification> copyOf(List<FlowLogTagFieldSpecification> specifications) {
         List<FlowLogTagFieldSpecification> copy = new ArrayList<>();
         for (FlowLogTagFieldSpecification specification : specifications) {
@@ -242,13 +186,9 @@ public class FlowLogService {
                 fileFormat, hiveCompatiblePartitions, perHourPartition, FlowLogExtras.NONE);
     }
 
-    private static final Set<String> TAG_FIELD_RESOURCE_TYPES = Set.of("network-interface", "instance", "auto-scaling-group");
-
     /**
-     * As above, with the members a flow log keeps only to report them back. The tag field specifications are
-     * checked against the limits the TagFieldSpecification reference lists: one to three of them, each naming a
-     * resource type the list allows and one or two keys of 1 to 128 characters. Made by the caller of the request
-     * being served.
+     * As above, with the members a flow log keeps only to report them back, made by the caller of the request being
+     * served.
      */
     public FlowLog createFlowLog(String region, String resourceId, String resourceType,
                                  String trafficType, String logDestinationType,
@@ -275,13 +215,31 @@ public class FlowLogService {
                                  String fileFormat, Boolean hiveCompatiblePartitions,
                                  Boolean perHourPartition, FlowLogExtras extras,
                                  FlowLogBucketAccess.Creator creator) {
-        validateTagFieldSpecifications(extras.tagFieldSpecifications());
-        FlowLog fl = configured(trafficType, logDestinationType, logDestination, logGroupName,
-                deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat, hiveCompatiblePartitions,
-                perHourPartition, extras);
+        return createFlowLog(region, resourceId, resourceType, new FlowLogSettings(trafficType, logDestinationType,
+                logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat,
+                hiveCompatiblePartitions, perHourPartition, extras), creator);
+    }
+
+    /** Creates a flow log of these settings, made by the caller of the request being served. */
+    FlowLog createFlowLog(String region, String resourceId, String resourceType, FlowLogSettings settings) {
+        return createFlowLog(region, resourceId, resourceType, settings, bucketAccess::requireOfCaller);
+    }
+
+    /**
+     * Creates a flow log of these settings, made by {@code creator}, who may have the policy of its bucket let the
+     * files in.
+     *
+     * @throws AwsException when a setting is not of its form, or settings do not go together
+     * @throws FlowLogBucketAccess.LogDestinationException when the bucket does not take the flow log's files
+     */
+    FlowLog createFlowLog(String region, String resourceId, String resourceType, FlowLogSettings settings,
+                          FlowLogBucketAccess.Creator creator) {
+        FlowLogRules.requireForm(resourceType, settings);
+        FlowLogRules.requireConsistent(region, effectiveResourceType(resourceType), settings);
+        FlowLog fl = configured(settings);
         fl.setFlowLogId("fl-" + randomHex(17));
         fl.setResourceId(resourceId);
-        fl.setResourceType(resourceType != null ? resourceType : "VPC");
+        fl.setResourceType(effectiveResourceType(resourceType));
         fl.setRegion(region);
         fl.setAccountId(ec2Service.callerAccountId());
         boolean deliversToS3 = "s3".equals(fl.getLogDestinationType()) && fl.getBucketName() != null;
@@ -304,44 +262,42 @@ public class FlowLogService {
         return fl;
     }
 
+    private static String effectiveResourceType(String resourceType) {
+        return resourceType != null && !resourceType.isBlank() ? resourceType : "VPC";
+    }
+
     /** A flow log of these settings, of no resource yet. */
-    private static FlowLog configured(String trafficType, String logDestinationType, String logDestination,
-                                      String logGroupName, String deliverLogsPermissionArn, String logFormat,
-                                      int maxAggregationInterval, String fileFormat,
-                                      Boolean hiveCompatiblePartitions, Boolean perHourPartition,
-                                      FlowLogExtras extras) {
+    private static FlowLog configured(FlowLogSettings settings) {
+        String logDestination = settings.logDestination();
         FlowLog fl = new FlowLog();
-        fl.setTrafficType(trafficType != null ? trafficType : "ALL");
-        fl.setLogDestinationType(effectiveLogDestinationType(logDestinationType, logDestination, logGroupName));
-        fl.setLogGroupName(effectiveLogGroupName(logDestination, logGroupName));
+        String trafficType = settings.trafficType();
+        fl.setTrafficType(trafficType != null && !trafficType.isBlank() ? trafficType : "ALL");
+        fl.setLogDestinationType(effectiveLogDestinationType(settings.logDestinationType(), logDestination,
+                settings.logGroupName()));
+        fl.setLogGroupName(effectiveLogGroupName(logDestination, settings.logGroupName()));
         fl.setLogDestination(logDestination);
-        fl.setDeliverLogsPermissionArn(deliverLogsPermissionArn);
+        fl.setDeliverLogsPermissionArn(settings.deliverLogsPermissionArn());
         fl.setBucketName(bucketFromArn(logDestination));
-        fl.setLogFormat(logFormat);
-        fl.setMaxAggregationInterval(maxAggregationInterval);
-        fl.setDeliverCrossAccountRole(extras.deliverCrossAccountRole());
-        fl.setTagFieldSpecifications(copyOf(extras.tagFieldSpecifications()));
+        fl.setLogFormat(settings.logFormat());
+        fl.setMaxAggregationInterval(settings.maxAggregationInterval());
+        fl.setDeliverCrossAccountRole(settings.extras().deliverCrossAccountRole());
+        fl.setTagFieldSpecifications(copyOf(settings.extras().tagFieldSpecifications()));
         // AWS reports options only for an s3 destination, with plain-text/false/false when none were sent.
-        boolean s3 = "s3".equals(fl.getLogDestinationType());
-        if (s3 || fileFormat != null || hiveCompatiblePartitions != null || perHourPartition != null) {
-            fl.setDestinationFileFormat(effectiveFileFormat(fileFormat));
-            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(hiveCompatiblePartitions));
-            fl.setPerHourPartition(Boolean.TRUE.equals(perHourPartition));
+        if ("s3".equals(fl.getLogDestinationType())) {
+            fl.setDestinationFileFormat(effectiveFileFormat(settings.fileFormat()));
+            fl.setHiveCompatiblePartitions(Boolean.TRUE.equals(settings.hiveCompatiblePartitions()));
+            fl.setPerHourPartition(Boolean.TRUE.equals(settings.perHourPartition()));
         }
         return fl;
     }
 
     /**
-     * Refuses a request for flow logs of which one is there already: on the same resource, with the same settings and
-     * the same destination. AWS refuses the request whole then.
+     * Refuses a request for flow logs that settings do not allow together, or of which one is there already: on the
+     * same resource, with the same settings and the same destination. AWS refuses the request whole then.
      */
-    public void requireNew(String region, List<String> resourceIds, String trafficType, String logDestinationType,
-                           String logDestination, String logGroupName, String deliverLogsPermissionArn,
-                           String logFormat, int maxAggregationInterval, String fileFormat,
-                           Boolean hiveCompatiblePartitions, Boolean perHourPartition, FlowLogExtras extras) {
-        List<Object> settings = settings(configured(trafficType, logDestinationType, logDestination, logGroupName,
-                deliverLogsPermissionArn, logFormat, maxAggregationInterval, fileFormat, hiveCompatiblePartitions,
-                perHourPartition, extras));
+    void requireNew(String region, String resourceType, List<String> resourceIds, FlowLogSettings asked) {
+        FlowLogRules.requireConsistent(region, effectiveResourceType(resourceType), asked);
+        List<Object> settings = settings(configured(asked));
         boolean there = flowLogs.scan(k -> true).stream()
                 .anyMatch(held -> region.equals(held.getRegion()) && resourceIds.contains(held.getResourceId())
                         && settings.equals(settings(held)));
@@ -428,8 +384,9 @@ public class FlowLogService {
     }
 
     /** Refuses the caller of the request being served when they may not have a flow log's files delivered. */
-    void requireMayDeliver(String logDestinationType, String logDestination, String logGroupName) {
-        if (isLogDelivery(effectiveLogDestinationType(logDestinationType, logDestination, logGroupName))) {
+    void requireMayDeliver(FlowLogSettings settings) {
+        if (isLogDelivery(effectiveLogDestinationType(settings.logDestinationType(), settings.logDestination(),
+                settings.logGroupName()))) {
             bucketAccess.requireLogDelivery(CREATE_LOG_DELIVERY);
         }
     }
@@ -448,8 +405,7 @@ public class FlowLogService {
      */
     void deleteNamedFlowLogs(String region, List<String> flowLogIds) {
         if (!flowLogIds.stream().allMatch(id -> FLOW_LOG_ID.matcher(id).matches())) {
-            throw new AwsException("InvalidParameterValue", "1 validation error detected: Value '" + flowLogIds
-                    + "' at 'flowLogId' has an invalid format", 400);
+            throw FlowLogRules.invalidFormat(flowLogIds, "flowLogId");
         }
         List<String> absent = flowLogIds.stream().filter(id -> flowLogOf(region, id).isEmpty()).distinct().toList();
         if (!absent.isEmpty()) {
@@ -622,35 +578,8 @@ public class FlowLogService {
         if (format == null || format.isBlank()) {
             return DEFAULT_FIELDS;
         }
-        List<String> fields = tokensOf(format);
+        List<String> fields = FlowLogFields.named(format);
         return fields.isEmpty() ? DEFAULT_FIELDS : fields;
-    }
-
-    /** The field names a LogFormat string names, in the order it names them. */
-    private static List<String> tokensOf(String format) {
-        List<String> fields = new ArrayList<>();
-        Matcher matcher = FIELD_TOKEN.matcher(format);
-        while (matcher.find()) {
-            fields.add(matcher.group(1));
-        }
-        return List.copyOf(fields);
-    }
-
-    /**
-     * The version AWS numbers a format by, which is the highest any of its fields belongs to.
-     *
-     * <p>{@link #FIELD_VERSIONS} is complete through version 5, so a field missing from it belongs
-     * to a later version, and one this emulator has no value for either. Such a field counts as
-     * the highest version the table does define rather than the lowest, which would report 2 for a
-     * record that plainly is not a version 2 one.
-     */
-    private static String formatVersion(List<String> fields) {
-        int highestKnown = FIELD_VERSIONS.values().stream().mapToInt(Integer::intValue).max().orElse(2);
-        int version = 2;
-        for (String field : fields) {
-            version = Math.max(version, FIELD_VERSIONS.getOrDefault(field, highestKnown));
-        }
-        return String.valueOf(version);
     }
 
     private String record(FlowLog fl, List<String> fields, Eni eni, String src, String dst,
@@ -668,7 +597,7 @@ public class FlowLogService {
         String pktDstSvc = (svc != null && egress) ? svc : "-";
         String pktSrcSvc = (svc != null && !egress) ? svc : "-";
         Map<String, String> values = Map.ofEntries(
-                Map.entry("version", formatVersion(fields)),
+                Map.entry("version", String.valueOf(FlowLogFields.version(fields))),
                 Map.entry("account-id", nz(fl.getAccountId())),
                 Map.entry("interface-id", nz(eni.eniId)),
                 Map.entry("srcaddr", nz(src)),

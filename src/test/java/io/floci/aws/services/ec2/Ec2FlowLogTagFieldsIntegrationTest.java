@@ -50,7 +50,8 @@ class Ec2FlowLogTagFieldsIntegrationTest {
             "ResourceType", "VPC",
             "TrafficType", "ALL",
             "LogDestinationType", "cloud-watch-logs",
-            "LogGroupName", "flow-tag-fields"
+            "LogGroupName", "flow-tag-fields",
+            "DeliverLogsPermissionArn", ROLE
         };
         String[] all = new String[params.length + extraParams.length];
         System.arraycopy(params, 0, all, 0, params.length);
@@ -68,6 +69,7 @@ class Ec2FlowLogTagFieldsIntegrationTest {
                     .trafficType("ALL")
                     .logDestinationType("cloud-watch-logs")
                     .logGroupName("flow-tag-fields")
+                    .deliverLogsPermissionArn(ROLE)
                     .deliverCrossAccountRole(ROLE)
                     .tagFieldSpecifications(
                             spec -> spec.resourceType("network-interface").tagKeys("Env", "Team"),

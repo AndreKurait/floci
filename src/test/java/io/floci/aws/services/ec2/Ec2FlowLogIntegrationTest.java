@@ -277,7 +277,9 @@ class Ec2FlowLogIntegrationTest {
     @Test
     @Order(17)
     void logGroupNameWithoutADestinationTypeDefaultsToCloudWatchLogs() {
-        String id = createFlowLogWith("LogGroupName", "/rep/fl-default");
+        String id = createFlowLogWith(
+                "LogGroupName", "/rep/fl-default",
+                "DeliverLogsPermissionArn", "arn:aws:iam::000000000000:role/flow-logs-role");
 
         describe(id)
             .body("DescribeFlowLogsResponse.flowLogSet.item[0].logGroupName", equalTo("/rep/fl-default"))

@@ -120,8 +120,11 @@ class FlowLogBucketPolicyIntegrationTest {
 
         assertUnauthorized(request(creator, ""), "logs:CreateLogDelivery");
         assertNoFlowLog();
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/flow-logs-role";
+        allow("iam:PassRole", role);
         String toLogs = query(port, creator, "CreateFlowLogs", "ResourceType", "VPC", "ResourceId.1", vpc,
-                "TrafficType", "ALL", "LogGroupName", name).statusCode(200).extract().xmlPath().getString(CREATED);
+                "TrafficType", "ALL", "LogGroupName", name, "DeliverLogsPermissionArn", role)
+                .statusCode(200).extract().xmlPath().getString(CREATED);
         query(port, creator, "DeleteFlowLogs", "FlowLogId.1", toLogs).statusCode(200);
 
         allow("logs:CreateLogDelivery", "*");
