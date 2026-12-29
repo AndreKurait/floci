@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -74,6 +75,47 @@ class Ec2SharedCapacityReservationServiceTest {
             f.account.set(RECIPIENT);
             assertTrue(f.service.describeCapacityReservations("us-west-2", List.of(), Map.of()).isEmpty());
         }
+    }
+
+    @Test
+    void usageNamesTheOwnerFirstAndEachAccountThatRunsAnInstance() throws Exception {
+        try (Fixture f = new Fixture("memory", directory)) {
+            String id = f.create().getCapacityReservationId();
+            f.service.modifyCapacityReservation(REGION, id, 4, null, null, null);
+            assertEquals(List.of(Map.entry(OWNER, 0)), usage(f, id, null, null).accounts().items());
+            f.shared.set(true);
+            // An account whose id sorts before the owner's.
+            when(f.service.ramServices.get().canUseResource(anyString(), eq(OWNER), eq("000000000001"), eq(REGION)))
+                    .thenReturn(true);
+            f.account.set("000000000001");
+            f.launch(id);
+            f.account.set(RECIPIENT);
+            f.launch(id);
+            Instance stopped = f.launch(id);
+            f.account.set(OWNER);
+            assertEquals(List.of(Map.entry(OWNER, 0), Map.entry("000000000001", 1), Map.entry(RECIPIENT, 2)),
+                    usage(f, id, null, null).accounts().items());
+            assertEquals(1, usage(f, id, null, null).reservation().getAvailableInstanceCount());
+
+            PaginatedResult<Map.Entry<String, Integer>> first = usage(f, id, 1, null).accounts();
+            assertEquals(List.of(Map.entry(OWNER, 0)), first.items());
+            PaginatedResult<Map.Entry<String, Integer>> rest = usage(f, id, 2, first.nextToken()).accounts();
+            assertEquals(List.of(Map.entry("000000000001", 1), Map.entry(RECIPIENT, 2)), rest.items());
+            assertNull(rest.nextToken());
+
+            f.account.set(RECIPIENT);
+            assertEquals(List.of(Map.entry(RECIPIENT, 2)), usage(f, id, null, null).accounts().items());
+            assertEquals(1, usage(f, id, null, null).reservation().getAvailableInstanceCount());
+            f.service.stopInstances(REGION, List.of(stopped.getInstanceId()));
+            assertEquals(Map.entry(RECIPIENT, 1), usage(f, id, null, null).accounts().items().getLast());
+            f.shared.set(false);
+            assertEquals("InvalidCapacityReservationId.NotFound", assertThrows(AwsException.class,
+                    () -> usage(f, id, null, null)).getErrorCode());
+        }
+    }
+
+    private static Ec2Service.CapacityReservationUsage usage(Fixture f, String id, Integer maxResults, String token) {
+        return f.service.capacityReservationUsage(REGION, id, maxResults, token);
     }
 
     @ParameterizedTest
