@@ -45,7 +45,7 @@ public class ClassicLoadBalancer {
     private List<String> subnets = new ArrayList<>();
     private List<String> securityGroups = new ArrayList<>();
     /** Copy on write as well: requests and health checks read it while instances register. */
-    private List<String> instanceIds = new CopyOnWriteArrayList<>();
+    private CopyOnWriteArrayList<String> instanceIds = new CopyOnWriteArrayList<>();
 
     private String sourceSecurityGroupOwnerAlias;
     private String sourceSecurityGroupName;
@@ -101,6 +101,10 @@ public class ClassicLoadBalancer {
 
     public List<String> getInstanceIds() { return instanceIds; }
     public void setInstanceIds(List<String> v) { this.instanceIds = v == null ? null : new CopyOnWriteArrayList<>(v); }
+
+    public void registerInstanceIds(List<String> ids) {
+        instanceIds.addAllAbsent(ids);
+    }
 
     public String getSourceSecurityGroupOwnerAlias() { return sourceSecurityGroupOwnerAlias; }
     public void setSourceSecurityGroupOwnerAlias(String v) { this.sourceSecurityGroupOwnerAlias = v; }
