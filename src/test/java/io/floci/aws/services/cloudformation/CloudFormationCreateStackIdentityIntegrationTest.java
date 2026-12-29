@@ -87,8 +87,8 @@ class CloudFormationCreateStackIdentityIntegrationTest {
         try {
             cfn("CreateStack", stackName).formParam("TemplateBody", TEMPLATE)
                     .formParam("EnableTerminationProtection", "true")
-                    .when().post("/").then().statusCode(400)
-                    .body(containsString("ChangeSetNotFoundException"));
+                    .when().post("/").then().statusCode(404)
+                    .body(containsString("ChangeSetNotFound"));
             String stackXml = cfn("DescribeStacks", stackName).when().post("/")
                     .then().statusCode(200).extract().asString();
             assertThat(stackXml, containsString("<StackStatus>REVIEW_IN_PROGRESS</StackStatus>"));

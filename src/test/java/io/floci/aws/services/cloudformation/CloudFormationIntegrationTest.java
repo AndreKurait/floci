@@ -2107,8 +2107,8 @@ class CloudFormationIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body(containsString("ChangeSetNotFoundException"));
+            .statusCode(404)
+            .body(containsString("ChangeSetNotFound"));
 
         // 5. Verify ChangeSet is absent from ListChangeSets
         given()

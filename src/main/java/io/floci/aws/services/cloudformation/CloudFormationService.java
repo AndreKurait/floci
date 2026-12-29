@@ -9655,10 +9655,14 @@ public class CloudFormationService implements ResourceProvider {
         }
         Stack stack = findStackForChangeSetArn(changeSetNameOrArn, region, accountId);
         if (stack == null) {
-            throw new AwsException("ChangeSetNotFoundException",
-                    "ChangeSet [" + changeSetNameOrArn + "] does not exist", 400);
+            throw changeSetNotFound(changeSetNameOrArn);
         }
         return stack;
+    }
+
+    /** By the code that the SDKs read as a {@code ChangeSetNotFoundException}. */
+    private static AwsException changeSetNotFound(String changeSetNameOrArn) {
+        return new AwsException("ChangeSetNotFound", "ChangeSet [" + changeSetNameOrArn + "] does not exist", 404);
     }
 
     /** The stack holding the change set {@code changeSetArn} names, or {@code null}. */
@@ -9682,8 +9686,7 @@ public class CloudFormationService implements ResourceProvider {
                                           String region, String accountId) {
         ChangeSet changeSet = findChangeSet(stack, changeSetNameOrArn, region, accountId);
         if (changeSet == null) {
-            throw new AwsException("ChangeSetNotFoundException",
-                    "ChangeSet [" + changeSetNameOrArn + "] does not exist", 400);
+            throw changeSetNotFound(changeSetNameOrArn);
         }
         return changeSet;
     }

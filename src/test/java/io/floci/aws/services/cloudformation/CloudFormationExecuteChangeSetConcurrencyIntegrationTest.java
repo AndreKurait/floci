@@ -114,10 +114,10 @@ class CloudFormationExecuteChangeSetConcurrencyIntegrationTest {
         executeChangeSet(stackName, "update-a").then().statusCode(200);
         CfnStackWaits.awaitStatusWithin(stackName, "UPDATE_COMPLETE", STACK_WAIT_TIMEOUT);
 
-        describeChangeSet(stackName, "update-b").then().statusCode(400)
-                .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
-        executeChangeSet(stackName, "update-b").then().statusCode(400)
-                .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
+        describeChangeSet(stackName, "update-b").then().statusCode(404)
+                .body(containsString("<Code>ChangeSetNotFound</Code>"));
+        executeChangeSet(stackName, "update-b").then().statusCode(404)
+                .body(containsString("<Code>ChangeSetNotFound</Code>"));
 
         assertEquals("EXECUTE_COMPLETE", describeChangeSetExecutionStatus(stackName, "update-a"));
 
