@@ -28,8 +28,8 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.TokenCreator;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -496,6 +496,10 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
     @Inject
     Instance<ClosedAccountLookup> closedAccountLookup;
 
+    /** What a customer managed key of a domain needs; null when this is built by hand, where no domain has one. */
+    @Inject
+    CodeArtifactDomainKeys domainKeys;
+
     @Inject
     public CodeArtifactService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                                 ServiceConfigAccess serviceConfigAccess, CodeArtifactSidecarRegistry sidecarRegistry) {
@@ -545,8 +549,17 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
 
     // ---------------------------------------------------------------- domains
 
+    /** {@link #createDomain(String, String, String, Map, Caller)} for no caller IAM enforcement could tell. */
+    DomainView createDomain(String region, String domain, String encryptionKey, Map<String, String> tags) {
+        return createDomain(region, domain, encryptionKey, tags, null);
+    }
+
+    /**
+     * Creates a domain, encrypted with the AWS managed key of CodeArtifact or the customer managed one
+     * {@code encryptionKey} names, which {@code caller} then grants CodeArtifact ({@link CodeArtifactDomainKeys}).
+     */
     public synchronized DomainView createDomain(String region, String domain, String encryptionKey,
-                                                 Map<String, String> tags) {
+                                                 Map<String, String> tags, Caller caller) {
         validateDomainName(domain);
         String owner = regionResolver.getAccountId();
         String key = domainKey(region, domain);
@@ -563,20 +576,35 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         d.setOwner(owner);
         d.setRegion(region);
         d.setArn(regionResolver.buildArn("codeartifact", region, CodeArtifactResourceType.DOMAIN.prefix() + domain));
-        d.setEncryptionKey(encryptionKey != null ? encryptionKey
-                : regionResolver.buildArn("kms", region, KmsResourceType.ALIAS.resource("aws/codeartifact")));
+        d.setEncryptionKey(regionResolver.buildArn("kms", region, CodeArtifactDomainKeys.DEFAULT_ALIAS));
         d.setCreatedTime(Instant.now().getEpochSecond());
         d.setTags(validateTags(tags, Map.of(), domain, CodeArtifactResourceType.DOMAIN.stem()));
-        domains.putForAccount(owner, key, d);
+        if (!CodeArtifactDomainKeys.isDefault(encryptionKey, d.getArn())) {
+            CodeArtifactDomainKeys.Granted granted = domainKeys().grant(encryptionKey, d.getArn(), caller);
+            d.setEncryptionKey(granted.keyArn());
+            d.setKmsGrantIds(granted.grantIds());
+        }
         try {
+            domains.putForAccount(owner, key, d);
             packageGroups.putForAccount(owner, packageGroupKey(region, domain, ROOT_PACKAGE_GROUP),
                     rootPackageGroup(owner, d));
         } catch (RuntimeException e) {
             // A domain left without its root would refuse the retry as a duplicate.
             domains.deleteForAccount(owner, key);
+            retireGrants(d);
             throw e;
         }
         return new DomainView(d, 0, 0L);
+    }
+
+    private CodeArtifactDomainKeys domainKeys() {
+        return Objects.requireNonNull(domainKeys, "CodeArtifact domains with a customer managed key need AWS KMS");
+    }
+
+    private void retireGrants(CodeArtifactDomain domain) {
+        if (domain.getKmsGrantIds() != null) {
+            domainKeys().retire(domain);
+        }
     }
 
     /**
@@ -637,6 +665,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         packageGroups.keysForAccount(owner).stream()
                 .filter(k -> k.startsWith(groupPrefix))
                 .forEach(k -> packageGroups.deleteForAccount(owner, k));
+        retireGrants(d);
         return new DomainView(d, 0, 0L);
     }
 

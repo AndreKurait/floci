@@ -959,7 +959,7 @@ final class CfnProvisionerFixture {
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
                     mock(AmazonMqConfigurationService.class)));
             discovered.add(new CodeArtifactCfnProvisioner(mock(CodeArtifactService.class),
-                    mock(RegionResolver.class), mock(CfnResourceAccess.class)));
+                    mock(RegionResolver.class), mock(CfnResourceAccess.class), mock(CfnOperationCaller.class)));
             discovered.add(new Route53DnssecCfnProvisioner(mock(Route53DnssecService.class),
                     mock(CfnOperationCaller.class), CfnResourceAccesses.unchecked()));
             discovered.add(new Route53ResolverCfnProvisioner(mock(Route53ResolverService.class),
