@@ -47,13 +47,29 @@ public final class SecurityGroupNftCompiler {
 
     private SecurityGroupNftCompiler() {}
 
+    /**
+     * A protected interface. {@code ipv6InDns} says that DNS gives its Docker IPv6 address to clients in every VPC, as
+     * it does for a node of an internet-facing dual-stack load balancer.
+     */
     public record Endpoint(String accountId, String region, String vpcId, String eniId,
                            String logicalAddress, List<String> logicalIpv6Addresses,
                            String transportAddress, String transportIpv6Address,
                            Set<String> groupIds, List<SecurityGroup> groups,
                            List<ControlConnection> controlConnections, boolean instanceMetadataAllowed,
                            Set<String> additionalTransportAddresses, List<ControlListener> controlListeners,
-                           Map<String, ControlConnection> nativePeerDependencies) {
+                           Map<String, ControlConnection> nativePeerDependencies, boolean ipv6InDns) {
+
+        public Endpoint(String accountId, String region, String vpcId, String eniId,
+                        String logicalAddress, List<String> logicalIpv6Addresses,
+                        String transportAddress, String transportIpv6Address,
+                        Set<String> groupIds, List<SecurityGroup> groups,
+                        List<ControlConnection> controlConnections, boolean instanceMetadataAllowed,
+                        Set<String> additionalTransportAddresses, List<ControlListener> controlListeners,
+                        Map<String, ControlConnection> nativePeerDependencies) {
+            this(accountId, region, vpcId, eniId, logicalAddress, logicalIpv6Addresses, transportAddress,
+                    transportIpv6Address, groupIds, groups, controlConnections, instanceMetadataAllowed,
+                    additionalTransportAddresses, controlListeners, nativePeerDependencies, false);
+        }
 
         public Endpoint(String accountId, String region, String vpcId, String eniId,
                         String logicalAddress, List<String> logicalIpv6Addresses,
@@ -139,14 +155,16 @@ public final class SecurityGroupNftCompiler {
         public Endpoint withPolicy(Set<String> groupIds, List<SecurityGroup> groups) {
             return new Endpoint(accountId, region, vpcId, eniId, logicalAddress, logicalIpv6Addresses,
                     transportAddress, transportIpv6Address, groupIds, groups, controlConnections,
-                    instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies);
+                    instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies,
+                    ipv6InDns);
         }
 
         /** The same ENI and policy, holding {@code addresses} as its IPv6 addresses now. */
         public Endpoint withIpv6Addresses(List<String> addresses) {
             return new Endpoint(accountId, region, vpcId, eniId, logicalAddress, addresses, transportAddress,
                     transportIpv6Address, groupIds, groups, controlConnections,
-                    instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies);
+                    instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies,
+                    ipv6InDns);
         }
 
         boolean sameVpc(Endpoint other) {
@@ -726,6 +744,15 @@ public final class SecurityGroupNftCompiler {
             String chain = egress ? egressChain : ingressChain;
             String addressField = egress ? "daddr" : "saddr";
             Set<String> settled = egress ? settledPeers.egress() : settledPeers.ingress();
+            if (egress) {
+                // DNS gives this address to clients in a VPC, and no route leads there from one, whatever the groups
+                // allow. Refused at once, they go on to the IPv4 address; dropped, each connect would wait for its
+                // timeout. A reset, since the kernel holds an ICMP error back for a second while connect() is in
+                // progress.
+                managed.stream().filter(Endpoint::ipv6InDns).map(Endpoint::transportIpv6Address)
+                        .filter(SecurityGroupNftCompiler::literal).forEach(address -> appendRule(rules, chain,
+                                addressField, address, "meta l4proto tcp reject with tcp reset"));
+            }
             for (SecurityGroup group : target.groups()) {
                 List<IpPermission> permissions = egress
                         ? group.getIpPermissionsEgress() : group.getIpPermissions();
