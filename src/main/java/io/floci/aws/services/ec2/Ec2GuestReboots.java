@@ -191,6 +191,11 @@ final class Ec2GuestReboots implements AutoCloseable {
                 && Long.valueOf(REBOOT_EXIT_CODE).equals(current.getState().getExitCodeLong());
     }
 
+    /** The exit code that Docker reports for a container whose guest rebooted. */
+    static boolean isRebootExit(int exitCode) {
+        return exitCode == REBOOT_EXIT_CODE;
+    }
+
     /** Bind recovery to the immutable container ID and this emulator's account, region and runtime labels. */
     private boolean owned(String container, Instance instance, InspectContainerResponse current) {
         Map<String, String> labels = current.getConfig() == null ? null : current.getConfig().getLabels();
