@@ -16,6 +16,9 @@ gives it for each namespace, with the words botocore's documentation of that mem
   `transfer:RequestServerEndpointType` and `transfer:RequestServerProtocols` are the `SecurityPolicyName`, the `Domain`,
   the `EndpointType` and the `Protocols` of a CreateServer or UpdateServer request, the first of a connector's too. A
   connector's request says its protocol, `transfer:RequestConnectorProtocol`, with no member of its own (`UNREAD`).
+- `cloudformation`: `cloudformation:TargetRegion` is the `Regions` a CreateStackInstances, UpdateStackInstances,
+  DeleteStackInstances or UpdateStackSet request names, and `cloudformation:ImportResourceTypes` the `ResourceType` of
+  each of a CreateChangeSet request's `ResourcesToImport`.
 
 A page saying any of it in other words, or listing other actions for a key, or a member botocore does not have, fails
 the run. Nothing in the output is written by hand; regen_request_condition_keys.py reads it.
@@ -63,6 +66,19 @@ class Unread(NamedTuple):
 
 
 READINGS: dict[str, dict[str, Reading]] = {
+    "cloudformation": {
+        "cloudformation:ImportResourceTypes": Reading(
+            "Filters access by the template resource types, such as AWS::EC2::Instance. Use to control which resource "
+            "types IAM users can work with when they want to import a resource into a stack",
+            {"CreateChangeSet": "ResourcesToImport.*.ResourceType"},
+            "The type of resource to import into your stack"),
+        "cloudformation:TargetRegion": Reading(
+            "Filters access by stack set target region. Use to control which regions IAM users can use when they create "
+            "or update stack sets",
+            dict.fromkeys(("CreateStackInstances", "DeleteStackInstances", "UpdateStackInstances", "UpdateStackSet"),
+                          "Regions"),
+            "Amazon Web Services Regions"),
+    },
     "transfer": {
         "transfer:RequestSecurityPolicyName": Reading(
             "Filters access by the security policy name that is passed in the request",
@@ -145,7 +161,7 @@ class Fetcher:
 
 
 TRANSFER = Fetcher("transfer", "awstransferfamily")
-FETCHERS = (TRANSFER,)
+FETCHERS = (Fetcher("cloudformation", "awscloudformation"), TRANSFER)
 
 
 def main(argv: list[str] | None = None, fetch: Callable[[str], str] = vendored_sources.fetch_url) -> int:

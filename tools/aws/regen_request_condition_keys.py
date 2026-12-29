@@ -194,6 +194,9 @@ it. Two readings say which, and where:
   `Protocols` as `transfer:RequestSecurityPolicyName`, `transfer:RequestServerEndpointType` and
   `transfer:RequestServerProtocols`, and a CreateServer one with its `Domain` as `transfer:RequestServerDomain`, each
   "passed in the request": a member left out gives its key no value.
+- `cloudformation`: a CreateStackInstances, UpdateStackInstances, DeleteStackInstances or UpdateStackSet request is
+  checked with its `Regions` as `cloudformation:TargetRegion`, and a CreateChangeSet one with the `ResourceType` of each
+  of its `ResourcesToImport` as `cloudformation:ImportResourceTypes`.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:

@@ -23,6 +23,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -124,8 +125,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.record(r, ctx, attributesBefore);
             CfnRollback.guarded(r, ctx, true, () -> delete(STACK_SET, stackSet.getStackSetId(), ctx.region()), () -> { },
                     () -> {
-                        if (!groups.isEmpty()) {
-                            ctx.requireUpdateCall(r, CREATE_INSTANCES, ofStackSet(stackSet));
+                        for (InstanceGroup group : groups) {
+                            ctx.requireUpdateCall(r, CREATE_INSTANCES, instancesIn(stackSet, group.regions()));
                         }
                         createInstances(stackSets, name, groups, preferences);
                     });
@@ -163,12 +164,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 Map<String, Set<String>> deployed = deployedTargets(stackSets, name, serviceManaged);
                 Map<String, Set<String>> wanted = wantedTargets(groups, serviceManaged);
                 Map<String, Set<String>> dropped = without(deployed, wanted);
-                if (!without(wanted, deployed).isEmpty()) {
-                    requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, ctx);
-                }
-                if (!dropped.isEmpty()) {
-                    requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, ctx);
-                }
+                requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, without(wanted, deployed), ctx);
+                requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, dropped, ctx);
                 Map<String, String> given = ctx.leavesTags(r) ? stackSet.getTags()
                         : MovedTags.whole(r, stackSet.getTags(), tags, ctx);
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
@@ -330,8 +327,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         StackSetService stackSets = stackSetService.get();
         stackSets.mutateStackSetResource(physicalId, stackSet -> {
-            if (!stackSets.listStackInstances(stackSet.getStackSetName(), null, null).isEmpty()) {
-                access.require("cloudformation:DeleteStackInstances", ofStackSet(stackSet), region);
+            Map<String, Set<String>> deployed = deployedTargets(stackSets, stackSet.getStackSetName(), false);
+            for (Set<String> regions : new LinkedHashSet<>(deployed.values())) {
+                access.require(DELETE_INSTANCES, instancesIn(stackSet, regions), region);
             }
             stackSets.deleteStackSetWithInstances(stackSet.getStackSetName());
         });
@@ -399,11 +397,23 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         return left;
     }
 
-    /** Requires what a request for instances of the stack set needs, which what creates or updates the set does not. */
+    /**
+     * Requires what the requests for the instances of {@code targets} need, which what creates or updates the set does
+     * not: one for each set of Regions that a target, or several of them, has.
+     */
     private static void requireInstances(StackResource r, String operation, String undo, StackSet stackSet,
-                                         ProvisionContext ctx) {
-        ctx.requireUpdateCall(r, operation, ofStackSet(stackSet));
-        ctx.undoneBy(r, undo, ofStackSet(stackSet));
+                                         Map<String, Set<String>> targets, ProvisionContext ctx) {
+        for (Set<String> regions : new LinkedHashSet<>(targets.values())) {
+            ctx.requireUpdateCall(r, operation, instancesIn(stackSet, regions));
+            ctx.undoneBy(r, undo, instancesIn(stackSet, regions));
+        }
+    }
+
+    /** What a policy's condition may read of the request for instances of the stack set in {@code regions}. */
+    private static ObjectNode instancesIn(StackSet stackSet, Collection<String> regions) {
+        ObjectNode request = ofStackSet(stackSet);
+        regions.forEach(request.putArray("Regions")::add);
+        return request;
     }
 
     private static ObjectNode ofStackSet(StackSet stackSet) {

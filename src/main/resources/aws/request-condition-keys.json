@@ -499,6 +499,7 @@
     "cloudformation:CreateChangeSet": [
       "cloudformation:ChangeSetName",
       "cloudformation:DisableValidation",
+      "cloudformation:ImportResourceTypes",
       "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:TemplateUrl"
@@ -510,6 +511,9 @@
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
     ],
+    "cloudformation:CreateStackInstances": [
+      "cloudformation:TargetRegion"
+    ],
     "cloudformation:CreateStackSet": [
       "cloudformation:TemplateUrl"
     ],
@@ -518,6 +522,9 @@
     ],
     "cloudformation:DeleteStack": [
       "cloudformation:RoleArn"
+    ],
+    "cloudformation:DeleteStackInstances": [
+      "cloudformation:TargetRegion"
     ],
     "cloudformation:DescribeChangeSet": [
       "cloudformation:ChangeSetName"
@@ -547,7 +554,11 @@
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
     ],
+    "cloudformation:UpdateStackInstances": [
+      "cloudformation:TargetRegion"
+    ],
     "cloudformation:UpdateStackSet": [
+      "cloudformation:TargetRegion",
       "cloudformation:TemplateUrl"
     ],
     "cloudformation:ValidateTemplate": [
@@ -5745,6 +5756,9 @@
     "cloudformation:DisableValidation": [
       "Bool"
     ],
+    "cloudformation:ImportResourceTypes": [
+      "String"
+    ],
     "cloudformation:ResourceTypes": [
       "ArrayOfString"
     ],
@@ -5753,6 +5767,9 @@
     ],
     "cloudformation:StackPolicyUrl": [
       "String"
+    ],
+    "cloudformation:TargetRegion": [
+      "ArrayOfString"
     ],
     "cloudformation:TemplateUrl": [
       "String"
@@ -10500,6 +10517,9 @@
       "cloudformation:DisableValidation": [
         "DisableValidation"
       ],
+      "cloudformation:ImportResourceTypes": [
+        "ResourcesToImport.member.*.ResourceType"
+      ],
       "cloudformation:ResourceTypes": [
         "ResourceTypes.member.*"
       ],
@@ -10527,6 +10547,11 @@
         "TemplateURL"
       ]
     },
+    "cloudformation:CreateStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ]
+    },
     "cloudformation:CreateStackSet": {
       "cloudformation:TemplateUrl": [
         "TemplateURL"
@@ -10540,6 +10565,11 @@
     "cloudformation:DeleteStack": {
       "cloudformation:RoleArn": [
         "RoleARN"
+      ]
+    },
+    "cloudformation:DeleteStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
       ]
     },
     "cloudformation:DescribeChangeSet": {
@@ -10594,7 +10624,15 @@
         "TemplateURL"
       ]
     },
+    "cloudformation:UpdateStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ]
+    },
     "cloudformation:UpdateStackSet": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ],
       "cloudformation:TemplateUrl": [
         "TemplateURL"
       ]
@@ -19282,6 +19320,7 @@
       "ChangeSetName": "ChangeSetName",
       "DisableValidation": "DisableValidation",
       "ResourceTypes.member.*": "ResourceType",
+      "ResourcesToImport.member.*.ResourceType": "ResourceType",
       "RoleARN": "RoleARN",
       "TemplateURL": "TemplateURL"
     },
@@ -19292,6 +19331,9 @@
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "Region"
+    },
     "cloudformation:CreateStackSet": {
       "TemplateURL": "TemplateURL"
     },
@@ -19300,6 +19342,9 @@
     },
     "cloudformation:DeleteStack": {
       "RoleARN": "RoleARN"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "Region"
     },
     "cloudformation:DescribeChangeSet": {
       "ChangeSetName": "ChangeSetNameOrId"
@@ -19329,7 +19374,11 @@
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
     },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "Region"
+    },
     "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "Region",
       "TemplateURL": "TemplateURL"
     },
     "cloudformation:ValidateTemplate": {
@@ -23802,6 +23851,7 @@
       "ChangeSetName": "string",
       "DisableValidation": "boolean",
       "ResourceTypes.member.*": "string",
+      "ResourcesToImport.member.*.ResourceType": "string",
       "RoleARN": "string",
       "TemplateURL": "string"
     },
@@ -23812,6 +23862,9 @@
       "StackPolicyURL": "string",
       "TemplateURL": "string"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "string"
+    },
     "cloudformation:CreateStackSet": {
       "TemplateURL": "string"
     },
@@ -23820,6 +23873,9 @@
     },
     "cloudformation:DeleteStack": {
       "RoleARN": "string"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "string"
     },
     "cloudformation:DescribeChangeSet": {
       "ChangeSetName": "string"
@@ -23849,7 +23905,11 @@
       "StackPolicyURL": "string",
       "TemplateURL": "string"
     },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "string"
+    },
     "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "string",
       "TemplateURL": "string"
     },
     "cloudformation:ValidateTemplate": {
@@ -27898,13 +27958,26 @@
       "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
     },
     "cloudformation:CreateChangeSet": {
-      "ResourceTypes.member.*": "ResourceTypes.*"
+      "ResourceTypes.member.*": "ResourceTypes.*",
+      "ResourcesToImport.member.*.ResourceType": "ResourcesToImport.*.ResourceType"
     },
     "cloudformation:CreateStack": {
       "ResourceTypes.member.*": "ResourceTypes.*"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
     "cloudformation:UpdateStack": {
       "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
+    "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "Regions.*"
     },
     "connect:DisassociatePhoneNumberContactFlow": {
       "?instanceId": "InstanceId"
@@ -28534,9 +28607,11 @@
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
+    "cloudformation:CreateStackInstances": "query",
     "cloudformation:CreateStackSet": "query",
     "cloudformation:DeleteChangeSet": "query",
     "cloudformation:DeleteStack": "query",
+    "cloudformation:DeleteStackInstances": "query",
     "cloudformation:DescribeChangeSet": "query",
     "cloudformation:DescribeChangeSetHooks": "query",
     "cloudformation:EstimateTemplateCost": "query",
@@ -28545,6 +28620,7 @@
     "cloudformation:RollbackStack": "query",
     "cloudformation:SetStackPolicy": "query",
     "cloudformation:UpdateStack": "query",
+    "cloudformation:UpdateStackInstances": "query",
     "cloudformation:UpdateStackSet": "query",
     "cloudformation:ValidateTemplate": "query",
     "cloudwatch:CreateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
