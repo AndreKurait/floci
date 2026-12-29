@@ -174,10 +174,12 @@ standard queue as AWS does.
 
 A dead-letter queue's `RedriveAllowPolicy` decides which queues may name it. With `denyAll`, or with `byQueue` and the
 source queue not among its `sourceQueueArns`, `CreateQueue` and `SetQueueAttributes` refuse the source's `RedrivePolicy`
-with `InvalidParameterValue`. A queue that already uses the dead-letter queue keeps doing so, as on AWS, also when a
-stack update that took it off is rolled back. The document needs a `redrivePermission` of `allowAll`, `denyAll` or
-`byQueue`, and 1 to 10 `sourceQueueArns` with `byQueue` alone; an empty value removes it. A document an earlier Floci
-version stored without one of the three permissions lets no further queue in until it is set again.
+with `InvalidParameterValue`. A queue that already uses the dead-letter queue keeps its `RedrivePolicy`, as on AWS, also
+when a stack update that took it off is rolled back, but its messages move only while the dead-letter queue lets it in.
+Until then they stay in the source queue, however often they are received. The document needs a `redrivePermission` of
+`allowAll`, `denyAll` or `byQueue`, and 1 to 10 `sourceQueueArns` with `byQueue` alone; an empty value removes it. A
+document an earlier Floci version stored without one of the three permissions lets no further queue in until it is set
+again, and still takes the messages of the queues that use the dead-letter queue already.
 
 A `maxReceiveCount` sent as a string, such as `"3"`, reads back from `GetQueueAttributes` as the number `3`, as on AWS. Terraform compares the two and times out on a string, so give it a number. A queue saved with a string by an earlier Floci version keeps returning the string until its `RedrivePolicy` is set again.
 

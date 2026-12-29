@@ -1871,9 +1871,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private void requireRedrivePermission(String redrivePolicy, String sourceQueueArn, String region) {
         String dlqArn = redriveDlqArn(redrivePolicy);
         String dlqUrl = dlqArn == null ? null : queueUrlFromArn(dlqArn, region);
-        String allowPolicy = dlqUrl == null ? null : queueStore.get(regionKey(region, dlqUrl))
-                .map(dlq -> dlq.getAttributes().get("RedriveAllowPolicy")).orElse(null);
-        if (allowPolicy == null || allowPolicy.isEmpty()) {
+        String allowPolicy = dlqUrl == null ? "" : redriveAllowPolicy(dlqUrl, region);
+        if (allowPolicy.isEmpty()) {
             return;
         }
         RedrivePermission permission = RedrivePermission.parse(allowPolicy);
@@ -1883,6 +1882,23 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     "The value for the dead-letter queue's RedriveAllowPolicy attribute prevents you from completing "
                             + "this request.");
         }
+    }
+
+    /**
+     * Whether the dead-letter queue takes a message {@code source} has delivered too often. Its RedriveAllowPolicy is
+     * asked at each move, so a source it lets in no more keeps its messages. A stored policy that cannot be read keeps
+     * no queue out that uses the dead-letter queue already.
+     */
+    private boolean takesFrom(String dlqUrl, Queue source, String region) {
+        String allowPolicy = redriveAllowPolicy(dlqUrl, region);
+        RedrivePermission permission = allowPolicy.isEmpty() ? null : RedrivePermission.parse(allowPolicy);
+        return permission == null || permission.allows(ownedQueueArn(source, region));
+    }
+
+    /** The RedriveAllowPolicy of the queue at {@code queueUrl}, empty when it has none or there is no such queue. */
+    private String redriveAllowPolicy(String queueUrl, String region) {
+        return queueStore.get(regionKey(region, queueUrl))
+                .map(queue -> queue.getAttributes().get("RedriveAllowPolicy")).orElse("");
     }
 
     private static String maxReceiveCount(String redrivePolicy) {
@@ -2455,7 +2471,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         guardedQueue.removeExpired(retentionCutoff(queue));
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null, attemptId);
+                dlqUrl != null && queueExists(dlqUrl, region) && takesFrom(dlqUrl, queue, region)
+                        ? deadLetterTargetArn : null, attemptId);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {
@@ -2713,8 +2730,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * Puts back attributes the queue had before a stack update that failed. The queue held them, so its dead-letter
-     * queue is not asked again whether it may be one: like AWS, a changed RedriveAllowPolicy leaves the queues that
-     * already use the dead-letter queue as they are.
+     * queue is not asked again whether it may be one: like AWS, a changed RedriveAllowPolicy leaves the attributes of
+     * the queues that already use the dead-letter queue as they are.
      */
     public synchronized void restoreQueueAttributes(String queueUrl, Map<String, String> attributes, String region) {
         writeQueueAttributes(queueUrl, attributes, region, true);
