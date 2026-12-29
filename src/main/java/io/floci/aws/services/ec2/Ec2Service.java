@@ -152,6 +152,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -17522,6 +17523,41 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .orElseThrow(() -> groupNotFoundInDefaultVpc(region, pair.getGroupName()));
             pair.setGroupId(groupId);
         }
+    }
+
+    /**
+     * The security groups a launch request gives, by their IDs: those it gives by ID
+     * ({@link Ec2LaunchTemplateInputs#requestSecurityGroupIds}) and those it gives by name, which AWS looks up in the
+     * Region's default VPC, refusing one it holds none of ({@link #resolveAuthorizedGroupNames}) and, as the names
+     * don't say in which VPC, a subnet or a network interface beside them. A name now naming another group than the
+     * one IAM evaluated is refused as a missing one ({@link #authorizedByName}).
+     */
+    public List<String> launchSecurityGroupIds(String region, MultivaluedMap<String, String> request) {
+        List<String> names = Ec2LaunchTemplateInputs.requestSecurityGroupNames(request);
+        List<String> ids = Ec2LaunchTemplateInputs.requestSecurityGroupIds(request);
+        if (names.isEmpty()) {
+            return ids;
+        }
+        if (Ec2LaunchTemplateInputs.suppliesInterfaces(request)) {
+            throw new AwsException("InvalidParameterCombination",
+                    Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
+        }
+        if (request.getFirst("SubnetId") != null) {
+            throw new AwsException("InvalidParameterCombination", Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
+        }
+        ensureDefaultResources(region);
+        if (vpcs.get(key(region, resolveDefaultVpcId(region))).isEmpty()) {
+            throw new AwsException("VPCIdNotSpecified", "No default VPC for this user", 400);
+        }
+        Set<String> groups = new LinkedHashSet<>(ids);
+        for (String name : names) {
+            String named = authorizedByName(region, name, defaultVpcGroupIdByName(region, name).orElse(null));
+            if (named == null) {
+                throw groupNotFoundInDefaultVpc(region, name);
+            }
+            groups.add(named);
+        }
+        return new ArrayList<>(groups);
     }
 
     private AwsException groupNotFoundInDefaultVpc(String region, String groupName) {

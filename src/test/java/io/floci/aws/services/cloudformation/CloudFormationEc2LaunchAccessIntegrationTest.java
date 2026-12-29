@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateTagSpecificationRequest;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.services.ec2.model.RequestLaunchTemplateData;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -28,6 +30,8 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -216,6 +220,49 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         version(data(groups.getFirst()).metadataOptions(options -> options.httpTokens("required")));
         deploy("CreateStack", root, launch(named, "5", required.replace("required", "optional")), "CREATE_COMPLETE");
         deploy("UpdateStack", keeping, launch(named, "5", ""), "UPDATE_COMPLETE");
+    }
+
+    /** By the names of groups of the default VPC, or references to groups the stack makes there. */
+    @Test
+    void anInstanceHasTheGroupsItNamesAndIsCheckedOnThem() {
+        String web = ec2.createSecurityGroup(request -> request.groupName(named("web")).description("web")).groupId();
+        String usual = ec2.describeSecurityGroups(request -> request.filters(filter -> filter.name("group-name")
+                .values("default"))).securityGroups().stream().filter(group -> !vpc.equals(group.vpcId()))
+                .findFirst().orElseThrow().groupId();
+        String named = resource("AWS::EC2::Instance", "\"ImageId\":\"" + IMAGE + "\",\"SecurityGroups\":[\""
+                + named("web") + "\"]");
+        assertCreateRefused(launcher(statement("Deny", RUN, arn("security-group/" + web))), named, RUN,
+                arn("security-group/" + web));
+        deleteStack(root);
+        deploy("CreateStack", launcher(statement("Deny", RUN, arn("security-group/" + usual))), named,
+                "CREATE_COMPLETE");
+        assertEquals(Set.of(web), groupsHeld());
+        deleteStack(root);
+
+        deploy("CreateStack", root, named.replace("\"SecurityGroups\"", "\"SubnetId\":\"" + subnet
+                + "\",\"SecurityGroups\""), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("The parameter groupName cannot be used with the parameter subnet"));
+        deleteStack(root);
+
+        String made = """
+                {"Resources":{"Open":{"Type":"AWS::EC2::SecurityGroup","Properties":{"GroupDescription":"open"}},
+                 "Own":{"Type":"AWS::EC2::Instance","Properties":{"ImageId":"%s","SecurityGroups":[{"Ref":"Open"}%s]}}}}
+                """;
+        deploy("CreateStack", root, made.formatted(IMAGE, ""), "CREATE_COMPLETE");
+        Set<String> open = groupsHeld();
+        assertEquals(1, open.size());
+        assertThat(open, not(hasItem(usual)));
+        String before = instances().getFirst();
+        deploy("UpdateStack", root, made.formatted(IMAGE, ",\"" + named("web") + "\""), "UPDATE_COMPLETE");
+        assertThat(instances(), not(hasItem(before)));
+        assertEquals(Stream.concat(open.stream(), Stream.of(web)).collect(Collectors.toSet()), groupsHeld());
+    }
+
+    private Set<String> groupsHeld() {
+        return ec2.describeInstances(request -> request.instanceIds(instances())).reservations().getFirst()
+                .instances().getFirst().securityGroups().stream().map(GroupIdentifier::groupId)
+                .collect(Collectors.toSet());
     }
 
     /** By the profile a stack's instance names, or its template does. */
