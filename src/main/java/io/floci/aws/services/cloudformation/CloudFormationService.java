@@ -1194,9 +1194,10 @@ public class CloudFormationService implements ResourceProvider {
         stackOutputRoles.validateExecutionRole(roleArn, accountId, preflightStackId,
                 AwsRegions.partitionFor(region));
 
-        ChangeSetIncludes includes = explicitChangeSet
-                ? captureChangeSetIncludes(submitted, parameters, region, accountId, preflightStackName, preflightStackId)
-                : ChangeSetIncludes.NONE;
+        // Read here with the parameters given, for the change set of a create or an update too: what is prepared below
+        // and deployed later is the snippet that the request names.
+        ChangeSetIncludes includes = captureChangeSetIncludes(submitted, parameters, region, accountId,
+                preflightStackName, preflightStackId);
         String previewBody = includes.body() != null ? includes.body() : resolvedTemplate;
         PreparedChangeSetTemplate preparedTemplate = includes.failureReason() != null
                 ? new PreparedChangeSetTemplate(null, includes.failureReason())
@@ -1256,7 +1257,7 @@ public class CloudFormationService implements ResourceProvider {
         boolean[] repeated = new boolean[1];
         boolean[] unchanged = new boolean[1];
         Stack stack = stacks.compute(stackKey(accountId, canonicalStackName, region), (k, existing) -> {
-            if (existing != named && !includes.equals(ChangeSetIncludes.NONE)) {
+            if (explicitChangeSet && existing != named && !includes.equals(ChangeSetIncludes.NONE)) {
                 // The stack changed while reading S3. Resolve any AWS::StackId in the location again.
                 return existing;
             }
@@ -3141,7 +3142,7 @@ public class CloudFormationService implements ResourceProvider {
                                          List<StackOperation> operations,
                                          Map<String, ChangeSet> changeSets,
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
-                                         String stackPolicyBody, String originalTemplateBody) {}
+                                         String stackPolicyBody, String templateBody, String originalTemplateBody) {}
 
     // compute() holds the stack's per-key lock for the whole claim, so only one racing execution can win.
     private Future<?> claimAndSubmitExecution(String stackNameOrArn, String changeSetName, String region,
@@ -3237,6 +3238,9 @@ public class CloudFormationService implements ResourceProvider {
                 // The stack has its template once CreateStack answers, as GetTemplate and GetTemplateSummary read
                 // it on AWS, not only once its creation starts, which waits for a free operation thread.
                 existing.setOriginalTemplateBody(cs.getTemplateBody());
+                existing.setTemplateBody(cs.getProcessedTemplateBody() != null
+                        ? cs.getProcessedTemplateBody()
+                        : cs.getTemplateBody());
             }
             String status = isImport ? "IMPORT_IN_PROGRESS" : isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS";
             existing.setClientRequestToken(clientRequestToken);
@@ -4006,7 +4010,7 @@ public class CloudFormationService implements ResourceProvider {
                 stack.isDeleteOnCreateFailure(), stack.getRoleArn(), stack.getDelegatedRoleBoundaryArn(),
                 stack.getClientRequestToken(),
                 stack.eventsSnapshot(), stack.operationsSnapshot(), stack.changeSetsSnapshot(), states,
-                stack.getStackPolicyBody(), stack.getOriginalTemplateBody());
+                stack.getStackPolicyBody(), stack.getTemplateBody(), stack.getOriginalTemplateBody());
     }
 
     private void restore(Stack stack, StackMutationSnapshot snapshot) {
@@ -4023,6 +4027,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setLastUpdatedTime(snapshot.lastUpdatedTime());
         stack.setChangeSetId(snapshot.changeSetId());
         stack.setStackPolicyBody(snapshot.stackPolicyBody());
+        stack.setTemplateBody(snapshot.templateBody());
         stack.setOriginalTemplateBody(snapshot.originalTemplateBody());
         stack.setEvents(new ArrayList<>(snapshot.events()));
         stack.setOperations(snapshot.operations());
@@ -4084,7 +4089,8 @@ public class CloudFormationService implements ResourceProvider {
                     processed == null ? List.of(STAGE_ORIGINAL) : TEMPLATE_STAGES_AVAILABLE);
         }
         Stack stack = getStackOrThrow(stackName, region);
-        // Processed is the SAM/AWS::Include-expanded form templateBody holds after executeTemplate.
+        // Processed is the SAM/AWS::Include-expanded form templateBody holds once creation is
+        // claimed (and updated by executeTemplate).
         // Original (also the default, matching real AWS) is the template exactly as the caller
         // submitted it. originalTemplateBody is only absent for stacks persisted by a floci version
         // predating this field, hence the fallback to templateBody; getTemplateSummary reads the

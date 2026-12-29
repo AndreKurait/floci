@@ -109,6 +109,7 @@ class CloudFormationServiceRestoreIntegrationTest {
             assertTrue(restored.eventsSnapshot().stream().allMatch(event -> event.getClientRequestToken() == null));
             assertFalse(restored.isDisableRollback(), "A rejected execution must restore its prior creation policy");
             assertNull(restored.getStackPolicyBody());
+            assertNull(restored.getTemplateBody());
             ChangeSet restoredChangeSet = service.describeChangeSet(targetStack, "initial", REGION);
             assertEquals("CREATE_COMPLETE", restoredChangeSet.getStatus());
             assertEquals("AVAILABLE", restoredChangeSet.getExecutionStatus());
