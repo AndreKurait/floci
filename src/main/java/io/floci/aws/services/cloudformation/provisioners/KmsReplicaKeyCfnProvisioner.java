@@ -16,7 +16,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -152,18 +151,16 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
             access.require("kms:PutKeyPolicy", MAPPER.createObjectNode().put("KeyId", id).put("Policy", policy), region);
         }
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        KmsTagChange tagging = KmsTagChange.of(r, props, owned, tags, held.getTags(), ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
         snapshot.set("before", settings(held));
-        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
+        CfnRollback.putTagSnapshot(snapshot, tagging.keys(), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         KmsService.GrantCaller caller = KmsCfnProvisioner.operationCaller(kms, ctx);
-        boolean leavesTags = ctx.leaves(TYPE, props, "Tags");
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r),
-                () -> settle(id, wanted, leavesTags ? Set.of() : MovedTags.dropped(owned, tags),
-                        leavesTags ? Map.of() : ctx.givenTags(r, tags), region, caller));
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> settle(id, wanted, tagging, region, caller));
     }
 
     private void undo(StackResource r) {
@@ -174,7 +171,9 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         String region = CfnRollback.snapshotText(snapshot, "region");
         String id = r.getPhysicalId();
         JsonNode wanted = CfnRollback.takeTagsAlone(snapshot) ? MAPPER.createObjectNode() : snapshot.path("before");
-        settle(id, wanted, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot), region, null);
+        KmsTagChange tagging = KmsTagChange.back(CfnRollback.snapshotTagKeys(snapshot),
+                CfnRollback.snapshotTags(snapshot), kms.describeKey(id, region).getTags());
+        settle(id, wanted, tagging, region, null);
         String window = CfnRollback.snapshotText(snapshot, "pendingWindow");
         if (window == null) {
             r.getAttributes().remove(PENDING_WINDOW_ATTR);
@@ -191,8 +190,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
      * {@code caller} makes a policy that would lock it out refused; an undo, which puts back what the key had, passes
      * none.
      */
-    private void settle(String id, JsonNode wanted, Collection<String> managedTags, Map<String, String> tags,
-                        String region, KmsService.GrantCaller caller) {
+    private void settle(String id, JsonNode wanted, KmsTagChange tagging, String region, KmsService.GrantCaller caller) {
         KmsKey held = kms.describeKey(id, region);
         boolean enabledNow = held.isEnabled();
         boolean enabled = JsonNodes.asBoolean(wanted.path("enabled"), enabledNow);
@@ -210,8 +208,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         if (changesPolicy) {
             kms.putKeyPolicy(id, policy, region, caller);
         }
-        CfnRollback.reconcileTags(Map.copyOf(held.getTags()), managedTags, tags,
-                keys -> kms.untagResource(id, keys, region), changed -> kms.tagResource(id, changed, region));
+        tagging.make(taken -> kms.untagResource(id, taken, region), given -> kms.tagResource(id, given, region));
         if (enabled && !enabledNow) {
             kms.enableKey(id, region);
         }

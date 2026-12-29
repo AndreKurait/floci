@@ -539,16 +539,7 @@ public class S3ControlController {
         if (!S3BlockPublicAccessSettings.flagsAreBooleans(xml)) {
             throw malformedXml();
         }
-        S3BlockPublicAccessSettings settings = S3BlockPublicAccessSettings.parse(xml);
-        return new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("PublicAccessBlockConfiguration", AwsNamespaces.S3_CONTROL)
-                .elem("BlockPublicAcls", Boolean.toString(settings.blockPublicAcls()))
-                .elem("IgnorePublicAcls", Boolean.toString(settings.ignorePublicAcls()))
-                .elem("BlockPublicPolicy", Boolean.toString(settings.blockPublicPolicy()))
-                .elem("RestrictPublicBuckets", Boolean.toString(settings.restrictPublicBuckets()))
-                .end("PublicAccessBlockConfiguration")
-                .build();
+        return S3BlockPublicAccessSettings.parse(xml).toXml(AwsNamespaces.S3_CONTROL);
     }
 
     /**

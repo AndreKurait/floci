@@ -7,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -18,6 +19,7 @@ import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.LicenseConfiguration;
 import software.amazon.awssdk.services.ec2.model.PrivateDnsNameOptionsResponse;
 import software.amazon.awssdk.services.ec2.model.VolumeAttachment;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Association;
 
@@ -86,6 +88,60 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
         assertEquals(SECOND, userData(id));
         CfnStackWaits.updateStack(cfn, name, template.formatted(""), "UPDATE_COMPLETE");
         assertEquals(FIRST, userData(id));
+    }
+
+    /**
+     * "In order for CloudFormation to update a secretsmanager dynamic reference, you must perform a stack update that
+     * updates the resource containing the dynamic reference, either by updating the resource property that contains the
+     * secretsmanager dynamic reference, or updating another of the resource's properties"
+     * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-secretsmanager.html).
+     */
+    @Test
+    void itsUserDataFollowsTheSecretItReadsAndNothingElseRestartsIt() {
+        String name = "cfn-instance-secret";
+        SecretsManagerClient secrets =
+                AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT, REGION);
+        cleanup.register(secrets::close);
+        secrets.createSecret(request -> request.name(name).secretString("first"));
+        cleanup.register(() -> secrets.deleteSecret(request -> request.secretId(name)
+                .forceDeleteWithoutRecovery(true)));
+        String encoded = "{\"Fn::Base64\": \"echo {{resolve:secretsmanager:" + name + "}}\"}";
+        String template = """
+                {"Resources": {
+                  "Template": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"VersionDescription": "%%1$s",
+                    "LaunchTemplateData": {"ImageId": "ami-12345678", "UserData": %1$s}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678",
+                    "UserData": %1$s, "Tags": [{"Key": "step", "Value": "%%1$s"}]}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}},
+                   "TemplateId": {"Value": {"Ref": "Template"}}}}""".formatted(encoded);
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        Stack stack = CfnStackWaits.createStack(cfn, name, template.formatted("one"), "CREATE_COMPLETE");
+        String id = CfnStackWaits.output(stack, "InstanceId");
+        String templateId = CfnStackWaits.output(stack, "TemplateId");
+        assertEquals(FIRST, userData(id));
+        ec2.stopInstances(request -> request.instanceIds(id));
+        ec2.modifyInstanceAttribute(request -> request.instanceId(id).userData(data -> data.value(
+                SdkBytes.fromUtf8String("echo outside"))));
+        ec2.startInstances(request -> request.instanceIds(id));
+        protect(id, true);
+
+        // The secret has the value it had, so the instance is not stopped for its user data.
+        CfnStackWaits.updateStack(cfn, name, template.formatted("two"), "UPDATE_COMPLETE");
+        assertEquals("ZWNobyBvdXRzaWRl", userData(id));
+
+        protect(id, false);
+        secrets.putSecretValue(request -> request.secretId(name).secretString("second"));
+        assertEquals(id, CfnStackWaits.output(CfnStackWaits.updateStack(cfn, name, template.formatted("three"),
+                "UPDATE_COMPLETE"), "InstanceId"));
+        assertEquals(SECOND, userData(id));
+        assertEquals(InstanceStateName.RUNNING, instance(id).state().name());
+        assertEquals(SECOND, ec2.describeLaunchTemplateVersions(request -> request.launchTemplateId(templateId)
+                .versions("$Latest")).launchTemplateVersions().getFirst().launchTemplateData().userData());
+    }
+
+    /** Whether StopInstances is refused for the instance. */
+    private void protect(String id, boolean protect) {
+        ec2.modifyInstanceAttribute(request -> request.instanceId(id).disableApiStop(stop -> stop.value(protect)));
     }
 
     @Test

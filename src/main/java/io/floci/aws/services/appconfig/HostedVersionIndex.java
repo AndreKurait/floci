@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.IntConsumer;
 
 /** Profile-local version allocation and exact label lookup. Callers hold the AppConfig service lock. */
 final class HostedVersionIndex {
@@ -36,7 +37,11 @@ final class HostedVersionIndex {
         this.legacyLastNumbers = legacyLastNumbers;
     }
 
-    int reserve(String appId, String profileId, Integer expectedLatest, String label) {
+    /**
+     * Takes the next version number of the profile. {@code admission} is given the number first, and what it throws
+     * leaves the number for the next version.
+     */
+    int reserve(String appId, String profileId, Integer expectedLatest, String label, IntConsumer admission) {
         ProfileScope scope = scopeOf(appId, profileId);
         String prefix = scope.key() + "::";
         ProfileVersions profile = load(scope);
@@ -60,8 +65,9 @@ final class HostedVersionIndex {
             throw new AwsException("ServiceQuotaExceededException", "Hosted configuration version limit reached.", 400);
         }
 
-        // Reserve before writing content. An interrupted create may leave a gap.
         int next = Math.incrementExact(profile.lastIssued);
+        admission.accept(next);
+        // Reserve before writing content. An interrupted create may leave a gap.
         lastNumbers.put(scope.key(), next);
         profile.lastIssued = next;
         if (label != null) {

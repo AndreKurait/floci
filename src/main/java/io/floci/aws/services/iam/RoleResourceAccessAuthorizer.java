@@ -245,14 +245,16 @@ public class RoleResourceAccessAuthorizer {
      * nothing when some such request could be allowed. It is for what a service does with a request of its own that
      * Floci knows in part: each check of the action the request gives is decided by {@code decision} on the resource it
      * names, one of those held where that is the only one the rest of the ARN can be, and otherwise with the rest open
-     * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own, or of a resource nothing holds,
-     * is open unless it is known: a tag that a resource its service holds does not have is absent. What the request
-     * makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>} is known,
-     * open and absent where {@code aws:RequestTag/<key>} is, the service's own key for them too
+     * ({@link IamPolicyEvaluator#OPEN_RESOURCE}). A condition key of the service's own that the action may have
+     * ({@link IamConditionContextResolver#ownKeys}), or of a resource nothing holds, is open unless it is known: a tag
+     * that a resource its service holds does not have is absent, and so is a key read from that resource alone, as the
+     * function rotating a secret, where it holds nothing for it ({@link IamConditionContextResolver#heldKeys}). What
+     * the request makes ({@link RequestChecks#makes}) has the request's tags as its own: {@code aws:ResourceTag/<key>}
+     * is known, open and absent where {@code aws:RequestTag/<key>} is, the service's own key for them too
      * ({@link RequestChecks#madeTagKeys}), and what may be there already is checked both ways, as for the request made
      * directly. A resource whose type doesn't take the request's tags has no {@code aws:RequestTag/<key>}
-     * ({@link RequestChecks#tagKeysNotTaken}). An operation AWS gives no resource type is checked on {@code *}, and
-     * one AWS is recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the
+     * ({@link RequestChecks#tagKeysNotTaken}). An operation AWS gives no resource type is checked on {@code *}, and one
+     * AWS is recorded to refuse on every resource of a type on those ({@link RequestResources#recordedOn}), as the
      * request made directly is. What the request passes by its name, as a Glue connection, needs the action passing it
      * too ({@link IamAuthorizedActions.Companion#named}).
      */
@@ -297,21 +299,26 @@ public class RoleResourceAccessAuthorizer {
             }
             List<Set<String>> notTaken = own && !passed.contains(check)
                     ? RequestChecks.tagKeysNotTaken(operation, check.resource(), resources) : List.of(Set.of());
-            // What the request asks for of what it names; what it makes, or doesn't say, stays open.
-            Map<String, String> asks = operation != null && operation.startsWith("ec2:")
-                    && !resource.contains(ANY_RESOURCE) ? request.parameters() : Map.of();
+            // What the request asks for of what EC2 holds; what it makes, or doesn't say, stays open.
+            Map<String, String> asks = operation != null && operation.startsWith("ec2:") && !makes.orElse(false)
+                    && !resource.contains(ANY_RESOURCE) && conditionContext.holds(resource)
+                    ? request.parameters() : Map.of();
             for (Map<String, List<String>> keys : carried) {
                 Map<String, List<String>> known = action.startsWith("ec2:")
                         ? conditionContext.withEc2EntryContext(action, resource, region, accountId, asks, keys) : keys;
                 Map<String, List<String>> context = new LinkedHashMap<>(
                         conditionContext.withResourceContext(known, action, resource));
+                if (action.startsWith("ec2:")) {
+                    // The request may ask for another value than the resource has, which only the whole of it says.
+                    IamConditionContextResolver.keysNotAskedFor(action, resource, asks).forEach(context::remove);
+                }
                 needed.known().forEach(context::putIfAbsent);
                 // The value a key has on a request without its member is none where the request may have it otherwise.
                 needed.open().stream().filter(key -> IamConditionContextResolver.isDefaulted(
                         needed.further() == null ? operation : needed.further(), key, request.body()))
                         .forEach(context::remove);
                 List<String> open = new ArrayList<>(needed.open());
-                open.add(action.substring(0, action.indexOf(':') + 1) + "*");
+                open.addAll(IamConditionContextResolver.ownKeys(action));
                 IamConditionContextResolver.ownRequestTagKeys(action).forEach(prefix ->
                         asRequestTags(prefix, needed, context, open));
                 if (!anyResource && resource.contains(ANY_RESOURCE)) {
@@ -322,6 +329,10 @@ public class RoleResourceAccessAuthorizer {
                 } else if (!anyResource) {
                     conditionContext.resourceTagPrefixes(action, resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
+                    if (!makes.orElse(true)) {
+                        IamConditionContextResolver.heldKeys(action, resource)
+                                .forEach(key -> open.add(IamPolicyEvaluator.NOT_OPEN + key));
+                    }
                 }
                 for (Set<String> without : notTaken) {
                     for (List<String> given : ways) {

@@ -223,8 +223,7 @@ public final class RequestChecks {
         if (!RequestResources.reads(operation)) {
             return isTaggingApiWrite(operation) ? taggingApiWrite(operation, body) : List.of();
         }
-        int colon = operation.indexOf(':');
-        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        String action = IamAuthorizedActions.actionOf(operation);
         SentRequest sent = (form == null ? SentRequest.json(body) : new SentRequest(null, form)).sentTo(endpoint);
         List<String> named = RequestResources.actsOnNoResource(operation) ? List.of()
                 : RequestResources.ofRequest(operation, sent, partition, region, accountId, stored);
@@ -651,8 +650,7 @@ public final class RequestChecks {
         if (check.part() != null) {
             return Optional.empty();
         }
-        int colon = operation.indexOf(':');
-        String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        String action = IamAuthorizedActions.actionOf(operation);
         if (check.action().equals(action) || RequestResources.checkedByParts(operation) && RequestResourceMembers
                 .table().checkedAs().getOrDefault(operation, Map.of()).containsKey(check.action())) {
             return Optional.of(check.action());

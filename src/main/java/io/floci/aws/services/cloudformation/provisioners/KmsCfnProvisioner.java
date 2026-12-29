@@ -16,14 +16,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Predicate;
 
@@ -294,9 +292,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         ReservedTags.rejectReservedTagsOnUpdate(desiredTags);
         // Only the keys the previous template or this one sets are the stack's to change or drop.
         Set<String> priorTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-        Set<String> managedTagKeys = new TreeSet<>(priorTagKeys);
-        managedTagKeys.addAll(desiredTags.keySet());
-        boolean leavesTags = left.test("Tags");
         // Resolved before the snapshot: a template that cannot be read changes nothing.
         String declaredPolicy = left.test("KeyPolicy") ? null : keyPolicy(props, ctx);
         KmsService.GrantCaller caller = lockoutCaller(props, ctx);
@@ -304,9 +299,11 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
         String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
                 ? kmsService.buildDefaultKeyPolicy() : declaredPolicy;
+        KmsTagChange tags = KmsTagChange.of(r, props, priorTagKeys, desiredTags, key.getTags(), ctx);
         ObjectNode snapshot = put(MAPPER.createObjectNode().put("keyId", keyId).put("region", region), key);
         snapshot.put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
-        Ec2Tags.snapshotOwned(snapshot, priorTagKeys, desiredTags, key.getTags(), r.getAttributes().get(TAG_KEYS_ATTR));
+        Ec2Tags.snapshotOwned(snapshot, tags.taken(), tags.given(), key.getTags(),
+                r.getAttributes().get(TAG_KEYS_ATTR));
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.setPhysicalId(keyId);
         r.getAttributes().put("Arn", key.getArn());
@@ -316,25 +313,24 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Boolean finalEnabled = enabled;
         Boolean finalRotation = rotation;
         Integer finalRotationPeriod = rotationPeriod;
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
-                converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
-                        leavesTags ? Map.of() : ctx.givenTags(r, desiredTags),
-                        leavesTags ? Set.of() : MovedTags.dropped(priorTagKeys, desiredTags), region, caller));
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+            converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod, region, caller);
+            tags.make(taken -> kmsService.untagResource(keyId, taken, region),
+                    given -> kmsService.tagResource(keyId, given, region));
+        });
         recordPendingWindow(r, pendingWindow);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
     }
 
     /**
      * Drives {@code key} to the given state, calling only what differs: the one path both an update
-     * and its rollback take. A null {@code description}, {@code policy}, {@code enabled},
-     * {@code rotation} or {@code period} leaves that setting as it is, and a period applies only while rotation is on;
-     * only {@code managedTagKeys} absent from {@code tags} are removed, so a tag added outside the stack stays. A
-     * {@code caller} makes the policy change refuse a policy that would lock it out; a rollback passes none, as it
+     * and its rollback take for all but the tags. A null {@code description}, {@code policy}, {@code enabled},
+     * {@code rotation} or {@code period} leaves that setting as it is, and a period applies only while rotation is on.
+     * A {@code caller} makes the policy change refuse a policy that would lock it out; a rollback passes none, as it
      * restores what the key held.
      */
     private void converge(KmsKey key, String description, String policy, Boolean wantEnabled, Boolean wantRotation,
-                          Integer wantPeriod, Map<String, String> tags, Collection<String> managedTagKeys,
-                          String region, KmsService.GrantCaller caller) {
+                          Integer wantPeriod, String region, KmsService.GrantCaller caller) {
         String keyId = key.getKeyId();
         // Read before the first call: the service may change the stored key object in place.
         boolean enabledNow = key.isEnabled();
@@ -363,8 +359,6 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         if (!enabled && enabledNow) {
             kmsService.disableKey(keyId, region);
         }
-        CfnRollback.reconcileTags(managedTagKeys, tags, dropped -> kmsService.untagResource(keyId, dropped, region),
-                added -> kmsService.tagResource(keyId, added, region));
     }
 
     /** A key without rotation, or from before it kept the period, has none: rotation then starts with the default. */
@@ -401,18 +395,17 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private void restore(JsonNode snapshot) {
         String keyId = JsonNodes.asText(snapshot.path("keyId"));
         String region = JsonNodes.asText(snapshot.path("region"));
-        if (CfnRollback.takeTagsAlone(snapshot)) {
-            CfnRollback.reconcileTags(Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot),
-                    dropped -> kmsService.untagResource(keyId, dropped, region),
-                    added -> kmsService.tagResource(keyId, added, region));
-            return;
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            String description = CfnRollback.snapshotText(snapshot, "description");
+            converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
+                    CfnRollback.snapshotText(snapshot, "policy"),
+                    JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                    JsonNodes.asBoolean(snapshot.path("rotation"), false), snapshotPeriod(snapshot), region, null);
         }
-        String description = CfnRollback.snapshotText(snapshot, "description");
-        converge(kmsService.describeKey(keyId, region), description == null ? "" : description,
-                CfnRollback.snapshotText(snapshot, "policy"), JsonNodes.asBoolean(snapshot.path("enabled"), false),
-                JsonNodes.asBoolean(snapshot.path("rotation"), false), snapshotPeriod(snapshot),
-                CfnRollback.snapshotTags(snapshot),
-                Ec2Tags.touchedKeys(snapshot), region, null);
+        KmsTagChange.back(Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot),
+                kmsService.describeKey(keyId, region).getTags()).make(
+                        taken -> kmsService.untagResource(keyId, taken, region),
+                        given -> kmsService.tagResource(keyId, given, region));
     }
 
     private static Integer snapshotPeriod(JsonNode snapshot) {

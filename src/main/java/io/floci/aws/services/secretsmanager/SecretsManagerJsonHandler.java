@@ -459,13 +459,9 @@ public class SecretsManagerJsonHandler {
             response.put("Type", secret.getType());
         }
 
-        // PrimaryRegion is a multi-region-only field: AWS returns only fields "that have a
-        // value", and a standalone secret carries none. A replica points back at its primary's
-        // region; a primary that has replicas reports its own.
-        if (secret.isReplica()) {
-            response.put("PrimaryRegion", secret.getPrimaryRegion());
-        } else if (isReplicated(secret)) {
-            response.put("PrimaryRegion", region);
+        SecretsManagerService.primaryRegion(secret, region)
+                .ifPresent(primary -> response.put("PrimaryRegion", primary));
+        if (!secret.isReplica() && SecretsManagerService.isReplicated(secret)) {
             response.set("ReplicationStatus", replicationStatusNode(secret));
         }
         if (secret.getCrossAccountReplica() != null) {
@@ -702,10 +698,9 @@ public class SecretsManagerJsonHandler {
             if (secret.getType() != null) {
                 node.put("Type", secret.getType());
             }
-            if (secret.isReplica()) {
-                node.put("PrimaryRegion", secret.getPrimaryRegion());
-            } else if (isReplicated(secret)) {
-                node.put("PrimaryRegion", region);
+            SecretsManagerService.primaryRegion(secret, region)
+                    .ifPresent(primary -> node.put("PrimaryRegion", primary));
+            if (!secret.isReplica() && SecretsManagerService.isReplicated(secret)) {
                 node.set("ReplicationStatus", replicationStatusNode(secret));
             }
             node.set("Tags", tagsNode(secret));
@@ -1104,11 +1099,6 @@ public class SecretsManagerJsonHandler {
         ArrayNode array = objectMapper.createArrayNode();
         stages.forEach(array::add);
         node.set("VersionStages", array);
-    }
-
-    /** True when this primary has at least one replica. */
-    private static boolean isReplicated(Secret secret) {
-        return secret.getReplicationStatus() != null && !secret.getReplicationStatus().isEmpty();
     }
 
     private ArrayNode replicationStatusNode(Secret secret) {

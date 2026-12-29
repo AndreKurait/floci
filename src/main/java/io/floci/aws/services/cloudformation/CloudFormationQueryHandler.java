@@ -116,7 +116,7 @@ public class CloudFormationQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
-        if ("JSON".equalsIgnoreCase(params.getFirst("ContentType"))
+        if (asksForJson(params)
                 && ("DescribeStackResource".equals(action) || "SignalResource".equals(action))) {
             return jsonAnswer(action, params, region);
         }
@@ -760,7 +760,6 @@ public class CloudFormationQueryHandler {
      */
     private Response jsonAnswer(String action, MultivaluedMap<String, String> params, String region) {
         ObjectNode answer = JsonNodeFactory.instance.objectNode();
-        int status = 200;
         try {
             ObjectNode content = JsonNodeFactory.instance.objectNode();
             if ("SignalResource".equals(action)) {
@@ -778,12 +777,26 @@ public class CloudFormationQueryHandler {
             content.putObject("ResponseMetadata").put("RequestId", AwsRequestIds.current());
             answer.set(action + "Response", content);
         } catch (AwsException e) {
-            status = e.getHttpStatus();
-            answer.putObject("Error").put("Code", e.getErrorCode()).put("Message", e.getMessage())
-                    .put("Type", status >= 500 ? "Receiver" : "Sender");
-            answer.put("RequestId", AwsRequestIds.current());
+            return error(params, e);
         }
+        return Response.ok(answer.toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** The error {@code e} in the format the request asks for, JSON or XML. */
+    Response error(MultivaluedMap<String, String> params, AwsException e) {
+        int status = e.getHttpStatus();
+        if (!asksForJson(params)) {
+            return xmlError(e.getErrorCode(), e.getMessage(), status);
+        }
+        ObjectNode answer = JsonNodeFactory.instance.objectNode();
+        answer.putObject("Error").put("Code", e.getErrorCode()).put("Message", e.getMessage())
+                .put("Type", status >= 500 ? "Receiver" : "Sender");
+        answer.put("RequestId", AwsRequestIds.current());
         return Response.status(status).type(MediaType.APPLICATION_JSON).entity(answer.toString()).build();
+    }
+
+    private static boolean asksForJson(MultivaluedMap<String, String> params) {
+        return "JSON".equalsIgnoreCase(params.getFirst("ContentType"));
     }
 
     /** A resource as DescribeStackResource answers it: its text elements in their order, and its last change. */

@@ -8,13 +8,15 @@ import io.floci.aws.services.amazonmq.model.MqConfiguration.Revision;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.util.Base64;
 import java.util.List;
 
@@ -32,7 +34,7 @@ class AmazonMqConfigurationCfnRollbackTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AmazonMqConfigurationService configurations = new AmazonMqConfigurationService(
-            new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
+            new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT), new MutableClock());
     private final AmazonMqCfnProvisioner provisioner =
             new AmazonMqCfnProvisioner(mock(AmazonMqService.class), configurations);
 
@@ -63,6 +65,25 @@ class AmazonMqConfigurationCfnRollbackTest {
         assertEquals("60", latest(r));
     }
 
+    /** The first try took the stack's revision off and failed after that, so its number was free for another. */
+    @Test
+    void aSecondTryOfTheRollbackKeepsARevisionThatTookTheNumberOfTheStacks() {
+        StackResource r = created("60");
+        update(r, "60", "120");
+        String snapshot = r.getAttributes().get(InPlaceCfnLifecycle.SNAPSHOT_ATTR);
+        int added = revisions(r).getLast().revision();
+        assertTrue(provisioner.rollbackUpdate(r));
+        configurations.update(r.getPhysicalId(), data("180"), "theirs");
+        assertEquals(added, revisions(r).getLast().revision());
+        List<Revision> all = revisions(r);
+        r.getAttributes().put(InPlaceCfnLifecycle.SNAPSHOT_ATTR, snapshot);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(all, revisions(r).subList(0, all.size()));
+        assertEquals("60", latest(r));
+    }
+
     /** The update found its data there, or changed the tags alone: it added none that the rollback could undo. */
     @Test
     void anUpdateThatAddedNoRevisionLeavesTheOneSomeoneElseAdded() {
@@ -77,15 +98,15 @@ class AmazonMqConfigurationCfnRollbackTest {
         assertEquals(all, revisions(r));
     }
 
-    /** Floci once noted the whole configuration, and not which revision the update added. */
-    @Test
-    void anUpdateNotedByAnOlderFlociGetsItsFormerDataBackAndLosesNoRevision() {
+    /** Floci once noted the whole configuration, and not which revision the update added, and then its number alone. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"revisions\": [\"first\", \"second\"]}",
+            "{\"latestRevision\": 2, \"addedRevision\": 3}"})
+    void anUpdateNotedByAnOlderFlociGetsItsFormerDataBackAndLosesNoRevision(String held) {
         StackResource r = created("60");
         update(r, "60", "120");
         ObjectNode snapshot = (ObjectNode) CfnRollback.updateSnapshot(r, InPlaceCfnLifecycle.SNAPSHOT_ATTR);
-        ObjectNode held = mapper.createObjectNode();
-        held.putArray("revisions").add("first").add("second");
-        snapshot.set("held", held);
+        snapshot.set("held", mapper.readTree(held));
         r.getAttributes().put(InPlaceCfnLifecycle.SNAPSHOT_ATTR, snapshot.toString());
         List<Revision> all = revisions(r);
 

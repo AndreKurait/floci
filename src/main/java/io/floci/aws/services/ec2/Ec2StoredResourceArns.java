@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -294,8 +295,21 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
         request.forEach(sent::putSingle);
         return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
-                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data,
-                        Ec2LaunchTemplateInputs.primaryFirst(sent))));
+                names.get("Version")).map(data -> MAPPER.valueToTree(groupsById(Ec2LaunchTemplateInputs.taken(data,
+                        Ec2LaunchTemplateInputs.primaryFirst(sent)), region)));
+    }
+
+    /**
+     * {@code taken} with the security groups it gives by name among those by ID, each the one the launch then takes
+     * ({@link Ec2Service#authorizationGroupIdByName}). A name of none is left out: the launch refuses it.
+     */
+    private LaunchTemplateData groupsById(LaunchTemplateData taken, String region) {
+        List<String> groups = new ArrayList<>(taken.getSecurityGroupIds());
+        taken.getSecurityGroups().forEach(name ->
+                ec2.authorizationGroupIdByName(region, name).ifPresent(groups::add));
+        taken.setSecurityGroupIds(groups.stream().distinct().toList());
+        taken.setSecurityGroups(List.of());
+        return taken;
     }
 
     /**
@@ -327,7 +341,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
             putIfSent(names, "Version", config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                JsonNode parameters = MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override));
+                JsonNode parameters = MAPPER.valueToTree(groupsById(
+                        Ec2LaunchTemplateInputs.fleetTaken(data.get(), override), region));
                 launches.add(reached.containsKey(launches.size())
                         ? using(Map.copyOf(names), parameters, reached.get(launches.size()), region)
                         : new StoredResourceArns.Launch(Map.copyOf(names), parameters));
@@ -359,7 +374,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         made.put("network-interface", madeInterfaces(placement, launch.template().effectiveAssociatePublicIpAddress(),
                 further, region));
         Set<String> defaults = new LinkedHashSet<>(furtherDefaultGroups(further, placement, region));
-        if (Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override()).getSecurityGroupIds().isEmpty()) {
+        LaunchTemplateData taken = Ec2LaunchTemplateInputs.fleetTaken(launch.template(), launch.override());
+        if (taken.getSecurityGroupIds().isEmpty() && taken.getSecurityGroups().isEmpty()) {
             ec2.launchDefaultSecurityGroupId(region, placed.subnetId(), placed.availabilityZone(), null)
                     .ifPresent(defaults::add);
         }
@@ -385,13 +401,13 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     }
 
     /**
-     * The resources RunInstances uses beside those its request names and those its launch template gives, as the
-     * launch applies them ({@link Ec2Service#runInstances}): the {@code default} security group of the launch's VPC
-     * where it has no group of its own or of its template's and is placed on no existing network interface, which
-     * brings its own, and that of the VPC of each further interface it makes without a group; the network interfaces
-     * it makes; and the root volume each launch makes
-     * from its EBS-backed image; and the volumes a CreateFleet request's overrides define ({@link #fleetVolumes}). None
-     * for another operation, or another type.
+     * The resources RunInstances uses beside those its request names by ID and those its launch template gives, as the
+     * launch applies them ({@link Ec2Service#runInstances}): the security groups the request gives by name, each the
+     * one the launch then takes ({@link Ec2Service#authorizationGroupIdByName}); the {@code default} security group of
+     * the launch's VPC where it has no group of its own or of its template's and is placed on no existing network
+     * interface, which brings its own, and that of the VPC of each further interface it makes without a group; the
+     * network interfaces it makes; and the root volume each launch makes from its EBS-backed image; and the volumes a
+     * CreateFleet request's overrides define ({@link #fleetVolumes}). None for another operation, or another type.
      */
     @Override
     public List<Used> used(String operation, String type, Map<String, String> request, String region) {
@@ -407,16 +423,18 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             case VOLUME -> List.of(Used.made());
             case NETWORK_INTERFACE -> launch.existingInterface() != null && launch.further().isEmpty() ? List.of()
                     : List.of(Used.made());
-            case SECURITY_GROUP -> defaultGroups(launch, region).stream().map(Used::new).toList();
+            case SECURITY_GROUP -> usedGroups(launch, region).stream().map(Used::new).toList();
             case null, default -> List.of();
         };
     }
 
-    private Set<String> defaultGroups(Launch launch, String region) {
+    private Set<String> usedGroups(Launch launch, String region) {
         Set<String> groups = new LinkedHashSet<>();
-        if (launch.existingInterface() == null
-                && Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
-                && (launch.taken() == null || launch.taken().getSecurityGroupIds().isEmpty())) {
+        Ec2LaunchTemplateInputs.requestSecurityGroupNames(launch.sent()).forEach(name ->
+                ec2.authorizationGroupIdByName(region, name).ifPresent(groups::add));
+        if (launch.existingInterface() == null && !Ec2LaunchTemplateInputs.givesSecurityGroups(launch.sent())
+                && (launch.taken() == null || launch.taken().getSecurityGroupIds().isEmpty()
+                && launch.taken().getSecurityGroups().isEmpty())) {
             ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
                     launch.sent().getFirst("Placement.AvailabilityZone"), launch.sent().getFirst("Placement.HostId"))
                     .ifPresent(groups::add);
@@ -489,10 +507,22 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * on none, in the subnet, VPC and zone it is placed in; and each volume its image and block device mappings give
      * it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume makes; and the instances a
      * CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides define
-     * ({@link #fleetVolumes}). None for another operation, or another type.
+     * ({@link #fleetVolumes}); and the key pair a CreateKeyPair makes, of the type it gives, else {@code rsa}, as its
+     * handler makes it ({@link Ec2Service#createKeyPair}), and the placement group a CreatePlacementGroup does. None
+     * for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateKeyPair".equals(operation) && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            // One without a name is refused; a stack's request, known by some of its members alone, gives none here.
+            return !isSet(request.get("KeyName")) ? List.of()
+                    : List.of(Ec2Service.iamReadKeyPair(request.get("KeyName"),
+                            request.getOrDefault("KeyType", Ec2Service.DEFAULT_KEY_TYPE)));
+        }
+        if ("ec2:CreatePlacementGroup".equals(operation) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type)) {
+            return !isSet(request.get("GroupName")) ? List.of() : List.of(JsonNodeFactory.instance.objectNode()
+                    .put("GroupName", request.get("GroupName")).put("Strategy", request.get("Strategy")));
+        }
         if ("ec2:CreateVolume".equals(operation) && Ec2ResourceType.VOLUME.stem().equals(type)) {
             return createdVolume(request, region);
         }

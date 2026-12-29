@@ -127,6 +127,8 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    /** Whether {@code Fn::Base64} encoded a dynamic reference as written while they were suspended. */
+    private boolean encodedReference;
     /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
     private CloudFormationTemplateEngine deployed;
     /** The engine whose {@link #deployed} this is, which reads the parameters; null for any other. */
@@ -490,6 +492,16 @@ public class CloudFormationTemplateEngine {
         }
     }
 
+    /**
+     * Whether {@code node} reads a dynamic reference, which is in what it resolves to without them, or in a text that
+     * {@code Fn::Base64} encodes there. A reference in such a text is resolved before it is encoded.
+     */
+    boolean readsDynamicReference(JsonNode node) {
+        encodedReference = false;
+        return CfnDynamicReferences.holdsDynamicReference(resolveNodeWithoutDynamicReferences(node).toString())
+                || encodedReference;
+    }
+
     private String resolveIntrinsic(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return "";
@@ -522,7 +534,11 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::Base64")) {
                 requireStringAttribute(node.get("Fn::Base64"),
                         "Template error: every Fn::Base64 object must have a String-typed value.");
-                return Base64.getEncoder().encodeToString(resolve(node.get("Fn::Base64")).getBytes());
+                String text = resolve(node.get("Fn::Base64"));
+                if (dynamicReferencesSuspended > 0 && CfnDynamicReferences.holdsDynamicReference(text)) {
+                    encodedReference = true;
+                }
+                return Base64.getEncoder().encodeToString(text.getBytes());
             }
             if (node.has("Fn::Split")) {
                 return resolve(node.get("Fn::Split").get(1));

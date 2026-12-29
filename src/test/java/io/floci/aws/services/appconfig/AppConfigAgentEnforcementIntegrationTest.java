@@ -26,6 +26,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Under IAM enforcement the AppConfig agent reads as the function's execution role session: a read needs
@@ -106,6 +107,35 @@ class AppConfigAgentEnforcementIntegrationTest {
 
         assertRefused(function, "settings");
         assertReads(function, "other", "{\"limit\":9}");
+    }
+
+    // Catches: the agent handing out what is deployed under a key the role that reads it may not decrypt with.
+    @Test
+    void whatIsDeployedUnderAKeyIsReadByTheRoleThatMayDecryptIt() {
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), EnforcementFixtures.auth(account, "kms"),
+                "alias/" + name);
+        try (AppConfigClient client = AwsTestClients.create(AppConfigClient.builder(), account, Region.US_EAST_1)) {
+            client.startDeployment(request -> request.applicationId(application).environmentId(environment)
+                    .configurationProfileId(settings).configurationVersion("1")
+                    .deploymentStrategyId("AppConfig.AllAtOnce").kmsKeyIdentifier(key));
+        }
+        String reads = EnforcementFixtures.statement("Allow", "appconfig:*", configuration(settings));
+        String decrypts = EnforcementFixtures.statement("Allow", "kms:Decrypt", key);
+        String function = accountOf(1);
+        String without = readerTrusting(function, "", EnforcementFixtures.policyOf(reads));
+        AppConfigAgent.Scope through = functionIn(function, policy(without, "sts:AssumeRole"),
+                Map.of("AWS_APPCONFIG_EXTENSION_ROLE_ARN", without));
+
+        for (AppConfigAgent.Scope refused : List.of(functionWith(EnforcementFixtures.policyOf(reads)), through)) {
+            AppConfigAgent.Answer answer = agent.get(refused, name, "prod", "settings", List.of(), null);
+            String text = new String(answer.body(), StandardCharsets.UTF_8);
+            assertEquals(400, answer.status(), text);
+            assertTrue(text.contains("is not authorized to perform: kms:Decrypt on resource: " + key), text);
+        }
+        assertReads(functionWith(EnforcementFixtures.policyOf(reads + "," + decrypts)), "settings", "{\"limit\":7}");
+        iam(account, "PutRolePolicy", "RoleName", "reader", "PolicyName", "decrypts", "PolicyDocument",
+                EnforcementFixtures.policyOf(decrypts));
+        assertReads(through, "settings", "{\"limit\":7}");
     }
 
     @Test

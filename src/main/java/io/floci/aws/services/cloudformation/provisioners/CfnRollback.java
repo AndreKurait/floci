@@ -853,6 +853,8 @@ public final class CfnRollback {
      * UPDATE_ROLLBACK_FAILED instead of claiming the prior state is live.
      *
      * <p>Putting a reused entity back takes what the rollback of the stack does ({@link ProvisionContext#mayUndo}).
+     * Where the steps are done and the provision fails after them, as where it cannot read what the entity has now,
+     * that rollback undoes them ({@link ProvisionContext#noteChange}).
      */
     public static void guarded(StackResource r, ProvisionContext ctx, boolean created, Runnable undoCreate,
                                Runnable undoInPlace, Runnable steps) {
@@ -871,6 +873,9 @@ public final class CfnRollback {
         try {
             steps.run();
             r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+            if (!created) {
+                ctx.noteChange(true);
+            }
         } catch (RuntimeException e) {
             if (created) {
                 removeCreated(r, ctx, r.getPhysicalId(), e, undoCreate);
@@ -880,6 +885,7 @@ public final class CfnRollback {
                         undoInPlace.run();
                         return true;
                     });
+                    ctx.noteChange(false);
                 } catch (RuntimeException undo) {
                     if (undo != e) {
                         e.addSuppressed(undo);

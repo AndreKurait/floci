@@ -13,7 +13,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.time.Instant;
-import java.time.format.DateTimeParseException;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -91,7 +90,7 @@ public final class JsonPutObject {
                 .withStorageClass(text(request, "StorageClass"))
                 .withContentEncoding(persistedContentEncoding(text(request, "ContentEncoding")))
                 .withObjectLockMode(mode)
-                .withRetainUntilDate(retainUntil == null ? null : retainUntilDate(retainUntil))
+                .withRetainUntilDate(S3ObjectLockSettings.retainUntilHeader(retainUntil, Instant.now()))
                 .withLegalHoldStatus(legalHold)
                 .withContentDisposition(text(request, "ContentDisposition"))
                 .withCacheControl(text(request, "CacheControl"))
@@ -187,16 +186,6 @@ public final class JsonPutObject {
                     Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
         }
         S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
-    }
-
-    private static Instant retainUntilDate(String retainUntil) {
-        try {
-            return Instant.parse(retainUntil);
-        } catch (DateTimeParseException e) {
-            throw new AwsException("InvalidArgument",
-                    "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.", 400,
-                    Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
-        }
     }
 
     /** Strips the {@code aws-chunked} transfer marker, as the endpoint does before it persists the value. */

@@ -152,6 +152,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.spi.CDI;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -493,6 +494,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // then resolve the name once, in the call.
     @Inject
     jakarta.enterprise.inject.Instance<Ec2SecurityGroupSelections> securityGroupSelections;
+    // The results of the instance status checks. With the hand-built constructors nobody checks, so all pass.
+    @Inject
+    Ec2InstanceStatusChecks statusChecks = new Ec2InstanceStatusChecks();
     // Whether a volume or snapshot may use its KMS key; the hand-built constructors have none (volumeKeysUnchecked).
     @Inject
     EbsKeyAuthorizer ebsKeys;
@@ -2096,6 +2100,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
                 putInstanceForOwner(key(inst.getRegion(), inst.getInstanceId()), inst);
@@ -2494,6 +2499,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         return attachments;
+    }
+
+    /** A running instance of {@code accountId}. {@code containerId} is null where no container stands for it. */
+    public record RunningInstance(String accountId, String region, String instanceId, String containerId) {
+    }
+
+    /** Every account's running instances. */
+    public List<RunningInstance> runningInstances() {
+        List<RunningInstance> running = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            Instance instance = entry.value();
+            if (instance != null && instance.getState() != null && "running".equals(instance.getState().getName())) {
+                running.add(new RunningInstance(entry.accountId() != null ? entry.accountId() : defaultAccountId,
+                        instance.getRegion(), instance.getInstanceId(), instance.getDockerContainerId()));
+            }
+        }
+        return running;
+    }
+
+    /** What the instance status checks say of an instance that fails them; empty for one that passes. */
+    public Optional<Ec2InstanceStatusChecks.Failure> statusCheckFailure(String instanceId) {
+        return statusChecks.failure(instanceId);
+    }
+
+    /** The status checks that an instance has failed in a row up to now. */
+    public int failedStatusChecks(String instanceId) {
+        return statusChecks.failedInARow(instanceId, clock.instant());
+    }
+
+    /**
+     * Whether an instance would fail its status check this very moment. Whoever ends an instance for its failed checks
+     * asks this first: it may have been repaired, rebooted or stopped since the last of them.
+     */
+    public boolean failsStatusCheckNow(String instanceId) {
+        Instance instance = findInstanceById(callerAccountId(), instanceId);
+        return instance != null && instance.getState() != null && "running".equals(instance.getState().getName())
+                && instance.getDockerContainerId() != null && !config.services().ec2().mock()
+                && containerManager.isPaused(instance.getDockerContainerId());
     }
 
     /** A volume of {@code accountId} and the running instances that it is attached to. */
@@ -2896,6 +2939,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             store.get(key).ifPresent(value -> entries.add(new AccountAwareStorageBackend.AccountEntry<>(null, key, value)));
         }
         return entries;
+    }
+
+    /**
+     * Drops the records that earlier versions made of a lent interface in the account of the instance it was attached
+     * to. By such a record that account could change the interface, lend it and attach it again as its own. The
+     * owner's record stays, and one whose interface the owner no longer has is left alone. Runs once at startup.
+     */
+    void dropSecondInterfaceRecords() {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface>)) {
+            return;
+        }
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOfEveryAccount(networkInterfaces)) {
+            String owner = entry.value().getOwnerId();
+            if (owner != null && !owner.equals(entry.accountId())
+                    && getForOwner(networkInterfaces, owner, entry.key()).isPresent()) {
+                deleteForOwner(networkInterfaces, entry);
+                LOG.infov("Dropped account {0}''s record of network interface {1}, which is account {2}''s",
+                        entry.accountId(), entry.value().getNetworkInterfaceId(), owner);
+            }
+        }
     }
 
     /**
@@ -11460,7 +11524,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "system-status.status");
 
     /**
-     * The documented names the stored instance answers. The status checks of every instance Floci reports are
+     * The documented names the stored instance answers. The system status checks of every instance Floci reports are
      * {@code ok} and {@code passed}; the application status, the status of the attached volumes and the scheduled
      * events are not reported, so a filter on one of them has nothing to match.
      */
@@ -11513,8 +11577,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private boolean matchesInstanceStatusFilter(Instance instance, Ec2InstanceFilters.Lookups lookups, String name,
                                                 List<String> values) {
         return switch (name) {
-            case "instance-status.status", "system-status.status" -> matchesValue(values, "ok");
-            case "instance-status.reachability", "system-status.reachability" -> matchesValue(values, "passed");
+            case "instance-status.status" -> matchesValue(values,
+                    statusCheckFailure(instance.getInstanceId()).isPresent() ? "impaired" : "ok");
+            case "instance-status.reachability" -> matchesValue(values,
+                    statusCheckFailure(instance.getInstanceId()).isPresent() ? "failed" : "passed");
+            case "system-status.status" -> matchesValue(values, "ok");
+            case "system-status.reachability" -> matchesValue(values, "passed");
             default -> INSTANCE_STATUS_INSTANCE_FILTERS.contains(name)
                     && Ec2InstanceFilters.matches(instance, lookups, name, values);
         };
@@ -17479,6 +17547,58 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * The security groups a launch request gives, by their IDs: those it gives by ID
+     * ({@link Ec2LaunchTemplateInputs#requestSecurityGroupIds}) and those it gives by name, which AWS looks up in the
+     * Region's default VPC, refusing one it holds none of ({@link #resolveAuthorizedGroupNames}) and, as the names
+     * don't say in which VPC, a subnet or a network interface beside them. A name now naming another group than the
+     * one IAM evaluated is refused as a missing one ({@link #authorizedByName}).
+     */
+    public List<String> launchSecurityGroupIds(String region, MultivaluedMap<String, String> request) {
+        return launchSecurityGroupIds(region, Ec2LaunchTemplateInputs.requestSecurityGroupIds(request),
+                Ec2LaunchTemplateInputs.requestSecurityGroupNames(request),
+                Ec2LaunchTemplateInputs.suppliesInterfaces(request), request.getFirst("SubnetId"));
+    }
+
+    /**
+     * As {@link #launchSecurityGroupIds(String, MultivaluedMap)}, those {@code taken} gives a launch that gives none of
+     * its own, whose request with the template's data has network interfaces or not and names {@code subnetId}, null
+     * for none.
+     */
+    public List<String> templateSecurityGroupIds(String region, LaunchTemplateData taken, boolean interfaces,
+                                                 String subnetId) {
+        return launchSecurityGroupIds(region, taken.effectiveSecurityGroupIds(), taken.getSecurityGroups(),
+                interfaces, subnetId);
+    }
+
+    private List<String> launchSecurityGroupIds(String region, List<String> ids, List<String> names,
+                                                boolean interfaces, String subnetId) {
+        if (names.isEmpty()) {
+            return new ArrayList<>(ids);
+        }
+        if (interfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
+        }
+        if (subnetId != null) {
+            throw new AwsException("InvalidParameterCombination", Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
+        }
+        ensureDefaultResources(region);
+        if (vpcs.get(key(region, resolveDefaultVpcId(region))).isEmpty()) {
+            throw new AwsException("VPCIdNotSpecified", "No default VPC for this user. GroupName is only supported "
+                    + "for EC2-Classic and default VPC.", 400);
+        }
+        Set<String> groups = new LinkedHashSet<>(ids);
+        for (String name : names) {
+            String named = authorizedByName(region, name, defaultVpcGroupIdByName(region, name).orElse(null));
+            if (named == null) {
+                throw groupNotFoundInDefaultVpc(region, name);
+            }
+            groups.add(named);
+        }
+        return new ArrayList<>(groups);
+    }
+
     private AwsException groupNotFoundInDefaultVpc(String region, String groupName) {
         return new AwsException("InvalidGroup.NotFound", "The security group '" + groupName
                 + "' does not exist in default VPC '" + resolveDefaultVpcId(region) + "'", 400);
@@ -18295,6 +18415,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Key Pairs ─────────────────────────────────────────────────────────────
 
+    static final String DEFAULT_KEY_TYPE = "rsa";
+
     public KeyPair createKeyPair(String region, String keyName) {
         return createKeyPair(region, keyName, null, null);
     }
@@ -18308,7 +18430,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public KeyPair createKeyPair(String region, String keyName, String keyType, String keyFormat) {
         ensureDefaultResources(region);
         requireKeyName(keyName);
-        String type = keyType != null ? keyType : "rsa";
+        String type = keyType != null ? keyType : DEFAULT_KEY_TYPE;
         String format = keyFormat != null ? keyFormat : "pem";
         requireKeyTypeAndFormat(type, format);
         rejectDuplicateKeyName(region, keyName);
@@ -21474,6 +21596,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return profile == null ? null : profile.getArn();
     }
 
+    /**
+     * The ARN of the instance profile a request names by {@code name} or {@code arn}, as IAM reads it; null where it
+     * names none, or none the caller's account has, which its handler refuses.
+     */
+    public String iamReadProfileArn(String name, String arn) {
+        try {
+            return resolveIamInstanceProfileArn(name, arn);
+        } catch (AwsException refused) {
+            // The handler refuses the request with the same error, giving no instance a profile.
+            return null;
+        }
+    }
+
     private InstanceProfile resolveIamInstanceProfile(String name, String arn) {
         boolean hasName = name != null && !name.isBlank();
         boolean hasArn = arn != null && !arn.isBlank();
@@ -22258,8 +22393,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "lt" -> requireFound(!describeLaunchTemplates(region, List.of(resourceId), List.of(), Map.of()).isEmpty(),
                     "InvalidLaunchTemplateId.NotFound", "The specified launch template, with template ID "
                             + resourceId + ", does not exist.");
-            case "eni" -> requireFound(!describeNetworkInterfaces(region, List.of(resourceId), Map.of())
-                            .networkInterfaces().isEmpty(),
+            // An interface lent to the caller takes the caller's own tags: "When you tag public or shared resources,
+            // the tags you assign are available only to your AWS account".
+            case "eni" -> requireFound(interfaceLentToCaller(region, resourceId).isPresent()
+                            || !describeNetworkInterfaces(region, List.of(resourceId), Map.of())
+                                    .networkInterfaces().isEmpty(),
                     "InvalidNetworkInterfaceID.NotFound", "The networkInterface ID '" + resourceId + "' does not exist");
             case "sir" -> requireFound(!describeSpotInstanceRequests(region, List.of(resourceId), Map.of()).isEmpty(),
                     "InvalidSpotInstanceRequestID.NotFound", "The spot instance request ID '" + resourceId
@@ -22649,6 +22787,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             tagsByAccount.deleteForAccount(accountId, key(region, resourceId));
         } else {
             removeTags(region, resourceId);
+        }
+    }
+
+    /**
+     * Drops a deleted interface's tags in every account: its owner's, and those of each account it was lent to. While
+     * another account holds the interface it is not gone, so only the caller's own tags go.
+     */
+    private void removeInterfaceTags(String region, String networkInterfaceId) {
+        removeTags(region, networkInterfaceId);
+        String storeKey = key(region, networkInterfaceId);
+        if (tags instanceof AccountAwareStorageBackend<List<Tag>> tagsByAccount
+                && networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> held
+                && held.findAllAccountEntries(storeKey).isEmpty()) {
+            tagsByAccount.findAllAccountEntries(storeKey)
+                    .forEach(entry -> tagsByAccount.deleteForAccount(entry.accountId(), storeKey));
         }
     }
 
@@ -29900,14 +30053,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
-     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     * Refuses a volume type CreateVolume and ModifyVolume do not know, with {@link #unknownVolumeType} (measured).
+     * Type names are matched ignoring case, as both calls match them; a launch matches them exactly
+     * ({@link #requireLaunchableVolumeType}).
      */
     public static void requireCreatableVolumeType(String volumeType) {
         if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
+    }
+
+    /** The error CreateVolume, ModifyVolume and launches answer for a volume type they don't take (measured). */
+    private static AwsException unknownVolumeType(String volumeType) {
+        return new AwsException("UnknownVolumeType", "Unsupported volume type '" + volumeType + "' for volume creation.",
+                400);
     }
 
     /**
@@ -30483,8 +30642,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private static void requireLaunchableVolumeType(String volumeType) {
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
     }
 
@@ -31174,12 +31332,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
      * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
      * EC2 answers for included, read as {@link #iamReadInstance(Instance, String, String)} reads it, and a volume as
-     * {@link #iamReadVolume} does, and a placement group by its name, which its ARN ends in. All of them come from one
-     * pass over the stores, so a request naming many costs no more lookups than one naming a single resource. Empty
-     * for a type it does not answer for. An id it holds nothing under is absent, and the request fails on it. Reads
-     * only: it creates no default resources, moves no record kept before records were the account's, and an interface
-     * still recorded on an instance that has ended is answered released, as Describe answers it, without the release
-     * being written.
+     * {@link #iamReadVolume} does, an Elastic IP address as {@link #iamReadAddress} does, and a placement group and a
+     * key pair by its name, which its ARN ends in. All of them come from one pass over the stores, so a request naming
+     * many costs no more lookups than one naming a single resource. Empty for a type it does not answer for. An id it
+     * holds nothing under is absent, and the request fails on it. Reads only: it creates no default resources, moves no
+     * record kept before records were the account's, and an interface still recorded on an instance that has ended is
+     * answered released, as Describe answers it, without the release being written.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
         if (ids.isEmpty()) {
@@ -31195,7 +31353,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 AccountAwareStorageBackend.readInAccount(store, account, key(region, id))
                         .<Object>map(found -> found instanceof Instance inst
                                 ? iamReadInstance(heldInstance(account, region, inst), legacySpot)
-                                : found instanceof Volume volume ? iamReadVolume(volume) : found)
+                                : found instanceof Volume volume ? iamReadVolume(volume)
+                                : found instanceof Address address ? iamReadAddress(address) : found)
                         .or(() -> instance ? clusterInstance(account, region, id)
                                 .map(node -> iamReadInstance(node, legacySpot)) : Optional.empty())
                         .ifPresent(found -> held.put(id, found));
@@ -31220,6 +31379,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .ifPresent(group -> held.put(name, group))));
             return held;
         }
+        if (Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            String account = callerAccountId();
+            ids.forEach(name -> keyPairId(account, region, name)
+                    .flatMap(id -> AccountAwareStorageBackend.readInAccount(keyPairs, account, key(region, id)))
+                    .ifPresent(pair -> held.put(name, iamReadKeyPair(pair.getKeyName(), keyTypeOf(pair)))));
+            return held;
+        }
         if (!Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {
             return Map.of();
         }
@@ -31235,6 +31402,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * An Elastic IP address as IAM reads it: by the address it was allocated with, which it has on AWS whatever it is
+     * associated with, where Describe answers the one it is reached at here.
+     */
+    private static ObjectNode iamReadAddress(Address address) {
+        return JsonNodeFactory.instance.objectNode().put("AllocationId", address.getAllocationId())
+                .put("Domain", address.getDomain())
+                .put("PublicIp", address.getAllocatedPublicIp() != null ? address.getAllocatedPublicIp()
+                        : address.getPublicIp());
+    }
+
+    /** A key pair of {@code name} and {@code type}, null for one whose type cannot be told, as IAM reads it. */
+    static ObjectNode iamReadKeyPair(String name, String type) {
+        return JsonNodeFactory.instance.objectNode().put("KeyName", name).put("KeyType", type);
+    }
+
+    /**
      * Whether the caller holds the resource of {@code type} under {@code id} in the Region, tagged or not: one
      * {@link #heldResources} answers for, or one of the types no condition key but its tags reads. Reads only, too.
      */
@@ -31242,7 +31425,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return switch (type) {
             case "transit-gateway-attachment" -> holdsVpcAttachment(region, id) || findPeeringAttachment(id)
                     .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region)).isPresent();
-            case "key-pair" -> keyPairId(callerAccountId(), region, id).isPresent();
             case "vpc-endpoint" -> vpcEndpoints.get(key(region, id)).isPresent();
             case "vpc-endpoint-service" -> privateLinkServices != null && privateLinkServices.isResolvable()
                     && privateLinkServices.get().owns(region, id);
@@ -31261,6 +31443,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return switch (type) {
             case "capacity-reservation" -> capacityReservations;
             case "dhcp-options" -> dhcpOptions;
+            case "elastic-ip" -> addresses;
             case "instance" -> instances;
             case "internet-gateway" -> internetGateways;
             case "launch-template" -> launchTemplates;
@@ -32768,7 +32951,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** The instance an interface is attached to: the one its standalone record names, or the one launched with it. */
+    /**
+     * The instance an interface of the caller's is attached to: the one its standalone record names, or the one
+     * launched with it. An interface that another account lent to an instance of the caller's stays that account's:
+     * it is not found here, so that nothing changes it for the caller or makes a record of it in the caller's account.
+     */
     private Optional<Instance> interfaceHost(String region, String networkInterfaceId) {
         String attached = instanceAttachedTo(region, networkInterfaceId);
         if (attached != null) {
@@ -32777,7 +32964,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A terminated instance's launch interfaces are gone with it, as describeNetworkInterfaces reports them.
         return instances.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(inst -> inst.getState() == null || !"terminated".equals(inst.getState().getName()))
-                .filter(inst -> instanceCopy(inst, networkInterfaceId) != null)
+                .filter(inst -> {
+                    InstanceNetworkInterface copy = instanceCopy(inst, networkInterfaceId);
+                    return copy != null && (copy.getOwnerId() == null || copy.getOwnerId().equals(callerAccountId()));
+                })
                 .findFirst();
     }
 
@@ -33634,7 +33824,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 networkInterfaces.delete(storeKey);
                             }
                         }
-                        removeTags(region, networkInterfaceId);
+                        removeInterfaceTags(region, networkInterfaceId);
                         nextStep = 3;
                     }
                     if (nextStep == 3) {
@@ -33676,7 +33866,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 releaseInterfaceAddresses(region, networkInterfaceId, true);
                 networkInterfaces.delete(key(region, networkInterfaceId));
-                removeTags(region, networkInterfaceId);
+                removeInterfaceTags(region, networkInterfaceId);
                 releasePrivateIps(region, ni.getSubnetId(), ni.getPrivateIpAddresses().stream()
                         .map(NetworkInterfacePrivateIpAddress::getPrivateIpAddress).toList());
             }
@@ -34172,8 +34362,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * CreateNetworkInterfacePermission: the interface's owner grants another account
      * {@code INSTANCE-ATTACH}, which {@link #attachNetworkInterface} then honours for that account's
      * instances. Only the owner can grant: the interface is looked up in the caller's account, and
-     * one another account owns is {@code InvalidNetworkInterfaceID.NotFound}, as it is to every
-     * other action of that account.
+     * one another account owns is {@code InvalidNetworkInterfaceID.NotFound}.
      *
      * <p>A second grant of the same permission to the same account answers the grant already in
      * place rather than minting another: AWS documents no duplicate error for this action, and the
@@ -34355,8 +34544,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The interface AttachNetworkInterface names, with the account that holds it: the caller's
      * own, or another account's that has granted the caller {@code INSTANCE-ATTACH} over it. Any
-     * other account's interface is {@code InvalidNetworkInterfaceID.NotFound}, as it is to every
-     * other action of the caller.
+     * other account's interface is {@code InvalidNetworkInterfaceID.NotFound}.
      */
     private AccountAwareStorageBackend.OwnedEntry<NetworkInterface> requireAttachableNetworkInterface(
             String region, String networkInterfaceId) {
@@ -34367,17 +34555,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return new AccountAwareStorageBackend.OwnedEntry<>(caller, releaseIfHostIsGone(region, own.get())
                     .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
         }
-        if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
-            for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry : aware.findAllAccountEntries(storeKey)) {
-                if (!caller.equals(entry.accountId()) && grantsInstanceAttach(entry.value(), caller)) {
-                    return new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(),
-                            releaseIfHostIsGone(entry.accountId(), region, entry.value())
-                                    .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
-                }
-            }
+        AccountAwareStorageBackend.AccountEntry<NetworkInterface> lent =
+                interfaceLentToCaller(region, networkInterfaceId)
+                        .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
+        return new AccountAwareStorageBackend.OwnedEntry<>(lent.accountId(),
+                releaseIfHostIsGone(lent.accountId(), region, lent.value())
+                        .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId)));
+    }
+
+    /** Another account's interface over which that account has granted the caller {@code INSTANCE-ATTACH}. */
+    private Optional<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> interfaceLentToCaller(
+            String region, String networkInterfaceId) {
+        if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)) {
+            return Optional.empty();
         }
-        throw new AwsException("InvalidNetworkInterfaceID.NotFound",
-                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+        String caller = callerAccountId();
+        return aware.findAllAccountEntries(key(region, networkInterfaceId)).stream()
+                .filter(entry -> !caller.equals(entry.accountId()) && grantsInstanceAttach(entry.value(), caller))
+                .findFirst();
     }
 
     private static boolean grantsInstanceAttach(NetworkInterface ni, String accountId) {
@@ -34453,7 +34648,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (ni != null) {
                                 networkInterfaces.delete(key(region, ni.getNetworkInterfaceId()));
                             }
-                            removeTags(region, e.getNetworkInterfaceId());
+                            removeInterfaceTags(region, e.getNetworkInterfaceId());
                             return;
                         }
                         markReleased(ni);
@@ -34753,7 +34948,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         RequestScopes.runAs(safeAccount, region, () -> {
             releaseInterfaceAddresses(region, networkInterfaceId, true);
             networkInterfaces.delete(key(region, networkInterfaceId));
-            removeTags(region, networkInterfaceId);
+            removeInterfaceTags(region, networkInterfaceId);
         });
         detachFromInstance(hostAccount(safeAccount, ni.getAttachment()), region, ni.getAttachment().getInstanceId(),
                 networkInterfaceId);

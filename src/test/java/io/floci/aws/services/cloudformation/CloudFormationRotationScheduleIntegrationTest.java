@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.ServiceInvokedFunctions;
 import io.quarkus.test.InjectMock;
@@ -17,6 +18,8 @@ import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
@@ -114,6 +117,36 @@ class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforc
                 ":secret:" + secret);
         deleteStack(root);
         deploy("CreateStack", caller, template(more.formatted(role)), "CREATE_COMPLETE");
+    }
+
+    /** What the secret has now decides who may turn its rotation off: the function that rotates it. */
+    @Test
+    void aRotationIsTurnedOffOnlyWhereThePolicyNamesItsFunction() {
+        String cancel = """
+                {"Effect":"Allow","Action":"secretsmanager:CancelRotateSecret","Resource":"*","Condition":{
+                 "StringEquals":{"secretsmanager:resource/AllowRotationLambdaArn":"%s"}}}""";
+        deploy("CreateStack", caller(STACKS_ONLY, allow("secretsmanager:RotateSecret"), invoke(function)), template(),
+                "CREATE_COMPLETE");
+
+        cfn("DeleteStack", caller(STACKS_ONLY, cancel.formatted(function + "-other"))).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: secretsmanager:CancelRotateSecret"));
+        described().body("RotationEnabled", equalTo(true));
+
+        deleteStack(caller(STACKS_ONLY, cancel.formatted(function)));
+        described().body("RotationEnabled", not(equalTo(true)));
+    }
+
+    /** A secret no function rotates yet has no such key, whichever function the request gives it. */
+    @Test
+    void aPolicyNamingTheFunctionOfASecretTurnsNoFirstRotationOn() {
+        assertCreateRefused(caller(STACKS_ONLY, """
+                {"Effect":"Allow","Action":"secretsmanager:RotateSecret","Resource":"*","Condition":{
+                 "StringEquals":{"secretsmanager:resource/AllowRotationLambdaArn":"%s"}}}""".formatted(function),
+                invoke(function)), template(), "secretsmanager:RotateSecret", ":secret:" + secret);
+
+        described().body("RotationEnabled", not(equalTo(true)));
     }
 
     private static String invoke(String functionArn) {

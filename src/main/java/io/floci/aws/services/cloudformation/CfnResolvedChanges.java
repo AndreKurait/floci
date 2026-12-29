@@ -208,8 +208,7 @@ public final class CfnResolvedChanges {
 
     /** Whether the node reads an export, a stack output or a dynamic reference, which are read now and never stored. */
     public static boolean readsLookup(JsonNode node, CloudFormationTemplateEngine engine) {
-        return containsExternalLookup(node)
-                || CfnDynamicReferences.holdsDynamicReference(engine.resolveNodeWithoutDynamicReferences(node).toString());
+        return containsExternalLookup(node) || engine.readsDynamicReference(node);
     }
 
     /** Whether the node holds an intrinsic call or a dynamic reference, so its value is not what is written. */

@@ -7,6 +7,7 @@ public enum AppConfigResourceType {
     APPLICATION(ArnResourcePath.root("application/")),
     ENVIRONMENT(APPLICATION, "/environment/"),
     CONFIGURATION_PROFILE(APPLICATION, "/configurationprofile/"),
+    HOSTED_CONFIGURATION_VERSION(CONFIGURATION_PROFILE, "/hostedconfigurationversion/"),
     CONFIGURATION(ENVIRONMENT, "/configuration/"),
     DEPLOYMENT(ENVIRONMENT, "/deployment/"),
     DEPLOYMENT_STRATEGY(ArnResourcePath.root("deploymentstrategy/")),

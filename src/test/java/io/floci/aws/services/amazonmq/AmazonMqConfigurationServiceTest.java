@@ -120,9 +120,9 @@ class AmazonMqConfigurationServiceTest {
         assertFalse(service.holds(id, encoded("heartbeat = 120"), "kept"));
 
         service.update(id, encoded("heartbeat = 120"), null);
-        service.undoUpdate(id, 2, 3);
+        service.undoUpdate(id, 2, CLOCK.instant());
         assertEquals(before, service.describe(id).revisions());
-        service.undoUpdate(id, 2, 3);
+        service.undoUpdate(id, 2, CLOCK.instant());
         assertEquals(before, service.describe(id).revisions());
         assertEquals(3, service.update(id, data, null).configuration().latest().revision());
     }
@@ -130,7 +130,7 @@ class AmazonMqConfigurationServiceTest {
     /** A broker outside the stack may name such a revision, and a number that comes free is given out again. */
     @Test
     void aRevisionSomeoneElseAddedStaysAndTheFormerDataComesBackAsANewOne() {
-        for (Integer added : Arrays.asList(3, 4, null)) {
+        for (Instant added : Arrays.asList(CLOCK.instant(), null)) {
             String id = create("3.13");
             service.update(id, encoded("heartbeat = 60"), "kept");
             service.update(id, encoded("heartbeat = 120"), null);
@@ -152,7 +152,7 @@ class AmazonMqConfigurationServiceTest {
         for (int revision = 2; revision <= 300; revision++) {
             service.update(id, encoded("heartbeat = " + revision), null);
         }
-        service.undoUpdate(id, 298, 299);
+        service.undoUpdate(id, 298, CLOCK.instant());
         assertEquals(new Revision(301, CLOCK.instant(), null, encoded("heartbeat = 298")),
                 service.describe(id).latest());
     }

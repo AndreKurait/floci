@@ -1,8 +1,10 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -44,6 +46,19 @@ record S3BlockPublicAccessSettings(
                 flag(configurationXml, "RestrictPublicBuckets"));
     }
 
+    /** The document S3 answers with, which holds each flag, also one the configuration left out. */
+    String toXml(String namespace) {
+        return new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("PublicAccessBlockConfiguration", namespace)
+                .elem("BlockPublicAcls", blockPublicAcls)
+                .elem("IgnorePublicAcls", ignorePublicAcls)
+                .elem("BlockPublicPolicy", blockPublicPolicy)
+                .elem("RestrictPublicBuckets", restrictPublicBuckets)
+                .end("PublicAccessBlockConfiguration")
+                .build();
+    }
+
     /** The per-flag OR that AWS describes as "the most restrictive combination". */
     S3BlockPublicAccessSettings mostRestrictive(S3BlockPublicAccessSettings other) {
         if (other == null) {
@@ -77,12 +92,13 @@ record S3BlockPublicAccessSettings(
 
     /**
      * Whether each flag {@code configurationXml} sets holds an XML Schema boolean, S3 refusing a document that does not
-     * "validate against our published schema"; a flag holding elements of its own holds none.
+     * "validate against our published schema"; a flag holding elements of its own holds none. Letter case does not
+     * count: S3 was recorded turning a flag of {@code True} on.
      */
     static boolean flagsAreBooleans(String configurationXml) {
         return configurationXml == null || FLAGS.stream().allMatch(name -> {
             XmlParser.XmlElement flag = XmlParser.extractElementTree(configurationXml, name);
-            return flag == null || flag.children().isEmpty() && XML_BOOLEANS.contains(flag.text());
+            return flag == null || flag.children().isEmpty() && XML_BOOLEANS.contains(flag.text().toLowerCase(Locale.ROOT));
         });
     }
 

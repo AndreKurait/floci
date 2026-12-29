@@ -20,6 +20,9 @@ public class HostedConfigurationVersionSummary {
     @JsonProperty("VersionLabel")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String versionLabel;
+    @JsonProperty("KmsKeyArn")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyArn;
 
     public HostedConfigurationVersionSummary() {}
 
@@ -39,4 +42,7 @@ public class HostedConfigurationVersionSummary {
     public void setContentType(String contentType) { this.contentType = contentType; }
     public String getVersionLabel() { return versionLabel; }
     public void setVersionLabel(String versionLabel) { this.versionLabel = versionLabel; }
+
+    public String getKmsKeyArn() { return kmsKeyArn; }
+    public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
 }

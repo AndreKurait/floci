@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -11,11 +12,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The RunInstances request that launches a stack's {@code AWS::EC2::Instance}, as EC2 takes it, so that the launch is
@@ -56,6 +60,9 @@ final class Ec2CfnLaunchRequest {
             Map.entry("SubnetId", "SubnetId"),
             Map.entry("Tenancy", "Placement.Tenancy")));
 
+    /** What the ID of a security group begins with, and the name of one can't: "Can't start with sg-." */
+    private static final String GROUP_ID = "sg-";
+
     private Ec2CfnLaunchRequest() {
     }
 
@@ -80,6 +87,7 @@ final class Ec2CfnLaunchRequest {
                 Ec2QueryForm.put(request, member, value);
             }
         });
+        referencedGroupsById(request);
         JsonNode devices = given.apply("BlockDeviceMappings");
         if (gives(devices)) {
             Ec2QueryForm.put(request, "BlockDeviceMappings", devices(devices));
@@ -105,6 +113,43 @@ final class Ec2CfnLaunchRequest {
             Ec2QueryForm.tag(request, 2, "volume", tags);
         }
         return request;
+    }
+
+    /**
+     * Gives by ID the groups of the instance's {@code SecurityGroups} that are references: "The list can contain both
+     * the name of existing Amazon EC2 security groups or references to AWS::EC2::SecurityGroup resources created in
+     * the template." A reference gives the group's ID, which no name begins like.
+     */
+    private static void referencedGroupsById(MultivaluedMap<String, String> request) {
+        LaunchTemplateData groups = new LaunchTemplateData();
+        groups.setSecurityGroupIds(taken(request, "SecurityGroupId"));
+        groups.setSecurityGroups(taken(request, "SecurityGroup"));
+        referencedGroupsById(groups);
+        put(request, "SecurityGroupId", groups.getSecurityGroupIds());
+        put(request, "SecurityGroup", groups.getSecurityGroups());
+    }
+
+    /** As {@link #referencedGroupsById(MultivaluedMap)}, those of a launch template of a stack. */
+    static void referencedGroupsById(LaunchTemplateData data) {
+        List<String> names = data.getSecurityGroups();
+        data.setSecurityGroupIds(Stream.concat(data.getSecurityGroupIds().stream(),
+                names.stream().filter(name -> name.startsWith(GROUP_ID))).distinct().toList());
+        data.setSecurityGroups(names.stream().filter(name -> !name.startsWith(GROUP_ID)).distinct().toList());
+    }
+
+    private static List<String> taken(MultivaluedMap<String, String> request, String member) {
+        List<String> values = new ArrayList<>();
+        while (request.containsKey(member + "." + (values.size() + 1))) {
+            values.add(request.getFirst(member + "." + (values.size() + 1)));
+        }
+        IntStream.rangeClosed(1, values.size()).forEach(number -> request.remove(member + "." + number));
+        return values;
+    }
+
+    private static void put(MultivaluedMap<String, String> request, String member, List<String> values) {
+        for (String value : values) {
+            request.putSingle(member + "." + (values.indexOf(value) + 1), value);
+        }
     }
 
     private static boolean gives(JsonNode value) {

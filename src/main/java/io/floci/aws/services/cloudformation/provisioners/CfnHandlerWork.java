@@ -94,6 +94,7 @@ public final class CfnHandlerWork {
     private String physicalId;
     private Map<String, String> before = Map.of();
     private boolean onlyTakesTags;
+    private boolean changeStands;
     private Map<String, String> earlier = Map.of();
     private ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
 
@@ -892,6 +893,16 @@ public final class CfnHandlerWork {
             oweUndo(resource);
             return false;
         }
+    }
+
+    /** @see ProvisionContext#noteChange */
+    void noteChange(boolean stands) {
+        changeStands = stands;
+    }
+
+    /** Whether the update has changed the resource where it is, and has not undone that itself. */
+    boolean changeStands() {
+        return changeStands;
     }
 
     /** Has the resource keep that its last update is not undone, so the next one writes every property. */

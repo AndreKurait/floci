@@ -286,6 +286,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             }
             LaunchTemplateData data = MAPPER.treeToValue(dataNode, LaunchTemplateData.class);
             data.setMetadataOptions(metadata);
+            Ec2CfnLaunchRequest.referencedGroupsById(data);
             JsonNode capacity = written != null && written.isObject()
                     && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("CapacityReservationSpecification") : null;

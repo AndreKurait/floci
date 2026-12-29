@@ -45,6 +45,13 @@ lifecycle, so the key is `on-demand` there (`unset`). `ec2:AssociatePublicIpAddr
 associate a public IP address with the instance", is on the network interface a launch makes, whose request says so. A
 row or a sentence worded otherwise, or a value of a key that is neither the member's nor its `unset`, is refused.
 
+One key is no member of what it is on, but what the request gives it (`REQUESTED`), each action's request in the member
+of botocore's that the sentence is on:
+
+    ec2:NewInstanceProfile  Filters access by the ARN of the instance profile being attached
+                            AssociateIamInstanceProfile's and ReplaceIamInstanceProfileAssociation's
+                            `IamInstanceProfile`, "The IAM instance profile."
+
 The EC2 user guide's page on the move to IMDSv2 says that three of them hold what a request asks for, of an instance too
 that a request changes:
 
@@ -112,10 +119,16 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/ec2-condition-keys.json"
 
 # The keys read from a member none of their names gives, each with its row and botocore's sentence on the member.
 MEMBERS = (
+    {"key": "ec2:AllocationId", "type": "elastic-ip", "shape": "Address", "member": "AllocationId",
+     "row": "Filters access by the allocation ID of the Elastic IP address",
+     "sentence": "The ID representing the allocation of the address."},
     {"key": "ec2:AssociatePublicIpAddress", "type": "network-interface",
      "shape": "InstanceNetworkInterfaceSpecification", "member": "AssociatePublicIpAddress",
      "row": "Filters access by whether the user wants to associate a public IP address with the instance",
      "sentence": "Indicates whether to assign a public IPv4 address to an instance you launch in a VPC."},
+    {"key": "ec2:Domain", "type": "elastic-ip", "shape": "Address", "member": "Domain",
+     "row": "Filters access by the domain of the Elastic IP address",
+     "sentence": "The network (vpc)."},
     {"key": "ec2:InstanceMarketType", "type": "instance", "shape": "Instance", "member": "InstanceLifecycle",
      "unset": "on-demand",
      "row": "Filters access by the market or purchasing option of an instance (capacity-block, on-demand, or spot)",
@@ -123,6 +136,12 @@ MEMBERS = (
     {"key": "ec2:InstanceProfile", "type": "instance", "shape": "Instance", "member": "IamInstanceProfile.Arn",
      "row": "Filters access by the ARN of an instance profile",
      "sentence": "The Amazon Resource Name (ARN) of the instance profile."},
+    {"key": "ec2:KeyPairName", "type": "key-pair", "shape": "KeyPairInfo", "member": "KeyName",
+     "row": "Filters access by the name of a key pair",
+     "sentence": "The name of the key pair."},
+    {"key": "ec2:KeyPairType", "type": "key-pair", "shape": "KeyPairInfo", "member": "KeyType",
+     "row": "Filters access by the type of a key pair",
+     "sentence": "The type of key pair."},
     {"key": "ec2:MetadataHttpEndpoint", "type": "instance", "shape": "Instance",
      "member": "MetadataOptions.HttpEndpoint",
      "row": "Filters access by whether the HTTP endpoint is enabled for the instance metadata service",
@@ -135,6 +154,23 @@ MEMBERS = (
      "row": "Filters access by whether tokens are required when calling the instance metadata service (optional or "
             "required)",
      "sentence": "Indicates whether IMDSv2 is required."},
+    {"key": "ec2:PlacementGroupName", "type": "placement-group", "shape": "PlacementGroup", "member": "GroupName",
+     "row": "Filters access by the name of a placement group",
+     "sentence": "The name of the placement group."},
+    {"key": "ec2:PublicIpAddress", "type": "elastic-ip", "shape": "Address", "member": "PublicIp",
+     "row": "Filters access by a public IP address",
+     "sentence": "The Elastic IP address."},
+    {"key": "ec2:SecurityGroupID", "type": "security-group", "shape": "SecurityGroup", "member": "GroupId",
+     "row": "Filters access by the ID of a security group",
+     "sentence": "The ID of the security group."},
+)
+# The keys holding what a request gives what they are on, by the request's member, with the actions whose requests have
+# it, their row and botocore's sentence on the member of each.
+REQUESTED = (
+    {"key": "ec2:NewInstanceProfile", "type": "instance", "member": "IamInstanceProfile",
+     "actions": ["AssociateIamInstanceProfile", "ReplaceIamInstanceProfileAssociation"],
+     "row": "Filters access by the ARN of the instance profile being attached",
+     "sentence": "The IAM instance profile."},
 )
 # A list of keys, and what the page says after it of a request whose parameter is not what a policy says by one.
 ASKED_RE = re.compile(r"(?P<keys>(?:ec2:[A-Za-z]+ )+)(?P<row>These condition keys control the use of the "
@@ -156,6 +192,8 @@ OVERRIDE_RE = re.compile(rf"^Filters access by whether users are able to overrid
 NAMED = r"[A-Za-z]+(?: [A-Za-z]+)*"
 ALIASES_RE = re.compile(rf"^Filters access by the {NAMED} of the {NAMED} \((?P<aliases>[a-z-]+(?:, [a-z-]+)*), or an "
                         rf"AWS account ID\)$")
+# A key holding the Region called: "Filters access by the name of the AWS Region".
+REGION_RE = re.compile(r"^Filters access by the name of the AWS Region$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
 # An action of the page's table of actions, by the anchor its row starts with.
 ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
@@ -239,6 +277,21 @@ def member_rows(rows: dict[str, str], model: dict, members=MEMBERS) -> list[dict
     return [dict(reading) for reading in members]
 
 
+def requested_rows(rows: dict[str, str], model: dict, requested=REQUESTED) -> list[dict]:
+    """The readings of `requested`, each checked against the row of its key and botocore's request of each action."""
+    for reading in requested:
+        if rows.get(reading["key"]) != reading["row"]:
+            raise ValueError(f"{PAGE} says {reading['key']} '{rows.get(reading['key'])}', not '{reading['row']}': its "
+                             f"wording changed")
+        for action in reading["actions"]:
+            shape = model["shapes"].get(model["operations"].get(action, {}).get("input", {}).get("shape"), {})
+            member = shape.get("members", {}).get(reading["member"], {})
+            if re.sub(r"<[^>]+>", "", member.get("documentation", "")).strip() != reading["sentence"]:
+                raise ValueError(f"botocore does not say '{reading['sentence']}' of {action}'s {reading['member']}: "
+                                 f"its wording changed")
+    return [dict(reading) for reading in requested]
+
+
 def asked_rows(page: str, members=MEMBERS) -> list[dict]:
     """Each list of keys the page says hold a parameter of the call of the actions it names, with both and what it
     says; refused where it says so of a key `members` does not read, or nowhere."""
@@ -270,9 +323,12 @@ def build(fetch, model: dict | None = None) -> dict:
             keys.append({"key": key, "specifiedIn": overridden.group("thing"), "row": row})
         elif aliases:
             keys.append({"key": key, "aliases": aliases.group("aliases").split(", "), "row": row})
-    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases")):
+        elif REGION_RE.match(row):
+            keys.append({"key": key, "regionCalled": True, "row": row})
+    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases", "regionCalled")):
         raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, none on whether a resource is "
-                         f"one a thing specifies, or none holding an alias or an account: its layout changed")
+                         f"one a thing specifies, none holding an alias or an account, or none holding the Region: its "
+                         f"layout changed")
     actions = checked_as_rows(page)
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
@@ -287,10 +343,11 @@ def build(fetch, model: dict | None = None) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
                     "request uses, with the thing, on whether users are able to override resources a thing "
-                    "specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, "
-                    "each with the row; and each key read from a member none of its names gives, with the resource type, "
+                    "specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, or on "
+                    "the name of the AWS Region, each with the row; and each key read from a member none of its names gives, with the resource type, "
                     "botocore's shape and member, the value where the member has none, the row and botocore's sentence "
-                    "on the member; and the keys the third page says hold a parameter of the call, with the actions and "
+                    "on the member; and each key holding what a request gives, with the request's member and the "
+                    "actions, the row and botocore's sentence; and the keys the third page says hold a parameter of the call, with the actions and "
                     "its sentences; and each action whose description in the page's table of actions says the "
                     "resources a thing specifies are checked under another action's statement, with the thing and "
                     "that action, each with the description; and each sentence of the second page listing the "
@@ -299,6 +356,7 @@ def build(fetch, model: dict | None = None) -> dict:
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "members": member_rows(rows, model or ec2_model()),
+        "requested": requested_rows(rows, model or ec2_model()),
         "asked": asked_rows(fetch(OPTIONS_PAGE)),
         "actions": sorted(actions, key=lambda entry: entry["action"]),
         "specified": sorted(specified, key=lambda entry: (entry["thing"], entry["row"])),
@@ -308,7 +366,8 @@ def build(fetch, model: dict | None = None) -> dict:
 def stale(vendored: dict, page: str, listing: str, options: str, model: dict | None = None) -> bool:
     """Whether the pages and botocore now give something other than the vendored file, its date aside."""
     built = build({PAGE: page, LISTING_PAGE: listing, OPTIONS_PAGE: options}.__getitem__, model)
-    return any(vendored.get(part) != built[part] for part in ("keys", "members", "asked", "actions", "specified"))
+    return any(vendored.get(part) != built[part] for part in ("keys", "members", "requested", "asked", "actions",
+                                                                      "specified"))
 
 
 def fetch_all(fetch=None) -> tuple[str, str, str]:

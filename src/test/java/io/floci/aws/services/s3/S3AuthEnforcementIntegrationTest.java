@@ -752,7 +752,51 @@ class S3AuthEnforcementIntegrationTest {
 
     @Test
     @Order(25)
-    void presignedPutWithUnsignedChecksumHeaderIsRejected() {
+    void headerSignedPutWithUnsignedAmzHeaderIsRejected() throws Exception {
+        String bucket = "auth-header-signed-unsigned-bucket";
+        String source = "/" + bucket + "/source.txt";
+        String path = "/" + bucket + "/object.txt";
+        given().filter(LOCAL_SIGNER).when().put("/" + bucket).then().statusCode(200);
+
+        try {
+            given().filter(LOCAL_SIGNER).body("source").when().put(source).then().statusCode(200);
+            URI uri = URI.create("http://localhost:" + RestAssured.port + path);
+            Map<String, String> headers = Map.of(
+                    "x-amz-copy-source", source,
+                    "x-amz-tagging", "a=b",
+                    "x-amz-acl", "public-read",
+                    "x-amz-storage-class", "STANDARD_IA",
+                    "x-amz-meta-owner", "somebody");
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                given().headers(LOCAL_SIGNER.headersFor("PUT", uri, new byte[0]))
+                    .header(header.getKey(), header.getValue())
+                .when()
+                    .put(path)
+                .then()
+                    .statusCode(403)
+                    .body("Error.Code", equalTo("AccessDenied"))
+                    .body("Error.Message", equalTo(
+                            "There were headers present in the request which were not signed"))
+                    .body("Error.HeadersNotSigned", equalTo(header.getKey()));
+            }
+            given().filter(LOCAL_SIGNER).when().get(path).then().statusCode(404);
+
+            given().headers(LOCAL_SIGNER.headersFor("PUT", uri, new byte[0])).header("x-amzn-trace-id", "Root=1")
+                    .when().put(path).then().statusCode(200);
+            given().filter(LOCAL_SIGNER).header("x-amz-copy-source", source).header("x-amz-meta-owner", "a  b")
+                    .header("x-amz-metadata-directive", "REPLACE")
+                    .when().put(path).then().statusCode(200);
+            given().filter(LOCAL_SIGNER).when().get(path).then().statusCode(200).body(equalTo("source"));
+        } finally {
+            given().filter(LOCAL_SIGNER).when().delete(path);
+            given().filter(LOCAL_SIGNER).when().delete(source);
+            given().filter(LOCAL_SIGNER).when().delete("/" + bucket);
+        }
+    }
+
+    @Test
+    @Order(25)
+    void presignedPutWithUnsignedAmzHeaderIsRejected() {
         String bucket = "auth-presigned-checksum-bucket";
         String key = "part.bin";
         String path = "/" + bucket + "/" + key;
@@ -760,17 +804,25 @@ class S3AuthEnforcementIntegrationTest {
 
         try {
             String signature = presignedSignature("PUT", path, "test", "test", "3600");
-            Map<String, String> checksumHeaders = Map.of(
-                    "x-amz-checksum-algorithm", "CRC32",
-                    "x-amz-checksum-crc32", "y/Q5Jg==",
-                    "x-amz-checksum-crc32c", "4waSgw==",
-                    "x-amz-checksum-crc64nvme", "rosUhgp5mIg=",
-                    "x-amz-checksum-sha1", "98O8HYCOBHMq32eZZczDTKeuNEE=",
-                    "x-amz-checksum-sha256", "FeKw08M4keuw8e9gnsQZQgwg4yDOlMZfvIwzEkSOsiU=",
-                    "x-amz-sdk-checksum-algorithm", "CRC32");
-            for (Map.Entry<String, String> checksum : checksumHeaders.entrySet()) {
+            Map<String, String> headers = Map.ofEntries(
+                    Map.entry("x-amz-checksum-algorithm", "CRC32"),
+                    Map.entry("x-amz-checksum-crc32", "y/Q5Jg=="),
+                    Map.entry("x-amz-checksum-crc32c", "4waSgw=="),
+                    Map.entry("x-amz-checksum-crc64nvme", "rosUhgp5mIg="),
+                    Map.entry("x-amz-checksum-sha1", "98O8HYCOBHMq32eZZczDTKeuNEE="),
+                    Map.entry("x-amz-checksum-sha256", "FeKw08M4keuw8e9gnsQZQgwg4yDOlMZfvIwzEkSOsiU="),
+                    Map.entry("x-amz-sdk-checksum-algorithm", "CRC32"),
+                    Map.entry("x-amz-acl", "public-read"),
+                    Map.entry("x-amz-grant-read", "uri=\"http://acs.amazonaws.com/groups/global/AllUsers\""),
+                    Map.entry("x-amz-tagging", "a=b"),
+                    Map.entry("x-amz-storage-class", "STANDARD_IA"),
+                    Map.entry("x-amz-server-side-encryption", "AES256"),
+                    Map.entry("x-amz-website-redirect-location", "/elsewhere"),
+                    Map.entry("x-amz-object-lock-legal-hold", "OFF"),
+                    Map.entry("x-amz-copy-source", "/" + bucket + "/other"));
+            for (Map.Entry<String, String> header : headers.entrySet()) {
                 presignedRequest(signature)
-                    .header(checksum.getKey(), checksum.getValue())
+                    .header(header.getKey(), header.getValue())
                     .body("123456789")
                 .when()
                     .put(path)
@@ -779,7 +831,7 @@ class S3AuthEnforcementIntegrationTest {
                     .body("Error.Code", equalTo("AccessDenied"))
                     .body("Error.Message", equalTo(
                             "There were headers present in the request which were not signed"))
-                    .body("Error.HeadersNotSigned", equalTo(checksum.getKey()));
+                    .body("Error.HeadersNotSigned", equalTo(header.getKey()));
             }
 
             given()
@@ -788,7 +840,10 @@ class S3AuthEnforcementIntegrationTest {
                 .get(path)
             .then()
                 .statusCode(404);
+
+            presignedRequest(signature).body("123456789").when().put(path).then().statusCode(200);
         } finally {
+            given().filter(LOCAL_SIGNER).when().delete(path);
             given().filter(LOCAL_SIGNER).when().delete("/" + bucket);
         }
     }

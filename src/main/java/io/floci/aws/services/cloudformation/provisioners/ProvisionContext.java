@@ -444,6 +444,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return handlerWork == null || handlerWork.mayUndo(resource, region);
     }
 
+    /**
+     * Notes whether what this update changed of a resource where it is {@code stands}: it is done, and what fails from
+     * now on leaves it to the rollback of the stack, or the provisioner has undone it.
+     */
+    void noteChange(boolean stands) {
+        if (handlerWork != null) {
+            handlerWork.noteChange(stands);
+        }
+    }
+
     /** Has the rollback of this update ask for a delete of {@code resource}, which it made. */
     void undoneByDelete(StackResource resource) {
         if (handlerWork != null) {

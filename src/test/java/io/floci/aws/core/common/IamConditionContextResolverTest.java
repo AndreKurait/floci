@@ -3352,6 +3352,50 @@ class IamConditionContextResolverTest {
                 .get("ec2:MetadataHttpTokens"));
     }
 
+    /**
+     * The profile a request gives an instance is {@code ec2:NewInstanceProfile} for the actions giving one alone, and
+     * absent where its handler would find none.
+     */
+    @Test
+    void theProfileARequestGivesAnInstanceIsItsNewOne() {
+        String profile = "arn:aws:iam::123456789012:instance-profile/web";
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("required")));
+        when(ec2Service.iamReadProfileArn("web", null)).thenReturn(profile);
+        when(ec2Service.iamReadProfileArn(null, profile)).thenReturn(profile);
+        String key = "ec2:NewInstanceProfile";
+
+        for (String action : List.of("ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation")) {
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                    .get(key), action);
+            assertEquals(List.of(profile), instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Arn", profile))
+                    .get(key), action);
+            assertFalse(instanceKeys(action, "i-1", Map.of("IamInstanceProfile.Name", "gone")).containsKey(key));
+        }
+        assertFalse(instanceKeys("ec2:AttachVolume", "i-1", Map.of("IamInstanceProfile.Name", "web"))
+                .containsKey(key));
+    }
+
+    /** A key pair EC2 holds has the keys of its record, and one a create names those of what the create makes. */
+    @Test
+    void aKeyPairHasItsOwnKeysOrThoseOfTheRequestMakingIt() {
+        when(ec2Service.heldResources(anyString(), eq("key-pair"), eq(List.of("held")))).thenReturn(Map.of("held",
+                JsonNodeFactory.instance.objectNode().put("KeyName", "held").put("KeyType", "ed25519")));
+
+        Map<String, List<String>> held = keyPairKeys("ec2:RunInstances", "held");
+        assertEquals(List.of("held"), held.get("ec2:KeyPairName"));
+        assertEquals(List.of("ed25519"), held.get("ec2:KeyPairType"));
+        // The Service Reference lists the type alone on the key pair of a create, and neither on that of an import.
+        assertEquals(List.of("ec2:KeyPairType"), List.copyOf(keyPairKeys("ec2:CreateKeyPair", "held").keySet()));
+        assertEquals(Map.of(), keyPairKeys("ec2:ImportKeyPair", "held"));
+        assertEquals(Map.of(), keyPairKeys("ec2:RunInstances", "gone"));
+    }
+
+    private Map<String, List<String>> keyPairKeys(String action, String name) {
+        return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:key-pair/" + name,
+                "us-east-1", "123456789012", Map.of(), Map.of());
+    }
+
     private Map<String, List<String>> instanceKeys(String action, String id, Map<String, String> form) {
         return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:instance/" + id,
                 "us-east-1", "123456789012", form, Map.of());
@@ -4102,6 +4146,12 @@ class IamConditionContextResolverTest {
             assertEquals(requested, resolver.withEc2ResourceContext("ec2", action, group, "us-east-1",
                     "123456789012", Map.of("GroupName", "pg-1", "Strategy", "cluster"), requested), action);
         }
+        // A stack's delete is no request that the strategy was read for, so its group gives it.
+        when(ec2Service.heldResources(anyString(), eq("placement-group"), eq(List.of("pg-1")))).thenReturn(Map.of(
+                "pg-1", JsonNodeFactory.instance.objectNode().put("GroupName", "pg-1").put("Strategy", "spread")));
+        assertEquals(Map.of("ec2:PlacementGroupStrategy", List.of("spread"), "ec2:PlacementGroupName",
+                List.of("pg-1")), resolver.withEc2ResourceContext("ec2", "ec2:DeletePlacementGroup", group,
+                "us-east-1", "123456789012", Map.of(), Map.of()));
     }
 
     private static VpcPeeringConnection peeringConnection(String id, VpcPeeringConnectionVpcInfo requester,
@@ -5357,6 +5407,21 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("eu-west-2"), conditions.get("aws:RequestedRegion"));
         assertEquals(List.of("false"), conditions.get("aws:PrincipalIsAWSService"));
         assertFalse(conditions.containsKey("s3:ResourceAccount"));
+    }
+
+    /** A key of EC2's own beside {@code aws:RequestedRegion}, which its user guide says each of its actions has. */
+    @Test
+    void anEc2RequestHasTheRegionCalledUnderItsOwnKeyToo() {
+        String group = "arn:aws:ec2:eu-west-2:000000000000:security-group/sg-1";
+        for (String action : List.of("ec2:DescribeInstances", "ec2:DeleteSecurityGroup")) {
+            assertEquals(List.of("eu-west-2"), IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2",
+                    "000000000000", "000000000000", action).get("ec2:Region"), action);
+        }
+        assertEquals(List.of("eu-north-1"), IamConditionContextResolver.withGlobalContext(
+                IamConditionContextResolver.invokedIn(null, "eu-north-1"), group, "eu-west-2", "000000000000",
+                "000000000000", "ec2:CreateTags").get("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2", "000000000000",
+                "000000000000", "tag:TagResources").containsKey("ec2:Region"));
     }
 
     @Test

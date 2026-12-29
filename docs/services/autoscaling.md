@@ -304,11 +304,11 @@ and [EventBridge integration guide](https://docs.aws.amazon.com/autoscaling/ec2/
 
 ### Replacing Unhealthy Instances
 
-Auto Scaling replaces an `InService` instance that
+Auto Scaling replaces an `InService` instance that is `Unhealthy`, because
 [a custom health check](https://docs.aws.amazon.com/autoscaling/ec2/userguide/set-up-a-custom-health-check.html)
-marked `Unhealthy`: it deregisters the instance from the group's load balancers, terminates it, records
+marked it or its [EC2 status checks](ec2.md#instance-status-checks) fail: it deregisters the instance from the group's load balancers, terminates it, records
 a `Terminating EC2 instance` activity with AWS's cause, `At <time> an instance was taken out of service
-in response to a user health-check.`, and launches a replacement. Scale-in protection makes no
+in response to a user health-check.` or `... in response to an EC2 instance status check failure.`, and launches a replacement. Scale-in protection makes no
 difference, as on AWS. The instance leaves the group the way a scaled-in one does, so it waits for Classic
 connection draining and a termination EC2 refuses is retried.
 
@@ -320,7 +320,28 @@ connection draining and a termination EC2 refuses is retried.
   and its replacement waits. Marks set with `SetInstanceHealth` count while `HealthCheck` is suspended.
 - A mark on an instance the group is still launching is lost: it enters service as `Healthy`.
 
-Floci does not mark instances `Unhealthy` from EC2 status checks or load balancer health checks.
+An instance whose [status checks fail](https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-checks-overview.html)
+becomes `Unhealthy` under these conditions:
+
+- It fails three checks in a row, one a minute. AWS documents that it waits a few minutes and gives no number; three is
+  Floci's choice.
+- It still fails when the group is about to mark it. An instance that was repaired, rebooted or stopped since its last
+  check stays, and so does one for which Docker gives no answer. Failed checks count for 90 seconds, so that none of
+  before a pause of Floci or an outage of Docker does.
+- It is in service, its grace period is over and `HealthCheck` is not suspended. An instance in standby stays.
+- As on AWS, the group replaces up to 10 percent of its desired capacity at a time, and at least one instance. Instances
+  that are missing, being replaced or within the group's `DefaultInstanceWarmup` count towards that. An
+  `InstanceMaintenancePolicy`, which changes the 10 percent on AWS, does not on Floci.
+- Other than on AWS, a minute in which all of several instances that Floci runs fail at once does not count. Where Floci
+  runs a single instance, that one is replaced, also when it was paused by hand.
+
+The mark stays when the instance recovers, as on AWS. While `ReplaceUnhealthy` or `Terminate` is suspended,
+`SetInstanceHealth` with `Healthy` takes it away; otherwise the instance is replaced when the process is resumed.
+
+The replacement ends the instance with its volumes that have `DeleteOnTermination`. To pause a member for longer, put it in
+standby or suspend `HealthCheck` first.
+
+Floci does not mark instances `Unhealthy` from load balancer health checks.
 
 ### Instance Refresh
 

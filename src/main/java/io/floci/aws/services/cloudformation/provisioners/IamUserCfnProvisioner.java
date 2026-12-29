@@ -361,8 +361,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             snapshot.withObject("/prior").put("boundary", before);
             // Apart from the IDs of the attached policies, as the update can attach the policy that was the boundary.
             IamUpdateUndo.putPolicyIds(snapshot.putObject("boundaryIds"), iam, List.of(), before);
+            // Read before the write, so that nothing is left to fail once the user is changed.
+            String written = boundary == null ? null : iam.canonicalPolicyArn(boundary);
             applyPermissionsBoundary(userName, boundary, userId);
-            snapshot.withObject("/changes").put("boundary", iam.getUser(userName).getPermissionsBoundaryArn());
+            snapshot.withObject("/changes").put("boundary", written);
             return user;
         });
     }

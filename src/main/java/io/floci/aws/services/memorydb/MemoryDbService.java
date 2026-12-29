@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,6 +21,7 @@ import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
 import io.floci.aws.services.memorydb.model.ClusterStatus;
 import io.floci.aws.services.memorydb.model.Endpoint;
+import io.floci.aws.services.memorydb.model.ParameterGroup;
 import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
@@ -45,11 +47,14 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
- * Core MemoryDB business logic — clusters, ACLs and users, with subnet groups in {@link MemoryDbSubnetGroups}.
+ * Core MemoryDB business logic — clusters, ACLs and users, with parameter and subnet groups in
+ * {@link MemoryDbGroupService}.
  *
  * <p>Authentication follows the real MemoryDB model: a {@link User} is created with a
  * password or IAM auth mode, attached to an {@link Acl}, and a cluster references that
@@ -71,6 +76,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     private static final String ACTIVE = "active";
     private static final String LEGACY_CLUSTER_BACKUP_PREFIX = "legacy-clusters/";
     private static final int REDIS_PORT = 6379;
+    private static final int MAX_TAGS = 50;
 
     // Per the MemoryDB API: a user name must start with a letter and contain only
     // letters, digits and hyphens.
@@ -85,6 +91,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     private final SigV4Validator sigV4Validator;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private final MemoryDbGroupService groups;
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
     private final Set<String> provisioningClusterNames = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> ownedProxyPorts = new ConcurrentHashMap<>();
@@ -92,26 +99,20 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     // What starts or removes a cluster's container is inside, so that a reset or a purge can wait for it.
     ResetGate gate = new ResetGate("MemoryDB");
 
-    /** The groups that tell the VPCs of the clusters, for their listeners too; set by CDI. */
-    @Inject
-    MemoryDbSubnetGroups subnetGroups;
-
-    /** Set by CDI. */
-    @Inject
-    MemoryDbParameterGroupService parameterGroups;
-
     @Inject
     public MemoryDbService(MemoryDbContainerManager containerManager,
                            MemoryDbProxyManager proxyManager,
                            SigV4Validator sigV4Validator,
                            StorageFactory storageFactory,
                            EmulatorConfig config,
-                           RegionResolver regionResolver) {
+                           RegionResolver regionResolver,
+                           MemoryDbGroupService groups) {
         this.containerManager = containerManager;
         this.proxyManager = proxyManager;
         this.sigV4Validator = sigV4Validator;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.groups = groups;
         this.clusters = storageFactory.create("memorydb", "memorydb-clusters.json",
                 new TypeReference<Map<String, Cluster>>() {});
         this.users = storageFactory.create("memorydb", "memorydb-users.json",
@@ -151,9 +152,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                 throw new AwsException("InvalidParameterValueException", "ACLName is required.", 400);
             }
             requireAclExists(aclName, region);
-            requireParameterGroupExists(spec.getParameterGroupName(), region);
-            String subnetGroup = spec.getSubnetGroupName() == null || spec.getSubnetGroupName().isBlank()
-                    ? MemoryDbSubnetGroups.DEFAULT : subnetGroups.get(spec.getSubnetGroupName(), region).getName();
+            Map<String, String> tags = checkedTags(spec.getTags());
 
             Cluster cluster = new Cluster();
             cluster.setName(name);
@@ -166,11 +165,10 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
             cluster.setEngine(spec.getEngine() != null ? spec.getEngine() : DEFAULT_ENGINE);
             cluster.setEngineVersion(spec.getEngineVersion() != null ? spec.getEngineVersion() : DEFAULT_ENGINE_VERSION);
             cluster.setAclName(aclName);
-            cluster.setSubnetGroupName(subnetGroup);
             cluster.setTlsEnabled(spec.isTlsEnabled());
             cluster.setArn(buildArn(region, MemoryDbResourceType.CLUSTER, name));
             cluster.setCreatedAt(Instant.now());
-            cluster.setTags(spec.getTags());
+            cluster.setTags(tags);
             cluster.setNumberOfReplicasPerShard(spec.getNumberOfReplicasPerShard());
             copyMaintenance(spec, cluster);
             if (!config.services().memorydb().mock() && config.storage() != null
@@ -178,12 +176,17 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                 cluster.setVolumeId(UUID.randomUUID().toString());
             }
 
-            if (config.services().memorydb().mock()) {
-                LOG.infov("Creating MemoryDB cluster {0} in mock mode (no container)", name);
-                cluster.setClusterEndpoint(new Endpoint(resolveEndpointHost(), REDIS_PORT));
-                storeInItsSubnetGroup(cluster);
-            } else {
-                startBackend(cluster);
+            try (MemoryDbGroupService.Hold held = groups.hold(region, cluster.getEngine(), cluster.getEngineVersion(),
+                    spec.getParameterGroupName(), blankToNull(spec.getSubnetGroupName()))) {
+                cluster.setParameterGroupName(held.parameterGroup());
+                cluster.setSubnetGroupName(orElse(held.subnetGroup(), MemoryDbGroupService.DEFAULT_SUBNET_GROUP));
+                if (config.services().memorydb().mock()) {
+                    LOG.infov("Creating MemoryDB cluster {0} in mock mode (no container)", name);
+                    cluster.setClusterEndpoint(new Endpoint(resolveEndpointHost(), REDIS_PORT));
+                    clusters.putAllAtomicallyForAccount(cluster.getAccountId(), Map.of(resourceKey, cluster));
+                } else {
+                    startBackend(cluster);
+                }
             }
 
             LOG.infov("MemoryDB cluster {0} created (acl={1}), endpoint={2}:{3}", name, aclName,
@@ -212,7 +215,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     public Collection<Cluster> describeClusters(String filterName, String region) {
         migrateLegacyClusters(region);
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return List.of(getCluster(filterName, region));
         }
         return clusters.scan(k -> k.startsWith(region + ":"));
@@ -230,25 +233,37 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     /** Gives the cluster the settings that {@code changes} has; the others stay as they are. */
     public Cluster updateCluster(String name, Cluster changes, String region) {
-        return gate.call(regionResolver.getAccountId(), () -> changeCluster(name, region, cluster -> {
-            if (changes.getAclName() != null) {
-                requireAclExists(changes.getAclName(), region);
+        return gate.call(regionResolver.getAccountId(), () -> {
+            Cluster current = getCluster(name, region);
+            // The group it has already is not looked at again.
+            String newGroup = changes.getParameterGroupName() == null || changes.getParameterGroupName()
+                    .equalsIgnoreCase(current.getParameterGroupName()) ? null : changes.getParameterGroupName();
+            try (MemoryDbGroupService.Hold held = groups.hold(region, orElse(changes.getEngine(), current.getEngine()),
+                    orElse(changes.getEngineVersion(), current.getEngineVersion()), newGroup, null)) {
+                return changeCluster(name, region, cluster -> withChanges(cluster, changes,
+                        newGroup == null ? null : held.parameterGroup(), region));
             }
-            requireParameterGroupExists(changes.getParameterGroupName(), region);
-            Cluster next = new Cluster();
-            next.setDescription(orElse(changes.getDescription(), cluster.getDescription()));
-            next.setNodeType(orElse(changes.getNodeType(), cluster.getNodeType()));
-            next.setNumberOfShards(changes.getNumberOfShards() > 0 ? changes.getNumberOfShards()
-                    : cluster.getNumberOfShards());
-            next.setNumberOfReplicasPerShard(orElse(changes.getNumberOfReplicasPerShard(),
-                    cluster.getNumberOfReplicasPerShard()));
-            next.setEngine(orElse(changes.getEngine(), cluster.getEngine()));
-            next.setEngineVersion(orElse(changes.getEngineVersion(), cluster.getEngineVersion()));
-            next.setAclName(orElse(changes.getAclName(), cluster.getAclName()));
-            copyMaintenance(cluster, next);
-            copyMaintenance(changes, next);
-            return next;
-        }));
+        });
+    }
+
+    private Cluster withChanges(Cluster cluster, Cluster changes, String newGroup, String region) {
+        if (changes.getAclName() != null) {
+            requireAclExists(changes.getAclName(), region);
+        }
+        Cluster next = new Cluster();
+        next.setDescription(orElse(changes.getDescription(), cluster.getDescription()));
+        next.setNodeType(orElse(changes.getNodeType(), cluster.getNodeType()));
+        next.setNumberOfShards(changes.getNumberOfShards() > 0 ? changes.getNumberOfShards()
+                : cluster.getNumberOfShards());
+        next.setNumberOfReplicasPerShard(orElse(changes.getNumberOfReplicasPerShard(),
+                cluster.getNumberOfReplicasPerShard()));
+        next.setEngine(orElse(changes.getEngine(), cluster.getEngine()));
+        next.setEngineVersion(orElse(changes.getEngineVersion(), cluster.getEngineVersion()));
+        next.setAclName(orElse(changes.getAclName(), cluster.getAclName()));
+        copyMaintenance(cluster, next);
+        copyMaintenance(changes, next);
+        next.setParameterGroupName(orElse(newGroup, cluster.getParameterGroupName()));
+        return next;
     }
 
     /** Puts the settings {@code held} back, a cluster's from before an update, with those it did not have. */
@@ -295,6 +310,10 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         to.setSnapshotRetentionLimit(orElse(from.getSnapshotRetentionLimit(), to.getSnapshotRetentionLimit()));
         to.setSnsTopicArn(orElse(from.getSnsTopicArn(), to.getSnsTopicArn()));
         to.setSnsTopicStatus(orElse(from.getSnsTopicStatus(), to.getSnsTopicStatus()));
+    }
+
+    private static String blankToNull(String name) {
+        return name == null || name.isBlank() ? null : name;
     }
 
     private static <V> V orElse(V value, V other) {
@@ -732,7 +751,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         user.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         user.setArn(buildArn(region, MemoryDbResourceType.USER, name));
         user.setCreatedAt(Instant.now());
-        user.setTags(spec.getTags());
+        user.setTags(checkedTags(spec.getTags()));
 
         users.put(resourceKey, user);
         LOG.infov("MemoryDB user {0} created with authMode={1}", name, user.getAuthMode());
@@ -798,7 +817,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Collection<User> describeUsers(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(users, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_USER.equals(filterName)
@@ -870,7 +889,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         acl.setMinimumEngineVersion(DEFAULT_ENGINE_VERSION);
         acl.setArn(buildArn(region, MemoryDbResourceType.ACL, name));
         acl.setCreatedAt(Instant.now());
-        acl.setTags(spec.getTags());
+        acl.setTags(checkedTags(spec.getTags()));
 
         acls.put(resourceKey, acl);
         LOG.infov("MemoryDB ACL {0} created with users={1}", name, acl.getUserNames());
@@ -989,7 +1008,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Collection<Acl> describeAcls(String filterName, String region) {
-        if (filterName != null && !filterName.isBlank()) {
+        if (filterName != null && !filterName.isEmpty()) {
             return resourceGet(acls, filterName, region)
                     .map(List::of)
                     .or(() -> DEFAULT_ACL.equals(filterName)
@@ -1054,24 +1073,30 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
                 .toList();
     }
 
-    // ──────────────────────────── Subnet groups ────────────────────────────
+    // ──────────────────────────── Groups ────────────────────────────
+
+    public ParameterGroup createParameterGroup(String name, String family, String description,
+                                               Map<String, String> tags, String region) {
+        return groups.createParameterGroup(name, family, description, checkedTags(tags), region);
+    }
+
+    public ParameterGroup deleteParameterGroup(String name, String region) {
+        return groups.deleteParameterGroup(name, region, usedBy(region, Cluster::getParameterGroupName));
+    }
 
     public SubnetGroup createSubnetGroup(String name, String description, List<String> subnetIds,
                                          Map<String, String> tags, String region) {
-        return subnetGroups.create(name, description, subnetIds, tags, region);
-    }
-
-    public Collection<SubnetGroup> describeSubnetGroups(String filterName, String region) {
-        return subnetGroups.describe(filterName, region);
-    }
-
-    public SubnetGroup updateSubnetGroup(String name, String description, List<String> subnetIds, String region) {
-        return subnetGroups.update(name, description, subnetIds, region);
+        return groups.createSubnetGroup(name, description, subnetIds, checkedTags(tags), region);
     }
 
     public SubnetGroup deleteSubnetGroup(String name, String region) {
-        return subnetGroups.delete(name, region, () -> clusters.scan(key -> key.startsWith(region + ":")).stream()
-                .anyMatch(cluster -> MemoryDbSubnetGroups.stored(name).equals(cluster.getSubnetGroupName())));
+        return groups.deleteSubnetGroup(name, region, usedBy(region, Cluster::getSubnetGroupName));
+    }
+
+    /** Whether a cluster has the group of a name. One that an earlier Floci stored names it as its request did. */
+    private Predicate<String> usedBy(String region, Function<Cluster, String> group) {
+        return name -> clusters.scan(k -> k.startsWith(region + ":")).stream()
+                .anyMatch(cluster -> name.equalsIgnoreCase(group.apply(cluster)));
     }
 
     // ──────────────────────────── Tags ────────────────────────────
@@ -1081,20 +1106,27 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
      * of them for an {@code aws:ResourceTag} condition included ({@link #storedTags}), sees them whole or not at all.
      */
     public synchronized Map<String, String> listTags(String resourceArn) {
-        return new LinkedHashMap<>(taggedResource(resourceArn).tags());
+        return tags(resourceArn, UnaryOperator.identity());
     }
 
     /**
-     * The tags of the caller's cluster, user, ACL or subnet group the ARN names, by key, as {@link #listTags} reads
-     * them; empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
+     * The tags of the caller's cluster, user, ACL or group the ARN names, by key, as {@link #listTags} reads them;
+     * empty for an ARN of another account or Region, or one naming no resource MemoryDB holds.
      */
     public synchronized Map<String, String> storedTags(String resourceArn) {
-        if (AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("")
-                .startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
-            return new LinkedHashMap<>(subnetGroups.storedTags(resourceArn, currentRegion()));
+        String[] resource;
+        try {
+            resource = ownResource(resourceArn);
+        } catch (AwsException elsewhere) {
+            return Map.of();
+        }
+        if (MemoryDbGroupService.PARAMETER_GROUP.equals(resource[0])
+                || MemoryDbGroupService.SUBNET_GROUP.equals(resource[0])) {
+            return new LinkedHashMap<>(groups.storedTags(regionResolver.getAccountId(), resource[0], resource[1],
+                    currentRegion()));
         }
         try {
-            return new LinkedHashMap<>(taggedResource(resourceArn).tags());
+            return listTags(resourceArn);
         } catch (AwsException expected) {
             // A resource the service does not hold has no stored tags for IAM to read.
             return Map.of();
@@ -1102,32 +1134,59 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Map<String, String> tagResource(String resourceArn, Map<String, String> tags) {
-        return changeTags(resourceArn, current -> current.putAll(tags));
+        return changeTags(resourceArn, stored -> {
+            Map<String, String> merged = new LinkedHashMap<>(stored);
+            merged.putAll(checkedTags(tags));
+            requireTagCount(merged);
+            return merged;
+        });
     }
 
     public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
-        return changeTags(resourceArn, current -> removeTags(current, tagKeys));
+        return changeTags(resourceArn, stored -> {
+            List<String> absent = tagKeys.stream().filter(key -> !stored.containsKey(key)).toList();
+            if (!absent.isEmpty()) {
+                throw new AwsException("TagNotFoundFault",
+                        "Failing request. These tags are not present : " + String.join(", ", absent), 400);
+            }
+            Map<String, String> remaining = new LinkedHashMap<>(stored);
+            tagKeys.forEach(remaining::remove);
+            return remaining;
+        });
     }
 
-    /** Removes {@code tagKeys} from {@code tags}, or none of them when one is not there. */
-    static void removeTags(Map<String, String> tags, List<String> tagKeys) {
-        List<String> absent = tagKeys.stream().filter(key -> !tags.containsKey(key)).toList();
-        if (!absent.isEmpty()) {
-            throw new AwsException("TagNotFoundFault",
-                    "Failing request. These tags are not present : " + String.join(", ", absent), 400);
-        }
-        tagKeys.forEach(tags::remove);
-    }
-
-    private Map<String, String> changeTags(String resourceArn, Consumer<Map<String, String>> change) {
+    private Map<String, String> changeTags(String resourceArn, UnaryOperator<Map<String, String>> change) {
         return gate.call(regionResolver.getAccountId(), () -> {
             synchronized (this) {
-                TaggedResource resource = taggedResource(resourceArn);
-                change.accept(resource.tags());
-                resource.save().run();
-                return new LinkedHashMap<>(resource.tags());
+                refuseBuiltIn(resourceArn);
+                return tags(resourceArn, change);
             }
         });
+    }
+
+    /**
+     * The tags to store: a tag given no value has an empty one, and the resource at most {@link #MAX_TAGS}. Those a
+     * stack's resource gets from CloudFormation itself are taken, and don't count.
+     */
+    private static Map<String, String> checkedTags(Map<String, String> tags) {
+        if (tags == null) {
+            return new LinkedHashMap<>();
+        }
+        if (tags.keySet().stream().anyMatch(key -> SystemTags.isSystem(key) && !SystemTags.given(key))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Tag keys cannot start with the reserved prefix \"aws:\".", 400);
+        }
+        requireTagCount(tags);
+        Map<String, String> checked = new LinkedHashMap<>();
+        tags.forEach((key, value) -> checked.put(key, value == null ? "" : value));
+        return checked;
+    }
+
+    private static void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw new AwsException("TagQuotaPerResourceExceeded",
+                    "A resource can have at most " + MAX_TAGS + " tags.", 400);
+        }
     }
 
     // ──────────────────────────── Authentication ────────────────────────────
@@ -1206,7 +1265,7 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
             @Override
             public VpcResource vpc() {
-                return subnetGroups.vpcOf(accountId, region, name, cluster.getSubnetGroupName());
+                return groups.vpcOf(accountId, region, name, cluster.getSubnetGroupName());
             }
 
             @Override
@@ -1238,12 +1297,6 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
      */
     private static boolean isAuthRequired(String aclName) {
         return !DEFAULT_ACL.equals(aclName);
-    }
-
-    private void requireParameterGroupExists(String name, String region) {
-        if (name != null && parameterGroups != null) {
-            parameterGroups.describe(name, null, null, region);
-        }
     }
 
     private void requireAclExists(String aclName, String region) {
@@ -1298,63 +1351,81 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
 
     // ──────────────────────────── Internals ────────────────────────────
 
-    private record TaggedResource(Map<String, String> tags, Runnable save) {}
-
-    private TaggedResource taggedResource(String resourceArn) {
-        String resource = AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("");
+    /** The tags of the resource the ARN names, after {@code change}, which is stored when it changes them. */
+    private Map<String, String> tags(String resourceArn, UnaryOperator<Map<String, String>> change) {
+        String[] resource = ownResource(resourceArn);
+        String type = resource[0];
+        String name = resource[1];
         String region = currentRegion();
-        if (resource.startsWith(MemoryDbResourceType.USER.prefix())) {
-            User user = resourceGet(users, resource.substring(MemoryDbResourceType.USER.prefix().length()), region)
-                    .filter(u -> resourceArn.equals(u.getArn()))
-                    .orElseThrow(() -> new AwsException("UserNotFoundFault", "User not found.", 400));
-            return new TaggedResource(user.getTags(), () -> users.put(key(region, user.getName()), user));
-        }
-        if (resource.startsWith(MemoryDbResourceType.ACL.prefix())) {
-            Acl acl = resourceGet(acls, resource.substring(MemoryDbResourceType.ACL.prefix().length()), region)
-                    .filter(a -> resourceArn.equals(a.getArn()))
-                    .orElseThrow(() -> new AwsException("ACLNotFoundFault", "ACL not found.", 400));
-            return new TaggedResource(acl.getTags(), () -> acls.put(key(region, acl.getName()), acl));
-        }
-        if (resource.startsWith(MemoryDbResourceType.SUBNET_GROUP.prefix())) {
-            String name = resource.substring(MemoryDbResourceType.SUBNET_GROUP.prefix().length());
-            SubnetGroup group = subnetGroups.find(name, region)
-                    .filter(found -> resourceArn.equals(found.getArn()))
-                    .orElseThrow(() -> new AwsException("SubnetGroupNotFoundFault", name + " is not present", 400));
-            return new TaggedResource(group.getTags(), () -> subnetGroups.save(group, region));
-        }
-        Cluster cluster = clusterByArn(resourceArn);
-        return new TaggedResource(cluster.getTags(),
-                () -> clusters.put(key(cluster.getRegion(), cluster.getName()), cluster));
+        Optional<Map<String, String>> tags = switch (type) {
+            case "user" -> resourceGet(users, name, region)
+                    .map(user -> changed(user.getTags(), change, user::setTags,
+                            () -> users.put(key(region, name), user)));
+            case "acl" -> resourceGet(acls, name, region)
+                    .map(acl -> changed(acl.getTags(), change, acl::setTags, () -> acls.put(key(region, name), acl)));
+            case "cluster" -> resourceGet(clusters, name, region)
+                    .map(cluster -> changed(cluster.getTags(), change, cluster::setTags,
+                            () -> clusters.put(key(region, name), cluster)));
+            case MemoryDbGroupService.PARAMETER_GROUP, MemoryDbGroupService.SUBNET_GROUP ->
+                    groups.tags(type, name, region, change);
+            default -> throw new AwsException("InvalidARNFault",
+                    "Resource Type is either not supported or invalid.", 400);
+        };
+        return tags.orElseThrow(() -> switch (type) {
+            case "user" -> new AwsException("UserNotFoundFault",
+                    name + " is either not present or not available", 400);
+            case "acl" -> new AwsException("ACLNotFoundFault",
+                    name + " is either not present or not available.", 400);
+            case "cluster" -> new AwsException("ClusterNotFoundFault", name + " is not present", 400);
+            case MemoryDbGroupService.PARAMETER_GROUP ->
+                    new AwsException("ParameterGroupNotFoundFault", name + " is not present", 400);
+            default -> new AwsException("SubnetGroupNotFoundFault", name + " is not present", 400);
+        });
     }
 
-    private Cluster clusterByArn(String resourceArn) {
+    private static Map<String, String> changed(Map<String, String> stored, UnaryOperator<Map<String, String>> change,
+                                               Consumer<Map<String, String>> set, Runnable save) {
+        Map<String, String> changed = new LinkedHashMap<>(change.apply(stored));
+        if (!changed.equals(stored)) {
+            set.accept(new LinkedHashMap<>(changed));
+            save.run();
+        }
+        return changed;
+    }
+
+    private void refuseBuiltIn(String resourceArn) {
+        String[] resource = ownResource(resourceArn);
+        boolean builtIn = switch (resource[0]) {
+            case "user" -> DEFAULT_USER.equals(resource[1]);
+            case "acl" -> DEFAULT_ACL.equals(resource[1]);
+            case MemoryDbGroupService.PARAMETER_GROUP -> MemoryDbParameters.defaultGroup(resource[1]).isPresent();
+            default -> false;
+        };
+        if (builtIn) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Tagging on default resources is not supported", 400);
+        }
+    }
+
+    /** The type and the name of the resource an ARN of the caller's account and Region names. */
+    private String[] ownResource(String resourceArn) {
         if (resourceArn == null) {
             throw new AwsException("InvalidParameterValueException", "ResourceArn is required.", 400);
         }
-        if (!AwsArnUtils.isArnFor(resourceArn, "memorydb")) {
-            throw new AwsException("InvalidARNFault", "The specified ARN is not valid.", 400);
+        String[] resource = AwsArnUtils.resourceIfArnFor(resourceArn, "memorydb").orElse("").split("/", -1);
+        if (resource.length != 2) {
+            throw new AwsException("InvalidARNFault", "Input ARN string does not have 7 components.", 400);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!currentRegion().equals(arn.region()) || !regionResolver.getAccountId().equals(arn.accountId())) {
-            throw new AwsException("ClusterNotFoundFault", "Cluster not found.", 400);
+        if (!regionResolver.getAccountId().equals(arn.accountId())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "The resource ARN does not belong to the caller's account.", 400);
         }
-        migrateLegacyClusters(currentRegion());
-        return clusters.scan(k -> k.startsWith(currentRegion() + ":")).stream()
-                .filter(c -> resourceArn.equals(c.getArn()))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("ClusterNotFoundFault", "Cluster not found.", 400));
-    }
-
-    /** Stores a new cluster, unless its subnet group was deleted since it was looked up. */
-    private void storeInItsSubnetGroup(Cluster cluster) {
-        Runnable store = () -> clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
-                Map.of(key(cluster.getRegion(), cluster.getName()), cluster));
-        if (MemoryDbSubnetGroups.DEFAULT.equals(cluster.getSubnetGroupName())) {
-            // The default group cannot be deleted.
-            store.run();
-        } else {
-            subnetGroups.join(cluster.getSubnetGroupName(), cluster.getRegion(), store);
+        if (!currentRegion().equals(arn.region()) || !regionResolver.inRegionPartition(arn)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Please check the region or customer ID specified in the request.", 400);
         }
+        return resource;
     }
 
     private void startBackend(Cluster cluster) {
@@ -1366,7 +1437,8 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         cluster.setProxyPort(proxyPort);
         cluster.setStatus(ClusterStatus.CREATING);
         try {
-            storeInItsSubnetGroup(cluster);
+            clusters.putAllAtomicallyForAccount(cluster.getAccountId(),
+                    Map.of(key(cluster.getRegion(), name), cluster));
         } catch (RuntimeException e) {
             releaseOwnedProxyPort(ownerKey, proxyPort);
             throw e;

@@ -3,7 +3,6 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -83,11 +82,12 @@ class AppConfigPinnedRoutesTest {
         service.updateEnvironment(app, env, Map.of("Name", "retired"));
         service.createEnvironment(app, Map.of("Name", "production"));
 
-        assertArrayEquals(ORIGINAL, (byte[]) controller.getHostedConfigurationVersion("orders", "p", 1).getEntity());
+        assertArrayEquals(ORIGINAL, (byte[]) controller.getHostedConfigurationVersion("orders", "p", 1, headers, uri)
+                .getEntity());
         JsonNode list = (JsonNode) controller.listHostedConfigurationVersions("orders", "p", null, null, uri).getEntity();
         assertEquals(profile, list.path("Items").get(0).path("ConfigurationProfileId").asString());
         assertEquals(1, list.path("Items").size());
-        controller.createHostedConfigurationVersion("orders", "p", "application/json", null, headers,
+        controller.createHostedConfigurationVersion("orders", "p", "application/json", null, headers, uri,
                 "second".getBytes(StandardCharsets.UTF_8));
         assertEquals(2, service.listHostedConfigurationVersions(app, profile).size());
         assertEquals(1, service.listHostedConfigurationVersions(app, otherProfile).size());
@@ -97,14 +97,14 @@ class AppConfigPinnedRoutesTest {
         controller.validateConfiguration("orders", "p", "1");
 
         assertArrayEquals(ORIGINAL, (byte[]) controller.getConfiguration("orders", "production", "p", "client", null,
-                uri).getEntity());
-        Deployment started = (Deployment) controller.startDeployment("orders", "production", """
+                headers, uri).getEntity());
+        JsonNode started = (JsonNode) controller.startDeployment("orders", "production", headers, uri, """
                 {"ConfigurationProfileId":"p","ConfigurationVersion":"1","DeploymentStrategyId":"%s"}
                 """.formatted(strategy)).getEntity();
-        assertEquals(profile, started.getConfigurationProfileId());
-        assertEquals(env, started.getEnvironmentId());
-        Deployment read = (Deployment) controller.getDeployment("orders", "production", 1).getEntity();
-        assertEquals(env, read.getEnvironmentId());
+        assertEquals(profile, started.path("ConfigurationProfileId").asString());
+        assertEquals(env, started.path("EnvironmentId").asString());
+        JsonNode read = (JsonNode) controller.getDeployment("orders", "production", 1).getEntity();
+        assertEquals(env, read.path("EnvironmentId").asString());
         JsonNode deployments = (JsonNode) controller.listDeployments("orders", "production", null, null).getEntity();
         assertEquals(2, deployments.path("Items").size());
         // The original environment's completed deployment answers "cannot be stopped"; the environment now called
@@ -122,13 +122,13 @@ class AppConfigPinnedRoutesTest {
         String otherEnv = service.createEnvironment(app, Map.of("Name", "production")).getId();
         deploy(otherEnv, otherProfile);
 
-        assertNotFound(() -> controller.getHostedConfigurationVersion("orders", "p", 1));
+        assertNotFound(() -> controller.getHostedConfigurationVersion("orders", "p", 1, headers, uri));
         assertNotFound(() -> controller.listHostedConfigurationVersions("orders", "p", null, null, uri));
         assertNotFound(() -> controller.createHostedConfigurationVersion("orders", "p", "application/json", null,
-                headers, "second".getBytes(StandardCharsets.UTF_8)));
+                headers, uri, "second".getBytes(StandardCharsets.UTF_8)));
         assertNotFound(() -> controller.deleteHostedConfigurationVersion("orders", "p", 1));
         assertNotFound(() -> controller.validateConfiguration("orders", "p", "1"));
-        assertNotFound(() -> controller.startDeployment("orders", "production", """
+        assertNotFound(() -> controller.startDeployment("orders", "production", headers, uri, """
                 {"ConfigurationProfileId":"p","ConfigurationVersion":"1","DeploymentStrategyId":"%s"}
                 """.formatted(strategy)));
         assertNotFound(() -> controller.getDeployment("orders", "production", 1));
@@ -136,7 +136,8 @@ class AppConfigPinnedRoutesTest {
         assertNotFound(() -> controller.stopDeployment("orders", "production", 1, false));
         // The legacy GetConfiguration answers a missing environment as an undeployed one.
         assertEquals("BadRequestException", assertThrows(AwsException.class,
-                () -> controller.getConfiguration("orders", "production", "p", "client", null, uri)).getErrorCode());
+                () -> controller.getConfiguration("orders", "production", "p", "client", null, headers,
+                        uri)).getErrorCode());
         // The intruder's content and deployments are untouched.
         assertEquals(1, service.listHostedConfigurationVersions(app, otherProfile).size());
         assertEquals(1, service.listDeployments(app, otherEnv, 50, null).items().size());
@@ -144,7 +145,8 @@ class AppConfigPinnedRoutesTest {
 
     @Test
     void aProfileNameNobodyResolvedStillWorksWithoutAPriorIamResolution() throws Exception {
-        assertArrayEquals(ORIGINAL, (byte[]) controller.getHostedConfigurationVersion("orders", "p", 1).getEntity());
+        assertArrayEquals(ORIGINAL, (byte[]) controller.getHostedConfigurationVersion("orders", "p", 1, headers, uri)
+                .getEntity());
         Response noContent = controller.validateConfiguration("orders", "p", "1");
         assertEquals(204, noContent.getStatus());
     }

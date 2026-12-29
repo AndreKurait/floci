@@ -7,6 +7,7 @@ import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appconfig.AppConfigDataService.LegacyConfiguration;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -213,7 +214,10 @@ public class AppConfigAgent {
         if (ids == null) {
             throw new AwsException("ResourceNotFoundException", "Configuration not found", 404);
         }
-        return data.getConfigurationById(ids[0], ids[1], ids[2], null, accept);
+        Caller reader = roles.isEmpty()
+                ? Caller.session(iam.resolveCallerContext(accessKeyId), iam.resolveCallerArns(accessKeyId).orElse(null))
+                : Caller.role(roles.getLast().arn());
+        return data.getConfigurationById(ids[0], ids[1], ids[2], null, accept, reader);
     }
 
     /**

@@ -14,12 +14,15 @@ import org.mockito.ArgumentCaptor;
 import java.lang.reflect.Method;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -220,13 +223,14 @@ class PreSignedUrlFilterTest {
     }
 
     @Test
-    void ignoresHeadersOutsideChecksumFamily() {
+    void reportsEveryUnsignedAmzHeaderAndNoOther() {
         assertEquals(
-                List.of(),
+                List.of("x-amz-acl", "x-amz-copy-source", "x-amz-object-lock-mode", "x-amz-tagging"),
                 PreSignedUrlFilter.unsignedHeadersRequiringSignature(
-                        Set.of("content-type", "user-agent", "x-amz-content-sha256",
-                                "x-amz-user-agent", "x-amz-checksum-type"),
-                        "host"));
+                        Set.of("host", "content-type", "cache-control", "user-agent", "x-amzn-trace-id",
+                                "x-forwarded-for", "X-Amz-Acl", "x-amz-tagging", "x-amz-copy-source",
+                                "x-amz-object-lock-mode", "x-amz-storage-class"),
+                        "host;x-amz-storage-class"));
     }
 
     @Test
@@ -272,6 +276,55 @@ class PreSignedUrlFilterTest {
         verify(ctx).abortWith(captor.capture());
         assertEquals(400, captor.getValue().getStatus());
         assertTrue(((String) captor.getValue().getEntity()).contains("<Code>AuthorizationQueryParametersError</Code>"));
+    }
+
+    /** A distribution gives the request it relays an ID after the viewer signed the URL. */
+    @Test
+    void aUrlOfTheOlderCheckSignsItsAmzHeadersToo() {
+        S3PresignRelay relay = new S3PresignRelay();
+
+        assertNull(refusalByTheOlderCheck(relay, Map.of("content-type", "text/plain")));
+        assertUnsigned("x-amz-acl", refusalByTheOlderCheck(relay, Map.of("x-amz-acl", "public-read")));
+        assertUnsigned("x-amz-cf-id", refusalByTheOlderCheck(relay, Map.of("x-amz-cf-id", "id")));
+        assertUnsigned("x-amz-cf-id", refusalByTheOlderCheck(relay,
+                Map.of("x-amz-cf-id", "id", S3PresignRelay.HEADER, "guessed")));
+        assertNull(refusalByTheOlderCheck(relay, Map.of("x-amz-cf-id", "id", S3PresignRelay.HEADER, relay.token())));
+        assertUnsigned("x-amz-acl", refusalByTheOlderCheck(relay,
+                Map.of("x-amz-cf-id", "id", "x-amz-acl", "public-read", S3PresignRelay.HEADER, relay.token())));
+    }
+
+    private static void assertUnsigned(String header, Response refusal) {
+        assertEquals(403, refusal.getStatus());
+        String entity = (String) refusal.getEntity();
+        assertTrue(entity.contains("<HeadersNotSigned>" + header + "</HeadersNotSigned>"), entity);
+    }
+
+    private static Response refusalByTheOlderCheck(S3PresignRelay relay, Map<String, String> headers) {
+        PreSignedUrlGenerator presignGenerator = mock(PreSignedUrlGenerator.class);
+        when(presignGenerator.shouldValidateSignatures()).thenReturn(true);
+        when(presignGenerator.verifySignature(any(), any(), any(), any(), anyInt(), any())).thenReturn(true);
+        MultivaluedMap<String, String> queryParams = new MultivaluedHashMap<>();
+        queryParams.add("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
+        queryParams.add("X-Amz-Credential", "111122223333/20261001/us-east-1/s3/aws4_request");
+        queryParams.add("X-Amz-Date", "20261001T000000Z");
+        queryParams.add("X-Amz-Expires", "300");
+        queryParams.add("X-Amz-SignedHeaders", "host");
+        queryParams.add("X-Amz-Signature", "abc");
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(queryParams);
+        when(uriInfo.getPath()).thenReturn("/bucket/key");
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getUriInfo()).thenReturn(uriInfo);
+        when(ctx.getMethod()).thenReturn("PUT");
+        when(ctx.getHeaders()).thenReturn(new MultivaluedHashMap<>(headers));
+        headers.forEach((name, value) -> when(ctx.getHeaderString(name)).thenReturn(value));
+
+        new PreSignedUrlFilter(presignGenerator, mock(S3Service.class), mock(IamService.class), null, s3ResourceInfo(),
+                relay, new S3VirtualHostFilter()).filter(ctx);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(ctx, atMost(1)).abortWith(refusal.capture());
+        return refusal.getAllValues().isEmpty() ? null : refusal.getValue();
     }
 
     @Test

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -735,7 +736,9 @@ final class RequestResourceMembers {
      * and one read {@code requestFirst} holds the value the request itself gives where it gives one
      * ({@code rds:DatabaseClass}, the class a ModifyDBInstance asks for). A key {@code asked} of an action's request
      * holds the value of the parameter it gives for the action where the request sends one
-     * ({@code ec2:MetadataHttpTokens}, the {@code HttpTokens} a ModifyInstanceMetadataOptions asks for).
+     * ({@code ec2:MetadataHttpTokens}, the {@code HttpTokens} a ModifyInstanceMetadataOptions asks for); one with no
+     * {@code member}, null, holds nothing else ({@code ec2:NewInstanceProfile}, the {@code IamInstanceProfile} an
+     * AssociateIamInstanceProfile gives).
      */
     record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
                        boolean identityPoliciesOnly, Set<String> partitions, String unset, boolean requestFirst,
@@ -1036,13 +1039,15 @@ final class RequestResourceMembers {
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
                  Map<String, Map<String, Map<String, TagParent>>> containerTagKeys,
                  Map<String, Map<String, Map<String, TagParent>>> containerKeys, Map<String, Inherits> inherits,
-                 Map<String, InheritedAs> inheritedAs, Map<String, Routes> routes,
+                 Map<String, Set<String>> regionCalledKeys, Map<String, InheritedAs> inheritedAs,
+                 Map<String, Routes> routes,
                  Map<String, List<HeaderArn>> headerArns, Map<String, List<KeyResource>> keyResources,
                  Set<String> recorded, Map<String, AccessPoints> accessPoints,
                  Map<String, MultiRegionAccessPoints> multiRegionAccessPoints,
                  Map<String, RecordForwarded> recordForwarded, Map<String, Map<String, List<String>>> policyActions,
                  Map<String, Set<String>> policyActionNames,
-                 Map<String, PolicyConditionKeys> policyConditionKeys, List<SuffixedFormat> suffixedFormats,
+                 Map<String, PolicyConditionKeys> policyConditionKeys,
+                 Map<String, List<String>> actionConditionKeys, List<SuffixedFormat> suffixedFormats,
                  Map<String, Map<String, RequestResources.ResponseAction>> responseActions, JsonNode conditionValues,
                  JsonNode conditionValueGroups) {
 
@@ -1654,6 +1659,7 @@ final class RequestResourceMembers {
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
                 containerTagKeys(document, formats), containerKeys(document, formats), Map.copyOf(inherits),
+                regionCalledKeys(document.path("regionCalledKeys"), namespaces),
                 inheritedAs(document.path("inheritedAs"), actsOn, inherits),
                 routes(document.path("routes"), actsOn, formats), headerArns(document.path("headerArns"), entries),
                 keyResources(document.path("keyResources"), entries, formats, actsOn), recorded(operations, entries),
@@ -1663,6 +1669,8 @@ final class RequestResourceMembers {
                 policyActions(document.path("policyActions"), namespaces, formats),
                 policyActionNames(document.path("policyActions")),
                 policyConditionKeys(document.path("policyConditionKeys"), namespaces),
+                actionConditionKeys(document.path("actionConditionKeys"), document.path("policyActions"),
+                        document.path("policyConditionKeys")),
                 suffixedFormats(document.path("suffixedFormats"), document.path("policyActions"), formats),
                 Map.copyOf(responseActions), document.path("conditionValues"), document.path("conditionValueGroups"));
     }
@@ -1730,6 +1738,24 @@ final class RequestResourceMembers {
     }
 
     /**
+     * The table's {@code regionCalledKeys}: the keys of its own that every request of a namespace holds the Region called
+     * in, {@code ec2:Region}.
+     */
+    private static Map<String, Set<String>> regionCalledKeys(JsonNode node, Set<String> namespaces) {
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        node.properties().forEach(namespace -> {
+            Set<String> keys = names(namespace.getValue());
+            if (!namespaces.contains(namespace.getKey()) || keys.isEmpty()
+                    || !keys.stream().allMatch(key -> key.startsWith(namespace.getKey() + ":"))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey()
+                        + " keys of the Region called that are not its own");
+            }
+            found.put(namespace.getKey(), keys);
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
      * By namespace, the condition keys the Service Reference lists ({@code policyConditionKeys}); refused unless each
      * namespace is one the table reads.
      */
@@ -1745,6 +1771,46 @@ final class RequestResourceMembers {
                         .collect(Collectors.toUnmodifiableSet()),
                 namespace.getValue().path("variable").valueStream()
                         .map(parts -> keyPattern(namespace.getKey(), parts)).toList())));
+        return Map.copyOf(found);
+    }
+
+    /**
+     * By action, the condition keys of its own service that the Service Reference lists for it
+     * ({@code actionConditionKeys}), one whose name holds a placeholder up to it with a {@code *}, and those it names
+     * for the service ({@code policyConditionKeys}) and lists for no action at all, which may be on any of them
+     * ({@code bedrock-agentcore:GatewayAuthorizerType}). Refused unless each action is one the namespace has, given
+     * once.
+     */
+    private static Map<String, List<String>> actionConditionKeys(JsonNode node, JsonNode policyActions,
+                                                                 JsonNode policyConditionKeys) {
+        Map<String, List<String>> found = new HashMap<>();
+        policyActions.properties().forEach(namespace -> namespace.getValue().properties().forEach(action ->
+                found.put(namespace.getKey() + ":" + action.getKey(), List.of())));
+        node.properties().forEach(namespace -> namespace.getValue().forEach(group -> {
+            List<String> keys = group.path("keys").valueStream().map(JsonNodes::asText).toList();
+            group.path("actions").forEach(action -> {
+                List<String> before = found.put(namespace.getKey() + ":" + JsonNodes.asText(action), keys);
+                if (before == null || !before.isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " actionConditionKeys gives the keys of "
+                            + namespace.getKey() + ":" + JsonNodes.asText(action) + ", which its namespace does not "
+                            + "have or which has some already");
+                }
+            });
+        }));
+        policyConditionKeys.properties().forEach(namespace -> {
+            String service = namespace.getKey() + ":";
+            Set<String> listed = node.path(namespace.getKey()).valueStream()
+                    .flatMap(group -> group.path("keys").valueStream())
+                    .map(key -> JsonNodes.asText(key).toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+            JsonNode names = namespace.getValue();
+            List<String> unlisted = Stream.concat(names.path("keys").valueStream().map(JsonNodes::asText),
+                    names.path("variable").valueStream().map(parts -> JsonNodes.asText(parts.get(0)) + "*"))
+                    .filter(key -> key.startsWith(service) && !listed.contains(key.toLowerCase(Locale.ROOT))).toList();
+            if (!unlisted.isEmpty()) {
+                found.replaceAll((action, keys) -> action.startsWith(service)
+                        ? Stream.concat(keys.stream(), unlisted.stream()).toList() : keys);
+            }
+        });
         return Map.copyOf(found);
     }
 
@@ -2452,7 +2518,7 @@ final class RequestResourceMembers {
                     JsonNode unset = key.getValue().path("unset");
                     JsonNode requestFirst = key.getValue().path("requestFirst");
                     JsonNode asked = key.getValue().path("asked");
-                    if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
+                    if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty() && asked.isMissingNode()
                             || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
                                     || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
@@ -2467,7 +2533,8 @@ final class RequestResourceMembers {
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
-                    keys.put(key.getKey(), new ResourceKey(member, alias.isMissingNode() ? null : alias.asText(),
+                    keys.put(key.getKey(), new ResourceKey(member.isEmpty() ? null : member,
+                            alias.isMissingNode() ? null : alias.asText(),
                             arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false),
                             names(partitions), unset.isMissingNode() ? null : unset.asText(),
                             requestFirst.asBoolean(false), asked.propertyStream().collect(Collectors

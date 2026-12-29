@@ -3,9 +3,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2PlacementGroupService;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
+import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -39,8 +42,17 @@ public class Ec2PlacementGroupCfnProvisioner implements CfnResourceProvisioner {
         // CreatePlacementGroup wants both spelled out; the type requires neither.
         String strategy = ctx.resolveOrDefault(props, "Strategy", "cluster");
         String spreadLevel = ctx.resolveOrDefault(props, "SpreadLevel", "spread".equals(strategy) ? "rack" : null);
-        Ec2PlacementGroup made = groups.create(ctx.region(), name.name(), strategy,
-                ctx.resolveOptionalInt(props, "PartitionCount"), spreadLevel, ctx.resolveTags(props, "Tags"), false);
+        Integer partitions = ctx.resolveOptionalInt(props, "PartitionCount");
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        Map<String, Object> members = new HashMap<>();
+        members.put("GroupName", name.name());
+        members.put("Strategy", strategy);
+        members.put("PartitionCount", partitions);
+        members.put("SpreadLevel", spreadLevel);
+        Ec2QueryForm.requireCreate("ec2:CreatePlacementGroup", "placement-group", members, tags.entrySet().stream()
+                .map(tag -> new Tag(tag.getKey(), tag.getValue())).toList(), ctx);
+        Ec2PlacementGroup made = groups.create(ctx.region(), name.name(), strategy, partitions, spreadLevel, tags,
+                false);
         r.setPhysicalId(made.groupName());
         r.getAttributes().put("GroupName", made.groupName());
         r.getAttributes().put("GroupId", made.groupId());

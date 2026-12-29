@@ -53,7 +53,7 @@ class MemoryDbParameterGroupIntegrationTest {
     }
 
     @Test
-    void describesTheFiveSupportedDefaultGroups() {
+    void describesTheDefaultGroups() {
         try (MemoryDbClient client = client()) {
             List<ParameterGroup> groups = client.describeParameterGroups(
                     DescribeParameterGroupsRequest.builder().build()).parameterGroups();
@@ -61,7 +61,7 @@ class MemoryDbParameterGroupIntegrationTest {
                     .filter(name -> name.startsWith("default.")).collect(Collectors.toSet());
             assertEquals(Set.of("default.memorydb-redis6", "default.memorydb-redis7",
                     "default.memorydb-valkey7", "default.memorydb-redis7.search",
-                    "default.memorydb-valkey7.search"), defaults);
+                    "default.memorydb-valkey7.search", "default.memorydb-redis7.search.preview"), defaults);
             for (ParameterGroup group : groups) {
                 assertGroupArn(group);
                 assertNotNull(group.description());
@@ -78,9 +78,9 @@ class MemoryDbParameterGroupIntegrationTest {
             assertEquals("0", values.get("timeout").value());
             assertEquals("0,20-", values.get("timeout").allowedValues());
             assertEquals("integer", values.get("timeout").dataType());
-            assertEquals("65000", values.get("maxclients").value());
-            assertEquals("1073741824", values.get("client-query-buffer-limit").value());
-            assertEquals("-", values.get("slowlog-log-slower-than").allowedValues());
+            // AWS's recorded list of a version 7 family leaves it out.
+            assertEquals("redis6".equals(engine), values.containsKey("maxclients"));
+            assertEquals("redis6".equals(engine) ? "0-" : "-", values.get("slowlog-log-slower-than").allowedValues());
             assertEquals("The length of the slow log. There is no limit to this length. Just be aware that it will "
                     + "consume memory. You can reclaim memory used by the slow log with SLOWLOG RESET.",
                     values.get("slowlog-max-len").description());
@@ -156,15 +156,15 @@ class MemoryDbParameterGroupIntegrationTest {
                         .parameterGroups().getFirst());
                 Map<String, Parameter> baseline = parameters(client, name);
                 assertEquals(group, client.updateParameterGroup(request -> request.parameterGroupName(name)
-                        .parameterNameValues(value("timeout", "20"), value("slowlog-log-slower-than", "-1")))
+                        .parameterNameValues(value("timeout", "20"), value("slowlog-log-slower-than", "0")))
                         .parameterGroup());
                 Map<String, Parameter> changed = parameters(client, name);
                 assertEquals("20", changed.get("timeout").value());
-                assertEquals("-1", changed.get("slowlog-log-slower-than").value());
+                assertEquals("0", changed.get("slowlog-log-slower-than").value());
                 assertEquals(group, client.resetParameterGroup(request -> request.parameterGroupName(name)
                         .parameterNames("timeout")).parameterGroup());
                 assertEquals("0", parameters(client, name).get("timeout").value());
-                assertEquals("-1", parameters(client, name).get("slowlog-log-slower-than").value());
+                assertEquals("0", parameters(client, name).get("slowlog-log-slower-than").value());
                 assertEquals(group, client.resetParameterGroup(request -> request.parameterGroupName(name)
                         .allParameters(true)).parameterGroup());
                 assertEquals(baseline, parameters(client, name));

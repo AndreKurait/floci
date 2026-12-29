@@ -1,10 +1,11 @@
 package io.floci.aws.services.memorydb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.Cluster;
-import io.floci.aws.services.memorydb.model.MemoryDbParameterGroup;
+import io.floci.aws.services.memorydb.model.ParameterGroup;
 import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.testing.CfnStackWaits;
@@ -17,12 +18,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -44,10 +47,10 @@ class MemoryDbCloudFormationIntegrationTest {
     MemoryDbService memoryDb;
 
     @Inject
-    MemoryDbParameterGroupService parameterGroups;
+    MemoryDbGroupService groups;
 
     @Inject
-    MemoryDbParameterCatalog catalog;
+    StorageFactory storage;
 
     @Inject
     ObjectMapper mapper;
@@ -78,8 +81,8 @@ class MemoryDbCloudFormationIntegrationTest {
         assertThrows(AwsException.class, () -> memoryDb.getCluster(name, REGION));
         assertThrows(AwsException.class, () -> memoryDb.describeAcls(name, REGION));
         assertThrows(AwsException.class, () -> memoryDb.describeUsers(name, REGION));
-        assertThrows(AwsException.class, () -> memoryDb.describeSubnetGroups(name, REGION));
-        assertThrows(AwsException.class, () -> parameterGroups.describe(name, null, null, REGION));
+        assertThrows(AwsException.class, () -> groups.describeSubnetGroups(name, REGION));
+        assertThrows(AwsException.class, () -> groups.describeParameterGroups(name, REGION));
     }
 
     /**
@@ -120,17 +123,15 @@ class MemoryDbCloudFormationIntegrationTest {
         assertEquals("on ~a* +get", user().getAccessString());
         assertEquals(List.of("one"), user().getPasswords());
         assertEquals(List.of(stack.name()), acl().getUserNames());
-        assertEquals(Map.of("activedefrag", "yes"), parameterGroup().overrides());
+        assertEquals(Map.of("activedefrag", "yes"), parameterGroup().parameters());
     }
 
     /** One UpdateParameterGroup takes 20 parameters at most. */
     @Test
     void aParameterGroupTakesMoreParametersThanOneRequest() {
         ObjectNode parameters = mapper.createObjectNode();
-        catalog.parameters(FAMILY, Map.of()).stream().map(parameter -> parameter.get("Name"))
-                .filter(parameter -> catalog.parameter(FAMILY, parameter).modifiable())
-                .forEach(parameter -> parameters.put(parameter,
-                        catalog.parameter(FAMILY, parameter).defaultValue()));
+        MemoryDbParameters.family(FAMILY).parameters().stream().filter(parameter -> parameter.value() != null)
+                .forEach(parameter -> parameters.put(parameter.name(), parameter.value()));
         assertTrue(parameters.size() > 20, "the family has enough parameters for a second request");
 
         stack.create("""
@@ -138,7 +139,29 @@ class MemoryDbCloudFormationIntegrationTest {
                   "ParameterGroupName": "%s", "Family": "%s", "Parameters": %s}}}}"""
                 .formatted(stack.name(), FAMILY, parameters));
 
-        assertEquals(parameters.size(), parameterGroup().overrides().size());
+        assertEquals(parameters.size(), parameterGroup().parameters().size());
+    }
+
+    /** An earlier Floci took parameters MemoryDB does not have: a group with one is still put back. */
+    @Test
+    void aRollbackLeavesAParameterOfAnEarlierFlociAsItIs() {
+        stack.create(parameters("yes", ""));
+        ParameterGroup before = parameterGroup().withParameters(
+                Map.of("activedefrag", "yes", "timeout", "20", "proto-max-bulk-len", "1048576"));
+        storage.create("memorydb", "memorydb-parameter-groups.json",
+                new TypeReference<Map<String, ParameterGroup>>() {})
+                .putForAccount("000000000000", REGION + ":" + stack.name(), before);
+
+        stack.update(parameters("no", CfnStackWaits.failingResourceAfter("Parameters")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(before, parameterGroup());
+    }
+
+    private String parameters(String defrag, String more) {
+        return """
+                {"Resources": {"Parameters": {"Type": "AWS::MemoryDB::ParameterGroup", "Properties": {
+                  "ParameterGroupName": "%s", "Family": "%s", "Parameters": {"activedefrag": "%s"}}}%s}}"""
+                .formatted(stack.name(), FAMILY, defrag, more);
     }
 
     @Test
@@ -164,11 +187,12 @@ class MemoryDbCloudFormationIntegrationTest {
         assertEquals("on ~" + step + "* +get", user.getAccessString());
         assertEquals(List.of("password-" + step), user.getPasswords());
         assertEquals(first ? List.of(name) : List.of(name + "-other"), acl().getUserNames());
-        SubnetGroup subnets = memoryDb.describeSubnetGroups(name, REGION).iterator().next();
-        assertEquals(step, subnets.getDescription());
-        assertEquals(Set.of(subnet("a"), subnet(first ? "b" : "c")), subnets.getSubnetAvailabilityZones().keySet());
+        SubnetGroup subnets = groups.describeSubnetGroups(name, REGION).getFirst();
+        assertEquals(step, subnets.description());
+        assertEquals(Set.of(subnet("a"), subnet(first ? "b" : "c")), subnets.subnets().stream()
+                .map(SubnetGroup.Member::identifier).collect(Collectors.toSet()));
         assertEquals(first ? Map.of("maxmemory-policy", "allkeys-lru")
-                : Map.of("maxmemory-policy", "volatile-lru", "activedefrag", "yes"), parameterGroup().overrides());
+                : Map.of("maxmemory-policy", "volatile-lru", "activedefrag", "yes"), parameterGroup().parameters());
 
         Cluster cluster = memoryDb.getCluster(name, REGION);
         assertEquals(step, cluster.getDescription());
@@ -185,7 +209,7 @@ class MemoryDbCloudFormationIntegrationTest {
             assertEquals(Map.of("Step", step), StackTags.others(memoryDb.storedTags(output(current, type))), type);
         }
         assertEquals(Map.of("Step", step),
-                StackTags.others(parameterGroups.storedTags(output(current, "ParametersArn"))));
+                StackTags.others(memoryDb.storedTags(output(current, "ParametersArn"))));
     }
 
     private User user() {
@@ -196,8 +220,8 @@ class MemoryDbCloudFormationIntegrationTest {
         return memoryDb.describeAcls(stack.name(), REGION).iterator().next();
     }
 
-    private MemoryDbParameterGroup parameterGroup() {
-        return parameterGroups.describe(stack.name(), null, null, REGION).values().getFirst();
+    private ParameterGroup parameterGroup() {
+        return groups.describeParameterGroups(stack.name(), REGION).getFirst();
     }
 
     private static String subnet(String zone) {
@@ -243,9 +267,9 @@ class MemoryDbCloudFormationIntegrationTest {
                         FAMILY, first ? "\"maxmemory-policy\": \"allkeys-lru\""
                                 : "\"maxmemory-policy\": \"volatile-lru\", \"activedefrag\": \"yes\"",
                         first ? """
-                                "NodeType": "db.t4g.small", "ACLName": {"Ref": "Acl"}, "SnapshotRetentionLimit": 1,
+                                "NodeType": "db.t4g.small", "Engine": "valkey", "EngineVersion": "7.2", "ACLName": {"Ref": "Acl"}, "SnapshotRetentionLimit": 1,
                                 "MaintenanceWindow": "sun:23:00-mon:01:30\"""" : """
-                                "NodeType": "db.r6g.large", "ACLName": "open-access", "SnapshotRetentionLimit": 3,
+                                "NodeType": "db.r6g.large", "Engine": "valkey", "EngineVersion": "7.2", "ACLName": "open-access", "SnapshotRetentionLimit": 3,
                                 "NumShards": 2, "NumReplicasPerShard": 1""", more);
     }
 }

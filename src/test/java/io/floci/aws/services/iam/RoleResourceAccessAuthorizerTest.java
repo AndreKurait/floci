@@ -143,6 +143,48 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "kms:DisableKey", List.of()).isPresent(), equalTo(true));
     }
 
+    /** A key read from what the service holds of a resource is absent where it holds nothing for it there. */
+    @Test
+    void aKeyTheResourceOfANeededActionHasNoValueForIsAbsent() {
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/one";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:ScheduleKeyDeletion","Resource":"*",
+                   "Condition":{"ForAnyValue:StringEquals":{"kms:ResourceAliases":"alias/web"}}}]}""";
+
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)), equalTo(Optional.empty()));
+
+        when(conditionContext.holds(key)).thenReturn(true);
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)).orElse(""), containsString(key));
+
+        when(conditionContext.withResourceContext(any(), anyString(), anyString()))
+                .thenReturn(Map.of("kms:ResourceAliases", List.of("alias/web")));
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)), equalTo(Optional.empty()));
+    }
+
+    /** A key AWS does not list for an action is on none of its requests, however little is known of them. */
+    @Test
+    void aKeyAnActionDoesNotListIsAbsentAndOneItListsIsOpen() {
+        String allow = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ec2:*","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:InstanceType":"t3.micro"}}}]}""";
+        String deny = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                   "Condition":{"StringNotEquals":{"ec2:InstanceType":"t3.micro"}}}]}""";
+        for (String policy : List.of(allow, deny)) {
+            assertThat(needed(policy, "ec2:CreateVpc", List.of()).orElse(""), containsString(":vpc/"));
+            assertThat(needed(policy, "ec2:RunInstances", List.of()), equalTo(Optional.empty()));
+        }
+        String tagged = allow.replace("ec2:InstanceType", "ec2:ResourceTag/team");
+        assertThat(needed(tagged, "ec2:TerminateInstances", List.of()), equalTo(Optional.empty()));
+        // The Service Reference names this key for the service and lists it for no action.
+        String gateways = allow.replace("ec2:InstanceType", "bedrock-agentcore:GatewayAuthorizerType")
+                .replace("ec2:*", "bedrock-agentcore:*");
+        assertThat(needed(gateways, "bedrock-agentcore:CreateGateway", List.of()), equalTo(Optional.empty()));
+    }
+
     /** A tag that a held resource of another service does not have is absent under the keys of the action's service. */
     @Test
     void aTagTheInstanceOfANeededSsmActionDoesNotHaveIsAbsent() {
@@ -180,16 +222,22 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(neededRefusal(policy, needed, body).orElse(""), containsString(instance));
     }
 
-    /** What a request known by its body asks for of an instance is read as a Query request's parameters are. */
+    /** What a request known by its body asks for of an instance EC2 holds is read as a Query request's parameters. */
     @Test
     void aNeededEc2ActionIsCheckedOnTheValuesItsBodyAsksFor() {
+        when(conditionContext.holds("arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-0123456789abcdef0"))
+                .thenReturn(true);
         when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(),
                 any())).thenAnswer(call -> {
                     Map<String, String> asked = call.getArgument(4);
-                    return Map.of("ec2:MetadataHttpTokens", List.of(asked.get("HttpTokens")),
-                            "ec2:NewInstanceProfile", List.of(asked.get("IamInstanceProfile.Arn")));
+                    return Map.of("ec2:MetadataHttpTokens", List.of(asked.getOrDefault("HttpTokens", "optional")),
+                            "ec2:NewInstanceProfile", List.of(asked.getOrDefault("IamInstanceProfile.Arn", "")));
                 });
         String change = "ec2:ModifyInstanceMetadataOptions";
+        String deny = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
+                  {"Effect":"Deny","Action":"%s","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:MetadataHttpTokens":"optional"}}}]}""".formatted(change);
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"%s","Resource":"*",
@@ -204,6 +252,11 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(neededRefusal(policy, request(change),
                 JacksonConfig.jsonMapper().readTree(body.formatted("optional"))).orElse(""),
                 containsString("instance/i-0123456789abcdef0"));
+        // One known to change something of the options may give the tokens too, which the instance has as optional.
+        assertThat(neededRefusal(deny, request(change), JacksonConfig.jsonMapper().readTree("""
+                {"InstanceId":"i-0123456789abcdef0","HttpPutResponseHopLimit":2}""")), equalTo(Optional.empty()));
+        assertThat(neededRefusal(deny, request(change), JacksonConfig.jsonMapper().readTree(
+                body.formatted("optional"))).orElse(""), containsString("instance/i-0123456789abcdef0"));
     }
 
     @Test

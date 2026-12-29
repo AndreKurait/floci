@@ -10,6 +10,8 @@ import java.util.List;
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class Deployment {
+    /** The stored member no answer has: the key itself, which {@code KmsKeyArn} can name by an alias. */
+    public static final String DATA_KEY = "dataKeyArn";
     @JsonProperty("ApplicationId")
     private String applicationId;
     @JsonProperty("EnvironmentId")
@@ -29,6 +31,16 @@ public class Deployment {
     @JsonProperty("VersionLabel")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String versionLabel;
+    @JsonProperty("KmsKeyArn")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyArn;
+    @JsonProperty("KmsKeyIdentifier")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String kmsKeyIdentifier;
+    // The key the data was encrypted with, whatever the alias kmsKeyArn may be names later.
+    @JsonProperty(DATA_KEY)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String dataKeyArn;
     @JsonProperty("DeploymentStrategyId")
     private String deploymentStrategyId;
     // The strategy's settings as the deployment started with them, so changing or deleting the strategy
@@ -87,6 +99,15 @@ public class Deployment {
 
     public String getVersionLabel() { return versionLabel; }
     public void setVersionLabel(String versionLabel) { this.versionLabel = versionLabel; }
+
+    public String getKmsKeyArn() { return kmsKeyArn; }
+    public void setKmsKeyArn(String kmsKeyArn) { this.kmsKeyArn = kmsKeyArn; }
+
+    public String getKmsKeyIdentifier() { return kmsKeyIdentifier; }
+    public void setKmsKeyIdentifier(String kmsKeyIdentifier) { this.kmsKeyIdentifier = kmsKeyIdentifier; }
+
+    public String getDataKeyArn() { return dataKeyArn; }
+    public void setDataKeyArn(String dataKeyArn) { this.dataKeyArn = dataKeyArn; }
 
     public String getDeploymentStrategyId() { return deploymentStrategyId; }
     public void setDeploymentStrategyId(String deploymentStrategyId) { this.deploymentStrategyId = deploymentStrategyId; }

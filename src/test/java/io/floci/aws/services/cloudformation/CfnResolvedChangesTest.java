@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -18,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * A property whose template text is the same on both sides still moved when the value it names
@@ -58,6 +61,14 @@ class CfnResolvedChangesTest {
 
     private static CloudFormationTemplateEngine reading(String lookedUp) {
         return engine(Map.of(), Map.of(), Map.of(), lookedUp);
+    }
+
+    /** An engine whose condition {@code Prod} is {@code prod} and whose mapping {@code Keys} has {@code alias}. */
+    private static CloudFormationTemplateEngine deciding(boolean prod, String alias) {
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "stack", "stack-id", Map.of(), Map.of(),
+                Map.of(), Map.of("Prod", prod),
+                Map.of("Keys", json("{\"prod\": {\"alias\": \"" + alias + "\"}}")), MAPPER,
+                (Function<String, String>) name -> null);
     }
 
     private static JsonNode properties(String property) {
@@ -159,6 +170,69 @@ class CfnResolvedChangesTest {
     }
 
     @Test
+    void aParameterThatTookAnotherValueReadsChanged() {
+        CloudFormationTemplateEngine previous = engine(Map.of("Key", "alias/a"), Map.of(), Map.of(), "x");
+        CloudFormationTemplateEngine current = engine(Map.of("Key", "alias/b"), Map.of(), Map.of(), "x");
+
+        assertEquals(Kind.CHANGED, moved("{\"Ref\": \"Key\"}", previous, current));
+        assertEquals(Kind.CHANGED, moved("{\"Fn::Sub\": \"${AWS::Region}-${Key}\"}", previous, current));
+    }
+
+    @Test
+    void anEntryOfAMappingThatChangedReadsChanged() {
+        String entry = "{\"Fn::FindInMap\": [\"Keys\", \"prod\", \"alias\"]}";
+        CloudFormationTemplateEngine previous = deciding(false, "alias/a");
+
+        assertEquals(Kind.CHANGED, moved(entry, previous, deciding(false, "alias/b")));
+        assertEquals(Kind.UNCHANGED, moved(entry, previous, deciding(false, "alias/a")));
+    }
+
+    @Test
+    void aChoiceWhoseConditionTurnedReadsChanged() {
+        String choice = "{\"Fn::If\": [\"Prod\", \"alias/a\", \"alias/b\"]}";
+        CloudFormationTemplateEngine previous = deciding(false, "x");
+
+        assertEquals(Kind.CHANGED, moved(choice, previous, deciding(true, "x")));
+        assertEquals(Kind.UNCHANGED, moved(choice, previous, deciding(false, "x")));
+    }
+
+    /**
+     * AWS::Include is merged before the comparison. No other macro is run: the call stays in the property as it is
+     * written, so the resource gets the same value again, unless what the call reads moved.
+     */
+    @Test
+    void aCallOfAnotherMacroReadsChangedOnlyWhenItsParametersMoved() {
+        String call = "{\"Fn::Transform\": {\"Name\": \"Macro\", \"Parameters\": {\"Role\": {\"Ref\": \"Role\"}}}}";
+        CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());
+
+        assertEquals(Kind.UNCHANGED, moved(call, previous, engine(Map.of("Role", "old-role"), Map.of())));
+        assertEquals(Kind.CHANGED, moved(call, previous, engine(Map.of("Role", "new-role"), Map.of())));
+    }
+
+    /** Whether another value of one replaces the resource is decided apart from this. */
+    @Test
+    void aCreateOnlyPropertyThatMovedReadsChangedAndIsNoDecisionToReplace() {
+        JsonNode props = json("{\"QueueName\": {\"Ref\": \"Role\"}, \"DelaySeconds\": 1}");
+        PropertyChanges answered = CfnResolvedChanges.withResolvedMoves(
+                PropertyChanges.between("AWS::SQS::Queue", true, props, props), "Queue", "AWS::SQS::Queue",
+                engine(Map.of("Role", "old-role"), Map.of()), engine(Map.of("Role", "new-role"), Map.of()),
+                new StackResource());
+
+        assertEquals(Kind.CHANGED, answered.kindOf("QueueName"));
+        assertEquals(Kind.UNCHANGED, answered.kindOf("DelaySeconds"));
+        assertFalse(answered.requiresReplacement());
+    }
+
+    @Test
+    void aPropertyWithoutAFunctionIsNotResolved() {
+        CloudFormationTemplateEngine previous = mock(CloudFormationTemplateEngine.class);
+        CloudFormationTemplateEngine current = mock(CloudFormationTemplateEngine.class);
+
+        assertEquals(Kind.UNCHANGED, moved("{\"Statement\": [{\"Effect\": \"Allow\"}]}", previous, current));
+        verifyNoInteractions(previous, current);
+    }
+
+    @Test
     void aLiteralIsNeverReadAsMoved() {
         CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());
         CloudFormationTemplateEngine current = engine(Map.of("Role", "new-role"), Map.of());
@@ -207,6 +281,22 @@ class CfnResolvedChangesTest {
         assertEquals(Kind.CHANGED, moved(DYNAMIC, next, next, writtenWith(DYNAMIC, first)));
         assertEquals(Kind.UNCHANGED, moved(carried, same, same, writtenWith(carried, first)));
         assertEquals(Kind.CHANGED, moved(carried, next, next, writtenWith(carried, first)));
+    }
+
+    /** The user data of an instance is given encoded, and the reference in it is resolved before that. */
+    @Test
+    void aReferenceThatIsEncodedIsReadAgainstWhatItWasWhenTheResourceWasWritten() {
+        String encoded = "{\"Fn::Base64\": {\"Fn::Sub\": \"echo {{resolve:ssm:/a/b}} ${AWS::Region}\"}}";
+        String nested = "{\"ImageId\": \"ami-1\", \"UserData\": {\"Fn::If\": [\"Prod\", \"\", " + encoded + "]}}";
+        for (String property : List.of(encoded, nested)) {
+            StackResource resource = writtenWith(property, reading("v1"));
+
+            assertEquals(Kind.UNCHANGED, moved(property, reading("v1"), reading("v1"), resource));
+            assertEquals(Kind.CHANGED, moved(property, reading("v2"), reading("v2"), resource));
+            assertEquals(Kind.UNCHANGED, moved(property, reading("v2"), reading("v2")), "no digest is kept");
+        }
+        String literal = "{\"Fn::Base64\": \"echo\"}";
+        assertNull(CfnResolvedChanges.lookupValues(properties(literal), reading("v1"), new StackResource()));
     }
 
     @Test
