@@ -464,17 +464,20 @@ public class Ec2IpamService {
         return requireOwnedIpam(region, ipamId).ipam();
     }
 
-    public Ipam deleteIpam(String region, String ipamId) {
-        // Lenient cascade (AWS requires --cascade).
-        return deleteIpam(region, ipamId, true);
-    }
-
-    /** Deletes an IPAM and, with {@code cascade}, its pools; without, one that still has pools is refused. */
+    /**
+     * Deletes an IPAM and, with {@code cascade}, its pools; without, one that still has pools is refused, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/ec2/ipam-trajwire-teardown-order-mistakes.json">
+     * recorded</a>. A pool in the public scope stays with {@code cascade} too, by the page of
+     * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteIpam.html">DeleteIpam</a>.
+     */
     public synchronized Ipam deleteIpam(String region, String ipamId, boolean cascade) {
         OwnedIpam ownedIpam = requireOwnedIpamForMutation(region, ipamId);
         Ipam ipam = ownedIpam.ipam();
-        if (!cascade && allPools().stream().anyMatch(pool -> ipamId.equals(pool.getIpamId()))) {
-            throw inUse("IPAM " + ipamId + " still has pools.");
+        for (IpamPool pool : allPools()) {
+            if (ipamId.equals(pool.getIpamId()) && !(cascade && isPrivate(pool))) {
+                throw inUse(pool.getIpamScopeId(), "The scope is either default scope or there are one or more pools"
+                        + " attached to the scope.");
+            }
         }
         deleteIpamEntry(ownedIpam);
         ec2.removeTags(ownedIpam.accountId(), ipam.getRegion(), ipamId);
@@ -863,35 +866,53 @@ public class Ec2IpamService {
         return depth;
     }
 
-    public IpamPool deleteIpamPool(String region, String ipamPoolId) {
-        return deleteIpamPool(region, ipamPoolId, true);
-    }
-
     /**
-     * Deletes a pool with what is in it; without {@code cascade}, one that still has CIDRs, allocations or pools of its
-     * own is refused.
+     * Deletes a pool, and with {@code cascade} its CIDRs, its allocations and the pools it is the source of. Without,
+     * one that still has any of them is refused, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/ec2/ipam-trajwire-teardown-order-mistakes.json">
+     * recorded</a>. By the page of
+     * <a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteIpamPool.html">DeleteIpamPool</a>,
+     * {@code cascade} is for a pool in the private scope or one with a source resource; for another one it counts as
+     * not given.
      */
     public synchronized IpamPool deleteIpamPool(String region, String ipamPoolId, boolean cascade) {
         OwnedPool ownedPool = requireOwnedPoolForMutation(region, ipamPoolId);
         IpamPool pool = ownedPool.pool();
-        if (!cascade) {
-            requireUnused(pool);
-            if (!pool.getProvisionedCidrs().isEmpty()) {
-                throw inUse("IPAM pool " + ipamPoolId + " still has CIDRs.");
+        if (!cascade || !isPrivate(pool) && pool.getSourceResource() == null) {
+            requireNoSourcedPools(pool);
+            if (!pool.getProvisionedCidrs().isEmpty() || !liveAllocations(pool).isEmpty()) {
+                throw inUse(ipamPoolId, "There are one or more pool cidrs provisioned in the pool.");
             }
         }
+        return deleteWithSourcedPools(ownedPool);
+    }
+
+    private IpamPool deleteWithSourcedPools(OwnedPool ownedPool) {
+        IpamPool pool = ownedPool.pool();
         deletePool(ownedPool);
         deletePoolTags(ownedPool.accountId(), pool);
+        for (IpamPool sourced : sourcedFrom(pool)) {
+            deleteWithSourcedPools(new OwnedPool(ownedPool.accountId(), sourced));
+        }
         pool.setState("delete-complete");
         return pool;
     }
 
+    private List<IpamPool> sourcedFrom(IpamPool pool) {
+        return allPools().stream().filter(other -> pool.getIpamPoolId().equals(other.getSourceIpamPoolId())).toList();
+    }
+
+    private void requireNoSourcedPools(IpamPool pool) {
+        if (!sourcedFrom(pool).isEmpty()) {
+            throw inUse(pool.getIpamPoolId(), "There are one or more pools that use the pool as a source.");
+        }
+    }
+
     /** Refuses a pool with allocations or pools of its own, which giving up its CIDRs does not make free to delete. */
     public void requireUnused(IpamPool pool) {
-        String id = pool.getIpamPoolId();
-        if (!liveAllocations(pool).isEmpty()
-                || allPools().stream().anyMatch(other -> id.equals(other.getSourceIpamPoolId()))) {
-            throw inUse("IPAM pool " + id + " still has allocations or pools of its own.");
+        requireNoSourcedPools(pool);
+        if (!liveAllocations(pool).isEmpty()) {
+            throw inUse("IPAM pool " + pool.getIpamPoolId() + " still has allocations.");
         }
     }
 
@@ -1127,6 +1148,10 @@ public class Ec2IpamService {
         savePool(ownedPool);
         poolCidr.setState("deprovisioned");
         return poolCidr;
+    }
+
+    private static AwsException inUse(String id, String reason) {
+        return inUse("The specified action is not valid for " + id + ". " + reason);
     }
 
     private static AwsException inUse(String message) {

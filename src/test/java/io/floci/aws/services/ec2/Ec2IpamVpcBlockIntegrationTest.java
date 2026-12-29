@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IpamCleanup;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -50,7 +51,7 @@ class Ec2IpamVpcBlockIntegrationTest {
     void anIpam() {
         ec2 = client(OWNER, Region.US_EAST_1);
         ipam = ec2.createIpam(request -> request.operatingRegions(region -> region.regionName("us-east-1"))).ipam();
-        cleanup.register(() -> ec2.deleteIpam(request -> request.ipamId(ipam.ipamId()).cascade(true)));
+        cleanup.register(() -> IpamCleanup.delete(ec2, ipam));
     }
 
     @Test
@@ -186,8 +187,8 @@ class Ec2IpamVpcBlockIntegrationTest {
         assertEquals(List.of(block.ipv6CidrBlock()), cidrs(development));
 
         // A VPC keeps its block without the pool, so that a new pool gets another one.
-        ec2.deleteIpamPool(request -> request.ipamPoolId(development).cascade(true));
-        ec2.deleteIpamPool(request -> request.ipamPoolId(regional).cascade(true));
+        IpamCleanup.emptyAndDelete(ec2, development);
+        IpamCleanup.emptyAndDelete(ec2, regional);
         String next = ec2.createIpamPool(request -> request.ipamScopeId(ipam.publicDefaultScopeId())
                 .addressFamily(AddressFamily.IPV6).locale("us-east-1").publicIpSource("amazon")).ipamPool()
                 .ipamPoolId();

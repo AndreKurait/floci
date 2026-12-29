@@ -3794,11 +3794,11 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 | CreateIpam | Creates an IPAM with its default private and public scopes. |
 | DescribeIpams | Lists or returns stored IPAMs. |
 | ModifyIpam | Updates an IPAM's description, tier, metered account and operating regions. |
-| DeleteIpam | Deletes an IPAM and, leniently, the pools that belong to it. |
+| DeleteIpam | Deletes an IPAM. One that still has pools is refused with `DependencyViolation`; `Cascade=true` deletes its pools with it, but not while there is one in the public scope. |
 | CreateIpamPool | Creates a pool under a scope, optionally sourced from a parent pool. An `ipam-pool` `TagSpecification` tags it. `AutoImport`, the netmask-length bounds, `AllocationResourceTags`, `PubliclyAdvertisable`, `PublicIpSource` and `AwsService` are kept and returned; no resource is imported. `SourceResource` makes it a [resource planning pool](#ipam). |
 | DescribeIpamPools | Lists or returns stored pools. |
 | ModifyIpamPool | Updates a pool's description, auto-import flag, netmask-length bounds and allocation resource tags. |
-| DeleteIpamPool | Deletes a pool. |
+| DeleteIpamPool | Deletes a pool. One that still has CIDRs, allocations or pools it is the source of is refused with `DependencyViolation`; `Cascade=true` deletes them with it, for a pool in the private scope or one with a `SourceResource`. |
 | ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool and the CIDRs it already has. A pool with a source pool can name a `NetmaskLength` instead and gets the first free block of it, and so can a pool of Amazon's addresses. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given; as on AWS, the pool isn't looked up first. |
 | DeprovisionIpamPoolCidr | Takes a CIDR out of a pool, giving the space back to its source pool. As on AWS, a pool with allocations keeps its CIDRs (`DependencyViolation`). `DryRun=true` is answered as for `ProvisionIpamPoolCidr`. |
 | GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |

@@ -2968,7 +2968,7 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteIpam(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
-        Ipam ipam = ipamService.deleteIpam(region, p.getFirst("IpamId"));
+        Ipam ipam = ipamService.deleteIpam(region, p.getFirst("IpamId"), flag(p, "Cascade"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteIpamResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -3163,7 +3163,7 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteIpamPool(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
-        IpamPool pool = ipamService.deleteIpamPool(region, p.getFirst("IpamPoolId"));
+        IpamPool pool = ipamService.deleteIpamPool(region, p.getFirst("IpamPoolId"), flag(p, "Cascade"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteIpamPoolResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());

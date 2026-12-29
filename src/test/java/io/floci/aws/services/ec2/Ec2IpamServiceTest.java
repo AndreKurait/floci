@@ -23,6 +23,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -182,7 +183,7 @@ class Ec2IpamServiceTest {
         ec2.createTags(REGION, List.of(ipam.getIpamId()), List.of(new Tag("env", "dev")));
         assertEquals(2, ec2.resourceTags(REGION, ipam.getIpamId()).size());
 
-        service.deleteIpam(REGION, ipam.getIpamId());
+        service.deleteIpam(REGION, ipam.getIpamId(), true);
 
         assertEquals(List.of(), ec2.resourceTags(REGION, ipam.getIpamId()));
     }
@@ -224,14 +225,70 @@ class Ec2IpamServiceTest {
     @Test
     void anIpamWithPoolsIsOnlyDeletedInCascade() {
         IpamPool pool = poolWith("10.0.0.0/16");
-        AwsException refused = assertThrows(AwsException.class,
-                () -> service.deleteIpam(REGION, pool.getIpamId(), false));
-        assertEquals("DependencyViolation", refused.getErrorCode());
+        requireInUse(pool.getIpamScopeId(), "The scope is either default scope or there are one or more pools attached "
+                + "to the scope.", () -> service.deleteIpam(REGION, pool.getIpamId(), false));
         assertEquals(1, service.describeIpamPools(REGION, List.of(pool.getIpamPoolId()), List.of()).size());
 
-        service.deleteIpam(REGION, pool.getIpamId());
+        service.deleteIpam(REGION, pool.getIpamId(), true);
 
         assertEquals(List.of(), service.describeIpams(REGION, List.of(pool.getIpamId())));
+    }
+
+    @Test
+    void anIpamStaysWithAPoolInItsPublicScope() {
+        Ipam ipam = service.createIpam(REGION, null, List.of(REGION));
+        IpamPool within = service.createIpamPool(REGION, ipam.getPrivateDefaultScopeId(), REGION, null, "ipv4", null);
+        IpamPool pool = publicPool(ipam);
+        requireInUse(pool.getIpamScopeId(), "The scope is either default scope or there are one or more pools attached "
+                + "to the scope.", () -> service.deleteIpam(REGION, ipam.getIpamId(), true));
+        assertEquals(Set.of(within.getIpamPoolId(), pool.getIpamPoolId()), service.describeIpamPools(REGION, List.of(),
+                List.of()).stream().map(IpamPool::getIpamPoolId).collect(Collectors.toSet()));
+
+        service.deleteIpamPool(REGION, pool.getIpamPoolId(), false);
+        service.deleteIpam(REGION, ipam.getIpamId(), true);
+        assertEquals(List.of(), service.describeIpamPools(REGION, List.of(), List.of()));
+    }
+
+    @Test
+    void aPoolWithSomethingInItIsOnlyDeletedInCascade() {
+        IpamPool top = poolWith("10.0.0.0/8");
+        IpamPool child = childOf(top);
+        service.provisionIpamPoolCidr(REGION, child.getIpamPoolId(), "10.1.0.0/16");
+        IpamPool other = service.createIpamPool(REGION, top.getIpamScopeId(), REGION, null, "ipv4", null);
+
+        requireInUse(child.getIpamPoolId(), "There are one or more pool cidrs provisioned in the pool.",
+                () -> service.deleteIpamPool(REGION, child.getIpamPoolId(), false));
+        requireInUse(top.getIpamPoolId(), "There are one or more pools that use the pool as a source.",
+                () -> service.deleteIpamPool(REGION, top.getIpamPoolId(), false));
+        assertEquals(3, service.describeIpamPools(REGION, List.of(), List.of()).size());
+
+        service.deleteIpamPool(REGION, top.getIpamPoolId(), true);
+        assertEquals(List.of(other.getIpamPoolId()), service.describeIpamPools(REGION, List.of(), List.of()).stream()
+                .map(IpamPool::getIpamPoolId).toList());
+        service.deleteIpamPool(REGION, other.getIpamPoolId(), false);
+    }
+
+    @Test
+    void cascadeDoesNotEmptyAPoolInThePublicScope() {
+        IpamPool pool = publicPool(service.createIpam(REGION, null, List.of(REGION)));
+        service.provisionIpamPoolCidr(REGION, pool.getIpamPoolId(), "2600:1f18::/52");
+        requireInUse(pool.getIpamPoolId(), "There are one or more pool cidrs provisioned in the pool.",
+                () -> service.deleteIpamPool(REGION, pool.getIpamPoolId(), true));
+        assertEquals(1, service.getIpamPoolCidrs(REGION, pool.getIpamPoolId()).size());
+    }
+
+    private IpamPool publicPool(Ipam ipam) {
+        return service.createIpamPool(REGION, ipam.getPublicDefaultScopeId(), REGION, null, "ipv6", null);
+    }
+
+    private IpamPool childOf(IpamPool pool) {
+        return service.createIpamPool(REGION, pool.getIpamScopeId(), REGION, pool.getIpamPoolId(), "ipv4", null);
+    }
+
+    private static void requireInUse(String id, String reason, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals("DependencyViolation", refused.getErrorCode());
+        assertEquals("The specified action is not valid for " + id + ". " + reason, refused.getMessage());
     }
 
     @Test
@@ -251,9 +308,9 @@ class Ec2IpamServiceTest {
     @Test
     void deleteIpamRemovesItAndUnknownIdsThrow() {
         Ipam ipam = service.createIpam(REGION, null, List.of(REGION));
-        service.deleteIpam(REGION, ipam.getIpamId());
+        service.deleteIpam(REGION, ipam.getIpamId(), true);
         assertTrue(service.describeIpams(REGION, List.of()).isEmpty());
-        assertThrows(AwsException.class, () -> service.deleteIpam(REGION, "ipam-doesnotexist"));
+        assertThrows(AwsException.class, () -> service.deleteIpam(REGION, "ipam-doesnotexist", true));
     }
 
     @Test
@@ -447,12 +504,12 @@ class Ec2IpamServiceTest {
             tagged.add(allocation.getIpamPoolAllocationId());
         }
 
-        service.deleteIpamPool(REGION, tagged.getFirst());
+        service.deleteIpamPool(REGION, tagged.getFirst(), true);
         assertTrue(ec2.resourceTags(REGION, tagged.get(0)).isEmpty());
         assertTrue(ec2.resourceTags(REGION, tagged.get(1)).isEmpty());
         assertEquals(1, ec2.resourceTags(REGION, tagged.get(2)).size());
 
-        service.deleteIpam(REGION, ipam.getIpamId());
+        service.deleteIpam(REGION, ipam.getIpamId(), true);
         assertTrue(ec2.resourceTags(REGION, tagged.get(2)).isEmpty());
         assertTrue(ec2.resourceTags(REGION, tagged.get(3)).isEmpty());
     }
@@ -462,7 +519,7 @@ class Ec2IpamServiceTest {
         Ipam ipam = service.createIpam(REGION, null, List.of(REGION, "us-west-2"));
         IpamPool pool = service.createIpamPool("us-west-2", ipam.getPrivateDefaultScopeId(),
                 "us-west-2", null, "ipv4", null, null, null, List.of(new Tag("team", "red")));
-        service.deleteIpam(REGION, ipam.getIpamId());
+        service.deleteIpam(REGION, ipam.getIpamId(), true);
         assertTrue(ec2.resourceTags("us-west-2", pool.getIpamPoolId()).isEmpty());
     }
 
@@ -509,7 +566,7 @@ class Ec2IpamServiceTest {
     @Test
     void omittingIpamPoolIdIsAMissingParameterNotANotFound() {
         for (Executable call : List.<Executable>of(
-                () -> service.deleteIpamPool(REGION, null),
+                () -> service.deleteIpamPool(REGION, null, true),
                 () -> service.modifyIpamPool(REGION, "", "d", null, null, null, null, false),
                 () -> service.provisionIpamPoolCidr(REGION, null, "10.0.0.0/8"),
                 () -> service.getIpamPoolCidrs(REGION, ""),
@@ -919,7 +976,7 @@ class Ec2IpamServiceTest {
         assertEquals(0, entries.apply(ids.get(1)));
         assertEquals(2, entries.apply(ids.get(2)));
 
-        fixture.service().deleteIpamPool(REGION, poolId);
+        fixture.service().deleteIpamPool(REGION, poolId, true);
         for (String id : ids) {
             assertEquals(0, entries.apply(id), id);
         }
@@ -980,7 +1037,9 @@ class Ec2IpamServiceTest {
         IpamPool top = service.createIpamPool(REGION, scope, REGION, null, "ipv4", null);
         IpamPool mid = service.createIpamPool(REGION, scope, REGION, top.getIpamPoolId(), "ipv4", null);
         IpamPool leaf = service.createIpamPool(REGION, scope, REGION, mid.getIpamPoolId(), "ipv4", null);
-        service.deleteIpamPool(REGION, top.getIpamPoolId());
+        // An earlier version deleted a pool and left the ones it was the source of.
+        mid.setSourceIpamPoolId("ipam-pool-0123456789abcdef0");
+        service.deleteIpamPool(REGION, top.getIpamPoolId(), true);
         // depth counts the ancestors still present: mid is now top-level, leaf sits under it
         List<IpamPool> depth1 = service.describeIpamPools(REGION, List.of(),
                 List.of(Map.entry("pool-depth", List.of("1"))));
@@ -1006,7 +1065,7 @@ class Ec2IpamServiceTest {
     void deletingAnotherAccountsPoolIsRejected() {
         SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
         AwsException error = assertThrows(AwsException.class,
-                () -> fixture.service().deleteIpamPool(REGION, fixture.pool().getIpamPoolId()));
+                () -> fixture.service().deleteIpamPool(REGION, fixture.pool().getIpamPoolId(), true));
         assertEquals("InvalidIpamPoolId.NotFound", error.getErrorCode());
         assertTrue(fixture.pools()
                 .getForAccount("111111111111", REGION + "|" + fixture.pool().getIpamPoolId()).isPresent());
@@ -1066,7 +1125,7 @@ class Ec2IpamServiceTest {
     void deletingAnotherAccountsIpamIsRejectedAndLeavesItIntact() {
         SharedPoolFixture fixture = sharedPoolOwnedByAnotherAccount();
         AwsException error = assertThrows(AwsException.class,
-                () -> fixture.service().deleteIpam(REGION, fixture.ipam().getIpamId()));
+                () -> fixture.service().deleteIpam(REGION, fixture.ipam().getIpamId(), true));
         assertEquals("InvalidIpamId.NotFound", error.getErrorCode());
         assertTrue(fixture.ipams()
                 .getForAccount("111111111111", REGION + "|" + fixture.ipam().getIpamId()).isPresent());
