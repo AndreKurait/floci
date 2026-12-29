@@ -26,6 +26,7 @@ import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGatewayListResult;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.FlowLogExtras;
+import io.floci.aws.services.ec2.model.FlowLogSettings;
 import io.floci.aws.services.ec2.model.FlowLogTagFieldSpecification;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Host;
@@ -2725,55 +2726,45 @@ public class Ec2QueryHandler {
     private Response handleCreateFlowLogs(MultivaluedMap<String, String> p, String region) {
         String clientToken = p.getFirst("ClientToken");
         if (clientToken != null && clientToken.length() > 64) {
-            throw new AwsException("InvalidParameterValue", "1 validation error detected: Value '" + clientToken
-                    + "' at 'clientToken' has an invalid format", 400);
+            throw FlowLogRules.invalidFormat(clientToken, "clientToken");
         }
         String resourceType = p.getFirst("ResourceType");
         List<String> resourceIds = getList(p, "ResourceId");
-        String trafficType = p.getFirst("TrafficType");
-        String logDestinationType = p.getFirst("LogDestinationType");
         String logDestination = p.getFirst("LogDestination");
-        if (logDestination == null) {
-            logDestination = p.getFirst("LogDestinationArn");
-        }
-        String logGroupName = p.getFirst("LogGroupName");
-        String deliverLogsPermissionArn = p.getFirst("DeliverLogsPermissionArn");
-        String logFormat = p.getFirst("LogFormat");
-        int maxAgg = parseIntParam(p, "MaxAggregationInterval", 600);
-        String fileFormat = p.getFirst("DestinationOptions.FileFormat");
-        Boolean hive = parseOptionalBoolean(p.getFirst("DestinationOptions.HiveCompatiblePartitions"),
-                "DestinationOptions.HiveCompatiblePartitions");
-        Boolean perHour = parseOptionalBoolean(p.getFirst("DestinationOptions.PerHourPartition"),
-                "DestinationOptions.PerHourPartition");
+        FlowLogSettings settings = new FlowLogSettings(p.getFirst("TrafficType"), p.getFirst("LogDestinationType"),
+                logDestination != null ? logDestination : p.getFirst("LogDestinationArn"),
+                p.getFirst("LogGroupName"), p.getFirst("DeliverLogsPermissionArn"), p.getFirst("LogFormat"),
+                parseIntParam(p, "MaxAggregationInterval", 600), p.getFirst("DestinationOptions.FileFormat"),
+                parseOptionalBoolean(p.getFirst("DestinationOptions.HiveCompatiblePartitions"),
+                        "DestinationOptions.HiveCompatiblePartitions"),
+                parseOptionalBoolean(p.getFirst("DestinationOptions.PerHourPartition"),
+                        "DestinationOptions.PerHourPartition"),
+                new FlowLogExtras(p.getFirst("DeliverCrossAccountRole"), parseFlowLogTagFieldSpecifications(p)));
 
         if (resourceIds.isEmpty()) {
             return Ec2ErrorResponses.of("MissingParameter", "The request must contain at least one ResourceId.", 400);
         }
 
+        FlowLogRules.requireResourceIds(resourceType, resourceIds);
+        FlowLogRules.requireForm(resourceType, settings);
+
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
-        FlowLogExtras flowLogExtras = new FlowLogExtras(p.getFirst("DeliverCrossAccountRole"),
-                parseFlowLogTagFieldSpecifications(p));
-        String destination = logDestination;
         List<FlowLog> created = new ArrayList<>();
         XmlBuilder unsuccessful = new XmlBuilder();
         // A token sent again with another request is answered with the first request's flow logs, as AWS answers it.
         List<FlowLog> flowLogs = creationTokens.all(region, "CreateFlowLogs", p, null, FlowLog::getFlowLogId,
                 id -> flowLogService.flowLogOf(region, id), () -> {
-                    flowLogService.requireMayDeliver(logDestinationType, destination, logGroupName);
+                    flowLogService.requireMayDeliver(settings);
                     // A batch naming a resource that doesn't exist is refused whole, before any flow log is created,
                     // dry run or not, as AWS refuses it.
                     service.requireFlowLogResources(region, resourceType, resourceIds);
-                    flowLogService.requireNew(region, resourceIds, trafficType, logDestinationType, destination,
-                            logGroupName, deliverLogsPermissionArn, logFormat, maxAgg, fileFormat, hive, perHour,
-                            flowLogExtras);
+                    flowLogService.requireNew(region, resourceType, resourceIds, settings);
                     // Once the request is one Floci would carry out, as AWS answers a valid one (measured in
                     // us-east-1).
                     checkDryRun(p);
                     for (String resourceId : resourceIds) {
                         try {
-                            FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
-                                    logDestinationType, destination, logGroupName, deliverLogsPermissionArn, logFormat,
-                                    maxAgg, fileFormat, hive, perHour, flowLogExtras);
+                            FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, settings);
                             applyResourceTags(flowLogTags, region, fl.getFlowLogId());
                             created.add(fl);
                         } catch (FlowLogBucketAccess.LogDestinationException e) {

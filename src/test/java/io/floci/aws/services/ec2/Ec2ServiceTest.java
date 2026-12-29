@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
+import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Image;
 import io.floci.aws.services.ec2.model.Instance;
@@ -97,6 +98,7 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.awaitility.Awaitility;
 import org.bouncycastle.openssl.PEMKeyPair;
@@ -1188,6 +1190,33 @@ class Ec2ServiceTest {
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isEmpty());
         vpcs.delete("222222222222/us-east-1::vpc-default");
         assertTrue(service.instanceInVpc("222222222222", "us-east-1", "vpc-default", "i-1").isPresent());
+    }
+
+    /** Default VPCs and subnets from before their IDs were the account's keep their names, and their flow logs. */
+    @ParameterizedTest
+    @CsvSource({"VPC, vpc-default", "VPC, vpc-default-us-east-1", "Subnet, subnet-default-a"})
+    void aDefaultNetworkStoredUnderANameGetsItsFlowLog(String type, String id) {
+        InMemoryStorage<String, Vpc> vpcs = new InMemoryStorage<>();
+        InMemoryStorage<String, Subnet> subnets = new InMemoryStorage<>();
+        vpcs.put("000000000000/us-east-1::" + id, new Vpc());
+        subnets.put("000000000000/us-east-1::" + id, new Subnet());
+        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of(
+                "ec2-vpcs.json", new AccountAwareStorageBackend<>(vpcs, null, "000000000000"),
+                "ec2-subnets.json", new AccountAwareStorageBackend<>(subnets, null, "000000000000"))));
+        FlowLogService flowLogs = new FlowLogService(service, mock(FlowLogBucketAccess.class),
+                new InMemoryStorage<>());
+        Ec2QueryHandler handler = new Ec2QueryHandler(service, mock(EmulatorConfig.class), flowLogs,
+                mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
+                mock(Ec2IpamService.class), new RegionResolver("us-east-1", "000000000000"));
+        MultivaluedMap<String, String> asked = new MultivaluedHashMap<>(Map.of("ResourceType", type,
+                "ResourceId.1", id, "TrafficType", "ALL", "LogDestinationType", "s3",
+                "LogDestination", "arn:aws:s3:::flows"));
+
+        Response response = handler.handle("CreateFlowLogs", asked, "us-east-1");
+
+        assertEquals(200, response.getStatus());
+        assertEquals(List.of(id), flowLogs.describeFlowLogs("us-east-1", List.of()).stream()
+                .map(FlowLog::getResourceId).toList());
     }
 
     @Test
