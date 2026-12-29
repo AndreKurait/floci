@@ -24,7 +24,11 @@ public class Secret {
     private Instant createdDate;
     private Instant lastChangedDate;
     private Instant lastAccessedDate;
+    /** The end of the recovery window DeleteSecret answered, or null for a secret that isn't deleted. */
     private Instant deletedDate;
+    /** When the last DeleteSecret came; null as well for a secret deleted before this was kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant deletionRequestedDate;
     private volatile List<Tag> tags;
     private Map<String, SecretVersion> versions;
     private String currentVersionId;
@@ -191,6 +195,14 @@ public class Secret {
 
     public void setDeletedDate(Instant deletedDate) {
         this.deletedDate = deletedDate;
+    }
+
+    public Instant getDeletionRequestedDate() {
+        return deletionRequestedDate;
+    }
+
+    public void setDeletionRequestedDate(Instant deletionRequestedDate) {
+        this.deletionRequestedDate = deletionRequestedDate;
     }
 
     public List<Tag> getTags() {

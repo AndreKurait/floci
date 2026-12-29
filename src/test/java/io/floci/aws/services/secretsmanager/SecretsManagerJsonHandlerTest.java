@@ -1239,6 +1239,60 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").size(), is(0));
     }
 
+    /** The window is named before the two members that exclude each other, whether or not there is such a secret. */
+    @Test
+    void deleteSecretNamesTheWindowFirst() {
+        createSecret("window-first");
+        for (String name : List.of("window-first", "no-such-secret")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", name).put("RecoveryWindowInDays", 3)
+                    .put("ForceDeleteWithoutRecovery", true);
+            assertThat(expectAwsException("DeleteSecret", request).getMessage(),
+                    is("The RecoveryWindowInDays value must be between 7 and 30 days (inclusive)."));
+            assertThat(expectAwsException("DeleteSecret", request.put("RecoveryWindowInDays", 7)).getMessage(),
+                    is("You can't use ForceDeleteWithoutRecovery in conjunction with RecoveryWindowInDays."));
+        }
+    }
+
+    /** DeletionDate is the end of the window, DeletedDate the time of the request; a restore takes both away. */
+    @Test
+    void aScheduledSecretTellsWhenItWasDeletedAndWhenItGoes() {
+        createSecret("dated");
+        Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        JsonNode deleted = (JsonNode) handler.handle("DeleteSecret",
+                MAPPER.createObjectNode().put("SecretId", "dated").put("RecoveryWindowInDays", 7), REGION).getEntity();
+        double weekLater = before.plus(7, ChronoUnit.DAYS).getEpochSecond();
+        assertThat(deleted.get("DeletionDate").asDouble(), is(closeTo(weekLater, 60)));
+        assertThat(describe("dated").get("DeletedDate").asDouble(), is(closeTo(before.getEpochSecond(), 60)));
+
+        handler.handle("RestoreSecret", MAPPER.createObjectNode().put("SecretId", "dated"), REGION);
+        assertThat(describe("dated").has("DeletedDate"), is(false));
+    }
+
+    /** A forced delete of a secret that isn't there succeeds, so that it can be repeated, and leaves nothing behind. */
+    @Test
+    void aForcedDeleteOfAMissingSecretAnswersItsNameAndAnArn() {
+        String arn = "arn:aws:secretsmanager:us-east-1:000000000000:secret:";
+        for (String secretId : List.of("ghost", arn + "ghost-AbCdEf", arn + "ghost")) {
+            ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ForceDeleteWithoutRecovery", true);
+            JsonNode answer = (JsonNode) handler.handle("DeleteSecret", request, REGION).getEntity();
+            assertThat(answer.get("Name").asString(), is("ghost"));
+            assertThat(answer.get("ARN").asString(), matchesPattern(arn + "ghost-[A-Za-z0-9]{6}"));
+            assertThat(answer.has("DeletionDate"), is(true));
+        }
+        ObjectNode all = MAPPER.createObjectNode().put("IncludePlannedDeletion", true);
+        assertThat(listSecrets(all).get("SecretList").size(), is(0));
+
+        // Without force, for another account's or Region's ARN and for what can't be a name, it stays not found.
+        assertThat(expectAwsException("DeleteSecret", MAPPER.createObjectNode().put("SecretId", "ghost"))
+                .getErrorCode(), is("ResourceNotFoundException"));
+        for (String secretId : List.of("arn:aws:secretsmanager:us-east-1:111111111111:secret:ghost-AbCdEf",
+                "arn:aws:secretsmanager:eu-west-1:000000000000:secret:ghost-AbCdEf", "hash#x")) {
+            assertThat(secretId, expectAwsException("DeleteSecret", MAPPER.createObjectNode().put("SecretId", secretId)
+                    .put("ForceDeleteWithoutRecovery", true)).getErrorCode(), is("ResourceNotFoundException"));
+        }
+    }
+
     // ─── ListSecrets fidelity ──────────────────────────────────────────────────
 
     private ObjectNode listSecrets(ObjectNode request) {

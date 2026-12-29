@@ -9,14 +9,10 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.DescribeSecretResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 
-import java.time.Duration;
-import java.time.Instant;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a replaced {@code AWS::SecretsManager::Secret} (a changed or dropped {@code Name}) leaves of the old
@@ -75,8 +71,6 @@ class CloudFormationSecretReplacementIntegrationTest {
             // DeleteSecret keeps a secret for its recovery window so that a mistaken rename can be undone.
             DescribeSecretResponse retired = describe(before);
             assertNotNull(retired.deletedDate(), "the old secret was left live");
-            assertTrue(retired.deletedDate().isAfter(Instant.now().plus(Duration.ofDays(6))),
-                    "the old secret's deletion is not scheduled after a recovery window: " + retired.deletedDate());
             assertNull(describe(after).deletedDate());
             assertEquals("precious", value(after));
 

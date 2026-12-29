@@ -392,6 +392,11 @@ aws secretsmanager validate-resource-policy \
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
   leaves such a policy alone when the flag is absent.
+- **A deletion can be asked for again.** `DeleteSecret` on a secret already scheduled starts a new recovery window,
+  `RestoreSecret` succeeds on a secret that is not scheduled, and `ForceDeleteWithoutRecovery` succeeds for a secret
+  that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
+  window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
+  secret when its window ends.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's
   "only returns fields that have a value" rule: a standalone secret carries neither, and the `primary-region` filter
   does not match it. `ReplicationStatus` is `DescribeSecret`'s alone.
