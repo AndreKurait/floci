@@ -81,16 +81,21 @@ final class VpcRoutingCommands {
 
     /**
      * The command that runs {@code script}, which grows with the callers and routes of a namespace: a long one goes in
-     * several arguments, which the shell puts together again. It then starts no other program with all of it.
+     * several arguments, which the shell puts together again. It then starts no other program with all of it. It reads
+     * them from no child: one that a signal interrupts while it writes into a full pipe loses a part of the script.
      */
     static String[] shell(String script) {
         if (script.length() <= ARGUMENT_LENGTH) {
             return new String[]{"sh", "-c", script};
         }
-        List<String> command = new ArrayList<>(List.of("sh", "-c", "eval \"$(printf %s \"$@\")\"", "sh"));
+        List<String> parts = new ArrayList<>();
+        StringBuilder whole = new StringBuilder();
         for (int start = 0; start < script.length(); start += ARGUMENT_LENGTH) {
-            command.add(script.substring(start, Math.min(script.length(), start + ARGUMENT_LENGTH)));
+            parts.add(script.substring(start, Math.min(script.length(), start + ARGUMENT_LENGTH)));
+            whole.append("${").append(parts.size()).append('}');
         }
+        List<String> command = new ArrayList<>(List.of("sh", "-c", "eval \"" + whole + "\"", "sh"));
+        command.addAll(parts);
         return command.toArray(String[]::new);
     }
 
