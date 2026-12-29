@@ -152,8 +152,9 @@ public class Ec2ContainerManager {
     /** Exit code the sshd install probe uses for "sshd is present but scp is not". See startSshd. */
     static final int SSH_CLIENT_MISSING_EXIT_CODE = 2;
     /**
-     * The fewest and the most launches, starts and terminations at once; between them their number follows the CPUs. With
-     * more than that they only wait for each other: the kernel moves one network interface at a time.
+     * The fewest and the most launches and starts at once, and terminations beside them; between them their number
+     * follows the CPUs. With more than that they only wait for each other: the kernel moves one network interface at a
+     * time.
      */
     private static final int LAUNCH_THREADS_MIN = 4;
     private static final int LAUNCH_THREADS_MAX = 16;
@@ -270,6 +271,8 @@ public class Ec2ContainerManager {
     /** Null in a manager made without CDI, whose instances see the usage of the whole Docker host. */
     private Ec2OwnUsage ownUsage;
     private final ExecutorService executor;
+    /** Runs the terminations, which must not wait for launches; {@link #executor} where a test supplies that one. */
+    private ExecutorService terminationExecutor;
     private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
     private final Map<String, CompletableFuture<Void>> lifecycleOperations = new ConcurrentHashMap<>();
     private final Map<Instance, Integer> activeLaunches = new ConcurrentHashMap<>();
@@ -587,6 +590,7 @@ public class Ec2ContainerManager {
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES), pause, terminationRetryScheduler,
                 nanoTime, clock);
+        this.terminationExecutor = createTerminationExecutor();
         this.firewallManager = firewallManager;
     }
 
@@ -613,6 +617,7 @@ public class Ec2ContainerManager {
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, instanceTypeCatalog,
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES), pause);
+        this.terminationExecutor = createTerminationExecutor();
         this.firewallManager = firewallManager;
     }
 
@@ -657,6 +662,7 @@ public class Ec2ContainerManager {
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, instanceTypeCatalog,
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES));
+        this.terminationExecutor = createTerminationExecutor();
     }
 
     public Ec2ContainerManager(ContainerBuilder containerBuilder,
@@ -777,6 +783,7 @@ public class Ec2ContainerManager {
         this.ipv6Router = new Ec2Ipv6VpcRouter(dockerClient, containerBuilder, lifecycleManager, config, vpcNetworkManager);
         this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
+        this.terminationExecutor = executor;
         this.serviceNetworkRetryExecutor = serviceNetworkRetryExecutor;
         this.userDataExecutionTimeout = userDataExecutionTimeout;
         this.guestReboots = new Ec2GuestReboots(dockerClient, config,
@@ -902,6 +909,16 @@ public class Ec2ContainerManager {
                 BLOCKING_BACKPRESSURE);
     }
 
+    /** As many threads as launches have. Its queue has no bound: a termination is accepted at once. */
+    private static ExecutorService createTerminationExecutor() {
+        int threads = Math.clamp(Runtime.getRuntime().availableProcessors(), LAUNCH_THREADS_MIN, LAUNCH_THREADS_MAX);
+        return Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable, "ec2-container-terminator");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
     @PreDestroy
     void stop() {
         stop(Duration.ofSeconds(15));
@@ -911,7 +928,9 @@ public class Ec2ContainerManager {
         long deadline = System.nanoTime() + timeout.toNanos();
         guestReboots.close();
         closeActiveUserDataCallbacks();
-        for (Runnable discarded : executor.shutdownNow()) {
+        List<Runnable> unstarted = new ArrayList<>(executor.shutdownNow());
+        unstarted.addAll(terminationExecutor.shutdownNow());
+        for (Runnable discarded : unstarted) {
             if (discarded instanceof WorkerTask task) {
                 try {
                     task.discard();
@@ -923,6 +942,7 @@ public class Ec2ContainerManager {
         terminationRetries.stop();
         try {
             awaitShutdown(executor, deadline);
+            awaitShutdown(terminationExecutor, deadline);
             failedLaunchCleanups.values().forEach(this::submitFailedLaunchCleanup);
             pendingTerminations.values().forEach(this::submitTerminationCleanup);
             serviceNetworkRetryExecutor.shutdown();
@@ -1016,7 +1036,8 @@ public class Ec2ContainerManager {
      * to the store, as {@link #stop()} interrupts the work without waiting for it.
      */
     boolean workersStopped() {
-        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+        return executor.isTerminated() && terminationExecutor.isTerminated()
+                && serviceNetworkRetryExecutor.isTerminated();
     }
 
     /**
@@ -1182,6 +1203,7 @@ public class Ec2ContainerManager {
         try {
             executor.execute(new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
                 try {
+                    // Its termination may be over by now, so there is nothing left to prepare.
                     if (isLaunchCancelled(instance)) {
                         return;
                     }
@@ -4901,7 +4923,7 @@ public class Ec2ContainerManager {
             cleanup.submitted.set(false);
         };
         try {
-            executor.execute(new WorkerTask(() -> {
+            terminationExecutor.execute(new WorkerTask(() -> {
                 try {
                     keepConsole(cleanup.instance);
                     completeTerminationCleanup(cleanup);
