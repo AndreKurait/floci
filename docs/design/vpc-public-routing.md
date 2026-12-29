@@ -334,7 +334,8 @@ Routing failures reach the AWS API caller that changes routes or gateways, so a 
 cannot mistake an unapplied route for success. A single closed namespace fails such a call
 only if it has an interface in the VPC that the call changes. A workload that gets its first
 routes, its public address or a network interface needs only its own namespace to have its
-policy. An interface or an internet gateway whose attachment fails is not attached, and one
+policy, and one that leaves needs only all the others to have given up their way to it, which
+a closed one has. An interface or an internet gateway whose attachment fails is not attached, and one
 that is detached loses its device whatever becomes of the routes.
 
 `ElbClassicPublicNatPacketIntegrationTest` uses AWS SDK management calls,

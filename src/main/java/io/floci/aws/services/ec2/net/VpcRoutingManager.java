@@ -925,6 +925,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         /** Makes it, for the next pass to write; false when that has nothing to write for it. */
         abstract boolean make();
 
+        /** The helpers whose own namespaces it changes. It has failed when one of them refused its routes. */
+        abstract Set<String> helpers();
+
         /** Called once a pass has written it, or when none had to. */
         void written() {
         }
@@ -998,18 +1001,27 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         boolean onlyLeaving = made.stream().allMatch(Leaving.class::isInstance);
         boolean written = false;
+        // Every other namespace has what that pass wrote, and nothing leads into or out of a closed one.
+        ClosedNamespaceException closed = null;
         for (Change one : made) {
             long started = System.nanoTime();
             try {
                 if (!written) {
                     // The first one's pass stands for all, unless it fails: then the next one's tries again.
-                    if (onlyLeaving) {
-                        reconcileUnlessStopping();
-                    } else {
-                        reconcile();
+                    try {
+                        if (onlyLeaving) {
+                            reconcileUnlessStopping();
+                        } else {
+                            reconcile();
+                        }
+                    } catch (ClosedNamespaceException alone) {
+                        closed = alone;
                     }
                     written = true;
                     one.passNanos = System.nanoTime() - started;
+                }
+                if (closed != null && closed.isAnyOf(one.helpers())) {
+                    throw closed;
                 }
                 end(one);
             } catch (RuntimeException failure) {
@@ -1081,6 +1093,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
 
         @Override
+        Set<String> helpers() {
+            return batch.stream().map(FrontendListeners::helper).collect(Collectors.toSet());
+        }
+
+        @Override
         void written() {
             addresses.values().forEach(address -> address.dnsTransport =
                     address.externalTransport == null ? address.transport : address.externalTransport);
@@ -1107,6 +1124,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     .filter(helpers::contains).collect(Collectors.toSet());
             return unavailableNamespaces.addAll(owned) || !owned.isEmpty() && !settled();
         }
+
+        @Override
+        Set<String> helpers() {
+            return helpers;
+        }
     }
 
     /** Interfaces whose namespaces have left: they give up their routes and public addresses. */
@@ -1115,6 +1137,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         private final Supplier<List<String>> keys;
         /** Those whose namespace Docker no longer has. */
         private final Set<PublicAddress> gone = new HashSet<>();
+        /** The namespaces they had here. */
+        private final Set<String> helpers = new HashSet<>();
 
         /** Called without the monitor: Docker takes its time to answer, and a namespace that has left stays away. */
         Departure(Supplier<List<String>> keys) {
@@ -1145,6 +1169,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             boolean released = false;
             for (String key : leaving) {
+                Endpoint endpoint = endpoints.get(key);
+                if (endpoint != null) {
+                    helpers.add(endpoint.helper);
+                }
                 try {
                     released |= release(key, gone);
                 } catch (RuntimeException failure) {
@@ -1161,6 +1189,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             forgetUnownedNamespaces();
             // An interface that was never routed here, or already left, changes no route.
             return released || !settled();
+        }
+
+        @Override
+        Set<String> helpers() {
+            return helpers;
         }
 
         @Override
@@ -1494,6 +1527,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 deletingNats.remove(key);
                 forgetUnownedNamespaces();
                 return true;
+            }
+
+            @Override
+            Set<String> helpers() {
+                return Set.of();
             }
 
             @Override
@@ -3025,11 +3063,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     public static final class ClosedNamespaceException extends IllegalStateException {
         private final Set<String> vpcIds;
+        private final Set<String> helpers;
 
         public ClosedNamespaceException(Map<String, RuntimeException> closed, Set<String> vpcIds) {
             super("VPC namespaces that refused their routes are closed: " + String.join(", ", closed.keySet())
                     + ": " + closed.values().iterator().next().getMessage(), closed.values().iterator().next());
             this.vpcIds = Set.copyOf(vpcIds);
+            this.helpers = Set.copyOf(closed.keySet());
+        }
+
+        private boolean isAnyOf(Set<String> changed) {
+            return changed.stream().anyMatch(helpers::contains);
         }
 
         /** Whether one of the closed namespaces has an interface in one of {@code changed}. */
