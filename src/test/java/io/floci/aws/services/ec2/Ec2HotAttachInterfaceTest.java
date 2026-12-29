@@ -683,6 +683,19 @@ class Ec2HotAttachInterfaceTest {
         order.verify(firewall).settleDevices("eni-0primary", "eni-0customer");
     }
 
+    /** Catches: a device that stays in the instance for good, as its interface is free and nobody detaches it again. */
+    @Test
+    void aDeviceIsRemovedAlsoWhenTheRulesWithoutItCannotBeWritten() {
+        Ec2ContainerManager manager = isolatedManager(true);
+        InstanceNetworkInterface attached = customer();
+        doThrow(new IllegalStateException("refused")).when(firewall).detachDevice(any(), any());
+
+        manager.unplugNetworkInterface(protectedInstance(attached), attached);
+
+        verify(vpcNetworks).detachInterfaceAcrossAddressSpaces(any(), any(), any(), any(), any(), any());
+        verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+    }
+
     @Test
     void aDeviceThatCannotBeClosedIsNotAdded() {
         Ec2ContainerManager manager = isolatedManager(true);

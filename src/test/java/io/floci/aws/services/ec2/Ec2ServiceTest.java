@@ -89,6 +89,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
@@ -5499,6 +5500,94 @@ class Ec2ServiceTest {
         assertEquals(instance.getInstanceId(), holder.getValue().getInstanceId());
         assertEquals(extra.getNetworkInterfaceId(), device.getValue().getNetworkInterfaceId());
         assertEquals(extra.getMacAddress(), device.getValue().getMacAddress());
+    }
+
+    private static VpcRoutingManager routing(Ec2Service service) {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        when(routing.enabled()).thenReturn(true);
+        jakarta.enterprise.inject.Instance<VpcRoutingManager> managers = mock();
+        when(managers.get()).thenReturn(routing);
+        service.vpcRoutingManagers = managers;
+        service.addRouteTableListener(mock(VpcRouteTableListener.class));
+        return routing;
+    }
+
+    /** Catches: an interface that is in use, and a device index that is taken, after a call that failed. */
+    @Test
+    void anAttachmentThatFailsLeavesTheInterfaceFree() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        VpcRoutingManager routing = routing(service);
+        doThrow(new IllegalStateException("Docker is unreachable")).when(routing).reconcile();
+
+        assertThrows(IllegalStateException.class, () -> service.beginNetworkInterfaceAttachment(region, extra,
+                instance.getInstanceId(), 1, 0));
+
+        NetworkInterface free = service.describeNetworkInterfaces(region, List.of(extra), Map.of()).networkInterfaces()
+                .getFirst();
+        assertEquals("available", free.getStatus());
+        assertNull(free.getAttachment());
+        assertEquals(1, describedInstance(service, region, instance.getInstanceId()).getNetworkInterfaces().size());
+        verify(manager, never()).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+
+        doNothing().when(routing).reconcile();
+        service.beginNetworkInterfaceAttachment(region, extra, instance.getInstanceId(), 1, 0);
+        verify(manager, timeout(10_000)).plugNetworkInterfaceOrFail(any(), any(), any(), any());
+    }
+
+    /** Catches: a device left in the instance for good, as nothing detaches an interface that is recorded as free. */
+    @Test
+    void aDetachmentTakesTheDeviceAlsoWhenTheRoutesCannotBeWritten() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        String attachment = service.attachNetworkInterface(region, extra, instance.getInstanceId(), 1)
+                .getAttachmentId();
+        VpcRoutingManager routing = routing(service);
+        doThrow(new IllegalStateException("Docker is unreachable")).when(routing).reconcile();
+
+        assertThrows(IllegalStateException.class, () -> service.detachNetworkInterface(region, attachment, false));
+
+        verify(manager).unplugNetworkInterface(eq(instance), any());
+        assertEquals("available", service.describeNetworkInterfaces(region, List.of(extra), Map.of())
+                .networkInterfaces().getFirst().getStatus());
+    }
+
+    /** Catches: a call that fails because an instance it has nothing to do with is closed. */
+    @Test
+    void aClosedNamespaceFailsOnlyTheCallsThatChangeItsOwnVpcsRoutes() {
+        Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(manager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.246.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        String extra = service.createNetworkInterface(region, subnetId, null, null, List.of(), List.of(), List.of())
+                .getNetworkInterfaceId();
+        String closedVpc = instance.getVpcId();
+        String otherVpc = service.createVpc(region, "10.247.0.0/24", false).getVpcId();
+        String gateway = service.createInternetGateway(region).getInternetGatewayId();
+        VpcRoutingManager routing = routing(service);
+        doThrow(new VpcRoutingManager.ClosedNamespaceException(Map.of("helper", new IllegalStateException("refused")),
+                Set.of(closedVpc))).when(routing).reconcile();
+
+        String attachment = service.attachNetworkInterface(region, extra, instance.getInstanceId(), 1)
+                .getAttachmentId();
+        service.detachNetworkInterface(region, attachment, false);
+        service.attachInternetGateway(region, gateway, otherVpc);
+        service.detachInternetGateway(region, gateway, otherVpc);
+
+        assertThrows(IllegalStateException.class, () -> service.attachInternetGateway(region, gateway, closedVpc));
+        assertEquals(List.of(), service.describeInternetGateways(region, List.of(gateway), Map.of()).getFirst()
+                .getAttachments());
     }
 
     /** Catches: a caller with a timeout that finds the interface in use when it asks again for a slow device. */

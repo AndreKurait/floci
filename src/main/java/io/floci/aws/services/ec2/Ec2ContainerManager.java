@@ -3454,7 +3454,14 @@ public class Ec2ContainerManager {
                 Optional<String> device = Optional.empty();
                 if (primary != null) {
                     device = firewallManager.attachedDevice(primary, eni.getNetworkInterfaceId());
-                    firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
+                    try {
+                        firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
+                    } catch (RuntimeException failure) {
+                        // The interface is free already, so nothing would take its device later.
+                        LOG.warnv("Could not write the rules of EC2 instance {0} without interface {1}, whose device is"
+                                + " removed all the same: {2}", instance.getInstanceId(), eni.getNetworkInterfaceId(),
+                                failure.getMessage());
+                    }
                 }
                 removeProtectedDevice(instance, eni, helper, primary);
                 if (device.isPresent()) {

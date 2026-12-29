@@ -384,7 +384,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         endpoint.transportNetwork = previous.transportNetwork;
         endpoint.attached.putAll(previous.attached);
         endpoints.put(key, endpoint);
-        reconcile();
+        reconcileFor(endpoint);
     }
 
     /**
@@ -407,7 +407,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 new AttachedInterface(attached, nativeSubnet(attached), device));
         ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
         try {
-            reconcile();
+            reconcileFor(endpoint);
         } catch (RuntimeException failure) {
             recordClosed(endpoint.helper, closedBefore);
             if (previous == null) {
@@ -421,7 +421,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /**
      * Withdraws {@link #attachInterface}'s routes and closes {@code closed} in the same write; a namespace that left
-     * took them with it.
+     * took them with it, and one that is closed for refusing its routes lets nothing out by them.
      */
     public synchronized void detachInterface(SecurityGroupNftCompiler.Endpoint primary, String attachedEni,
                                              ClosedDevices closed) {
@@ -431,7 +431,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
         if (endpoint.attached.remove(attachedEni) != null || !closed.equals(closedBefore)) {
-            reconcile();
+            try {
+                reconcile();
+            } catch (ClosedNamespaceException alone) {
+                LOG.debugv("Interface {0} left while a namespace is closed: {1}", attachedEni, alone.getMessage());
+            }
         }
     }
 
@@ -450,14 +454,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             return;
         }
         recordClosed(helper, closed);
+        Endpoint endpoint;
         synchronized (endpoints) {
-            if (endpoints.values().stream().noneMatch(endpoint -> endpoint.helper.equals(helper))) {
-                return;
-            }
+            endpoint = endpoints.values().stream().filter(one -> one.helper.equals(helper)).findFirst().orElse(null);
+        }
+        if (endpoint == null) {
+            return;
         }
         synchronized (this) {
             requireActive();
-            reconcile();
+            reconcileFor(endpoint);
         }
     }
 
@@ -581,7 +587,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         requirePublicInstance(endpoint, identity, helper, publicIp);
         if (publicIp == null || "127.0.0.1".equals(publicIp)) {
             detachPublicInstance(endpoint);
-            reconcile();
+            reconcileFor(endpoint);
             removeEmptyPublicNetwork();
             return;
         }
@@ -591,7 +597,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 throw new IllegalStateException("Public EC2 address conflicts with its protected interface");
             }
             if (endpoint.publicAddress.transport() != null) {
-                reconcile();
+                reconcileFor(endpoint);
                 return;
             }
             detachPublicInstance(endpoint);
@@ -601,7 +607,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             joinTransport(helper, endpoint.publicAddress.network());
             endpoint.publicAddress = withInterfaces(helper, endpoint.publicAddress);
             publishPublicInstances();
-            reconcile();
+            reconcileFor(endpoint);
         } catch (RuntimeException failure) {
             withdrawPublicAddress(endpoint, failure);
             throw failure;
@@ -1591,6 +1597,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
+    /** {@link #reconcile} for {@code own}: another namespace that is closed for refusing its routes does not fail it. */
+    private void reconcileFor(Endpoint own) {
+        try {
+            reconcile();
+        } catch (ClosedNamespaceException closed) {
+            if (own.applied == null) {
+                throw closed;
+            }
+        }
+    }
+
     /**
      * Called with the monitor held. With {@code arrivalsOnly} it writes the namespaces and gateways that have no
      * routes, and what answers a gateway that comes, and leaves the other changed ones to {@link #routeOthers}.
@@ -1617,7 +1634,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     attempts++;
                     boolean complete = reconcilePresentNamespaces(arrivalsOnly, overtaken, unfinished, closed);
                     if (!closed.isEmpty()) {
-                        throw new ClosedNamespaceException(closed);
+                        throw new ClosedNamespaceException(closed, vpcsOf(closed.keySet()));
                     }
                     if (!complete) {
                         routeOthers();
@@ -2906,11 +2923,34 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** Namespaces refused the routes of a pass and are closed. All others have theirs. */
-    private static final class ClosedNamespaceException extends IllegalStateException {
-        private ClosedNamespaceException(Map<String, RuntimeException> closed) {
+    /** The VPCs that {@code helpers}' namespaces have an interface in. */
+    private Set<String> vpcsOf(Set<String> helpers) {
+        Set<String> vpcs = new HashSet<>();
+        for (Endpoint endpoint : activeEndpoints()) {
+            if (helpers.contains(endpoint.helper)) {
+                vpcs.add(endpoint.identity.vpcId());
+                endpoint.attached.values().forEach(attached -> vpcs.add(attached.identity().vpcId()));
+            }
+        }
+        return vpcs;
+    }
+
+    /**
+     * Namespaces refused the routes of a pass and are closed. All others have theirs, and a pass that nobody waits for
+     * tries the closed ones again.
+     */
+    public static final class ClosedNamespaceException extends IllegalStateException {
+        private final Set<String> vpcIds;
+
+        public ClosedNamespaceException(Map<String, RuntimeException> closed, Set<String> vpcIds) {
             super("VPC namespaces that refused their routes are closed: " + String.join(", ", closed.keySet())
                     + ": " + closed.values().iterator().next().getMessage(), closed.values().iterator().next());
+            this.vpcIds = Set.copyOf(vpcIds);
+        }
+
+        /** Whether one of the closed namespaces has an interface in one of {@code changed}. */
+        public boolean isIn(Collection<String> changed) {
+            return changed.stream().anyMatch(vpcId -> vpcId == null || vpcIds.contains(vpcId));
         }
     }
 
