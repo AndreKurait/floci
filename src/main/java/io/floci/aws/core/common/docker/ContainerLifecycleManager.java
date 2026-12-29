@@ -37,6 +37,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.DockerRetry;
@@ -65,6 +66,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -81,6 +83,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Manages Docker container lifecycle operations including create, start, stop, and remove.
@@ -139,6 +142,8 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     private final Set<TrustSeed> pendingTrustSeedCleanup = ConcurrentHashMap.newKeySet();
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
+    /** The volumes that a container being created may fill, see {@link #inTurn}. */
+    private final KeyedWriteLocks<String> fillingVolumes = new KeyedWriteLocks<>();
     private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
     /** Whether this process created the volume {@link #removeCreatedAccessPointState} removes. */
     private volatile boolean accessPointStateCreated;
@@ -863,7 +868,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         String containerId;
         try {
-            containerId = createWithRecovery(createCmd, spec.name(), labels);
+            containerId = inTurn(hostConfig, () -> createWithRecovery(createCmd, spec.name(), labels));
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -877,6 +882,47 @@ public class ContainerLifecycleManager implements ContainerTeardown {
         }
         LOG.infov("Created container {0} (name={1}, not yet started)", containerId, spec.name());
         return containerId;
+    }
+
+    /**
+     * Runs {@code create} while no other create has a named volume of this one's. As part of a create, Docker copies
+     * what the image has at a mount's path into the volume if that is empty. Two creates at once would fill it
+     * together: one fails with "failed to mkdir ...: file exists", or its container starts on half of the files.
+     * Creates that share no volume, or mount it with {@code NoCopy}, don't wait for each other.
+     */
+    private String inTurn(HostConfig hostConfig, Supplier<String> create) {
+        // In one order for all, so that two creates that share several volumes never wait for each other's.
+        List<String> volumes = volumesToFill(hostConfig).distinct().sorted().toList();
+        int taken = 0;
+        try {
+            for (String volume : volumes) {
+                if (!fillingVolumes.tryAcquire(volume)) {
+                    fillingVolumes.acquire(volume);
+                }
+                taken++;
+            }
+            return create.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while another container was created on volume "
+                    + volumes.get(taken), e);
+        } finally {
+            volumes.subList(0, taken).forEach(fillingVolumes::release);
+        }
+    }
+
+    /** The named volumes that Docker copies the image's files into where they are empty. */
+    private static Stream<String> volumesToFill(HostConfig hostConfig) {
+        Stream<String> mounted = Objects.requireNonNullElse(hostConfig.getMounts(), List.<Mount>of()).stream()
+                .filter(mount -> mount.getType() == MountType.VOLUME && mount.getSource() != null)
+                .filter(mount -> mount.getVolumeOptions() == null
+                        || !Boolean.TRUE.equals(mount.getVolumeOptions().getNoCopy()))
+                .map(Mount::getSource);
+        // A bind can name a volume in place of a host path, as in a --volume of the configured Docker flags.
+        Stream<String> bound = Arrays.stream(hostConfig.getBinds())
+                .filter(bind -> !Boolean.TRUE.equals(bind.getNoCopy())).map(Bind::getPath)
+                .filter(source -> !source.contains("/") && !source.contains("\\"));
+        return Stream.concat(mounted, bound);
     }
 
     /** The service of a container to create when {@code floci.docker.service-max-containers} gives it a budget. */
