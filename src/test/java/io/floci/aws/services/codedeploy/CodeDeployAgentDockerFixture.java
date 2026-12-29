@@ -1,6 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -279,7 +280,8 @@ abstract class CodeDeployAgentDockerFixture {
                             .flatMap(reservation -> reservation.instances().stream())
                             .allMatch(instance -> "terminated".equals(instance.state().nameAsString()))));
         });
-        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+        // An instance is running before its container has started, and Docker refuses a command until then.
+        await().atMost(Duration.ofSeconds(90)).ignoreException(ConflictException.class).untilAsserted(() -> {
             assertEquals(2, members(scaling, name).size());
             for (String id : members(scaling, name)) {
                 assertEquals("running", localInstance(id).getState().getName());
