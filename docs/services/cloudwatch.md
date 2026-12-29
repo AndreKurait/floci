@@ -1234,6 +1234,11 @@ or set it to `0` to keep them all.
 Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
 `PutMetricData` under its own namespace stays.
 
+Floci cuts back a namespace it publishes itself only while it publishes there. When the service or its
+metrics are switched off, as with `FLOCI_SERVICES_SQS_CLOUDWATCH_METRICS_ENABLED=false`, or when it runs
+in a mock mode that publishes no metrics, what the namespace holds is dropped neither for the ceiling nor
+after 15 days. `AWS/EC2` is cut back whenever EC2 is enabled, even with its metrics switched off.
+
 An older Floci that reads such a store takes all datapoints of an entry for ones of its first second.
 
 ### PromQL {#promql}
