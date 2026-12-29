@@ -1172,6 +1172,22 @@ class SsoAdminServiceTest {
     }
 
     @Test
+    void anApplicationIsNotForTheUsersOfAnotherInstance() {
+        String application = createApplication("Own Users App", "own-users-app-token").applicationArn();
+        ObjectNode configuration = mapper.createObjectNode().put("ApplicationArn", application);
+        User user = Mockito.mock(User.class);
+        Mockito.when(user.identityStoreId()).thenReturn("d-0987654321");
+        Mockito.when(identityStoreService.findUser(PRINCIPAL_ID)).thenReturn(Optional.of(user));
+        service.createApplicationAssignment(configuration.deepCopy().put("PrincipalId", PRINCIPAL_ID)
+                .put("PrincipalType", "USER"));
+        service.putApplicationAssignmentConfiguration(configuration.put("AssignmentRequired", false));
+
+        assertFalse(service.mayUseApplication(application, PRINCIPAL_ID));
+        Mockito.when(user.identityStoreId()).thenReturn(service.getIdentityStoreId());
+        assertTrue(service.mayUseApplication(application, PRINCIPAL_ID));
+    }
+
+    @Test
     void aTokensUserIsTheOneTheIssuersMappingNames() {
         ObjectNode request = trustedTokenIssuerRequest("Mapped", "mapped-token");
         request.withObject("TrustedTokenIssuerConfiguration").withObject("OidcJwtConfiguration")

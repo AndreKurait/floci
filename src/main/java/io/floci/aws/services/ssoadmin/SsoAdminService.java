@@ -1149,15 +1149,19 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
      * Whether the user may have the application's tokens: "If AssignmentsRequired is true (default value), users don't
      * have access to the application unless an assignment is created using the CreateApplicationAssignment API. If
      * false, all users have access to the application" ({@code PutApplicationAssignmentConfiguration}). An assignment
-     * of a group is one of each of its users.
+     * of a group is one of each of its users. All users are those of the application's own IAM Identity Center
+     * instance: one another instance holds has no access.
      */
     public boolean mayUseApplication(String applicationArn, String userId) {
         SsoApplication application = getApplication(applicationArn);
+        String storeId = requireInstance(application.instanceArn()).identityStoreId();
+        if (identityStoreService.findUser(userId).filter(user -> !storeId.equals(user.identityStoreId())).isPresent()) {
+            return false;
+        }
         boolean assignmentRequired = applicationAssignmentConfigurations.get(applicationArn).orElse(true);
         if (!assignmentRequired || isAssigned(applicationArn, userId, "USER")) {
             return true;
         }
-        String storeId = requireInstance(application.instanceArn()).identityStoreId();
         return identityStoreService.findUser(storeId, userId).isPresent()
                 && identityStoreService.groupIdsForUser(storeId, userId).stream()
                         .anyMatch(groupId -> isAssigned(applicationArn, groupId, "GROUP"));
