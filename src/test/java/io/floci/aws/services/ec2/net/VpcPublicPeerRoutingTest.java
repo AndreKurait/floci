@@ -2263,6 +2263,54 @@ class VpcPublicPeerRoutingTest {
                 () -> manager.register(identity("third", 4), "third", List.of()));
     }
 
+    /** Catches: an interface that stays in use after its instance is gone, because another instance is closed. */
+    @Test
+    void aNamespaceLeavesBesideAClosedOne() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        admit("third", 4, true);
+        assertTrue(latest("third").contains("via 240.0.0.3"));
+        refuses("first", script -> script.contains("ip -4 route show"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+        assertThrows(IllegalStateException.class, manager::reconcile);
+
+        assertDoesNotThrow(() -> manager.prepareNamespaceRemoval("second"));
+
+        assertTrue(latest("third").contains("accept"));
+        assertFalse(latest("third").contains("via 240.0.0.3"), "third still has a way to the one that leaves");
+        assertFalse(latest("first").contains("accept"), "The one that refused its routes stays closed");
+        missing("second");
+        assertDoesNotThrow(() -> manager.unregister(ACCOUNT, REGION, "second"));
+        assertFalse(manager.publicInstanceAddresses().contains("172.18.0.3"));
+    }
+
+    /** Catches: an interface taken for free although not every namespace has given up its way to it. */
+    @Test
+    void aNamespaceDoesNotLeaveWhileAPassFailsForAll() {
+        admit("first", 2, true);
+        admit("second", 3, true);
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of()))
+                .thenThrow(new IllegalStateException("topology unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> manager.prepareNamespaceRemoval("second"));
+    }
+
+    /** Catches: listeners taken for published on a load balancer's own namespace that is closed. */
+    @Test
+    void listenersArePublishedBesideAClosedNamespaceButNotOnIt() {
+        frontend("zone-a", 2);
+        frontend("zone-b", 3);
+        refuses("zone-a", script -> script.contains("ip -4 route show"));
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(80)))));
+
+        assertDoesNotThrow(() -> manager.publishFrontendListeners(List.of(listeners("zone-b", 3, Set.of(80)))));
+        assertFalse(latest("zone-a").contains("accept"));
+        assertThrows(IllegalStateException.class,
+                () -> manager.publishFrontendListeners(List.of(listeners("zone-a", 2, Set.of(443)))));
+    }
+
     /** Catches: an interface that cannot be attached to an instance because another instance is closed. */
     @Test
     void aNamespaceThatRefusesItsRoutesFailsNoChangeOfAnothersDevices() {
