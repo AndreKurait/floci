@@ -292,6 +292,7 @@ class IssuedSessionIntegrationTest {
                     .body("accountId", equalTo("000000000000")).body("principalArn", equalTo(arn))
                     .body("principalId", equalTo(id)).body("sessionPolicyPresent", equalTo(false)).extract().as(Map.class);
             assertEquals(credential == session, identity.containsKey("expiresAt"));
+            assertEquals(credential == session, identity.containsKey("issuedAt"));
             assertFalse(identity.containsKey("roleArn") || identity.containsKey("roleId")
                     || identity.containsKey("roleSessionName"), identity::toString);
             verified(credential, Map.of("signature", "0".repeat(64))).statusCode(403);
