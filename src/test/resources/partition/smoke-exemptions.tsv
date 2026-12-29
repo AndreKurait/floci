@@ -36,3 +36,4 @@ signin	the only ARN is the sub claim of an id token issued by the OAuth flow, an
 ssm	covered by PartitionArnMintingIntegrationTest (all partitions)
 ssoadmin	one instance per account, minted in its primary region's partition, so a request signed in another partition sees that ARN (BL-243)
 swf	a registered domain can only be deprecated, never removed, so a case would leak state into the shared emulator
+transcribe	the only ARN it builds is a vocabulary's or a vocabulary filter's, as aws:SourceArn for the check of the role that reads its file, and it never reaches the wire, so a case has nothing to assert

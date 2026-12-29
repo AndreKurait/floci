@@ -65,8 +65,11 @@ the caller's account and the Region of the request. AWS also reads another accou
   refused.
 - `DownloadUri` works for 15 minutes. It returns the file as it was given, or a table made from `Phrases`.
 - An account can have 100 of each kind in a Region.
-- `DataAccessRoleArn` and `EncryptionConfiguration` are recorded and returned. The file is read without checking the
-  caller's or the role's permissions in S3, and the KMS key encrypts nothing.
+- With IAM enforcement on, the file is read with the permissions of the request's signer, or of the role in
+  `DataAccessRoleArn`, which has to trust `transcribe.amazonaws.com`. They need `s3:GetObject` on the object, and
+  `kms:Decrypt` on its key when it is encrypted with one. Without them the request fails with `BadRequestException`, as
+  the developer guide says; the message is not AWS's.
+- `EncryptionConfiguration` is recorded and returned, but the KMS key encrypts nothing.
 - The character sets of each language are not checked.
 - Jobs do not use vocabularies or filters, nor check that the ones they name exist.
 
