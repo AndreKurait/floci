@@ -406,16 +406,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // that takes one; anywhere else it is a bearer token like any other.
         BedrockApiKeys.ApiKey apiKey = ctx.getProperty(BedrockApiKeys.PROPERTY) instanceof BedrockApiKeys.ApiKey key
                 && apiKeyRoute(ctx) != null ? key : null;
-        String akid = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
+        String signer = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
         if (apiKey != null) {
-            requestContext.recordApiKey(auth, akid);
+            requestContext.recordApiKey(auth, signer);
         }
-        if (LEGACY_ACCESS_KEY_ID.equals(akid)) {
+        if (LEGACY_ACCESS_KEY_ID.equals(signer)) {
             return; // root bypass
         }
 
         String rawScope = apiKey != null ? apiKey.signingName()
-                : akid == null ? null : extractCredentialScope(auth);
+                : signer == null ? null : extractCredentialScope(auth);
         if (rawScope == null) {
             refuseUnreadableCredential(ctx, auth);
             return;
@@ -452,8 +452,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // alone, and only the actions and paths that request needs, whatever the caller may do. Inside them, each of its
         // requests is decided as the caller's own (IamService#resolveCallerContext), with the keys of a call a service
         // makes for its caller added once the request's own are read.
-        Optional<IamService.ForwardAccess> forwardAccess = apiKey == null ? iamService.forwardAccess(akid)
+        Optional<IamService.ForwardAccess> forwardAccess = apiKey == null ? iamService.forwardAccess(signer)
                 : Optional.empty();
+        Optional<String> vended = Optional.empty();
         if (forwardAccess.isPresent()) {
             String forwardRegion = requestContext.getRegion() == null ? config.defaultRegion()
                     : requestContext.getRegion();
@@ -470,13 +471,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 listPrefix))
                         .findFirst().orElse(null);
                 LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, outside its forward access session",
-                        loggable(akid), action, refused == null ? "" : loggable(refused));
+                        loggable(signer), action, refused == null ? "" : loggable(refused));
                 ctx.abortWith(accessDeniedForRequest(action == null ? "Unknown" : action, credentialScope, ctx,
                         refused));
                 return;
             }
-            requestContext.setForwardedVia(forwardAccess.get().service());
+            vended = forwardAccess.get().roleSession(action, forwardResources, listPrefix);
         }
+        // What the session reads as a role is that role's request from here on, as if signed with vended credentials,
+        // and no call a service makes for its caller.
+        vended.ifPresent(requestContext::setAccessKeyId);
+        String akid = vended.orElse(signer);
+        Optional<String> forwardedVia = vended.isPresent() ? Optional.empty()
+                : forwardAccess.map(IamService.ForwardAccess::service);
+        forwardedVia.ifPresent(requestContext::setForwardedVia);
         // A service-call key, which Floci mints for an AWS service whose call to a resource reaches it signed, is the
         // service principal's and never an IAM identity's: decided here as the service's call, or refused.
         Optional<ServiceCallKey> serviceCall = apiKey == null ? iamService.serviceCallKey(akid)
@@ -684,8 +692,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (registeringInstanceAccount.isPresent()) {
             conditionContext = withRegisteringNode(conditionContext, registeringInstanceAccount.get());
         }
-        if (forwardAccess.isPresent()) {
-            conditionContext = withForwardedCall(conditionContext, forwardAccess.get().service());
+        if (forwardedVia.isPresent()) {
+            conditionContext = withForwardedCall(conditionContext, forwardedVia.get());
         }
         // A request naming several resources is authorized once per resource, as on AWS, so a
         // permitted first target cannot carry later targets that the policy does not allow. A request
@@ -760,8 +768,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         Function<List<Map<String, List<String>>>, List<Map<String, List<String>>>> withTargets = tags -> {
             List<Map<String, List<String>>> contexts = IamConditionContextResolver.withRequestTags(ownContext, tags);
             for (Map<String, List<String>> target : remainingTargets) {
-                Map<String, List<String>> targetContext = forwardAccess.isPresent()
-                        ? withForwardedCall(target, forwardAccess.get().service()) : new HashMap<>(target);
+                Map<String, List<String>> targetContext = forwardedVia.isPresent()
+                        ? withForwardedCall(target, forwardedVia.get()) : new HashMap<>(target);
                 ownCaller.ifPresent(arns -> arns.putPrincipalKeys(targetContext));
                 contexts.addAll(IamConditionContextResolver.withRequestTags(
                         withCarriedValues(companions, action, ctx, targetContext), tags));
@@ -2658,6 +2666,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 lifetime);
     }
 
+    /** As the method above, for a session that reads the paths of {@code roleReads} as the role each is mapped to. */
+    public IamService.ForwardAccessCredentials forwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                    String service, List<String> readPaths,
+                                                                    List<String> writePaths,
+                                                                    Map<String, String> roleReads, Duration lifetime) {
+        return iamService.registerForwardAccessSession(accountId, callerAccessKeyId, service, readPaths, writePaths,
+                roleReads, lifetime);
+    }
+
     /**
      * Whether the caller whose key {@link #forwardableCaller} gave may have {@code service} perform {@code action} on
      * {@code resource} for it later, as {@link #authorizeDelegatedResource} decides a caller's request, with the keys of
@@ -3440,6 +3457,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         });
     }
 
+    /**
+     * The access key a check of this request decides for where {@code signer} signed it: the session of the role
+     * {@link #filter} found it to be a read of ({@link IamService.ForwardAccess#roleSession}), else the signer's.
+     */
+    private String decidedKey(String signer) {
+        String decided = requestContext.getAccessKeyId();
+        return decided != null && !decided.equals(signer) && iamService.forwardAccess(signer)
+                .filter(access -> access.roleReads().containsValue(decided)).isPresent() ? decided : signer;
+    }
+
     private boolean knowsSigner(String authorizationHeader) {
         if (requestContext.apiKey(authorizationHeader).isPresent()) {
             return true;
@@ -3691,7 +3718,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (authorizationHeader == null) {
             return Optional.empty();
         }
-        String akid = callerKeyId(authorizationHeader);
+        String akid = decidedKey(callerKeyId(authorizationHeader));
         if (akid == null || LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return Optional.empty();
         }

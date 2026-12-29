@@ -333,6 +333,14 @@ public class GlueIcebergCatalog {
         });
     }
 
+    /**
+     * Who reads the files of a table bucket's table for a query of this request's caller
+     * ({@link S3TablesCatalogAccess#reader}).
+     */
+    public S3TablesCatalogAccess.Reader tableReader(String catalog, String namespace, String name) {
+        return metadataAccess.reader(requireFederatedBucket(catalog), namespace, name);
+    }
+
     ObjectNode loadTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name,
                          String snapshots) {
         String ns = namespace(namespace, singleLevelOnly);

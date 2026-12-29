@@ -8097,10 +8097,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * What a forward access session reaches: the caller whose request it completes, which each of its requests is
      * decided as ({@link #resolveCallerContext}), the service it comes through, and the S3 paths, each
      * {@code bucket/key-prefix}, it may read and those it may also write. It reaches nothing else, whatever the caller
-     * may do: no other service, no other S3 action and no other path.
+     * may do: no other service, no other S3 action and no other path. {@code roleReads} are the paths it reads with the
+     * permissions of a role instead, each with the access key of that role's session, such as those Lake Formation vends
+     * credentials for.
      */
     public record ForwardAccess(String callerAccessKeyId, String service, List<String> readPaths,
-                                List<String> writePaths) {
+                                List<String> writePaths, Map<String, String> roleReads) {
+
+        public ForwardAccess(String callerAccessKeyId, String service, List<String> readPaths,
+                             List<String> writePaths) {
+            this(callerAccessKeyId, service, readPaths, writePaths, Map.of());
+        }
 
         private static final Set<String> READ_OBJECT = Set.of("s3:GetObject", "s3:GetObjectVersion");
         private static final Set<String> READ_BUCKET = Set.of("s3:ListBucket", "s3:GetBucketLocation");
@@ -8131,6 +8138,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 }
             }
             return true;
+        }
+
+        /**
+         * The access key of the role's session a request the session {@link #permits} is decided as, one that reads
+         * nothing but what is under paths of that role; empty for any other, which is decided as the caller's.
+         */
+        public Optional<String> roleSession(String action, List<String> resourceArns, String listPrefix) {
+            if (!READ_OBJECT.contains(action) && !READ_BUCKET.contains(action)) {
+                return Optional.empty();
+            }
+            Set<String> sessions = new HashSet<>();
+            for (String resourceArn : resourceArns) {
+                sessions.add(roleReads.entrySet().stream()
+                        .filter(read -> new ForwardAccess(callerAccessKeyId, service, List.of(read.getKey()), List.of())
+                                .permits(action, resourceArn, listPrefix == null ? "" : listPrefix))
+                        .map(Map.Entry::getValue).findFirst().orElse(null));
+            }
+            return sessions.size() == 1 ? Optional.ofNullable(sessions.iterator().next()) : Optional.empty();
         }
 
         private boolean permits(String action, String resourceArn, String listPrefix) {
@@ -8182,6 +8207,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public ForwardAccessCredentials registerForwardAccessSession(String accountId, String callerAccessKeyId,
                                                                  String service, List<String> readPaths,
                                                                  List<String> writePaths, Duration lifetime) {
+        return registerForwardAccessSession(accountId, callerAccessKeyId, service, readPaths, writePaths, Map.of(),
+                lifetime);
+    }
+
+    /**
+     * As {@link #registerForwardAccessSession(String, String, String, List, List, Duration)}, for a session that reads
+     * the paths of {@code roleReads} with the permissions of the role each is mapped to, by its ARN. Who may have the
+     * role read for the caller is the service's to decide. Each role gets a session of its own that lives as long,
+     * whose secret nobody is given.
+     */
+    public ForwardAccessCredentials registerForwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                 String service, List<String> readPaths,
+                                                                 List<String> writePaths,
+                                                                 Map<String, String> roleReads, Duration lifetime) {
         if (accountId == null || accountId.isBlank()) {
             throw new IllegalArgumentException("Session account ID must not be blank");
         }
@@ -8202,8 +8241,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setForwardedVia(service);
         session.setForwardedReadPaths(readPaths);
         session.setForwardedWritePaths(writePaths);
+        Map<String, String> sessionOfRole = new HashMap<>();
+        Map<String, String> sessionOfPath = new HashMap<>();
+        roleReads.forEach((path, roleArn) -> sessionOfPath.put(path, sessionOfRole.computeIfAbsent(roleArn,
+                arn -> roleReadSession(accountId, arn, now.plus(lifetime)))));
+        session.setForwardedRoleReads(sessionOfPath);
         putSessionForAccount(accountId, accessKeyId, issuedNow(session));
         return new ForwardAccessCredentials(accessKeyId, secretAccessKey, sessionToken);
+    }
+
+    /** The access key of a new session of {@code roleArn} that a forward access session's reads are decided as. */
+    private String roleReadSession(String accountId, String roleArn, Instant expiration) {
+        String accessKeyId = TEMPORARY_ACCESS_KEY_PREFIX + randomId(16);
+        SessionCredential session = new SessionCredential(accessKeyId, randomSecret(40), randomSecret(200), roleArn,
+                expiration, null, accountId);
+        session.setS3VerificationOnly(true);
+        putSessionForAccount(accountId, accessKeyId, issuedNow(session));
+        return accessKeyId;
     }
 
     /** The reach of the live forward access session {@code accessKeyId} names, or empty for any other key. */
@@ -8214,7 +8268,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return currentSession(accessKeyId)
                 .filter(session -> session.getForwardedAccessKeyId() != null)
                 .map(session -> new ForwardAccess(session.getForwardedAccessKeyId(), session.getForwardedVia(),
-                        session.getForwardedReadPaths(), session.getForwardedWritePaths()));
+                        session.getForwardedReadPaths(), session.getForwardedWritePaths(),
+                        session.getForwardedRoleReads()));
     }
 
     /**
@@ -8437,6 +8492,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (sessionAccessKeyId == null || sessionAccessKeyId.isBlank()) {
             return;
         }
+        forwardAccess(sessionAccessKeyId).ifPresent(access -> Set.copyOf(access.roleReads().values())
+                .forEach(roleSession -> unregisterSession(accountId, roleSession)));
         preAuthorizedSessions.remove(sessionAccessKeyId);
         serviceCallSessions.remove(sessionAccessKeyId);
         serviceRequestSessions.remove(sessionAccessKeyId);
