@@ -133,6 +133,11 @@ public class ReplicationGroup {
         return token != null && (token.equals(authToken) || token.equals(previousAuthToken));
     }
 
+    /** Whether a ROTATE waits for its SET: the token before it is still taken, or none is asked for yet. */
+    public boolean rotatesAuthToken() {
+        return previousAuthToken != null || authToken != null && authMode != AuthMode.PASSWORD;
+    }
+
     public String getTransitEncryptionMode() { return transitEncryptionMode; }
     public void setTransitEncryptionMode(String transitEncryptionMode) { this.transitEncryptionMode = transitEncryptionMode; }
 

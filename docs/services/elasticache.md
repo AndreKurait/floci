@@ -106,7 +106,8 @@ says:
   it is refused with another one (`InvalidParameterValue`) and without a `ROTATE` before.
 - `DELETE`, without a token: both go, as the group moves to a user group in the same request.
 
-The change takes effect at once, also without `ApplyImmediately`, and connections that are open stay open. The group has
+The change takes effect at once, also without `ApplyImmediately`, and connections that are open stay open. From a
+`ROTATE` to its `SET` the group answers with `PendingModifiedValues.AuthTokenStatus` as `ROTATING`. The group has
 to require encryption in transit and run Valkey 7.2, Redis 5.0.6 or newer, and a token has 16 to 128 printable
 characters without `/`, `"`, `@` and `%`. AWS documents these conditions but not the error codes of all of them; Floci
 answers `InvalidParameterCombination` or `InvalidParameterValue`.
