@@ -37,7 +37,7 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager.CallerTarget;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.elbv2.ElbV2VpcNetworkManager.BackendProxy;
-import io.floci.aws.services.elbv2.RuleRegexValues.Compiled;
+import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -4152,7 +4152,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         List<Compiled> compiled = new ArrayList<>();
         for (String regex : regexValues) {
             try {
-                compiled.add(RuleRegexValues.compile(regex, field));
+                compiled.add(PathPatternRegexValues.compile(regex, field));
             } catch (AwsException e) {
                 LOG.warnv("Ignoring {0} regex value that does not compile: {1}", field, regex);
             }

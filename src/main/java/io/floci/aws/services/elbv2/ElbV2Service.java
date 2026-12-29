@@ -3137,7 +3137,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 throw invalidCondition("A rule can only have one '" + field + "' condition");
             }
         }
-        if (conditions.stream().mapToInt(RuleRegexValues::matchEvaluations).sum() > MOST_CONDITION_VALUES) {
+        if (conditions.stream().mapToInt(PathPatternRegexValues::matchEvaluations).sum() > MOST_CONDITION_VALUES) {
             throw invalidCondition("A rule can only have '" + MOST_CONDITION_VALUES
                     + "' condition values and regex values");
         }
