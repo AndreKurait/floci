@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.services.ce.CostAnomalyService;
 import io.floci.aws.services.ce.CostCategoryService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,10 +19,12 @@ public class CostCategoryCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TYPE = "AWS::CE::CostCategory";
 
     private final CostCategoryService categories;
+    private final CostAnomalyService tagged;
 
     @Inject
-    public CostCategoryCfnProvisioner(CostCategoryService categories) {
+    public CostCategoryCfnProvisioner(CostCategoryService categories, CostAnomalyService tagged) {
         this.categories = categories;
+        this.tagged = tagged;
     }
 
     @Override
@@ -88,12 +91,12 @@ public class CostCategoryCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
-        return categories.storedTags(arn);
+        return tagged.storedTags(arn);
     }
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        categories.tagResource(CostAnomalyCfnProvisioner.withTags(
+        tagged.tagResource(CostAnomalyCfnProvisioner.withTags(
                 MAPPER.createObjectNode().put("ResourceArn", arn), tags));
     }
 
@@ -101,7 +104,7 @@ public class CostCategoryCfnProvisioner extends InPlaceCfnLifecycle {
     void untag(String arn, List<String> keys, String region) {
         ObjectNode request = MAPPER.createObjectNode().put("ResourceArn", arn);
         keys.forEach(request.putArray("ResourceTagKeys")::add);
-        categories.untagResource(request);
+        tagged.untagResource(request);
     }
 
     @Override
