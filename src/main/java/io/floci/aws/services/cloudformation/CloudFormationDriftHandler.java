@@ -27,6 +27,10 @@ public class CloudFormationDriftHandler {
         this.drift = drift;
     }
 
+    KnownDrift known(String stackId, String region) {
+        return drift.known(stackId, region);
+    }
+
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
         XmlBuilder xml = new XmlBuilder().start(action + "Response", NS).start(action + "Result");
         String name = params.getFirst("StackName");

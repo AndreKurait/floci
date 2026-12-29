@@ -226,6 +226,19 @@ the previous native display name only for literal `TopicName`/`DisplayName` upda
 on the same topic. Broader SNS rollback and concurrent delete/recreate atomicity
 are outside that bounded support.
 
+## What DescribeStacks and ListStacks return
+
+Both return the template's description, when the stack was created and last updated, and what drift detection found.
+`LastUpdatedTime` is the time the last update began: a stack made with `CreateStack` has none before its first update,
+and one made by executing a change set has the time of that execution. `ChangeSetId` names the change set
+`ExecuteChangeSet` ran last. A nested stack names its parent in `ParentId` and the stack at the top in `RootId`.
+`DescribeStacks` adds the description of each output that has one, and leaves out `Capabilities`, `Parameters` and
+`Outputs` where the stack has none.
+
+`DriftInformation` is `NOT_CHECKED` until a detection ran. A stack is `DRIFTED` while the last check of one of its
+resources found a difference, also when only that resource was checked. A resource that was replaced after its check is
+`NOT_CHECKED` again.
+
 ## Request constraints
 
 Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before
