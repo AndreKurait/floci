@@ -37,6 +37,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -326,7 +327,8 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                       "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
                         "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}},
                       "plugins": {"passkey": {"enabled": true}, "emailOtp": {"enabled": true},
-                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}}
+                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}},
+                      "platform": {"hostedUi": {"enabled": true}}
                     }},
                     """.formatted(pool.clientId(), pool.id());
             ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
@@ -359,6 +361,17 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             given().spec(ann).when().get("/auth/passkey/generate-register-options").then().statusCode(200)
                     .body("rp.id", equalTo("app.example.com"));
             given().spec(ann).body("{}").when().post("/auth/two-factor/send-otp").then().statusCode(200);
+            RequestSpecification page = new RequestSpecBuilder().addHeader("Host", host).addQueryParam("key", key)
+                    .addQueryParam("redirect_uri", "https://app.example.com/notes").build();
+            given().spec(page).when().get("/auth/ui/sign-in").then().statusCode(200);
+            given().spec(page).redirects().follow(false).when().get("/auth/ui/return").then().statusCode(302)
+                    .header("Location", startsWith("/auth/ui/sign-in?key="));
+            // Floci's check and the sign-in server take the same one of two addresses.
+            given().header("Host", host).header("Cookie", cookieOf(resumed)).queryParam("key", key)
+                    .queryParam("To", inLink("https://app.example.com/notes"))
+                    .queryParam("to", inLink("https://other.example.com/")).redirects().follow(false).when()
+                    .get("/auth/ui/return").then().statusCode(302)
+                    .header("Location", equalTo("https://app.example.com/notes"));
             anEmailedCodeIsNoSecondStepAfterAnEmail(new RequestSpecBuilder().addRequestSpecification(client)
                     .addHeader("Origin", "https://app.example.com").build());
         }
@@ -409,6 +422,10 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         Matcher code = Pattern.compile("\\b\\d{6}\\b").matcher(text);
         assertTrue(code.find(), text);
         return code.group();
+    }
+
+    private static String inLink(String address) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(address.getBytes(StandardCharsets.UTF_8));
     }
 
     /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */
