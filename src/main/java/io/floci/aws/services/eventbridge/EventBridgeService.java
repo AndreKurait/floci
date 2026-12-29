@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
-import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
@@ -102,6 +101,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private static final Logger LOG = Logger.getLogger(EventBridgeService.class);
     private static final int MAX_LIST_LIMIT = 100;
+    private static final int MAX_IP_ADDRESS_LENGTH = 45;
     private static final String ARCHIVE_KEY_PREFIX = "archive:";
     private static final String ARCHIVED_EVENTS_KEY_PREFIX = "archivedEvents:";
     private static final List<String> REQUIRED_TEST_EVENT_FIELDS =
@@ -2422,18 +2422,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return value != null && wildcard.isString()
                         && StarWildcard.matchesEscaped(JsonNodes.documentText(wildcard), value);
             }
+            if (element.has("cidr")) {
+                return value != null && value.length() <= MAX_IP_ADDRESS_LENGTH
+                        && CidrFilter.matches(element.get("cidr"), value);
+            }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(JsonNodes.documentText(element.get("equals-ignore-case")));
             }
             if (element.has("exactly")) {
                 return value != null && value.equals(JsonNodes.documentText(element.get("exactly")));
-            }
-            // As above, IP address matching: only a value that is written as an address and nothing else can match,
-            // and a mask of no bits takes the addresses of both families.
-            if (element.has("cidr")) {
-                String block = JsonNodes.documentText(element.get("cidr"));
-                return value != null && EventPatternValidation.isIpAddress(value)
-                        && (CidrCanonicalizer.contains(block, value) || block.endsWith("/0"));
             }
             if (element.has("numeric")) {
                 JsonNode comparisons = element.get("numeric");

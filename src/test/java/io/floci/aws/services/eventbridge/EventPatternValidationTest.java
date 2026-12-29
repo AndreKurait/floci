@@ -37,6 +37,8 @@ class EventPatternValidationTest {
             "{\"detail\": {\"s\": [{\"equals-ignore-case\": 5}]}} | 43 "
                     + "| equals-ignore-case match pattern must be a string",
             "{\"detail\": {\"s\": [{\"cidr\": 5}]}} | 29 | prefix match pattern must be a string",
+            "{\"detail\": {\"s\": [{\"cidr\": null}]}} | 32 | prefix match pattern must be a string",
+            "{\"detail\": {\"s\": [{\"cidr\": [\"10.1.0.0/16\"]}]}} | 29 | prefix match pattern must be a string",
             "{\"detail\": {\"n\": [{\"exists\": \"true\"}]}} | 31 | exists match pattern must be either true or false.",
             "{\"detail\": {\"s\": [{\"wildcard\": 5}]}} | 33 | wildcard match pattern must be a string",
             "{\"detail\": {\"s\": [{\"wildcard\": \"a\\\\b\"}]}} | 38 | Invalid escape character at pos 2",

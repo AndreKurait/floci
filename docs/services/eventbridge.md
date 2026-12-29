@@ -160,10 +160,6 @@ and a rule's pattern of more than 2,048 characters. `PutRule` alone takes an `$o
 `TestEventPattern` answers `ValidationException` for an event without `id`, `detail-type`, `source`, `account`, `time`
 or `region`, or with a `time` that is not a timestamp.
 
-A `cidr` filter matches a string that is an IPv4 or IPv6 address of its block and nothing else, so no address with a
-port or a prefix length. Its mask is at most `/31` or `/127`; `/0` takes the addresses of both families. See
-[IP address matching](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-pattern-operators.html#eb-filtering-ip-matching).
-
 ### Numeric comparisons
 
 `TestEventPattern` and `PutEvents` rule routing support `numeric` comparisons on
@@ -860,6 +856,7 @@ What the guide leaves open is not checked, and Floci leaves it as it was:
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.
 - `PutRule` assigns its `Tags` only when it creates the rule. For a rule that exists it ignores them, as [AWS does](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutRule.html); change those with `TagResource` and `UntagResource`.
 - An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object. A `prefix` or `suffix` given as `{"equals-ignore-case": "..."}` matches its string in any case; any other object there matches nothing.
+- An event pattern's `cidr` filter matches a string value that is a full IPv4 or IPv6 address inside the block, and a `/0` block matches every address of both families. As on AWS, `PutRule` and `TestEventPattern` refuse a malformed block, an IPv4 block of `/32` and an IPv6 block of `/128` with `InvalidEventPatternException`.
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
 - A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus are different: an entry for a bus that does not exist fails for a rule or a pipe, and is logged as a `WARN` for a schedule.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.
