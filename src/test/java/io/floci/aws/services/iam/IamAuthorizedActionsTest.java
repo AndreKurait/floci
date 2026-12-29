@@ -280,6 +280,15 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("dsql:GetCluster"));
     }
 
+    /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
+    @Test
+    void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
+                IamAuthorizedActions.roleKey("pipes:pipe").stream()
+                        .map(IamAuthorizedActions.Forwarded::action).toList());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
+    }
+
     private static List<String> keyActions(String operation) {
         return IamAuthorizedActions.forwarded(operation).stream()
                 .map(IamAuthorizedActions.Forwarded::action).toList();

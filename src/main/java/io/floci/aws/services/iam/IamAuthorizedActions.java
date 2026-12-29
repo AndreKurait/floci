@@ -180,6 +180,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
+                 Map<String, List<Forwarded>> roleKeys,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -2435,6 +2436,20 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests a service makes as the role a resource of {@code kind} names, as {@code pipes:pipe}, on the customer
+     * managed key the resource is encrypted with. They are by resource, as no operation's caller makes them.
+     *
+     * @throws IllegalStateException when the file gives {@code kind} none: the key would be used unchecked
+     */
+    public static List<Forwarded> roleKey(String kind) {
+        List<Forwarded> requests = Holder.TABLE.roleKeys().getOrDefault(kind, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + kind + " no request on its key");
+        }
+        return requests;
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -3087,6 +3102,7 @@ public final class IamAuthorizedActions {
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
+                forwarded(document.path("roleKeys")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),

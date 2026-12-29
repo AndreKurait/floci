@@ -10332,6 +10332,64 @@ def test_a_dsql_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         dsql_forwarded(**changed)
 
 
+# The EventBridge user guide on the key of a pipe, as tools/aws/fetch_pipes_kms_permissions.py copies it.
+PIPES_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]}, "role": "pipe-execution-role",
+                    "context": {"key": "aws:pipe:arn", "service": "pipes", "resource": "pipe",
+                                "actions": ["kms:Decrypt"]}}
+PIPES_KEY_REFERENCE = [
+    {**service("pipes", {"CreatePipe": ["pipes:CreatePipe"]}), "Resources": [{"Name": "pipe", "ARNFormats": [
+        "arn:${Partition}:pipes:${Region}:${Account}:pipe/${Name}"]}]}, DSQL_KEY_REFERENCE[1]]
+
+
+def role_keys(documents=PIPES_KEY_REFERENCE, source=PIPES_KEY_SOURCE):
+    return r.role_keys(documents, source, {"metadata": {"endpointPrefix": "pipes"}})
+
+
+def test_the_role_of_a_pipe_needs_what_the_guide_requires_on_its_key():
+    found = role_keys()
+    assert found == {"pipes": {"pipe": [
+        {"action": "kms:DescribeKey", "type": "key", "endpoint": "pipes",
+         "undocumented": ["kms:RequestAlias", "kms:ViaService"]},
+        {"action": "kms:Decrypt", "type": "key", "endpoint": "pipes",
+         "context": {"member": "EncryptionContext", "pairs": {"aws:pipe:arn": "arn"}},
+         "undocumented": ["kms:EncryptionAlgorithm", "kms:ViaService"]}]}}
+    document = anchored()
+    document["roleKeys"] = found
+    assert r.validate(document, []) == []
+    del found["pipes"]["pipe"][0]["type"]
+    assert r.validate(document, []) != []
+    assert role_keys(PIPES_KEY_REFERENCE[1:]) == role_keys(PIPES_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_pipes_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["roleKeys"]
+    context = ["kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", *context * ("context" in use), *use["undocumented"]]}
+        for use in vendored["pipes"]["pipe"]]}
+    assert r.role_keys([PIPES_KEY_REFERENCE[0], kms], r.load_pipes_kms_permissions()) == vendored
+
+
+def test_the_vendored_pipes_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_pipes_kms_permissions(tmp_path / "pipes-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "service": "events"}}},
+     "no resource the Service Reference gives Pipes"),
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "resource": "rule"}}},
+     "no resource the Service Reference gives Pipes"),
+    ({"source": {**PIPES_KEY_SOURCE, "context": {**PIPES_KEY_SOURCE["context"], "actions": ["kms:DescribeKey"]}}},
+     "gives no condition key on the encryption context"),
+    ({"documents": [PIPES_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not give a key alone"),
+])
+def test_a_pipes_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        role_keys(**changed)
+
+
 # The AWS Backup developer guide on the key of a vault, as tools/aws/fetch_backup_kms_permissions.py copies it.
 BACKUP_VIA = {"AWS Backup": "backup.AWS_region.amazonaws.com"}
 BACKUP_KEY_SOURCE = {

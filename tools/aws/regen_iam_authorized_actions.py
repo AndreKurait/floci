@@ -610,6 +610,9 @@ FIREHOSE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/firehose-kms-permissio
 # What the principal who selects a customer managed key for an Aurora DSQL cluster needs of AWS KMS, and the encryption
 # context of the requests: the user guide's page, as tools/aws/fetch_dsql_kms_permissions.py copies it.
 DSQL_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dsql-kms-permissions.json"
+# What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
+# the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
+PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2642,6 +2645,13 @@ def load_dsql_kms_permissions(source: Path = DSQL_KMS_PERMISSIONS) -> dict:
     customer managed key for a cluster needs, and on the encryption context of the requests. The file is required:
     without it a caller could have a cluster encrypted with a key that caller may not use, with nothing beside the
     operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_pipes_kms_permissions(source: Path = PIPES_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EventBridge user guide's list of the AWS KMS permissions a pipe requires on its customer
+    managed key, with the role its example key policy allows them and the encryption context. The file is required:
+    without it a pipe could be given a key its execution role may not use."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -7041,6 +7051,48 @@ def job_run_keys(documents: list[dict], source: dict, model: dict | None = None)
                                 if action in limited else {})})
             found[configuration["configuration"]] = uses
     return {"emr-serverless": dict(sorted(found.items()))}
+
+
+PIPES_NAMESPACE = "pipes"
+
+
+def role_keys(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a service makes as the role a resource names, on the customer managed key the resource is
+    encrypted with, by the resource's namespace and type. They are of the resource rather than of an operation, whose
+    caller they are not made as.
+
+    A pipe's are what the EventBridge user guide requires (`source`, `load_pipes_kms_permissions`): its example key
+    policy "provides the required permissions for a pipe" and allows them to the pipe's execution role alone. Each
+    carries, as `forwarded`'s do, the one resource type the Service Reference gives the action and the endpoint prefix
+    of botocore's `model` of Pipes. Those the policy holds to an encryption context send its pair, the pipe's ARN.
+    `undocumented` names the other condition keys the reference gives an action, `kms:ViaService` too: neither the page
+    nor the AWS KMS guide gives Pipes a value of it.
+
+    A context of another resource's ARN than one the reference gives Pipes, an action the reference doesn't give a key
+    alone, or one held to a context that its condition keys don't have, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    pipes = by_name.get(PIPES_NAMESPACE)
+    if pipes is None or "kms" not in by_name:
+        return {}
+    context = source["context"]
+    if context["service"] != PIPES_NAMESPACE or context["resource"] not in {
+            resource.get("Name") for resource in pipes.get("Resources") or []}:
+        raise ValueError(f"the encryption context of a pipe holds the ARN of a {context['service']} "
+                         f"{context['resource']}, no resource the Service Reference gives Pipes")
+    endpoint = (model or _botocore_model(PIPES_NAMESPACE))["metadata"]["endpointPrefix"]
+    uses = []
+    for action in source["required"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        sent = KMS_CONTEXT_KEYS if action in context["actions"] else ()
+        taken = {key.replace("${EncryptionContextKey}", "*") for key in (listed or {}).get("ActionConditionKeys") or []}
+        if listed is None or kinds != ["key"] or not set(sent) <= taken:
+            raise ValueError(f"a pipe requires {action}, an action the Service Reference does not give a key alone or "
+                             f"gives no condition key on the encryption context the guide holds it to")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        use.pop("viaService", None)
+        uses.append({**use, **({"context": {"member": "EncryptionContext", "pairs": {context["key"]: "arn"}}}
+                               if sent else {}), **_undocumented(use, listed, sent)})
+    return {PIPES_NAMESPACE: {context["resource"]: uses}}
 
 
 def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
@@ -11969,6 +12021,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+        "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -12365,7 +12418,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
-    for section, namespace, operations in [(section, *each) for section in ("forwarded", "volumeKeys", "jobRunKeys")
+    for section, namespace, operations in [(section, *each)
+                                           for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys")
                                            for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -13767,6 +13821,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (PIPES_KMS_PERMISSIONS, load_pipes_kms_permissions(), fetch_pipes_kms_permissions,
+                     fetch_pipes_kms_permissions.fetch_all, "Amazon EventBridge user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
@@ -13980,6 +14036,7 @@ def main(argv: list[str] | None = None) -> int:
                           f"the EventBridge user guide does (run tools/aws/fetch_eventbridgev2_target_permissions.py)",
                           file=sys.stderr)
                     return 1
+                import fetch_pipes_kms_permissions
                 import fetch_pipes_role_permissions
                 if fetch_pipes_role_permissions.stale(load_pipes_role_permissions()):
                     print(f"error: {PIPES_ROLE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
@@ -14213,6 +14270,7 @@ def main(argv: list[str] | None = None) -> int:
                     "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+                    "roleKeys": role_keys(documents, load_pipes_kms_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),

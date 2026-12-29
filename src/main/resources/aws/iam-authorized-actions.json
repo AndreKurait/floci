@@ -12199,6 +12199,57 @@
       ]
     }
   },
+  "roleKeys": {
+    "pipes": {
+      "pipe": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "endpoint": "pipes",
+          "undocumented": [
+            "kms:RequestAlias",
+            "kms:ViaService"
+          ]
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "endpoint": "pipes",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:pipe:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias",
+            "kms:ViaService"
+          ]
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "pipes",
+          "context": {
+            "member": "EncryptionContext",
+            "pairs": {
+              "aws:pipe:arn": "arn"
+            }
+          },
+          "undocumented": [
+            "kms:EncryptionAlgorithm",
+            "kms:RecipientAttestation:*",
+            "kms:RecipientAttestationDocumentAgeInSeconds",
+            "kms:RequestAlias",
+            "kms:ViaService"
+          ]
+        }
+      ]
+    }
+  },
   "heldForwarded": {
     "dynamodb": {
       "BatchExecuteStatement": [

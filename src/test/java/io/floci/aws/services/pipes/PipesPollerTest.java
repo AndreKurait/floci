@@ -1815,7 +1815,8 @@ class PipesPollerTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         doReturn(AccountAwareStorageBackend.inMemory("000000000000"))
                 .when(storageFactory).create(anyString(), anyString(), any());
-        return new PipesService(storageFactory, new RegionResolver("us-east-1", "000000000000"), poller);
+        return new PipesService(storageFactory, new RegionResolver("us-east-1", "000000000000"), poller,
+                mock(PipeKeys.class));
     }
 
     private Pipe createDynamoDbPipe(PipesService pipes) throws Exception {
