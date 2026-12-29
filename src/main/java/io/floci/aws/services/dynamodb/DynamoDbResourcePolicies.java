@@ -170,9 +170,28 @@ final class DynamoDbResourcePolicies {
         if (tree.isNull()) {
             throw DynamoDbService.invalidParameter("Invalid policy document: This text appears not to be a policy");
         }
-        requireActionsAndResources(PolicyDocument.statementsOf(tree).stream().filter(JsonNode::isObject).toList(),
-                target, region, partition, account);
+        List<JsonNode> statements = PolicyDocument.statementsOf(tree).stream().filter(JsonNode::isObject).toList();
+        requireAllowNamesItsPrincipals(statements);
+        requireActionsAndResources(statements, target, region, partition, account);
         return tree;
+    }
+
+    /** The document of a policy that was attached before, taken as it is, also where one like it is refused today. */
+    static JsonNode storedDocument(String policy) {
+        JsonNode tree = parseDocument(policy);
+        if (tree == null || tree.isNull()) {
+            throw invalidDocument("This policy contains invalid Json");
+        }
+        return tree;
+    }
+
+    // Recorded on an Allow, with and without a Principal beside it. A Deny with NotPrincipal is taken as before.
+    private static void requireAllowNamesItsPrincipals(List<JsonNode> statements) {
+        for (JsonNode statement : statements) {
+            if (statement.has("NotPrincipal") && "Allow".equals(statement.path("Effect").stringValue(null))) {
+                throw invalidDocument("Has prohibited field NotPrincipal");
+            }
+        }
     }
 
     private static AwsException invalidDocument(String detail) {

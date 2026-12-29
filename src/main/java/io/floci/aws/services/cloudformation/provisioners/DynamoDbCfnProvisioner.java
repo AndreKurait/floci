@@ -1273,7 +1273,22 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private void putStreamPolicy(Scope scope, String streamArn, String policy, boolean detach) {
         if (policy != null) {
             dynamoDb.tables().putStreamResourcePolicy(scope, streamArn, policy);
-        } else if (detach && dynamoDb.tables().streamResourcePolicy(scope, streamArn).isPresent()) {
+        } else if (detach) {
+            detachStreamPolicy(scope, streamArn);
+        }
+    }
+
+    /** As {@link #putStreamPolicy}, for a policy the stream or the one before it had. */
+    private void restoreStreamPolicy(Scope scope, String streamArn, String policy, boolean detach) {
+        if (policy != null) {
+            dynamoDb.tables().restoreStreamResourcePolicy(scope, streamArn, policy);
+        } else if (detach) {
+            detachStreamPolicy(scope, streamArn);
+        }
+    }
+
+    private void detachStreamPolicy(Scope scope, String streamArn) {
+        if (dynamoDb.tables().streamResourcePolicy(scope, streamArn).isPresent()) {
             dynamoDb.tables().deleteStreamResourcePolicy(scope, streamArn);
         }
     }
@@ -1312,11 +1327,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         String streamArn = table.isStreamEnabled() ? table.getStreamArn() : null;
         if (streamArn == null || streamArn.equals(prior.path("streamArn").stringValue(null))) {
             if (streamArn != null) {
-                putStreamPolicy(scope, streamArn, prior.path("policy").stringValue(null), true);
+                restoreStreamPolicy(scope, streamArn, prior.path("policy").stringValue(null), true);
             }
             recordAppliedStreamPolicy(r, applied, prior.path("appliedArn").stringValue(null));
         } else {
-            putStreamPolicy(scope, streamArn, applied, false);
+            restoreStreamPolicy(scope, streamArn, applied, false);
             recordAppliedStreamPolicy(r, applied, streamArn);
         }
     }
@@ -1803,7 +1818,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.has(RESOURCE_POLICY)) {
             String priorPolicy = snapshot.path(RESOURCE_POLICY).stringValue(null);
             if (priorPolicy != null) {
-                dynamoDb.tables().putResourcePolicy(scope, tableName, priorPolicy);
+                dynamoDb.tables().restoreResourcePolicy(scope, tableName, priorPolicy);
             } else {
                 dynamoDb.tables().deleteResourcePolicy(scope, tableName);
             }

@@ -353,6 +353,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public void restoreResourcePolicy(Scope scope, String tableName, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.restoreResourcePolicy(tableName, policy, scope.region()));
+    }
+
+    @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
@@ -368,6 +374,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.putStreamResourcePolicy(streamArn, policy, scope.region()));
+    }
+
+    @Override
+    public void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.restoreStreamResourcePolicy(streamArn, policy, scope.region()));
     }
 
     @Override

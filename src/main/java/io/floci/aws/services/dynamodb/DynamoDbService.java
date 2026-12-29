@@ -5340,6 +5340,15 @@ public class DynamoDbService implements AccountPurgeable {
         return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
     }
 
+    /**
+     * Puts a policy back that the table had before a failed stack update, without the checks of a new one: a table may
+     * hold one from an earlier version that would be refused today.
+     */
+    public String restoreResourcePolicy(String tableName, String policy, String region) {
+        return putResourcePolicy(new DynamoDbResourcePolicies.Target(tableName, null),
+                DynamoDbResourcePolicies.storedDocument(policy), null, region);
+    }
+
     /** The policy attached to the table, empty when it has none. */
     public Optional<String> resourcePolicyOf(String tableName, String region) {
         return Optional.ofNullable(policySlot(new DynamoDbResourcePolicies.Target(tableName, null), region).policy());
@@ -5413,6 +5422,12 @@ public class DynamoDbService implements AccountPurgeable {
     public String putStreamResourcePolicy(String streamArn, String policy, String region) {
         DynamoDbResourcePolicies.Target target = streamPolicyTarget(streamArn, region);
         return putResourcePolicy(target, resourcePolicyDocument(policy, target, region), null, region);
+    }
+
+    /** As {@link #restoreResourcePolicy}, for the stream {@code streamArn} names. */
+    public String restoreStreamResourcePolicy(String streamArn, String policy, String region) {
+        return putResourcePolicy(streamPolicyTarget(streamArn, region), DynamoDbResourcePolicies.storedDocument(policy),
+                null, region);
     }
 
     /** The revision id of the policy removed from the stream {@code streamArn} names, or null when none was. */
