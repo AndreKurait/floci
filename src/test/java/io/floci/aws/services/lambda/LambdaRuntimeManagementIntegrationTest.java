@@ -5,6 +5,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -66,11 +67,11 @@ class LambdaRuntimeManagementIntegrationTest {
             assertEquals("FunctionUpdate", fixture.get(version).updateRuntimeOnAsString());
             fixture.lambda.createAlias(r -> r.functionName(fixture.name).name("live").functionVersion(version));
             fixture.lambda.putRuntimeManagementConfig(r -> r.functionName(fixture.name).qualifier("live")
-                    .updateRuntimeOn("Manual").runtimeVersionArn(LambdaRuntimeManagementServiceTest.PIN));
+                    .updateRuntimeOn("Manual").runtimeVersionArn(LambdaRuntimeManagementTest.PIN));
             assertEquals("Manual", fixture.get(version).updateRuntimeOnAsString());
-            assertEquals(fixture.arn + ":live", fixture.get("live").functionArn());
+            assertEquals(fixture.arn + ":" + version, fixture.get("live").functionArn());
             assertEquals("FunctionUpdate", fixture.get(null).updateRuntimeOnAsString());
-            assertThrows(ResourceNotFoundException.class, () -> fixture.get("$LATEST.PUBLISHED"));
+            assertThrows(InvalidParameterValueException.class, () -> fixture.get("$LATEST.PUBLISHED"));
             assertThrows(InvalidParameterValueException.class, () -> fixture.lambda.putRuntimeManagementConfig(
                     r -> r.functionName(fixture.name).updateRuntimeOn("Manual")));
             assertEquals("FunctionUpdate", fixture.get(null).updateRuntimeOnAsString());
@@ -81,14 +82,20 @@ class LambdaRuntimeManagementIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{", "{} {}", "[]", "null", "{\"UpdateRuntimeOn\":false}",
-            "{\"UpdateRuntimeOn\":\"Auto\",\"RuntimeVersionArn\":{}}"})
-    void malformedNativeBodiesAreModeledAndCannotChangeSettings(String body) throws Exception {
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {                                              | InvalidRequestContentException
+            {} {}                                          | InvalidRequestContentException
+            []                                             | ValidationException
+            null                                           | ValidationException
+            {"UpdateRuntimeOn":false}                      | ValidationException
+            {"UpdateRuntimeOn":"Auto","RuntimeVersionArn":{}} | ValidationException
+            """)
+    void malformedNativeBodiesAreModeledAndCannotChangeSettings(String body, String type) throws Exception {
         try (Owned fixture = new Owned(endpoint, "us-east-1")) {
             fixture.lambda.putRuntimeManagementConfig(r -> r.functionName(fixture.name).updateRuntimeOn("FunctionUpdate"));
             given().contentType("application/json").body(body)
                     .put("/2021-07-20/functions/" + fixture.name + "/runtime-management-config")
-                    .then().statusCode(400).body("__type", equalTo("InvalidParameterValueException"));
+                    .then().statusCode(400).body("__type", equalTo(type));
             assertEquals("FunctionUpdate", fixture.get(null).updateRuntimeOnAsString());
         }
     }

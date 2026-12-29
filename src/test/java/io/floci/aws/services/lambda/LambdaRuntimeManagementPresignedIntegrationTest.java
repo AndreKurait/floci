@@ -16,7 +16,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -114,14 +113,12 @@ class LambdaRuntimeManagementPresignedIntegrationTest {
     }
 
     @Test
-    void malformedArnReturnsModeledSdkErrors() {
+    void aNameThatOnlyStartsLikeAnArnIsNotFound() {
         try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), "test", Region.US_WEST_2)) {
-            InvalidParameterValueException read = assertThrows(InvalidParameterValueException.class,
+            assertThrows(ResourceNotFoundException.class,
                     () -> lambda.getRuntimeManagementConfig(r -> r.functionName("arn:foo")));
-            assertEquals(400, read.statusCode());
-            InvalidParameterValueException write = assertThrows(InvalidParameterValueException.class,
+            assertThrows(ResourceNotFoundException.class,
                     () -> lambda.putRuntimeManagementConfig(r -> r.functionName("arn:foo").updateRuntimeOn("Auto")));
-            assertEquals(400, write.statusCode());
         }
     }
 

@@ -5,7 +5,6 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.lambda.model.LambdaFunction;
-import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LegacyStorageProbe;
@@ -94,7 +93,7 @@ class LambdaRuntimeManagementIamIntegrationTest {
             denied(() -> caller.getRuntimeManagementConfig(r -> r.functionName(one.name)));
             denied(() -> caller.getRuntimeManagementConfig(r -> r.functionName(one.name).qualifier("live")));
             policy("lambda:GetRuntimeManagementConfig", one.arn + ":live", null);
-            assertEquals(one.arn + ":live", caller.getRuntimeManagementConfig(
+            assertEquals(one.arn + ":" + version, caller.getRuntimeManagementConfig(
                     r -> r.functionName(one.name).qualifier("live")).functionArn());
         }
     }
@@ -143,9 +142,6 @@ class LambdaRuntimeManagementIamIntegrationTest {
             raw.delete(scoped);
             Set<String> keys = Set.copyOf(raw.keys());
             byte[] before = mapper.writeValueAsBytes(legacy);
-            AccountAwareStorageBackend<LambdaRuntimeManagementConfig> settings =
-                    storage.create("lambda", "lambda-runtime-management.json", new TypeReference<>() {});
-            Map<String, LambdaRuntimeManagementConfig> oldSettings = settings.scanAllAccountsWithRawKeys();
             try {
                 policy("lambda:*RuntimeManagementConfig", one.arn,
                         Map.of("StringEquals", Map.of("aws:ResourceTag/team", "denied")));
@@ -154,7 +150,6 @@ class LambdaRuntimeManagementIamIntegrationTest {
                 assertEquals(keys, raw.keys());
                 assertSame(legacy, raw.get(logical).orElseThrow());
                 assertArrayEquals(before, mapper.writeValueAsBytes(legacy));
-                assertEquals(oldSettings, settings.scanAllAccountsWithRawKeys());
             } finally {
                 raw.put(scoped, legacy);
                 raw.delete(logical);

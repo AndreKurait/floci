@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -14,7 +15,8 @@ final class LambdaRequestBodies {
 
     static JsonNode read(ObjectMapper objectMapper, String body) {
         try {
-            return objectMapper.readTree(body == null ? "" : body);
+            return objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(body == null ? "" : body);
         } catch (JacksonException e) {
             throw new AwsException("InvalidRequestContentException",
                     "Could not parse request body into json: " + e.getOriginalMessage(), 400);

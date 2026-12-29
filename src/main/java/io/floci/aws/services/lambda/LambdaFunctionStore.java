@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
@@ -15,15 +16,14 @@ import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * Wraps the storage backend for Lambda functions with region-aware key logic.
@@ -32,7 +32,6 @@ import java.util.stream.Collectors;
 public class LambdaFunctionStore implements Resettable, AccountPurgeable {
 
     private final StorageBackend<String, LambdaFunction> backend;
-    private final StorageBackend<String, LambdaRuntimeManagementConfig> runtimeManagement;
     private final ConcurrentHashMap<String, LambdaFunction> urlIdIndex = new ConcurrentHashMap<>();
     // Retain locks across deletion and reset so a queued operation cannot race a newly created lock.
     private final ConcurrentHashMap<String, Object> concurrencyOpLocks = new ConcurrentHashMap<>();
@@ -44,24 +43,53 @@ public class LambdaFunctionStore implements Resettable, AccountPurgeable {
 
     @Inject
     public LambdaFunctionStore(StorageFactory storageFactory) {
-        this.backend = storageFactory.create("lambda", "lambda-functions.json",
+        AccountAwareStorageBackend<LambdaFunction> functions = storageFactory.create("lambda", "lambda-functions.json",
                 new TypeReference<>() {
                 });
-        this.runtimeManagement = storageFactory.create("lambda", "lambda-runtime-management.json",
+        moveRuntimeManagement(storageFactory.create("lambda", "lambda-runtime-management.json",
                 new TypeReference<>() {
-                });
+                }), functions);
+        this.backend = functions;
         loadIndex();
     }
 
     LambdaFunctionStore(StorageBackend<String, LambdaFunction> backend) {
-        this(backend, null);
+        this.backend = backend;
+        loadIndex();
     }
 
-    LambdaFunctionStore(StorageBackend<String, LambdaFunction> backend,
-                        StorageBackend<String, LambdaRuntimeManagementConfig> runtimeManagement) {
-        this.backend = backend;
-        this.runtimeManagement = runtimeManagement;
-        loadIndex();
+    /**
+     * Writes the runtime update modes an earlier Floci version kept in a file of their own, under the generation of
+     * their function, into the records of the function's versions, and empties that file.
+     */
+    static void moveRuntimeManagement(AccountAwareStorageBackend<LambdaRuntimeManagementConfig> earlier,
+                                      AccountAwareStorageBackend<LambdaFunction> functions) {
+        List<AccountEntry<LambdaRuntimeManagementConfig>> settings = earlier.scanAllAccountEntries(key -> true);
+        if (settings.isEmpty()) {
+            return;
+        }
+        LambdaFunctionStore store = new LambdaFunctionStore(functions);
+        for (AccountEntry<LambdaFunction> latest : functions.scanAllAccountEntries(key -> key.endsWith("::$LATEST"))) {
+            String account = latest.accountId();
+            String name = latest.value().getFunctionName();
+            String region = latest.key().split("::")[1];
+            String prefix = "runtime::" + region + "::" + latest.value().getRuntimeManagementGeneration() + "::";
+            Map<String, LambdaFunction> moved = new HashMap<>();
+            settings.stream()
+                    .filter(entry -> account.equals(entry.accountId()) && entry.key().startsWith(prefix))
+                    .forEach(entry -> {
+                        String version = entry.key().substring(prefix.length());
+                        store.getForAccount(account, region, name, version).ifPresent(function -> {
+                            function.setUpdateRuntimeOn(entry.value().updateRuntimeOn());
+                            function.setRuntimeVersionArn(entry.value().runtimeVersionArn());
+                            moved.put(regionKey(region, name, version), function);
+                        });
+                    });
+            if (!moved.isEmpty()) {
+                functions.putAllDurablyForAccount(account, moved);
+            }
+        }
+        earlier.deleteAllAccountsMatching(setting -> true);
     }
 
     Object lockForConcurrencyOp(String functionArn) {
@@ -240,80 +268,6 @@ public class LambdaFunctionStore implements Resettable, AccountPurgeable {
                 });
     }
 
-    LambdaRuntimeManagementConfig runtimeManagementConfig(
-            String account, String region, LambdaFunction latest, String version) {
-        LambdaRuntimeManagementConfig legacy = getReadOnlyForAccount(account, region, latest.getFunctionName(), version)
-                .map(function -> new LambdaRuntimeManagementConfig(
-                        function.getUpdateRuntimeOn() == null ? "Auto" : function.getUpdateRuntimeOn(),
-                        "Manual".equals(function.getUpdateRuntimeOn()) ? function.getRuntimeVersionArn() : null))
-                .orElse(LambdaRuntimeManagementConfig.DEFAULT);
-        if (latest.getRuntimeManagementGeneration() == null || runtimeManagement == null) {
-            return legacy;
-        }
-        String key = runtimeManagementKey(region, latest.getRuntimeManagementGeneration(), version);
-        Optional<LambdaRuntimeManagementConfig> result =
-                runtimeManagement instanceof AccountAwareStorageBackend<LambdaRuntimeManagementConfig> aware
-                        ? aware.getForAccount(account, key) : runtimeManagement.get(key);
-        return result.orElse(legacy);
-    }
-
-    void putRuntimeManagementConfig(String account, String region, LambdaFunction latest, String version,
-                                    LambdaRuntimeManagementConfig configuration) {
-        if (runtimeManagement == null) {
-            throw new IllegalStateException("Runtime management storage is unavailable");
-        }
-        if (latest.getRuntimeManagementGeneration() == null) {
-            // Authorized migration is a separate commit; the generation write leaves URL indexes intact.
-            getForAccount(account, region, latest.getFunctionName(), "$LATEST")
-                    .orElseThrow(() -> LambdaRuntimeManagementReference.missing(latest.getFunctionName()));
-            latest.setRuntimeManagementGeneration(UUID.randomUUID().toString());
-            try {
-                Map<String, LambdaFunction> entry = Map.of(
-                        regionKey(region, latest.getFunctionName(), "$LATEST"), latest);
-                if (backend instanceof AccountAwareStorageBackend<LambdaFunction> aware) {
-                    aware.putAllAtomicallyForAccount(account, entry);
-                } else {
-                    backend.putAllAtomically(entry);
-                }
-            } catch (RuntimeException failure) {
-                latest.setRuntimeManagementGeneration(null);
-                throw failure;
-            }
-        }
-        Map<String, LambdaRuntimeManagementConfig> entry = Map.of(
-                runtimeManagementKey(region, latest.getRuntimeManagementGeneration(), version), configuration);
-        if (runtimeManagement instanceof AccountAwareStorageBackend<LambdaRuntimeManagementConfig> aware) {
-            aware.putAllAtomicallyForAccount(account, entry);
-        } else {
-            runtimeManagement.putAllAtomically(entry);
-        }
-    }
-
-    private static String runtimeManagementKey(String region, String generation, String version) {
-        return "runtime::" + region + "::" + generation + "::" + version;
-    }
-
-    private void deleteRuntimeManagement(String region, LambdaFunction latest, String version) {
-        if (runtimeManagement == null || latest.getRuntimeManagementGeneration() == null) {
-            return;
-        }
-        String prefix = runtimeManagementKey(region, latest.getRuntimeManagementGeneration(), "");
-        String account = AwsArnUtils.accountOrDefault(latest.getFunctionArn(), "");
-        Set<String> keys = runtimeManagement instanceof AccountAwareStorageBackend<LambdaRuntimeManagementConfig> aware
-                ? aware.keysForAccount(account) : runtimeManagement.keys();
-        Set<String> selected = keys.stream()
-                .filter(key -> version == null ? key.startsWith(prefix) : key.equals(prefix + version))
-                .collect(Collectors.toSet());
-        if (selected.isEmpty()) {
-            return;
-        }
-        if (runtimeManagement instanceof AccountAwareStorageBackend<LambdaRuntimeManagementConfig> aware) {
-            aware.deleteAllAtomicallyForAccounts(Map.of(account, selected));
-        } else {
-            runtimeManagement.deleteAllAtomically(selected);
-        }
-    }
-
     private static boolean belongsToAccount(LambdaFunction function, String accountId) {
         if (function.getAccountId() != null && !function.getAccountId().isBlank()) {
             return accountId.equals(function.getAccountId());
@@ -393,8 +347,6 @@ public class LambdaFunctionStore implements Resettable, AccountPurgeable {
     }
 
     public void delete(String region, String functionName) {
-        // Clear settings first. A later function-store failure may leave default settings, never stale pins.
-        get(region, functionName).ifPresent(fn -> deleteRuntimeManagement(region, fn, null));
         // Delete all versions
         listVersions(region, functionName).forEach(fn -> {
             deindexFunction(fn);
@@ -404,7 +356,6 @@ public class LambdaFunctionStore implements Resettable, AccountPurgeable {
 
     /** Deletes one published version, leaving {@code $LATEST} and the other versions in place. */
     public void deleteVersion(String region, String functionName, String version) {
-        get(region, functionName).ifPresent(fn -> deleteRuntimeManagement(region, fn, version));
         get(region, functionName, version).ifPresent(fn -> {
             deindexFunction(fn);
             backend.delete(regionKey(region, functionName, version));
