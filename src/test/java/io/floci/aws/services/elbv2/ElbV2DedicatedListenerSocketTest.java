@@ -25,6 +25,7 @@ import io.floci.aws.services.elbv2.model.RuleCondition;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TrustStore;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.LastBytes;
 import io.floci.aws.testing.NamedVpcs;
@@ -706,7 +707,7 @@ class ElbV2DedicatedListenerSocketTest {
                 .compose(request -> {
                     request.putHeader("content-type", "application/grpc");
                     request.putHeader("te", "trailers");
-                    return request.send(Buffer.buffer("frame")).compose(response -> response.body().map(body ->
+                    return ClientAnswers.answer(request, "frame", response -> response.body().map(body ->
                             response.statusCode() + " header=" + response.getHeader("grpc-status")
                                     + " trailer=" + response.trailers().get("grpc-status") + " body=" + body));
                 });

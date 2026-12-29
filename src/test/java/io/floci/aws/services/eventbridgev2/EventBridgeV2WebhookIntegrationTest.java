@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.ClientAnswers;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;
@@ -255,10 +256,9 @@ class EventBridgeV2WebhookIntegrationTest {
                         .setHost(URI.create("http://" + endpoint.host()).getHost()).setPort(RestAssured.port)
                         .setMethod(HttpMethod.HEAD).setURI(endpoint.path());
                 String answer = client.request(options)
-                        .compose(request -> request.send())
-                        .compose(response -> response.body().map(body -> response.version() + " "
-                                + response.statusCode() + " " + response.getHeader("Content-Length") + " "
-                                + body.length()))
+                        .compose(request -> ClientAnswers.answer(request, response -> response.body().map(body ->
+                                response.version() + " " + response.statusCode() + " "
+                                        + response.getHeader("Content-Length") + " " + body.length())))
                         .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
                 assertEquals("HTTP_2 400 11 0", answer);
