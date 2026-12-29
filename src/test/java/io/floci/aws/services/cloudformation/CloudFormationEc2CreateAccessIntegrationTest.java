@@ -107,6 +107,22 @@ class CloudFormationEc2CreateAccessIntegrationTest extends CloudFormationEnforce
                 "CREATE_COMPLETE");
     }
 
+    /** A VPC has no instance type, so a policy by one covers none, a stack's no more than one made directly. */
+    @Test
+    void aKeyOfInstancesDecidesNothingInFavorOfAVpc() {
+        String vpc = resource("AWS::EC2::VPC", "\"CidrBlock\":\"10.5.0.0/16\"");
+        String type = ",\"Action\":\"ec2:*\",\"Resource\":\"*\",\"Condition\":{\"%s\":"
+                + "{\"ec2:InstanceType\":\"t3.micro\"}}}";
+        assertCreateRefused(caller(STACKS_ONLY, "{\"Effect\":\"Allow\"" + type.formatted("StringEquals")), vpc,
+                "ec2:CreateVpc", arn("vpc/*"));
+        deleteStack(root);
+        assertCreateRefused(caller(STACKS_ONLY, allow("ec2:*"),
+                "{\"Effect\":\"Deny\"" + type.formatted("StringNotEquals")), vpc, "ec2:CreateVpc", arn("vpc/*"));
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, allow("ec2:*"),
+                "{\"Effect\":\"Deny\"" + type.formatted("StringEquals")), vpc, "CREATE_COMPLETE");
+    }
+
     private static String vpc(Ec2Client ec2, String block) {
         return ec2.createVpc(request -> request.cidrBlock(block)).vpc().vpcId();
     }

@@ -1059,7 +1059,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   What a resource that is there holds is known, also where it holds nothing: an EC2 instance without an instance
   profile has no `ec2:InstanceProfile` and a secret without a rotation function no
   `secretsmanager:resource/AllowRotationLambdaArn`, so an `Allow` by either does not hold for it, as for a direct
-  request.
+  request. A key of the service that the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
+  lists for other actions alone is known to be absent too: `ec2:InstanceType` for a VPC.
   A changed tag of a resource that the stack knows by its name alone, as a Glue job, is asked for on that resource.
 - The action that tags a new resource, or sets a part of it, is asked for on the new resource, as for a direct request.
   A security group with tags needs `ec2:CreateTags` on `security-group/*`; the same action on `instance/*` doesn't give

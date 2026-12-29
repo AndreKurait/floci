@@ -532,6 +532,10 @@ deletable source on `*`, rejecting that policy and bypassing a deny on the sourc
 corrects this one resource reading while keeping the reference's recorded types. This is a documented
 compatibility correction, not a claim that AWS authorization was measured.
 
+`actionConditionKeys` holds the condition keys of its own service that the reference lists for each action, on the
+action, on a resource type for it or on a type it acts on. In a request known in part those may have a value, and so
+may a key of `policyConditionKeys` listed for no action at all; one listed for other actions alone has none.
+
 The Service Reference is live rather than a pinned dependency, so a fresh generation is not
 byte-identical. The two gates split along the sources:
 
@@ -2800,6 +2804,42 @@ def policy_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[s
             else:
                 keys.add(key["Name"])
         found[document["Name"]] = {"keys": sorted(keys), "variable": [list(parts) for parts in sorted(variable)]}
+    return found
+
+
+def _open_name(key: str) -> str:
+    """A condition key's name, up to its placeholder with a `*` where it holds one: `ec2:ResourceTag/*`, also for
+    `secretsmanager:ResourceTag/tag-key`, whose `tag-key` stands for any."""
+    tag = TAG_KEY_PREFIX_RE.fullmatch(key)
+    if tag is not None:
+        return tag.group("prefix") + "*"
+    named = POLICY_KEY_PLACEHOLDER_RE.search(key)
+    return key if named is None else key[:named.start()] + "*"
+
+
+def action_condition_keys(documents: list[dict], namespaces: set[str]) -> dict[str, list[dict[str, list[str]]]]:
+    """For each namespace the file reads, the condition keys of its own that the Service Reference lists for each of its
+    actions: on the action, on a resource type for it, or on a type it acts on (`secretsmanager:resource/Type`, on
+    each action on a secret). Actions listing the same keys are given together, and one listing none is left out, as
+    its request has none of them. A key whose name holds a placeholder is given up to it, with a `*`
+    (`kms:EncryptionContext:*`, `_open_name`)."""
+    found = {}
+    for document in sorted(documents, key=lambda document: document["Name"]):
+        namespace = document["Name"]
+        if namespace not in namespaces:
+            continue
+        types = {resource["Name"]: resource.get("ConditionKeys") or [] for resource in document.get("Resources", [])}
+        groups = {}
+        for action in document.get("Actions", []):
+            keys = set(action.get("ActionConditionKeys") or ())
+            for resource in action.get("Resources") or ():
+                keys |= {*(resource.get("ConditionKeys") or ()), *types.get(resource["Name"], ())}
+            own = tuple(sorted({_open_name(key) for key in keys if key.lower().startswith(namespace.lower() + ":")}))
+            if own:
+                groups.setdefault(own, []).append(action["Name"])
+        if groups:
+            found[namespace] = [{"keys": list(keys), "actions": sorted(actions)}
+                                for keys, actions in sorted(groups.items())]
     return found
 
 
@@ -14326,6 +14366,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "recordedFormats": used_recorded_formats(operations, merged_formats(formats, path_formats)),
         "policyActions": listed_actions,
         "policyConditionKeys": policy_condition_keys(documents, read_namespaces),
+        "actionConditionKeys": action_condition_keys(documents, read_namespaces),
         "resourceTagKeys": tag_keys,
         "identityPolicyTagKeys": identity_policy_tag_keys(tag_keys),
         "tagKeyFormats": tag_key_formats(formats),
@@ -15160,7 +15201,7 @@ def render(document: dict) -> str:
     """The document with one operation to a line."""
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats", "recordedFormats",
-                "policyActions", "policyConditionKeys",
+                "policyActions", "policyConditionKeys", "actionConditionKeys",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
                 "resourceKeys", "madeResourceKeys", "unlistedResourceKeys", "unlistedResourceKeysBasis",
                 "regionCalledKeys", "inheritedKeys", "inheritedAs",
@@ -15238,7 +15279,8 @@ FOUND_ONLY = {"arnOf", "fixed"}
 def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) -> list[str]:
     """Problems of the actions and condition keys a resource policy of each namespace the file reads may name
     (`policyActions`, `policyConditionKeys`): an action of an unusable name, or acting on a type the namespace has no
-    ARN format for, and a key or the start of one outside its namespace's names."""
+    ARN format for, and a key or the start of one outside its namespace's names; and of the keys each action lists
+    (`actionConditionKeys`): one of another namespace, or an action the namespace does not list or lists twice."""
     actions = document.get("policyActions")
     keys = document.get("policyConditionKeys")
     namespaces = set(document["namespaces"])
@@ -15267,6 +15309,17 @@ def _policy_tables_problems(document: dict, formats: dict[str, dict[str, str]]) 
                            and ":" in "".join(parts) for parts in named["variable"]):
             problems.append(f"policyConditionKeys of {namespace} is not its sorted keys and the sorted parts of each "
                             f"key with a placeholder around its placeholders")
+    listing = document.get("actionConditionKeys")
+    if not isinstance(listing, dict):
+        return [*problems, "actionConditionKeys is not the keys the actions of each namespace list"]
+    for namespace, groups in listing.items():
+        named = [action for group in groups for action in group["actions"]]
+        if set(named) - set(actions.get(namespace, {})) or len(named) != len(set(named)) \
+                or any(not group["keys"] or group["keys"] != sorted(set(group["keys"])) for group in groups) \
+                or not all(re.fullmatch(rf"{re.escape(namespace)}:[^\s$<>{{}}*]+\*?", key, re.IGNORECASE)
+                           for group in groups for key in group["keys"]):
+            problems.append(f"actionConditionKeys of {namespace} is not sorted keys of its own for each of its actions, "
+                            f"an action once")
     return problems
 
 
@@ -16409,6 +16462,8 @@ def main(argv: list[str] | None = None) -> int:
                 untrue.append("policyConditionKeys differ from AWS Service Reference")
         except ValueError as e:
             untrue.append(str(e))
+        if document.get("actionConditionKeys") != action_condition_keys(documents, set(document["namespaces"])):
+            untrue.append("actionConditionKeys differ from AWS Service Reference")
         untrue += verify_route_keys(document, documents)
         untrue += verify_forwarded(document, documents)
         try:
