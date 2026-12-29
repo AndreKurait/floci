@@ -18,6 +18,7 @@ import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -566,7 +567,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         order.verify(deployments).stopBeforeRestore(eq(resource), eq("us-east-1"), any());
         order.verify(deployments).shift(eq(resource), eq("us-east-1"), eq(updated), eq("2"),
                 eq(priorPolicy.get("CodeDeployLambdaAliasUpdate")), any());
-        order.verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", "previous", Map.of("1", 0.25));
+        order.verify(lambda).restoreAlias("us-east-1", "my-fn", "production", "2", "previous", Map.of("1", 0.25));
         order.verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
         verify(lambda, never()).createAlias(any(), any(), any(), any(), any(), any());
     }
@@ -578,7 +579,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         rollBackAnotherAccountsAlias(othersAlias("3"));
 
-        verify(lambda).updateAlias("us-east-1", OTHERS_FUNCTION, "production", "2", null, Map.of());
+        verify(lambda).restoreAlias("us-east-1", OTHERS_FUNCTION, "production", "2", null, Map.of());
         verify(concurrency, times(3)).get("us-east-1", OTHERS_FUNCTION, "production", "000000000000");
         verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
     }
@@ -590,7 +591,7 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         rollBackAnotherAccountsAlias(othersAlias("2"));
 
-        verify(lambda, never()).updateAlias(any(), any(), any(), eq("2"), any(), any());
+        verify(lambda, never()).restoreAlias(any(), any(), any(), any(), any(), any());
         verify(concurrency, times(2)).get("us-east-1", OTHERS_FUNCTION, "production", "000000000000");
         verify(concurrency, never()).put(any(), any(), any(), anyInt(), any());
     }
@@ -642,6 +643,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertEquals(1, failure.getSuppressed().length);
         assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         verify(lambda, never()).updateAlias(any(), any(), any(), any(), any(), any());
+        verify(lambda, never()).restoreAlias(any(), any(), any(), any(), any(), any());
 
         StackResource restored = resource("AWS::Lambda::Alias", "Alias");
         restored.setPhysicalId(ALIAS_ARN);
@@ -652,7 +654,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertTrue(retry.rollbackUpdate(restored, event -> {}));
         verify(deployments).shift(eq(restored), eq("us-east-1"), any(), eq("2"),
                 eq(priorPolicy.get("CodeDeployLambdaAliasUpdate")), any());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
+        verify(lambda).restoreAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
         verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
         assertFalse(restored.getAttributes().containsKey(LambdaAliasDeployment.DEPLOYMENT_ATTR));
     }
@@ -673,7 +675,7 @@ class LambdaVersionAliasCfnProvisionerTest {
         provisioner.provision(resource, aliasProperties(), updateContext(null, null));
         assertTrue(provisioner.rollbackUpdate(resource, event -> {}));
         verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", "changed", Map.of());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
+        verify(lambda).restoreAlias("us-east-1", "my-fn", "production", "2", null, Map.of());
         verify(concurrency).delete("us-east-1", "my-fn", "production", "000000000000");
     }
 
@@ -996,6 +998,10 @@ class LambdaVersionAliasCfnProvisionerTest {
         real.createFunction("us-east-1", new HashMap<>(Map.of("FunctionName", "my-fn", "Runtime", "nodejs20.x",
                 "Role", "arn:aws:iam::000000000000:role/test-role", "Handler", "index.handler",
                 "Timeout", 10, "MemorySize", 256)));
+        for (int version = 1; version <= 3; version++) {
+            real.updateFunctionConfiguration("us-east-1", "my-fn", Map.of("Timeout", 10 + version));
+            real.publishVersion("us-east-1", "my-fn", null);
+        }
         return real;
     }
 
@@ -1102,6 +1108,46 @@ class LambdaVersionAliasCfnProvisionerTest {
         LambdaAlias stored = real.getAlias("us-east-1", "my-fn", "production");
         assertEquals("1", stored.getFunctionVersion());
         assertEquals(Map.of("2", 0.1), stored.getRoutingConfig());
+    }
+
+    @Test
+    void anAliasOnAVersionThatIsNotThereIsRefusedButKeptAndPutBack() throws Exception {
+        String missing = "Function not found: arn:aws:lambda:us-east-1:000000000000:function:my-fn:9";
+        String nowhere = WITHOUT_DESCRIPTION.replace("\"1\"", "\"9\"");
+        LambdaService real = realLambda();
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, missing, () -> deployAlias(real, nowhere));
+        assertEquals(List.of(), real.listAliases("us-east-1", "my-fn"));
+
+        StackResource r = deployAlias(real, WITHOUT_DESCRIPTION);
+        AwsRefusals.assertRefused("ResourceNotFoundException", 404, missing,
+                () -> updateAlias(real, r, WITHOUT_DESCRIPTION, nowhere));
+        assertEquals("1", real.getAlias("us-east-1", "my-fn", "production").getFunctionVersion());
+
+        // What an earlier version took: a later update names it again, and a stack goes back to it either way.
+        real.restoreAlias("us-east-1", "my-fn", "production", "9", null, null);
+        updateAlias(real, r, nowhere, nowhere.replace("0.1", "0.2"));
+        assertEquals(Map.of("2", 0.2), real.getAlias("us-east-1", "my-fn", "production").getRoutingConfig());
+        updateAlias(real, r, nowhere, WITHOUT_DESCRIPTION);
+        assertTrue(new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
+                .rollbackUpdate(r, event -> {}));
+        assertEquals("9", real.getAlias("us-east-1", "my-fn", "production").getFunctionVersion());
+
+        real.updateAlias("us-east-1", "my-fn", "production", "1", null, null);
+        goBack(real, r, WITHOUT_DESCRIPTION, nowhere);
+        assertEquals("9", real.getAlias("us-east-1", "my-fn", "production").getFunctionVersion());
+        real.deleteAlias("us-east-1", "my-fn", "production");
+        goBack(real, r, WITHOUT_DESCRIPTION, nowhere);
+        assertEquals("9", real.getAlias("us-east-1", "my-fn", "production").getFunctionVersion());
+    }
+
+    /** As RollbackStack provisions an alias, one that is gone too. */
+    private void goBack(LambdaService real, StackResource r, String previous, String current) throws Exception {
+        JsonNode before = mapper.readTree(previous);
+        JsonNode after = mapper.readTree(current);
+        new LambdaVersionAliasCfnProvisioner(real, uncheckedFunctions(real), concurrency, deployments)
+                .provision(r, after, new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1",
+                        "000000000000", "my-stack", r.getPhysicalId(), event -> {}, before,
+                        PropertyChanges.between("AWS::Lambda::Alias", true, before, after).goingBack()));
     }
 
     // --- ProvisionedConcurrencyConfig ---
@@ -1240,7 +1286,7 @@ class LambdaVersionAliasCfnProvisionerTest {
                                         WITH_PROVISIONED)));
 
         assertTrue(thrown.getMessage().contains("Init failed for version 4"), thrown.getMessage());
-        verify(lambda).updateAlias("us-east-1", "my-fn", "production", "3", null, Map.of());
+        verify(lambda).restoreAlias("us-east-1", "my-fn", "production", "3", null, Map.of());
         verify(concurrency).put("us-east-1", "my-fn", "production", 2, "000000000000");
         verify(lambda, never()).deleteAlias(any(), any(), any());
     }

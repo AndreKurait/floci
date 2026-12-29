@@ -3886,6 +3886,8 @@ class LambdaServiceTest {
         WarmPool warmPool = mock(WarmPool.class);
         LambdaService guarded = s3BackedService(null, warmPool, new ZipExtractor());
         LambdaFunction fn = guarded.createFunction(REGION, baseRequest("alias-capacity-fn"));
+        guarded.publishVersion(REGION, fn.getFunctionName(), "first");
+        guarded.publishVersion(REGION, fn.getFunctionName(), "second");
         LambdaAlias alias = guarded.createAlias(REGION, fn.getFunctionName(), "live", "1", "original", null);
         AwsException failure = new AwsException("InvalidParameterValueException",
                 "Provisioned Concurrency Configs cannot be applied to unpublished function versions.", 400);
@@ -4203,6 +4205,7 @@ class LambdaServiceTest {
 
     private LambdaAlias aliasWithDescription(String functionName, String description) {
         service.createFunction(REGION, baseRequest(functionName));
+        service.publishVersion(REGION, functionName, null);
         return service.createAlias(REGION, functionName, "live", "1", description, Map.of("2", 0.1));
     }
 
@@ -4295,6 +4298,8 @@ class LambdaServiceTest {
     @Test
     void updateAliasWithoutADescriptionKeepsTheStoredDescription() {
         aliasWithDescription("alias-update-keeps-fn", "kept");
+        service.publishVersion(REGION, "alias-update-keeps-fn", "second");
+        service.publishVersion(REGION, "alias-update-keeps-fn", "third");
 
         service.updateAlias(REGION, "alias-update-keeps-fn", "live", "3", null, null);
 
