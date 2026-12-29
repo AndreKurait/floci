@@ -1,5 +1,6 @@
 package io.floci.aws.services.transcribe;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -9,18 +10,24 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 
-/** A condition on {@code aws:ResourceTag} reads the tags Transcribe keeps on a vocabulary filter. */
+/** What IAM checks for a vocabulary or a vocabulary filter: the ARN with its name, and the tags Transcribe keeps. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class VocabularyResourceTagIamIntegrationTest {
@@ -30,6 +37,9 @@ class VocabularyResourceTagIamIntegrationTest {
 
     @TestHTTPResource("/")
     URI endpoint;
+
+    @Inject
+    VocabularyService vocabularies;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -57,6 +67,43 @@ class VocabularyResourceTagIamIntegrationTest {
                 .body(containsString("AccessDenied"))
                 .body(containsString("not authorized to perform: transcribe:GetVocabularyFilter"));
         transcribe("GetVocabularyFilter", "{\"VocabularyFilterName\":\"" + blue + "\"}", signed).statusCode(200);
+    }
+
+    /**
+     * A name an older Floci stored and AWS refuses, stored here by the service itself, as no request can. The caller
+     * needs a permission for the ARN with that very name.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"old name", "eu-west-1/terms"})
+    void aStoredNameAwsRefusesIsReadAndDeletedOnlyByWhoMay(String label) {
+        String suffix = UUID.randomUUID().toString();
+        String name = label + suffix;
+        vocabularies.create(VocabularyKind.VOCABULARY, name, "en-US",
+                new VocabularyService.Terms(List.of("Los-Angeles"), null, null, null), Map.of());
+        cleanup.register(() -> vocabularies.delete(VocabularyKind.VOCABULARY, name));
+        String user = "names-" + suffix;
+        String iam = auth(ACCOUNT, REGION, "iam");
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, user);
+        String signed = auth(caller.accessKeyId(), REGION, "transcribe");
+        String body = JacksonConfig.jsonMapper().writeValueAsString(Map.of("VocabularyName", name));
+        String arn = "arn:aws:transcribe:us-east-1:" + ACCOUNT + ":vocabulary/";
+
+        allow(iam, user, arn + "terms" + suffix);
+        for (String action : List.of("GetVocabulary", "DeleteVocabulary")) {
+            transcribe(action, body, signed).statusCode(400).body("__type", containsString("AccessDenied"))
+                    .body("message", containsString("transcribe:" + action + " on resource: " + arn + name + " "));
+        }
+        allow(iam, user, arn + name);
+        transcribe("GetVocabulary", body, signed).statusCode(200).body("VocabularyName", equalTo(name));
+        transcribe("DeleteVocabulary", body, signed).statusCode(200);
+        transcribe("GetVocabulary", body, signed).statusCode(400)
+                .body("message", containsString("failed to satisfy constraint"));
+    }
+
+    private void allow(String iam, String user, String resource) {
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, user, "named", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"transcribe:*Vocabulary",
+                "Resource":"%s"}]}""".formatted(resource));
     }
 
     private String filter(String authorization, String team) {
