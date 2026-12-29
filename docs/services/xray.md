@@ -111,7 +111,8 @@ made from them.
 ## Encryption and resource policies
 
 `PutEncryptionConfig` takes the ID, alias or ARN of an enabled symmetric key, `alias/aws/xray` included,
-and answers `UPDATING` as AWS does; the setting is in effect at once. Floci's own store is not encrypted
+and answers `UPDATING` as AWS does; the setting is in effect at once. A key that does not exist, is disabled or is
+pending deletion is refused with `InvalidRequestException` and the setting stays as it was. Floci's own store is not encrypted
 with the key. With [IAM enforcement](iam.md) on, the caller also needs `kms:CreateGrant` and `kms:DescribeKey`
 on the key, through X-Ray (`kms:ViaService`), as the
 [X-Ray developer guide](https://docs.aws.amazon.com/xray/latest/devguide/security_iam_service-with-iam.html#xray-permissions-encryption)
