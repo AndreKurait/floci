@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.Ec2Ipv6Fixtures;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -86,7 +87,7 @@ abstract class RamSharedSubnetFixture {
     }
 
     private String subnet(String vpc, String cidr, String zone, String vpcBlock, int number) {
-        String ipv6 = vpcBlock == null ? null : vpcBlock.replaceFirst("00::/56$", "0" + number + "::/64");
+        String ipv6 = vpcBlock == null ? null : Ec2Ipv6Fixtures.subnetBlock(vpcBlock, number);
         String subnet = ownerEc2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr)
                 .availabilityZone(zone).ipv6CidrBlock(ipv6)).subnet().subnetId();
         cleanup.register(() -> {
