@@ -107,6 +107,11 @@ final class SwfFaults {
         return fault(SwfConstants.DEFAULT_UNDEFINED, field);
     }
 
+    /** A request with more than one of the {@code filters} that exclude each other, each by the name of its type. */
+    static AwsException exclusiveFilters(List<String> filters) {
+        return validation("Cannot specify more than one exclusive filters in the same query: " + filters);
+    }
+
     /**
      * The live service rejects a corrupt {@code nextPageToken} with this exact message rather
      * than returning the first page.

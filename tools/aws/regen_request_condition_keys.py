@@ -206,7 +206,20 @@ it. Two readings say which, and where:
   an account, on a registry's account setting, on a role, a login profile or an identity provider, on a delivery source
   or destination, on a service's quota, on a web ACL's logging or on a resource policy gives its key the member
   fetch_named_member_conditions.py names, whose docstring lists each.
+- `cloudwatch`: a PutInsightRule request is checked with the log groups its rule names, read from the document in
+  `RuleDefinition` (`cloudwatch:requestInsightRuleLogGroups` from `RuleDefinition#LogGroupNames.*`), as
+  fetch_cloudwatch_insight_rule_conditions.py reads the CloudWatch user guide, and a request on managed rules with the
+  resource each is for.
+- `codebuild`: a request on a project or a fleet is checked with its arguments, and one that starts a build with the
+  settings of its project that it overrides (`codebuild:source.buildspec` from `buildspecOverride.given()`), as
+  fetch_codebuild_conditions.py reads the CodeBuild user guide. A key the reference types as a boolean, on an argument
+  that is none, holds whether the request gives it (`given()`).
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
+- `swf`: a request is checked with the parameters the SWF developer guide's API summary says can be constrained on its
+  action: the task list it polls, counts or starts with (`swf:taskList.name`), the workflow or activity type it names,
+  the name, version and default task list one registers, the type or the tag it filters executions by, and each of the
+  first five tags of an execution it starts (`swf:tagList.member.0` from `tagList.at(0)`). The decisions a
+  RespondDecisionTaskCompleted holds, which the guide lists as a pseudo API, are actions of their own (`pseudoActions`).
 
 The table comes from two sources:
 
@@ -253,7 +266,10 @@ whether the first instance of a line is read, as one mailbox, or every one, each
 its `From`, `To`, `Cc`, `Bcc` and `Return-Path`). `keyValues` gives the values a key supports, where the source of its
 operation's parameters lists them (`airflow:ResourceType`'s `DAG`, `Connection` and on) or its row names the member of a
 request that takes them (`rds:DatabaseEngine`, "refer to the engine parameter in CreateDBInstance API"), and `operationActions` the
-action such a source says its operation is authorized as. `keyTypes` gives each key the types
+action such a source says its operation is authorized as. `pseudoActions` gives an action whose request holds entries
+that are actions of their own, each checked with a policy as a request is (SWF's decisions), the list they are in
+(`entries`), each with the member of its attributes that gives each of its keys a value (`actions`), and the global keys
+the source says are not available for one (`notCarried`), as it spells them. `keyTypes` gives each key the types
 the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
 as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
 instead, the one `arnKeyResources` gives in the request resources table's spelling, which the request is checked on
@@ -326,6 +342,8 @@ import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
+import fetch_cloudwatch_insight_rule_conditions
+import fetch_codebuild_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
@@ -361,6 +379,7 @@ import fetch_ses_endpoint_conditions
 import fetch_ses_mail_manager_conditions
 import fetch_ses_sending_conditions
 import fetch_stepfunctions_version_permissions
+import fetch_swf_conditions
 import fetch_sts_conditions
 import fetch_sts_source_identity
 import http_fetch
@@ -382,6 +401,11 @@ REST_PROTOCOLS = ("rest-json", "rest-xml")
 # The last step of a path that holds how many a list of a flat form has, in place of the `*` standing for each of them:
 # its structures (`NodeGroupConfiguration.count()`), or its different values (`PreferredAvailabilityZones.distinct()`).
 COUNT_STEPS = {"count()": "structure", "distinct()": "scalar"}
+# The last step of a path in a JSON or CBOR body that holds whether the request gives what is there
+# (`buildspecOverride.given()`).
+GIVEN_STEP = "." + fetch_codebuild_conditions.GIVEN
+# A step of a member's path to the one element of a list at a place in it, counted from none (`tagList.at(0)`).
+ELEMENT_STEP_RE = fetch_elasticache_conditions.ELEMENT_STEP_RE
 # A `<Member>=<value>` part of a key's format, and a member's place in the format the table writes.
 FORMAT_VALUE_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
@@ -650,6 +674,11 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],
+    "cloudwatch": [{"model": "cloudwatch", "source": fetch_cloudwatch_insight_rule_conditions.OUTPUT,
+                    "fetcher": fetch_cloudwatch_insight_rule_conditions}],
+    "codebuild": [{"model": "codebuild", "source": fetch_codebuild_conditions.OUTPUT,
+                   "fetcher": fetch_codebuild_conditions}],
+    "swf": [{"model": "swf", "source": fetch_swf_conditions.OUTPUT, "fetcher": fetch_swf_conditions}],
     "ses": [{"model": "ses", "source": REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json",
              "fetcher": fetch_ses_sending_conditions},
             {"model": "mailmanager", "source": REPO_ROOT / "tools/aws/sources/ses-mail-manager-condition-keys.json",
@@ -1189,7 +1218,8 @@ VARIABLE_PROTOCOLS = ("json", "rest-json", "smithy-rpc-v2-cbor")
 # The types the reference gives a key that holds a boolean, which is read only from a boolean member, as a key holding
 # an ARN takes no name a member also accepts (`keyTypes`): CodeBuild types `codebuild:source.buildspec` as one, and
 # its page says of the string member it names that the key "supports only the Null operator to check the existence of
-# the API field. It doesn't evaluate the content of the buildspec."
+# the API field. It doesn't evaluate the content of the buildspec." fetch_codebuild_conditions.py says what it is read
+# from.
 BOOLEAN_KEY_TYPES = frozenset({"Bool", "ArrayOfBool"})
 
 
@@ -1948,8 +1978,10 @@ def _stepped(model: dict, shape: str, names: list[str], steps: list[str]) -> str
 
 
 def uncaptured(path: str) -> str:
-    """A member path with each step a variable is filled from (`*()`, `*(<member>)`) as the element step it is, `*`."""
-    return ".".join("*" if step.startswith("*(") else step for step in path.split("."))
+    """A member path with each step a variable is filled from (`*()`, `*(<member>)`), and each to one element of a list
+    by its place (`ELEMENT_STEP_RE`), as the element step it is, `*`."""
+    return ".".join("*" if step.startswith("*(") or ELEMENT_STEP_RE.fullmatch(step) else step
+                    for step in path.split("."))
 
 
 def _named_readable(model: dict, shape: str, path: str, path_labels: bool = False) -> bool:
@@ -1991,7 +2023,8 @@ def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
     (`flat_list_carried`). A list in the query string is its one parameter, repeated. A body the request names a
     member as the whole of (`payload`, S3's CreateBucketConfiguration) is that member: a JSON object of its members,
     or its XML element, which the reader steps over as it does every body's outermost one. A step a variable is filled
-    from keeps its place (`EncryptionContext.*()`), in a JSON or CBOR body, whose steps are the path's own."""
+    from keeps its place (`EncryptionContext.*()`), in a JSON or CBOR body, whose steps are the path's own. A path
+    ending in `GIVEN_STEP` keeps it, after a member of any type of such a body."""
     if "*(" in path:
         carried, member = named_carried(model, shape, uncaptured(path))
         steps = carried.split(".")
@@ -2001,6 +2034,11 @@ def named_carried(model: dict, shape: str, path: str) -> tuple[str, str]:
         return ".".join(steps), member
     protocol = model["metadata"]["protocol"]
     first, _, rest = path.partition(".")
+    if path.endswith(GIVEN_STEP):
+        if protocol not in VARIABLE_PROTOCOLS:
+            raise ValueError(f"{path} asks whether a member is given that no JSON or CBOR body carries")
+        carried, member = carried_member(model, shape, path.removesuffix(GIVEN_STEP), False)
+        return carried + GIVEN_STEP, member
     if rest and model["shapes"][shape].get("payload") == first:
         return named_carried(model, model["shapes"][shape]["members"][first]["shape"], rest)
     carried, member = carried_member(model, shape, path, protocol == "rest-xml")
@@ -2130,8 +2168,8 @@ def _input_member(found: dict, action: str, carried: str, path: str) -> None:
 
 def _input_path(model: dict, shape: str, path: str) -> str:
     """A scalar member's SDK input path, each value of a list, retaining payload and variable-filling steps, and the
-    step that counts a list (`COUNT_STEPS`)."""
-    if path.rpartition(".")[2] in COUNT_STEPS:
+    step that counts a list (`COUNT_STEPS`) or asks whether a member is given (`GIVEN_STEP`)."""
+    if path.rpartition(".")[2] in COUNT_STEPS or path.endswith(GIVEN_STEP):
         return path
     for step in uncaptured(path).split("."):
         spec = model["shapes"][shape]
@@ -2243,11 +2281,17 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                         # A body the request names a member as the whole of is that member, its outermost element or
                         # object, which the reader steps over (`named_carried`): S3's InventoryConfiguration.
                         within, top = rest, model["shapes"][top]["members"][first]["shape"]
+                    # A path a variable is filled from in, or that asks whether a member is given, keeps those steps.
+                    kept = "*(" in path or path.endswith(GIVEN_STEP)
                     try:
                         input_path = _input_path(model, operation["input"]["shape"], path)
-                        carried, shape = carried_member(model, top, within, protocol == "rest-xml")
+                        carried, shape = named_carried(model, top, within) if kept \
+                            else carried_member(model, top, within, protocol == "rest-xml")
                     except KeyError as e:
                         raise ValueError(f"{action} takes {key} from {path}, which its request does not have") from e
+                    if kept:
+                        yield action, key, carried, shape, {carried: input_path}
+                        continue
                     if document and model["shapes"][shape].get("type") not in ("string", "blob"):
                         raise ValueError(f"{action} takes {key} from a document in {path}, which is not a string or "
                                          f"a blob")
@@ -2348,6 +2392,12 @@ def carried_member(model: dict, shape: str, path: str, xml: bool) -> tuple[str, 
     steps = []
     for index, step in enumerate(path.split(".")):
         spec = model["shapes"][shape]
+        if ELEMENT_STEP_RE.fullmatch(step):
+            if xml or spec.get("type") != "list":
+                raise ValueError(f"{path} reaches one element of what is no list of a JSON body")
+            steps.append(step)
+            shape = spec["member"]["shape"]
+            continue
         if step == "*":
             element = spec.get("member") or spec["value"]
             if xml and ("member" not in spec or spec.get("flattened")):
@@ -2571,6 +2621,17 @@ def validate(document: dict) -> list[str]:
               "nodeProperties.nodeRangeProperties.*.container", "ecsProperties.taskProperties.*.containers.*"
               } <= set(nested.get("batch:RegisterJobDefinition", [])):
         problems.append("batch:RegisterJobDefinition does not check each container of its job definition on its own")
+    pseudo = document.get("pseudoActions", {})
+    if not isinstance(pseudo, dict) or any(
+            set(held) != {"entries", "actions", "notCarried"} or not held["actions"]
+            or not all(name.split(":", 1)[0] == action.split(":", 1)[0] and name not in actions
+                       and all(isinstance(path, str) for path in keys.values())
+                       for name, keys in held["actions"].items())
+            or not all(key.startswith("aws:") for key in held["notCarried"]) for action, held in pseudo.items()):
+        problems.append("pseudoActions is not the entries of an action's request that are actions of their own, each "
+                        "with the member giving each of its keys a value")
+    elif "swf:ScheduleActivityTask" not in pseudo.get("swf:RespondDecisionTaskCompleted", {}).get("actions", {}):
+        problems.append("swf:RespondDecisionTaskCompleted does not check each of its decisions on its own")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     member_values = document.get("memberValues", {})
@@ -2751,6 +2812,27 @@ def _reference(namespace: str, source_dir: Path | None) -> dict:
     return json.loads(http_fetch.get(url(namespace), headers={"Accept": "application/json"}, timeout=30))
 
 
+def with_undefined_keys(namespace: str, reference: dict) -> dict:
+    """The Service Reference of a namespace with each key it does not define that a vendored page conditions an operation
+    on (`undefined`, the types of the key's values), on the actions of those operations: the CloudWatch user guide's
+    policy on PutInsightRule with `cloudwatch:requestInsightRuleLogGroupARNs`. Refused once the reference defines the key,
+    which then says itself which actions take it."""
+    added = {entry["key"]: entry for vendored in CONDITION_SOURCES.get(namespace, ())
+             for entry in json.loads(vendored["source"].read_text(encoding="utf-8")).get("keys", ())
+             if "undefined" in entry}
+    defined = {key["Name"].lower() for key in reference.get("ConditionKeys", ())}
+    if both := sorted(key for key in added if key.lower() in defined):
+        raise ValueError(f"the Service Reference defines {', '.join(both)}, which a vendored page says it does not")
+    if not added:
+        return reference
+    return {**reference,
+            "ConditionKeys": [*reference.get("ConditionKeys", ()),
+                              *({"Name": key, "Types": entry["undefined"]} for key, entry in added.items())],
+            "Actions": [{**action, "ActionConditionKeys": [*(action.get("ActionConditionKeys") or ()), *(
+                key for key, entry in added.items() if action["Name"] in entry["request"])]}
+                        for action in reference["Actions"]]}
+
+
 @functools.cache
 def _model(data: Path, client: str) -> dict:
     return load_model(latest_model_dir(data, client))
@@ -2828,7 +2910,7 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
     for namespace in wanted:
         if namespace in skipped:
             continue
-        reference = references[namespace] = _reference(namespace, source_dir)
+        reference = references[namespace] = with_undefined_keys(namespace, _reference(namespace, source_dir))
         loaded[namespace] = _models(data, namespace)
         taken = action_keys(namespace, reference, loaded[namespace])
         actions.update(taken)
@@ -4011,8 +4093,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                     _input_member(inputs, action, carried, path)
             for action, paths in member_shapes(namespace, model, actions, client).items():
                 shapes.setdefault(action, {}).update(paths)
-                types.setdefault(action, {}).update({path: model["shapes"][shape]["type"]
-                                                     for path, shape in paths.items()})
+                types.setdefault(action, {}).update({
+                    path: "boolean" if path.endswith(GIVEN_STEP) else model["shapes"][shape]["type"]
+                    for path, shape in paths.items()})
             for action, keys in read.items():
                 _read_in(protocols, read_apis, action, model, [path for paths in keys.values() for path in paths])
                 for key, paths in keys.items():
@@ -4260,7 +4343,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                              for key, form in sorted(SERVICES[namespace]["forms"].items())
                              if any(key in keys for keys in actions.values())},
             "memberHeaders": headers, "keyValues": key_values(actions, data),
-            "operationActions": operation_actions(actions)}, provenance
+            "operationActions": operation_actions(actions),
+            "pseudoActions": pseudo_actions()}, provenance
 
 
 # A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
@@ -4282,7 +4366,8 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
     field of each entry. The IAM User Guide: "Single-valued condition context keys have at most one value in the
     request context", and "Condition keys with the ArrayOf data type prefix are multivalued condition keys", so such a
     key is checked once for each entry (RegisterTaskDefinition's `ecs:privileged`, from
-    `containerDefinitions.*.privileged`). None for an action whose list's fields are one key's several values alone
+    `containerDefinitions.*.privileged`), but for one that asks whether any entry gives a member (`GIVEN_STEP`), which has
+    one answer for the request. None for an action whose list's fields are one key's several values alone
     (CodeBuild's `secondaryArtifacts.*.location`, a list of values in the reference), nor for one whose single-valued
     keys are read from the entries of two lists (CreateEndpointConfig's variants and shadow variants), which the
     evaluator compares each value of on its own. Refused where two clients of the action give it different lists."""
@@ -4295,7 +4380,7 @@ def entry_lists(members: dict[str, dict[str, list[str]]], data: Path,
             continue
         single = {matched.group("list") for key, paths in keys.items()
                   if (key_types or {}).get(key) and not listed(key_types[key])
-                  for path in paths if (matched := ENTRY_FIELD_RE.match(path))}
+                  for path in paths if not path.endswith(GIVEN_STEP) and (matched := ENTRY_FIELD_RE.match(path))}
         if len(single) > 1:
             continue
         for model in _models(data, namespace).values():
@@ -4602,6 +4687,11 @@ def names_member(action: str, model: dict, names: list[str]) -> str:
     if len(found) != 1:
         raise ValueError(f"{action}'s request has {len(found)} members holding {', '.join(names)}, not one")
     return carried_member(model, shape, found[0], model["metadata"]["protocol"] == "rest-xml")[0]
+
+
+def pseudo_actions() -> dict[str, dict]:
+    """What each action's request holds that a vendored page says is an action of its own (`pseudoActions`)."""
+    return json.loads(fetch_swf_conditions.OUTPUT.read_text(encoding="utf-8"))["pseudoActions"]
 
 
 def operation_actions(actions: dict[str, list[str]]) -> dict[str, str]:

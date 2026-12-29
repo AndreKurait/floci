@@ -290,6 +290,8 @@ changing stored tags. An empty map is valid; keys omitted from a request stay un
 
 ## KMS keys {#kms-keys}
 
+### Memories {#memory-kms-keys}
+
 `CreateMemory` uses the key in `encryptionKeyArn` when it makes the memory, and so does a stack's
 `AWS::BedrockAgentCore::Memory`. A disabled or asymmetric key is refused as on AWS, with
 `400 ValidationException` "Validation failed during CreateMemory: Provided encryption key <arn> is
@@ -310,6 +312,37 @@ policy that limits either, such as one with `kms:GrantOperations`, allows nothin
 
 Floci checks the key when the memory is created, and not again. It makes no grant on the key and does not
 encrypt the memory's events with it.
+
+### Gateways {#gateway-kms-keys}
+
+`CreateGateway` uses the key in `kmsKeyArn` when it makes the gateway, and so does a stack's
+`AWS::BedrockAgentCore::Gateway`. A disabled or asymmetric key and one pending deletion are refused as on
+AWS, with `403 AccessDeniedException` and the reason AWS KMS gives, such as "<arn> is disabled.", and no
+gateway is kept. Floci answers alike for a key that does not exist or is in another region.
+
+With IAM enforcement on, the gateway's role needs the permissions that the
+[developer guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway-encryption.html)
+lists for "the gateway service role": `kms:GenerateDataKey`, `kms:DescribeKey`, `kms:Decrypt` and
+`kms:CreateGrant`. Whoever creates the gateway needs none of them. A missing one is a
+`400 ValidationException` "Failed to encrypt data with the Gateway encryption key, User: ... is not
+authorized to perform: ...". So is a role that does not trust `bedrock-agentcore.amazonaws.com`, with
+"Gateway service is not authorized to perform AssumeRole on Gateway role".
+
+The requests carry what the guide's example key policy limits them by:
+
+- `kms:ViaService` is `bedrock-agentcore.<region>.amazonaws.com`.
+- `kms:EncryptionContext:aws:bedrock-agentcore-gateway:arn` is the gateway's ARN, except for
+  `kms:DescribeKey`. The gateway's ID ends in random characters, so a policy for a gateway that does not
+  exist yet needs a wildcard, such as `gateway/my-gateway-*`.
+- The grant has the `kms:GrantConstraintType` `EncryptionContextSubset` and the `kms:GrantOperations`
+  `Decrypt` and `GenerateDataKey`. The guide does not say who the grant is for, so a policy that limits
+  its grantee or its retiring principal allows nothing here.
+
+`UpdateGateway` checks the same when it gives the gateway another key or another role for its key. The
+guide says that an update can encrypt a gateway, but not what an update that changes neither asks for:
+Floci then asks for nothing. When a stack's update is rolled back, the gateway gets the key it had, also
+when that key is disabled by then. Floci makes no grant on the key and does not encrypt the gateway's
+configuration with it.
 
 ## CloudFormation
 

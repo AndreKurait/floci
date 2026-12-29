@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.elb.model.ClassicListener;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RealClassicElbDataPlaneProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -209,12 +210,12 @@ class ElbClassicDataPlaneIntegrationTest {
                 String body = client.request(new RequestOptions()
                         .setServer(SocketAddress.inetSocketAddress(port, "127.0.0.1"))
                         .setHost(host).setPort(listenerPort).setMethod(HttpMethod.GET).setURI("/authority"))
-                        .compose(request -> request.authority(HostAndPort.create(host, listenerPort)).send())
-                        .compose(response -> {
+                        .compose(request -> ClientAnswers.answer(
+                                request.authority(HostAndPort.create(host, listenerPort)), response -> {
                             assertEquals(HttpVersion.HTTP_2, response.version());
                             assertEquals(200, response.statusCode());
                             return response.body();
-                        }).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).toString();
+                        })).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS).toString();
                 assertEquals("native-backend", body);
                 // The HTTP/2 client omits the default port from :authority, but preserves other ports.
                 String authority = listenerPort == 80 ? host : host + ":" + listenerPort;

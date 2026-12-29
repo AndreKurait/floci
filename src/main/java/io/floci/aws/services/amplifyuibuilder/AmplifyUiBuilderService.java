@@ -355,7 +355,12 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     /** The body of {@code operation}, its member {@code member}, checked and without what the model does not name. */
     static ObjectNode checked(String operation, String member, ObjectNode request, JsonNode body) {
-        request.set(member, JsonNodes.withoutNulls(body));
+        JsonNode given = JsonNodes.withoutNulls(body);
+        if (given instanceof ObjectNode content && body.hasNonNull("tags")) {
+            // A map: a null in it is a value, which the check refuses.
+            content.set("tags", body.path("tags"));
+        }
+        request.set(member, given);
         AmplifyUiBuilderRequestShapes.check(operation, request);
         return (ObjectNode) AmplifyUiBuilderRequestShapes.modeled(operation, request).path(member);
     }

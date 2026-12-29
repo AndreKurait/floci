@@ -38,7 +38,7 @@ class BackupPlanConcurrencyTest {
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(3600);
         BackupService service = new BackupService(storage, config, new RegionResolver("eu-west-2", account),
                 JacksonConfig.jsonMapper(), mock(SnsService.class), allowing(BackupTopicAccess.class),
-                mock(BackupVaultKeys.class));
+                mock(BackupVaultKeys.class), mock(BackupSourceTags.class));
         CountDownLatch writing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try {

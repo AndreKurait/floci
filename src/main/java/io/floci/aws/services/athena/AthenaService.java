@@ -982,11 +982,16 @@ public class AthenaService {
                     .map(DataCatalog::getTags)
                     .orElse(null);
         }
+        return tagsByKey(tags);
+    }
+
+    /** {@code tags} as a condition on a resource's tags reads them: by key, one without a value with an empty one. */
+    static Map<String, String> tagsByKey(List<WorkGroupTag> tags) {
         Map<String, String> byKey = new LinkedHashMap<>();
         if (tags != null) {
             for (WorkGroupTag tag : tags) {
-                if (tag.getKey() != null && tag.getValue() != null) {
-                    byKey.put(tag.getKey(), tag.getValue());
+                if (tag != null && tag.getKey() != null) {
+                    byKey.put(tag.getKey(), Objects.requireNonNullElse(tag.getValue(), ""));
                 }
             }
         }

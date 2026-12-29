@@ -59,7 +59,8 @@ import java.util.function.Predicate;
  * key value store, distribution tenant or connection group a name names, the tenant a domain and the group a routing
  * endpoint is of, and the tags of any resource it tags; Batch, for the job definition revision a reference
  * resolves to and the tags of a compute environment, a job queue, a job definition or a job; AppSync, for the tags of a
- * GraphQL API or a custom domain name; Backup, for the tags of a backup vault or a backup plan; ECS, for the revision a
+ * GraphQL API or a custom domain name; Backup, for the tags of a backup vault, a backup plan or a recovery point; ECS,
+ * for the revision a
  * task definition reference resolves to, its default cluster and the tags of a cluster, a task definition, a service, a capacity
  * provider, a task or a container instance; ACM, for the tags and the key pair origin of a certificate; Firehose, for
  * the tags of a delivery stream; Cognito, for the tags of a user pool or an identity pool; OpenSearch, for the tags of
@@ -413,10 +414,6 @@ public interface StoredResourceArns {
     }
 
     /**
-     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
-     * a value as an empty one, as a resource-tag condition key reads it.
-     */
-    /**
      * The value a request gives a variable the table names {@code Encoded} and a botocore shape's name, as the service
      * writes it into its ARNs: by default percent-encoded as RFC 3986 encodes a URI's path, every byte but its
      * unreserved characters and {@code /}, its hex digits in upper case. A service whose ARNs encode it otherwise
@@ -453,6 +450,10 @@ public interface StoredResourceArns {
         return kept.isEmpty() ? Optional.of(false) : kept.filter(named).map(resource -> true);
     }
 
+    /**
+     * {@code tags} as {@link #storedTags} answers them: in their order, a copy the caller may keep, and a tag without
+     * a value as an empty one, as a resource-tag condition key reads it.
+     */
     static Map<String, String> withEmptyValues(Map<String, String> tags) {
         Map<String, String> copy = new LinkedHashMap<>();
         tags.forEach((key, value) -> copy.put(key, value == null ? "" : value));

@@ -447,7 +447,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
         return new CognitoService(storageFactory, config, new RegionResolver("us-east-1", "000000000000"),
                 null, mock(AcmService.class), null, null, null, Clock.systemUTC(), null, null, null, null,
-                null);
+                null, null, null);
     }
 
     private static String declared(String template, String poolId) {
@@ -470,7 +470,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
     @Test
     void groupDescriptionDroppedFromTheTemplateIsClearedOnUpdate() throws Exception {
         CognitoService real = realCognito();
-        String poolId = real.createUserPool(Map.of("PoolName", "drop-pool"), "us-east-1").getId();
+        String poolId = real.createUserPool(Map.of("PoolName", "drop-pool"), "us-east-1", null).getId();
         String before = declared(WITH_DESCRIPTION, poolId);
         StackResource r = deployGroup(real, before);
         assertEquals("orig", real.getGroup(poolId, "admin").getDescription());
@@ -483,7 +483,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
     @Test
     void changedGroupDescriptionStillApplies() throws Exception {
         CognitoService real = realCognito();
-        String poolId = real.createUserPool(Map.of("PoolName", "change-pool"), "us-east-1").getId();
+        String poolId = real.createUserPool(Map.of("PoolName", "change-pool"), "us-east-1", null).getId();
         String before = declared(WITH_DESCRIPTION, poolId);
         StackResource r = deployGroup(real, before);
 
@@ -495,7 +495,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
     @Test
     void emptyGroupDescriptionIsStoredAsGivenAndALaterDropClearsIt() throws Exception {
         CognitoService real = realCognito();
-        String poolId = real.createUserPool(Map.of("PoolName", "empty-pool"), "us-east-1").getId();
+        String poolId = real.createUserPool(Map.of("PoolName", "empty-pool"), "us-east-1", null).getId();
         String before = declared(WITH_DESCRIPTION, poolId);
         StackResource r = deployGroup(real, before);
         String empty = before.replace("\"orig\"", "\"\"");
@@ -510,7 +510,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
     @Test
     void groupDescriptionSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
         CognitoService real = realCognito();
-        String poolId = real.createUserPool(Map.of("PoolName", "outside-pool"), "us-east-1").getId();
+        String poolId = real.createUserPool(Map.of("PoolName", "outside-pool"), "us-east-1", null).getId();
         String before = declared(WITHOUT_DESCRIPTION, poolId);
         StackResource r = deployGroup(real, before);
         real.updateGroup(poolId, "admin", "outside", null, null);
@@ -525,7 +525,7 @@ class CognitoUserPoolGroupCfnProvisionerTest {
     @Test
     void droppingTheGroupDescriptionKeepsThePrecedenceAndTheRoleArn() throws Exception {
         CognitoService real = realCognito();
-        String poolId = real.createUserPool(Map.of("PoolName", "others-pool"), "us-east-1").getId();
+        String poolId = real.createUserPool(Map.of("PoolName", "others-pool"), "us-east-1", null).getId();
         String before = declared(WITH_DESCRIPTION, poolId);
         StackResource r = deployGroup(real, before);
 

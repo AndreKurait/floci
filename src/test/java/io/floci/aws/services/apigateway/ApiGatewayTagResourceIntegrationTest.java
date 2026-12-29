@@ -63,6 +63,21 @@ class ApiGatewayTagResourceIntegrationTest {
         given().pathParam("apiId", apiId).when().delete("/restapis/{apiId}").then().statusCode(202);
     }
 
+    /** Every create reads its tags alike: a stage has a tag given as a number too, with its text. */
+    @Test
+    void aStageHasATagThatIsGivenAsANumber() {
+        String api = "/restapis/" + given().contentType(ContentType.JSON).body("{\"name\":\"numbered-stage-tag\"}")
+                .when().post("/restapis").then().statusCode(201).extract().path("id");
+        String deployment = given().contentType(ContentType.JSON).body("{}")
+                .when().post(api + "/deployments").then().statusCode(201).extract().path("id");
+
+        given().contentType(ContentType.JSON)
+                .body("{\"stageName\":\"beta\",\"deploymentId\":\"" + deployment + "\",\"tags\":{\"cost\":7}}")
+                .when().post(api + "/stages").then().statusCode(201).body("tags.cost", equalTo("7"));
+
+        given().when().delete(api).then().statusCode(202);
+    }
+
     @Test
     void arnWithAnAccountSegmentIsRejectedForEveryTagOperation() {
         String apiId = given()

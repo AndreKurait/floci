@@ -22,6 +22,7 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -57,7 +58,13 @@ public class CognitoJsonHandler {
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /** As {@link #handle(String, JsonNode, String, Caller)}, for nobody, whom IAM enforcement lets use no KMS key. */
+    Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, null);
+    }
+
+    /** @param caller who uses the KMS key of a user pool's custom sender triggers */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         // Every operation naming a UserPoolId is signed for the caller's region, except the unsigned
         // UpdateAuthEventFeedback, whose region Floci cannot know.
         if (region != null && request.hasNonNull("UserPoolId") && !"UpdateAuthEventFeedback".equals(action)) {
@@ -74,10 +81,10 @@ public class CognitoJsonHandler {
             }
         }
         return switch (action) {
-            case "CreateUserPool" -> handleCreateUserPool(request, region);
+            case "CreateUserPool" -> handleCreateUserPool(request, region, caller);
             case "DescribeUserPool" -> handleDescribeUserPool(request);
             case "ListUserPools" -> handleListUserPools(request);
-            case "UpdateUserPool" -> handleUpdateUserPool(request, region);
+            case "UpdateUserPool" -> handleUpdateUserPool(request, region, caller);
             case "AddCustomAttributes" -> handleAddCustomAttributes(request);
             case "TagResource" -> handleTagResource(request);
             case "UntagResource" -> handleUntagResource(request);
@@ -188,10 +195,10 @@ public class CognitoJsonHandler {
         };
     }
 
-    private Response handleCreateUserPool(JsonNode request, String region) {
+    private Response handleCreateUserPool(JsonNode request, String region, Caller caller) {
         REQUIRED.check("CreateUserPool", request::hasNonNull);
         Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
-        UserPool pool = service.createUserPool(reqMap, region);
+        UserPool pool = service.createUserPool(reqMap, region, caller);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
         return Response.ok(response).build();
@@ -213,10 +220,10 @@ public class CognitoJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateUserPool(JsonNode request, String region) {
+    private Response handleUpdateUserPool(JsonNode request, String region, Caller caller) {
         REQUIRED.check("UpdateUserPool", request::hasNonNull);
         Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
-        UserPool pool = service.updateUserPool(reqMap, region);
+        UserPool pool = service.updateUserPool(reqMap, region, caller);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
         return Response.ok(response).build();
@@ -1424,6 +1431,12 @@ public class CognitoJsonHandler {
             node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(p.getUserAttributeUpdateSettings()));
         }
         node.put("UserPoolTier", p.getUserPoolTier() != null ? p.getUserPoolTier() : "ESSENTIALS");
+        ObjectNode key = node.putObject("KeyConfiguration");
+        if (p.getAtRestKeyArn() == null) {
+            key.put("KeyType", CognitoService.AWS_OWNED_KEY);
+        } else {
+            key.put("KeyType", CognitoService.CUSTOMER_MANAGED_KEY).put("KmsKeyArn", p.getAtRestKeyArn());
+        }
 
         return node;
     }

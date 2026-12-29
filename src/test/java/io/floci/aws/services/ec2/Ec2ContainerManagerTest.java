@@ -61,6 +61,8 @@ import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.core.common.docker.UserDataPipeline;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.autoscaling.AutoScalingGroupFixtures;
 import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -72,6 +74,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
@@ -121,6 +124,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -128,6 +132,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -135,6 +140,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
@@ -4665,6 +4671,388 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void anInstanceIsRunningBeforeItsImageBoots() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-running-first");
+        List<String> events = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            events.add("guest boots, " + instance.getState().getName());
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> events.add("volumes, " + instance.getState().getName()),
+                () -> events.add("launched, " + instance.getState().getName()));
+
+        awaitUntil(() -> events.size() == 3, Duration.ofSeconds(2));
+        assertEquals(List.of("volumes, pending", "guest boots, running", "launched, running"), events);
+    }
+
+    @Test
+    void aStopThatSeesTheInstanceRunningWaitsUntilItsImageBooted() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-stopped-before-its-boot");
+        CountDownLatch booting = new CountDownLatch(1);
+        CountDownLatch boot = new CountDownLatch(1);
+        List<String> events = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            booting.countDown();
+            assertTrue(boot.await(5, TimeUnit.SECONDS));
+            events.add("booted");
+            return null;
+        });
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
+        when(stop.exec()).thenAnswer(invocation -> {
+            events.add("stopped");
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2");
+        assertTrue(booting.await(2, TimeUnit.SECONDS));
+        assertEquals("running", instance.getState().getName());
+        harness.manager.stop(instance);
+        boot.countDown();
+
+        awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of("booted", "stopped"), events);
+        assertNull(instance.getStateReasonCode(), "The launch itself did not fail");
+    }
+
+    @Test
+    void anImageThatCannotBootEndsItsInstance() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-no-boot");
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any()))
+                .thenThrow(new IllegalStateException("no such device"));
+        AtomicBoolean launched = new AtomicBoolean();
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                null, () -> launched.set(true));
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals("Server.InternalError", instance.getStateReasonCode());
+        assertNull(instance.getDockerContainerId());
+        assertFalse(launched.get());
+        verify(harness.lifecycleManager).removeIfExistsStrict(TEST_CONTAINER_ID);
+        verify(harness.lifecycleManager).removeIfExistsStrict(TEST_HELPER_ID);
+    }
+
+    @Test
+    void launchesWhoseInstancesAreStoppedWhilePendingLeaveTheirWorkersFree() throws Exception {
+        ThreadPoolExecutor workers = Ec2ContainerManager.createLaunchExecutor(1);
+        int launches = workers.getCorePoolSize();
+        LaunchHarness harness = launchHarness(workers, Duration.ofMinutes(30));
+        AtomicInteger created = new AtomicInteger();
+        when(harness.lifecycleManager.create(any(ContainerSpec.class)))
+                .thenAnswer(invocation -> "guest-" + created.incrementAndGet());
+        when(harness.lifecycleManager.isContainerRunning(anyString())).thenReturn(true);
+        when(harness.dockerClient.stopContainerCmd(anyString())).thenReturn(mock(StopContainerCmd.class, RETURNS_SELF));
+        CountDownLatch pending = new CountDownLatch(launches);
+
+        for (int i = 0; i < launches; i++) {
+            Instance instance = instance("i-stopped-while-pending-" + i);
+            harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                    null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                    () -> {
+                        pending.countDown();
+                        try {
+                            assertTrue(pending.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                        harness.manager.stop(instance);
+                    }, null);
+        }
+
+        assertTrue(pending.await(5, TimeUnit.SECONDS));
+        workers.submit(() -> { }).get(10, TimeUnit.SECONDS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStopOfAPendingInstanceIsCarriedOutOnceItsGuestHasBooted(boolean imageRuntime) throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        inspects(harness.dockerClient, TEST_CONTAINER_ID, inspectResponse("192.168.215.42"));
+        Instance instance = instance("i-stopped-while-pending");
+        instance.setUserData("#!/bin/sh\necho ready\n");
+        List<String> events = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            events.add("booted");
+            return null;
+        });
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
+        when(stop.exec()).thenAnswer(invocation -> {
+            events.add("stopped");
+            return null;
+        });
+        Set<String> stored = ConcurrentHashMap.newKeySet();
+        harness.manager.setPersister(saved -> stored.add(saved.getState().getName()));
+
+        harness.manager.launch(instance, imageRuntime ? new ResolvedAmiImage("example/image:1", "image", false, null)
+                        : ResolvedAmiImage.minimal("ubuntu:24.04"),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    assertEquals("stopping", instance.getState().getName());
+                }, null);
+
+        awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of("booted", "stopped"), events);
+        assertFalse(stored.contains("running"), stored.toString());
+        verify(harness.streamingDockerClient, never()).execStartCmd("userdata-exec");
+
+        StartContainerCmd start = mock(StartContainerCmd.class);
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenReturn(start);
+        harness.manager.start(instance);
+
+        verify(harness.streamingDockerClient, timeout(5000)).execStartCmd("userdata-exec");
+        assertEquals("running", instance.getState().getName());
+        assertFalse(instance.isUserDataDue());
+    }
+
+    @Test
+    void aStartThatOvertakesTheStopOfAPendingInstanceLeavesItToItsLaunch() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-stopped-and-started");
+        instance.setAssociatePublicIp(true);
+        AtomicBoolean launched = new AtomicBoolean();
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    instance.setPublicIpAddress(null);
+                    harness.manager.start(instance);
+                    assertEquals("pending", instance.getState().getName());
+                }, () -> launched.set(true));
+
+        awaitUntil(launched::get, Duration.ofSeconds(5));
+        assertEquals("running", instance.getState().getName());
+        assertEquals("127.0.0.1", instance.getPublicIpAddress());
+        verify(harness.dockerClient, never()).startContainerCmd(TEST_CONTAINER_ID);
+        verify(harness.dockerClient, never()).stopContainerCmd(TEST_CONTAINER_ID);
+    }
+
+    @Test
+    void aStartThatOvertakesTheStopWhileTheGuestBootsLetsTheLaunchGoOn() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-started-at-its-boot");
+        instance.setAssociatePublicIp(true);
+        List<String> attached = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            assertEquals("stopping", instance.getState().getName());
+            harness.manager.start(instance);
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    harness.manager.stop(instance);
+                    instance.setPublicIpAddress(null);
+                }, () -> attached.add(instance.getState().getName()));
+
+        awaitUntil(() -> attached.contains("running"), Duration.ofSeconds(5));
+        assertEquals(List.of("pending", "running"), attached);
+        assertEquals("running", instance.getState().getName());
+        assertEquals("127.0.0.1", instance.getPublicIpAddress());
+        verify(harness.dockerClient, never()).startContainerCmd(TEST_CONTAINER_ID);
+        verify(harness.dockerClient, never()).stopContainerCmd(TEST_CONTAINER_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void anInstanceEndedAsItsGuestBootsKeepsNoPublicAddress(boolean stop, boolean whileBooting) throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.dockerClient.stopContainerCmd(anyString())).thenReturn(mock(StopContainerCmd.class, RETURNS_SELF));
+        Instance instance = instance("i-ended-at-its-boot");
+        instance.setAssociatePublicIp(true);
+        Runnable end = () -> {
+            assertEquals("running", instance.getState().getName());
+            assertEquals("127.0.0.1", instance.getPublicIpAddress());
+            if (stop) {
+                harness.manager.stop(instance);
+            } else {
+                harness.manager.terminate(instance);
+            }
+            instance.setPublicIpAddress(null);
+        };
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            if (whileBooting) {
+                end.run();
+            }
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                null, whileBooting ? null : end);
+
+        List<String> ended = stop ? List.of("stopped") : List.of("shutting-down", "terminated");
+        awaitUntil(() -> ended.contains(instance.getState().getName()) && !harness.manager.isLaunching(instance),
+                Duration.ofSeconds(10));
+        assertNull(instance.getPublicIpAddress());
+    }
+
+    @Test
+    void aStoppedLaunchWhoseGuestCannotBootFails() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-stopped-no-boot");
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any()))
+                .thenThrow(new IllegalStateException("no such device"));
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> harness.manager.stop(instance), null);
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals("Server.InternalError", instance.getStateReasonCode());
+    }
+
+    @Test
+    void anAutoScalingGroupKeepsAnInstanceWhoseGuestIsStillToStart() throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.lifecycleManager.create(any(ContainerSpec.class))).thenReturn("guest-slow", "guest-quick");
+        InspectContainerCmd inspect = harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID);
+        when(harness.dockerClient.inspectContainerCmd(anyString())).thenReturn(inspect);
+        CountDownLatch slowGuestStarts = new CountDownLatch(1);
+        Set<String> started = ConcurrentHashMap.newKeySet();
+        when(harness.lifecycleManager.startCreated(anyString(), any())).thenAnswer(invocation -> {
+            String containerId = invocation.getArgument(0);
+            if ("guest-slow".equals(containerId)) {
+                assertTrue(slowGuestStarts.await(10, TimeUnit.SECONDS));
+            }
+            started.add(containerId);
+            return null;
+        });
+        when(harness.lifecycleManager.isContainerRunning(anyString()))
+                .thenAnswer(invocation -> started.contains(invocation.<String>getArgument(0)));
+        when(harness.lifecycleManager.probeContainer(anyString()))
+                .thenAnswer(invocation -> started.contains(invocation.<String>getArgument(0))
+                        ? ContainerLiveness.RUNNING : ContainerLiveness.NOT_RUNNING);
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service ec2 = serviceOver(harness.manager, instances);
+
+        for (String id : List.of("i-slow", "i-quick")) {
+            Instance instance = instance(id);
+            instance.setRegion("us-east-1");
+            instances.putForAccount("000000000000", "us-east-1::" + id, instance);
+            harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                    null, "us-east-1");
+            awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        }
+        awaitUntil(() -> started.contains("guest-quick"), Duration.ofSeconds(5));
+        Supplier<List<String>> group = AutoScalingGroupFixtures.launchedGroup(ec2, "i-slow", "i-quick");
+
+        assertEquals(List.of("i-slow", "i-quick"), group.get());
+        assertEquals(List.of("i-slow", "i-quick"), group.get());
+        assertEquals(ContainerLiveness.UNKNOWN, ec2.instanceContainerLiveness("i-slow"));
+        assertFalse(ec2.isInstanceContainerRunning("000000000000", "i-slow"));
+
+        slowGuestStarts.countDown();
+        awaitUntil(() -> ec2.instanceContainerLiveness("i-slow") == ContainerLiveness.RUNNING, Duration.ofSeconds(5));
+        assertEquals(List.of("i-slow", "i-quick"), group.get());
+
+        started.remove("guest-slow");
+        assertEquals(ContainerLiveness.NOT_RUNNING, ec2.instanceContainerLiveness("i-slow"));
+    }
+
+    @Test
+    void whoeverWaitsForALaunchWaitsForItsGuestToStart() throws Exception {
+        LaunchHarness harness = launchHarness();
+        CountDownLatch guestStarts = new CountDownLatch(1);
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            assertTrue(guestStarts.await(10, TimeUnit.SECONDS));
+            return null;
+        });
+        Ec2Service ec2 = serviceOver(harness.manager, AccountAwareStorageBackend.inMemory("000000000000"));
+        Instance instance = instance("i-slow-boot");
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-east-1");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+
+        CompletableFuture<Void> waiter = CompletableFuture.runAsync(() -> ec2.awaitContainerLaunch(instance));
+        assertThrows(TimeoutException.class, () -> waiter.get(300, TimeUnit.MILLISECONDS));
+
+        guestStarts.countDown();
+        waiter.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void aLaunchWhoseGuestCannotStartFailsForWhoeverWaitsForIt() throws Exception {
+        LaunchHarness harness = launchHarness();
+        CountDownLatch waits = new CountDownLatch(1);
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            assertTrue(waits.await(10, TimeUnit.SECONDS));
+            throw new IllegalStateException("exec: \"/start\": no such file or directory");
+        });
+        Ec2Service ec2 = serviceOver(harness.manager, AccountAwareStorageBackend.inMemory("000000000000"));
+        Instance instance = instance("i-no-program");
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-east-1");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        CompletableFuture<Void> waiter = CompletableFuture.runAsync(() -> ec2.awaitContainerLaunch(instance));
+
+        waits.countDown();
+
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> waiter.get(10, TimeUnit.SECONDS));
+        assertTrue(failed.getCause().getMessage().contains("terminated during launch"), failed.getCause().getMessage());
+    }
+
+    private static Ec2Service serviceOver(Ec2ContainerManager manager, AccountAwareStorageBackend<Instance> instances) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        return new Ec2Service(config, manager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory("000000000000").withStore("ec2-instances.json", instances));
+    }
+
+    @Test
+    void anInstanceWhoseDaemonLeavesAtItsBootRunsWithoutAFailureReason() throws Exception {
+        LaunchHarness harness = launchHarness();
+        PingCmd ping = mock(PingCmd.class);
+        when(harness.dockerClient.pingCmd()).thenReturn(ping);
+        doNothing().doThrow(new RuntimeException("No such file or directory")).when(ping).exec();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any()))
+                .thenThrow(new RuntimeException("No such file or directory"));
+        Instance instance = instance("i-daemon-gone-at-boot");
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2");
+
+        awaitUntil(() -> mockingDetails(ping).getInvocations().size() == 2, Duration.ofSeconds(5));
+        assertEquals("running", instance.getState().getName());
+        assertNull(instance.getStateReasonCode());
+    }
+
+    @Test
+    void aGuestWhoseDevicesAreMadeInItsContainerBootsBeforeItsInstanceIsRunning() throws Exception {
+        LaunchHarness harness = launchHarness();
+        when(harness.config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        when(harness.config.services().ec2().privileged()).thenReturn(true);
+        Instance instance = instance("i-raw-devices");
+        List<String> events = new CopyOnWriteArrayList<>();
+        when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+            events.add("guest boots, " + instance.getState().getName());
+            return null;
+        });
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-west-2", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> events.add("volumes, " + instance.getState().getName()), null);
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        assertEquals(List.of("guest boots, pending", "volumes, pending"), events);
+    }
+
+    @Test
     void imageDataMountIsPreparedBeforeCreationWithoutChangingEntrypoint() throws Exception {
         LaunchHarness harness = launchHarness();
         Instance instance = instance("i-image-volume");
@@ -5021,7 +5409,7 @@ class Ec2ContainerManagerTest {
 
     @ParameterizedTest
     @CsvSource({"false, false", "true, false", "true, true"})
-    void launchRefreshesPublicRoutingAfterGuestStartupOnlyForAChangedAddress(
+    void launchRefreshesPublicRoutingOnlyForAChangedAddress(
             boolean addressChanges, boolean metadataAlreadyUpdated) throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1));
@@ -5061,10 +5449,10 @@ class Ec2ContainerManagerTest {
             assertEquals(expectedAddresses.getLast(), instance.getPublicIpAddress());
             InOrder order = inOrder(manager, harness.lifecycleManager);
             order.verify(manager).refreshPublicRouting(instance, "127.0.0.1");
-            order.verify(harness.lifecycleManager).startCreated(eq(TEST_CONTAINER_ID), any(ContainerSpec.class));
             if (addressChanges) {
                 order.verify(manager).refreshPublicRouting(instance, "192.0.2.10");
             }
+            order.verify(harness.lifecycleManager).startCreated(eq(TEST_CONTAINER_ID), any(ContainerSpec.class));
         } finally {
             manager.stop();
         }

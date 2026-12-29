@@ -49,6 +49,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 @Startup
@@ -60,6 +61,13 @@ public class BackupService {
     static final List<String> SUPPORTED_RESOURCE_TYPES = List.of("Aurora", "CloudFormation", "DSQL", "DocumentDB",
             "DynamoDB", "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
             "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine");
+
+    /**
+     * "AWS enforces a limit of 50 tags per resource [...] When a backup or copy job aggregates tags from the plan and
+     * the source resource, it might discover more than 50 total tags, it will be unable to complete the job, and will
+     * fail the job" (AWS Backup developer guide, Copy tags permissions).
+     */
+    private static final int MAX_TAGS = 50;
 
     private final StorageBackend<String, BackupVault>     vaultStore;
     private final StorageBackend<String, BackupPlan>      planStore;
@@ -73,6 +81,7 @@ public class BackupService {
     private final SnsService snsService;
     private final BackupTopicAccess topicAccess;
     private final BackupVaultKeys vaultKeys;
+    private final BackupSourceTags sourceTags;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
 
@@ -91,15 +100,15 @@ public class BackupService {
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                          ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
-                         BackupVaultKeys vaultKeys) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys,
+                         BackupVaultKeys vaultKeys, BackupSourceTags sourceTags) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys, sourceTags,
                 Clock.systemUTC());
     }
 
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                   ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
-                  BackupVaultKeys vaultKeys, Clock clock) {
-        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys, clock,
+                  BackupVaultKeys vaultKeys, BackupSourceTags sourceTags, Clock clock) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, topicAccess, vaultKeys, sourceTags, clock,
                 Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread t = new Thread(r, "backup-job-scheduler");
                     t.setDaemon(true);
@@ -110,7 +119,8 @@ public class BackupService {
     /** For tests that decide when a job's delays elapse: the clock and the scheduler the jobs run on. */
     BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                   ObjectMapper objectMapper, SnsService snsService, BackupTopicAccess topicAccess,
-                  BackupVaultKeys vaultKeys, Clock clock, ScheduledExecutorService scheduler) {
+                  BackupVaultKeys vaultKeys, BackupSourceTags sourceTags, Clock clock,
+                  ScheduledExecutorService scheduler) {
         this.clock = clock;
         this.scheduler = scheduler;
         this.vaultStore     = storageFactory.create("backup", "backup-vaults.json",     new TypeReference<>() {});
@@ -125,6 +135,7 @@ public class BackupService {
         this.snsService = snsService;
         this.topicAccess = topicAccess;
         this.vaultKeys = vaultKeys;
+        this.sourceTags = sourceTags;
         this.jobCompletionDelaySeconds = config.services().backup().jobCompletionDelaySeconds();
     }
 
@@ -875,6 +886,12 @@ public class BackupService {
 
     public BackupJob startBackupJob(String vaultName, String resourceArn, String iamRoleArn,
                                      Lifecycle lifecycle, String region) {
+        return startBackupJob(vaultName, resourceArn, iamRoleArn, lifecycle, Map.of(), region);
+    }
+
+    /** @param recoveryPointTags the tags of the recovery point the job makes */
+    public BackupJob startBackupJob(String vaultName, String resourceArn, String iamRoleArn, Lifecycle lifecycle,
+                                     Map<String, String> recoveryPointTags, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         requireLifecycleWithinLock(vault, lifecycle);
 
@@ -889,6 +906,7 @@ public class BackupService {
         job.setResourceArn(resourceArn);
         job.setResourceType(inferResourceType(resourceArn));
         job.setIamRoleArn(iamRoleArn);
+        job.setRecoveryPointTags(recoveryPointTags);
         job.setState("CREATED");
         job.setPercentDone("0.0");
         job.setCreationDate(now);
@@ -1050,14 +1068,14 @@ public class BackupService {
     }
 
     /**
-     * The tags Backup holds on the backup vault or the backup plan {@code resourceArn} names, which an
-     * {@code aws:ResourceTag} condition reads; none for a resource it does not hold. Reads only.
+     * The tags Backup holds on the backup vault, the backup plan or the recovery point {@code resourceArn} names, which
+     * an {@code aws:ResourceTag} condition reads; none for a resource it does not hold. Reads only.
      */
     Map<String, String> storedTags(String resourceArn) {
         try {
             return StoredResourceArns.withEmptyValues(findTagsByArn(resourceArn));
         } catch (AwsException expected) {
-            // findTagsByArn refuses an ARN naming no vault or plan Backup holds, which has no stored tags.
+            // findTagsByArn refuses an ARN naming nothing Backup holds, which has no stored tags.
             return Map.of();
         }
     }
@@ -1133,6 +1151,16 @@ public class BackupService {
                 String rpArn = job.getRecoveryPointArn() != null ? job.getRecoveryPointArn()
                         : regionResolver.buildArn("backup", region, BackupResourceType.RECOVERY_POINT.resource(jobId));
                 if (recoveryStore.get(rpArn).isEmpty()) {
+                    Map<String, String> tags = recoveryPointTags(job);
+                    if (tags.size() > MAX_TAGS) {
+                        changeJob(jobId, job, failed -> {
+                            failed.setState("FAILED");
+                            failed.setStatusMessage("The recovery point would have more than " + MAX_TAGS
+                                    + " tags with those of the resource: " + tags.size());
+                            failed.setCompletionDate(now);
+                        });
+                        return;
+                    }
                     RecoveryPoint rp = new RecoveryPoint();
                     rp.setRecoveryPointArn(rpArn);
                     rp.setBackupVaultName(vaultName);
@@ -1146,6 +1174,7 @@ public class BackupService {
                     rp.setBackupSizeInBytes(0L);
                     rp.setStorageClass("WARM");
                     rp.setEncrypted(false);
+                    rp.setTags(tags);
                     recoveryStore.put(rpArn, rp);
                     currentVault.setNumberOfRecoveryPoints(currentVault.getNumberOfRecoveryPoints() + 1);
                 } else {
@@ -1165,6 +1194,14 @@ public class BackupService {
                 notifyJobCompleted(done, vaultName, region, notificationKey);
             }
         });
+    }
+
+    /**
+     * The tags of the recovery point {@code job} makes: those the resource has now and those the job was given, which
+     * "have priority" (AWS Backup developer guide, Copying tags onto backups).
+     */
+    private Map<String, String> recoveryPointTags(BackupJob job) {
+        return TagCommits.with(sourceTags.of(job.getResourceArn()), job.getRecoveryPointTags());
     }
 
     /**
@@ -1236,6 +1273,10 @@ public class BackupService {
         if (vault.isPresent()) {
             return vault.get().getTags();
         }
+        Optional<RecoveryPoint> recoveryPoint = recoveryPointByArn(arn);
+        if (recoveryPoint.isPresent()) {
+            return tagsOf(recoveryPoint.get());
+        }
         String planId = findPlanByArn(arn).getBackupPlanId();
         synchronized (lockFor(planLockKey(planId))) {
             return new HashMap<>(getBackupPlan(planId).getTags());
@@ -1270,6 +1311,33 @@ public class BackupService {
                 .findFirst();
     }
 
+    /** The recovery point {@code arn} names, when it is of the request's Region. */
+    private Optional<RecoveryPoint> recoveryPointByArn(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "backup")
+                .filter(resource -> resource.startsWith(BackupResourceType.RECOVERY_POINT.prefix())
+                        && regionResolver.inRequestRegion(arn))
+                .flatMap(resource -> recoveryStore.get(arn));
+    }
+
+    private static Map<String, String> tagsOf(RecoveryPoint recoveryPoint) {
+        return recoveryPoint.getTags() == null ? Map.of() : recoveryPoint.getTags();
+    }
+
+    /**
+     * Stores the recovery point {@code found} with the tags {@code change} makes of its own, under the monitor of its
+     * vault, which its deletion holds, and read again there so that one deleted meanwhile is not put back.
+     */
+    private void changeTags(RecoveryPoint found, UnaryOperator<Map<String, String>> change) {
+        String arn = found.getRecoveryPointArn();
+        synchronized (lockFor(vaultKey(regionResolver.regionOf(arn), found.getBackupVaultName()))) {
+            RecoveryPoint recoveryPoint = recoveryStore.get(arn).orElseThrow(() ->
+                    new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
+            Map<String, String> previous = recoveryPoint.getTags();
+            recoveryPoint.setTags(change.apply(previous));
+            TagCommits.put(recoveryStore, arn, recoveryPoint, previous, recoveryPoint::setTags);
+        }
+    }
+
     private BackupPlan findPlanByArn(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "backup")
                 .filter(resource -> resource.startsWith(BackupResourceType.BACKUP_PLAN.prefix()))
@@ -1301,6 +1369,11 @@ public class BackupService {
             }
             return;
         }
+        Optional<RecoveryPoint> recoveryPoint = recoveryPointByArn(arn);
+        if (recoveryPoint.isPresent()) {
+            changeTags(recoveryPoint.get(), tags -> TagCommits.with(tags, newTags));
+            return;
+        }
         String planId = findPlanByArn(arn).getBackupPlanId();
         synchronized (lockFor(planLockKey(planId))) {
             BackupPlan plan = getBackupPlan(planId);
@@ -1320,6 +1393,11 @@ public class BackupService {
                 vault.setTags(TagCommits.without(previous, tagKeys));
                 TagCommits.put(vaultStore, key, vault, previous, vault::setTags);
             }
+            return;
+        }
+        Optional<RecoveryPoint> recoveryPoint = recoveryPointByArn(arn);
+        if (recoveryPoint.isPresent()) {
+            changeTags(recoveryPoint.get(), tags -> TagCommits.without(tags, tagKeys));
             return;
         }
         String planId = findPlanByArn(arn).getBackupPlanId();

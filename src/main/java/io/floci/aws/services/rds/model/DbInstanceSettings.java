@@ -5,6 +5,7 @@ import io.floci.aws.core.common.BackupWindows;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -35,10 +36,29 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                                  Integer storageThroughput,
                                  String performanceInsightsKmsKeyId,
                                  String databaseInsightsMode,
-                                 DbInstanceEngineOptions engineOptions) {
+                                 DbInstanceEngineOptions engineOptions,
+                                 Map<String, String> automatedBackupTags) {
 
     public DbInstanceSettings {
         engineOptions = engineOptions == null ? DbInstanceEngineOptions.NONE : engineOptions;
+        automatedBackupTags = automatedBackupTags == null ? Map.of() : automatedBackupTags;
+    }
+
+    public DbInstanceSettings(Boolean storageEncrypted, String kmsKeyId, Integer backupRetentionPeriod,
+                              String preferredBackupWindow, String preferredMaintenanceWindow,
+                              Boolean copyTagsToSnapshot, Integer monitoringInterval, String monitoringRoleArn,
+                              Boolean performanceInsightsEnabled, Integer performanceInsightsRetentionPeriod,
+                              String engineLifecycleSupport, List<String> enabledCloudwatchLogsExports,
+                              LogExportChanges logExportChanges, Integer maxAllocatedStorage, String storageType,
+                              String caCertificateIdentifier, String licenseModel, Integer iops,
+                              Integer storageThroughput, String performanceInsightsKmsKeyId,
+                              String databaseInsightsMode, DbInstanceEngineOptions engineOptions) {
+        this(storageEncrypted, kmsKeyId, backupRetentionPeriod, preferredBackupWindow,
+                preferredMaintenanceWindow, copyTagsToSnapshot, monitoringInterval, monitoringRoleArn,
+                performanceInsightsEnabled, performanceInsightsRetentionPeriod, engineLifecycleSupport,
+                enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId,
+                databaseInsightsMode, engineOptions, null);
     }
 
     public DbInstanceSettings(Boolean storageEncrypted, String kmsKeyId, Integer backupRetentionPeriod,
@@ -236,7 +256,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput,
-                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions);
+                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions, automatedBackupTags);
     }
 
     public DbInstanceSettings withKmsKeyId(String resolvedKmsKeyId) {
@@ -246,7 +266,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput,
-                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions);
+                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions, automatedBackupTags);
     }
 
     /** The same settings with the Performance Insights key the service resolved to a key ARN. */
@@ -257,7 +277,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput,
-                resolvedKeyId, databaseInsightsMode, engineOptions);
+                resolvedKeyId, databaseInsightsMode, engineOptions, automatedBackupTags);
     }
 
     public DbInstanceSettings withStorageType(String resolvedStorageType) {
@@ -267,7 +287,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, resolvedStorageType,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput,
-                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions);
+                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions, automatedBackupTags);
     }
 
     /** The same settings with the CA certificate the service resolved. */
@@ -278,7 +298,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
                 resolvedCaCertificateIdentifier, licenseModel, iops, storageThroughput,
-                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions);
+                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions, automatedBackupTags);
     }
 
     /** Create's documented default: "io1, if the Iops parameter is specified". */
@@ -311,11 +331,23 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, type,
                 caCertificateIdentifier, licenseModel, copiedIops, copiedThroughput, performanceInsightsKmsKeyId,
                 databaseInsightsMode, DbInstanceEngineOptions.ofLogVolume(asked.dedicatedLogVolume() != null
-                        ? asked.dedicatedLogVolume() : sourceLogVolume && "io".equals(iopsFamily(type))));
+                        ? asked.dedicatedLogVolume() : sourceLogVolume && "io".equals(iopsFamily(type))),
+                automatedBackupTags);
     }
 
     public DbInstanceSettings withMasterUserAuthenticationType(String type) {
         return withEngineOptions(engineOptions.withMasterUserAuthenticationType(type));
+    }
+
+    /** The same settings with the tags the request gives the automated backups that start with it. */
+    public DbInstanceSettings withAutomatedBackupTags(Map<String, String> tags) {
+        return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
+                preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,
+                monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, engineLifecycleSupport,
+                enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
+                caCertificateIdentifier, licenseModel, iops, storageThroughput,
+                performanceInsightsKmsKeyId, databaseInsightsMode, engineOptions, tags);
     }
 
     public DbInstanceSettings withEngineOptions(DbInstanceEngineOptions options) {
@@ -325,7 +357,7 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsRetentionPeriod, engineLifecycleSupport,
                 enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput,
-                performanceInsightsKmsKeyId, databaseInsightsMode, options);
+                performanceInsightsKmsKeyId, databaseInsightsMode, options, automatedBackupTags);
     }
 
     public void validateStorageType() {

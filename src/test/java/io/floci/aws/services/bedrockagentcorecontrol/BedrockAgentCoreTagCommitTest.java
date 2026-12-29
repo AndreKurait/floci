@@ -105,7 +105,8 @@ class BedrockAgentCoreTagCommitTest {
 
     @Test
     void aRefusedGatewayTagOrUntagLeavesTheStoredTags() {
-        BedrockAgentCoreGatewayService service = new BedrockAgentCoreGatewayService(refusingStore(), regions);
+        BedrockAgentCoreGatewayService service = new BedrockAgentCoreGatewayService(refusingStore(), regions,
+                mock(BedrockAgentCoreGatewayKeys.class));
         Gateway gateway = service.create("tagged", "AWS_IAM", ROLE, null, tags(), REGION);
         String arn = service.gatewayArn(gateway, REGION);
         refuse.set(true);

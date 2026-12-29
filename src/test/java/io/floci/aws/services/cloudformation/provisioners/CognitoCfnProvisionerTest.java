@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
@@ -74,7 +75,8 @@ class CognitoCfnProvisionerTest {
     private static final String CLOUDFRONT = "d1234567890abc.cloudfront.net";
 
     private final CognitoService cognito = mock(CognitoService.class);
-    private final CognitoCfnProvisioner provisioner = new CognitoCfnProvisioner(cognito);
+    private final CognitoCfnProvisioner provisioner = new CognitoCfnProvisioner(cognito,
+            mock(CfnOperationCaller.class));
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
@@ -403,7 +405,7 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void userPoolCreateHandsTheResolvedPropertiesToTheServiceAndSetsTheSchemaAttributes() {
-        when(cognito.createUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.createUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         when(cognito.getIssuer(POOL_ID)).thenReturn(ISSUER);
         ObjectNode props = mapper.createObjectNode().put("UserPoolName", "my-pool").put("MfaConfiguration", "OFF");
         props.putObject("Policies").putObject("PasswordPolicy").put("MinimumLength", 12);
@@ -413,7 +415,7 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).createUserPool(request.capture(), eq(REGION));
+        verify(cognito).createUserPool(request.capture(), eq(REGION), any());
         assertEquals("my-pool", request.getValue().get("PoolName"));
         assertEquals("OFF", request.getValue().get("MfaConfiguration"));
         assertEquals(Map.of("PasswordPolicy", Map.of("MinimumLength", 12L)), request.getValue().get("Policies"));
@@ -427,7 +429,7 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void userPoolTagsAreResolvedAsAStringMap() {
-        when(cognito.createUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.createUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode props = mapper.createObjectNode().put("UserPoolName", "my-pool");
         props.putObject("UserPoolTags").put("env", "test").put("cost-center", 42);
 
@@ -435,13 +437,13 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).createUserPool(request.capture(), eq(REGION));
+        verify(cognito).createUserPool(request.capture(), eq(REGION), any());
         assertEquals(Map.of("env", "test", "cost-center", "42"), request.getValue().get("UserPoolTags"));
     }
 
     @Test
     void userPoolTagsGivenAsAKeyValueListAreStillAccepted() {
-        when(cognito.createUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.createUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode props = mapper.createObjectNode().put("UserPoolName", "my-pool");
         props.putArray("UserPoolTags").addObject().put("Key", "team").put("Value", "auth");
 
@@ -449,13 +451,13 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).createUserPool(request.capture(), eq(REGION));
+        verify(cognito).createUserPool(request.capture(), eq(REGION), any());
         assertEquals(Map.of("team", "auth"), request.getValue().get("UserPoolTags"));
     }
 
     @Test
     void userPoolUpdateGivesTheTags() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode props = mapper.createObjectNode().put("UserPoolName", "my-pool");
         props.putObject("UserPoolTags").put("env", "prod");
         StackResource r = resource(USER_POOL, "Pool");
@@ -468,7 +470,7 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void userPoolWithoutANameGetsAGeneratedOne() {
-        when(cognito.createUserPool(any(), eq(REGION))).thenAnswer(inv ->
+        when(cognito.createUserPool(any(), eq(REGION), any())).thenAnswer(inv ->
                 pool(POOL_ID, (String) inv.<Map<String, Object>>getArgument(0).get("PoolName")));
         StackResource r = resource(USER_POOL, "Pool");
 
@@ -476,14 +478,14 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).createUserPool(request.capture(), eq(REGION));
+        verify(cognito).createUserPool(request.capture(), eq(REGION), any());
         String poolName = (String) request.getValue().get("PoolName");
         assertTrue(poolName.startsWith("my-stack-Pool-"), poolName);
     }
 
     @Test
     void userPoolUpdateCarriesThePriorPoolId() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
 
@@ -491,15 +493,15 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).updateUserPool(request.capture(), eq(REGION));
+        verify(cognito).updateUserPool(request.capture(), eq(REGION), any());
         assertEquals(POOL_ID, request.getValue().get("UserPoolId"));
-        verify(cognito, never()).createUserPool(any(), any());
+        verify(cognito, never()).createUserPool(any(), any(), any());
         assertEquals(POOL_ID, r.getPhysicalId());
     }
 
     @Test
     void userPoolUpdateWithAnExplicitNameCarriesIt() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "renamed"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "renamed"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
 
@@ -507,13 +509,13 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).updateUserPool(request.capture(), eq(REGION));
+        verify(cognito).updateUserPool(request.capture(), eq(REGION), any());
         assertEquals("renamed", request.getValue().get("PoolName"));
     }
 
     @Test
     void userPoolUpdateWithoutANameKeepsTheCurrentOne() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-stack-Pool-abc123"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-stack-Pool-abc123"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
 
@@ -521,13 +523,13 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).updateUserPool(request.capture(), eq(REGION));
+        verify(cognito).updateUserPool(request.capture(), eq(REGION), any());
         assertFalse(request.getValue().containsKey("PoolName"), "no PoolName means keep the current name");
     }
 
     @Test
     void userPoolSettingsTheUpdateDropsGetTheirDefaultAndOthersAreLeftOut() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode declaredBefore = mapper.createObjectNode();
         declaredBefore.putObject("AdminCreateUserConfig").put("AllowAdminCreateUserOnly", true);
         declaredBefore.putArray("AutoVerifiedAttributes").add("email");
@@ -541,7 +543,7 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> requests = ArgumentCaptor.forClass(Map.class);
-        verify(cognito, times(2)).updateUserPool(requests.capture(), eq(REGION));
+        verify(cognito, times(2)).updateUserPool(requests.capture(), eq(REGION), any());
         Map<String, Object> dropped = new HashMap<>(requests.getAllValues().getFirst());
         Map<String, Object> neverDeclared = requests.getAllValues().getLast();
         neverDeclared.forEach(dropped::remove);
@@ -552,7 +554,7 @@ class CognitoCfnProvisionerTest {
 
     @Test
     void aUserPoolSettingTheUpdateStillDeclaresIsNotReset() {
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "my-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "my-pool"));
         ObjectNode before = mapper.createObjectNode().put("UserPoolName", "earlier");
         before.putObject("AdminCreateUserConfig").put("AllowAdminCreateUserOnly", true);
         ObjectNode props = before.deepCopy().put("UserPoolName", "my-pool");
@@ -561,7 +563,7 @@ class CognitoCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(cognito).updateUserPool(request.capture(), eq(REGION));
+        verify(cognito).updateUserPool(request.capture(), eq(REGION), any());
         assertEquals(Map.of("AllowAdminCreateUserOnly", true), request.getValue().get("AdminCreateUserConfig"));
     }
 
@@ -963,7 +965,7 @@ class CognitoCfnProvisionerTest {
         UserPool before = pool(POOL_ID, "my-pool");
         before.setMfaConfiguration("OFF");
         when(cognito.userPoolSettings(POOL_ID)).thenReturn(before);
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "renamed-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "renamed-pool"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
         provisioner.provision(r, mapper.createObjectNode().put("UserPoolName", "renamed-pool")
@@ -971,7 +973,7 @@ class CognitoCfnProvisionerTest {
 
         InOrder order = inOrder(cognito);
         order.verify(cognito).userPoolSettings(POOL_ID);
-        order.verify(cognito).updateUserPool(any(), eq(REGION));
+        order.verify(cognito).updateUserPool(any(), eq(REGION), any());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -986,7 +988,7 @@ class CognitoCfnProvisionerTest {
     @Test
     void aFailedRestoreKeepsTheSnapshotForTheNextAttempt() {
         when(cognito.userPoolSettings(POOL_ID)).thenReturn(pool(POOL_ID, "my-pool"));
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "renamed-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "renamed-pool"));
         when(cognito.restoreUserPoolSettings(any()))
                 .thenThrow(new AwsException("InternalErrorException", "storage unavailable", 500));
         StackResource r = resource(USER_POOL, "Pool");
@@ -1003,7 +1005,7 @@ class CognitoCfnProvisionerTest {
         // The engine's post-commit cleanup calls completeUpdate for every resource, but clearUpdate
         // only after a replacement, so an in-place update relies on completeUpdate.
         when(cognito.userPoolSettings(POOL_ID)).thenReturn(pool(POOL_ID, "my-pool"));
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "renamed-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "renamed-pool"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
         provisioner.provision(r, mapper.createObjectNode().put("UserPoolName", "renamed-pool"), ctx(POOL_ID));
@@ -1017,7 +1019,7 @@ class CognitoCfnProvisionerTest {
     @Test
     void aCommittedUpdateDropsTheSnapshotAndTheNextProvisionStartsWithoutOne() {
         when(cognito.userPoolSettings(POOL_ID)).thenReturn(pool(POOL_ID, "my-pool"));
-        when(cognito.updateUserPool(any(), eq(REGION))).thenReturn(pool(POOL_ID, "renamed-pool"));
+        when(cognito.updateUserPool(any(), eq(REGION), any())).thenReturn(pool(POOL_ID, "renamed-pool"));
         StackResource r = resource(USER_POOL, "Pool");
         r.setPhysicalId(POOL_ID);
         provisioner.provision(r, mapper.createObjectNode().put("UserPoolName", "renamed-pool"), ctx(POOL_ID));

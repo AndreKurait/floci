@@ -469,7 +469,8 @@ acts on them, and botocore documents Parameter Store's `Name` as `"name:version"
 reference gives no type; and the Lambda guide says a request names a version or alias by its ARN in `FunctionName` or by
 `Qualifier`, so a `Qualifier` past a name giving one names nothing more. A function named to an operation documented as
 acting on the function alone (UpdateFunctionCode's "The name or ARN of the Lambda function") is checked without the
-version or alias its name or ARN ends in (`unqualified` on its resource).
+version or alias its name or ARN ends in (`unqualified` on its resource), unless the guide says Lambda authorizes its
+action "against the function ARN from the request".
 A value filling a variable named `...WithoutLeadingSlash` is read as a Parameter Store
 name, without the whitespace around it and one leading `/`: a parameter's ARN is `parameter/<name>`, whether or not
 its name starts with a slash. A type whose botocore ARN shape (`<Type>Arn`) takes one more path segment past its
@@ -1451,6 +1452,8 @@ ID_TARGETS = {"ec2": ("image", "instance", "network-acl", "network-interface", "
 # An ARN format's account given as `${AccountId}`, the account `${Account}` gives in every other format.
 ACCOUNT_ID_SLOT_RE = re.compile(r"^(arn:[^:]*:[^:]*:[^:]*:)\$\{AccountId}:")
 VARIABLE_RE = re.compile(r"\$\{(\w+)}")
+# A literal prefix an id shape's pattern begins one of its alternatives with: `i-` in `(^i-(\w{8}|\w{17})$)`.
+ID_PREFIX_RE = re.compile(r"\^([a-z][a-z0-9]*-)")
 # An API a request reaching an operation is one of: a protocol botocore gives a client's model and its API version.
 API_RE = re.compile(r"[a-z0-9-]+/\d{4}-\d{2}-\d{2}")
 # A resource-tag condition key the reference gives a type, named after the tag key it compares, which it writes as the
@@ -7569,41 +7572,73 @@ def namespace_id_prefixes(namespace: str, models: dict[str, dict],
     return id_prefixes(models, ID_TARGETS[namespace], examples)
 
 
-def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
-    """The id prefix of each type whose id shape in the model (`InstanceId`, `ManagedInstanceId`) has a pattern that
-    anchors a literal one, a narrower type's prefixes removed from a wider one's: SSM's `InstanceId` accepts both EC2
-    and managed-node ids, and `ManagedInstanceId` the managed nodes'. A type left with no single prefix is refused,
-    never guessed; one whose shape anchors none is not read by id."""
-    found = {}
-    for kind in kinds:
-        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "") for model in models.values()}
-        prefixes = {prefix for pattern in patterns for prefix in re.findall(r"\^([a-z][a-z0-9]*-)", pattern)}
-        if prefixes:
-            found[kind] = prefixes
+def patterned_id_prefixes(models: dict[str, dict], formats: dict[str, str],
+                          acted: dict[str, list[str]]) -> dict[str, str]:
+    """The literal prefix that tells the ids of types with one ARN variable apart, by type, from the operations of a
+    namespace, each with the types the reference lets it act on (`acted`): the pattern of the member named as the
+    variable anchors it. SSM's `managed-instance` is `managed-instance/${InstanceId}`, and `DeregisterManagedInstance`,
+    which acts on it alone, takes an `InstanceId` beginning `mi-`. Its `instance` is `instance/${InstanceId}`, too, and
+    every operation on one acts on both, taking `i-` and `mi-`, so it has the one the other type does not. A type left
+    with several is refused, never guessed; one whose members anchor none is not read by id."""
+    variables = {}
+    for kind, arn in formats.items():
+        named = set(VARIABLE_RE.findall(arn)) - KNOWN_VARIABLES
+        if len(named) == 1:
+            variables[kind] = named.pop()
+    alone: dict[str, set[str]] = {}
+    shared: dict[str, set[str]] = {}
+    for operation, types in acted.items():
+        shapes = _request_shapes(models, operation.split(":", 1)[1])
+        for variable in {variables[kind] for kind in types if kind in variables} & set(shapes):
+            kinds = [kind for kind in types if variables.get(kind) == variable]
+            for kind in kinds:
+                (alone if len(kinds) == 1 else shared).setdefault(kind, set()).update(
+                    anchored_prefixes(models, shapes[variable]))
     result = {}
-    for kind, prefixes in found.items():
-        narrower = set().union(*(other for name, other in found.items() if name != kind and other < prefixes))
-        distinct = prefixes - narrower
-        if len(distinct) != 1:
-            raise ValueError(f"{kind}: model id pattern has no unambiguous prefix")
-        result[kind] = next(iter(distinct))
+    for kind, several in shared.items():
+        prefixes = alone.get(kind) or several - set().union(
+            *(own for other, own in alone.items() if variables[other] == variables[kind]))
+        if len(prefixes) > 1:
+            raise ValueError(f"{kind}: model id patterns have no unambiguous prefix")
+        if prefixes:
+            result[kind] = next(iter(prefixes))
     return result
 
 
+def anchored_prefixes(models: dict[str, dict], shape: str) -> set[str]:
+    """The literal prefixes the pattern of a shape begins its alternatives with (`ID_PREFIX_RE`)."""
+    return {prefix for model in models.values()
+            for prefix in ID_PREFIX_RE.findall(model["shapes"].get(shape, {}).get("pattern", ""))}
+
+
+def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
+                     data: Path) -> dict[str, dict[str, str] | IdPrefixes]:
+    """The id prefixes of each namespace's types, by namespace: `documented_id_prefixes` of one `ID_TARGETS` reads,
+    `patterned_id_prefixes` of any other."""
+    found: dict[str, dict[str, str] | IdPrefixes] = {}
+    by_namespace: dict[str, dict[str, list[str]]] = {}
+    for operation, types in acted.items():
+        by_namespace.setdefault(namespace_of(operation), {})[operation] = types
+    for namespace, clients in namespaces.items():
+        models = load_models(data, set(clients))
+        if namespace in ID_TARGETS:
+            found[namespace] = documented_id_prefixes(namespace, models, load_examples(data, set(clients)))
+        else:
+            found[namespace] = patterned_id_prefixes(models, formats.get(namespace, {}), by_namespace.get(namespace, {}))
+    return found
+
+
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
-               known: dict[str, str] | IdPrefixes | None = None) -> dict | None:
+               known: dict[str, str] | IdPrefixes) -> dict | None:
     """An id list, in model and EC2 Query spelling, with each type `ID_TARGETS` reads by id's discriminator, the prefix
     botocore gives its ids (`id_prefixes` or named shape patterns): the list a type's ARN variable names, when
     JSON named resources coexist with it or the EC2 request names nothing else
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
     reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
-    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`), and a list of
-    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
-    if known is None:
-        known = namespace_id_prefixes(namespace_of(operation), models)
-    if known is None:
-        known = patterned_id_prefixes(models, formats)
+    Outside `ID_TARGETS` the types are those whose ids have a prefix (`patterned_id_prefixes`), and a list of
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document).
+    `known` holds the prefixes of the namespace's types (`type_id_prefixes`)."""
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -7814,17 +7849,19 @@ def companions_of(operation: str) -> list[dict]:
 
 
 def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: dict[str, dict],
-              known: dict[str, str] | IdPrefixes | None = None, forwarded: dict[str, dict] | None = None,
+              known: dict[str, str] | IdPrefixes, forwarded: dict[str, dict] | None = None,
               routed: list[dict] | None = None) -> dict:
-    """What the file says for one operation, `forwarded` being what the file records of each action a `MEASURED` entry
-    names, and `routed` the resources its routes name where AWS authorizes them as their method (`routed_resources`),
-    which are then its resources. `upstream` gives, for a namespace with vendored permissions, the resource types of
-    the actions they may name (`actions`)."""
+    """What the file says for one operation, `known` being the id prefixes of its namespace's types
+    (`type_id_prefixes`), `forwarded` what the file records of each action a `MEASURED` entry names, and `routed` the
+    resources its routes name where AWS authorizes them as their method (`routed_resources`), which are then its
+    resources. `upstream` gives, for a namespace with vendored permissions, the resource types of the actions they may
+    name (`actions`)."""
     types = upstream["types"] or []
     members = request_members(models, operation.split(":", 1)[1])
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
     targets = id_targets(operation, types, formats, models, known)
+    prefixes = known if isinstance(known, dict) else {}
     if targets is not None and namespace_of(operation) in ID_TARGETS:
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
@@ -7977,8 +8014,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_same_as_arn(resources, operation, types, of_operation("sameAsArn"), formats, models)
             resources = with_formats(resources, operation, types, of_operation("formats"), models)
         if namespace_of(operation) == "ssm" and source is not None:
-            resources = session_permissions(resources, operation, source, types, formats, models)
-            resources = node_id_members(resources, operation, source, types, models, targets)
+            resources = session_permissions(resources, operation, source, types, formats, models, prefixes)
+            resources = node_id_members(resources, operation, source, types, models, targets, prefixes)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
         resources = with_listed(resources, operation, types, formats)
     resources = with_logs_delivery_source(resources, operation, types, formats, members)
@@ -9513,8 +9550,9 @@ def _held_shapes(models: dict[str, dict], member: str) -> set[str]:
 
 
 def session_permissions(resources: list[dict], operation: str, source: dict, types: list[str],
-                        formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
-    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share."""
+                        formats: dict[str, str], models: dict[str, dict], prefixes: dict[str, str]) -> list[dict]:
+    """Join the EC2 CLI and policy examples to the scalar API member the two sample requests share. `prefixes` are the
+    id prefixes of the namespace's types (`patterned_id_prefixes`)."""
     requests = source.get("sessionRequests", {})
     if requests.keys() != fetch_ssm_session_permissions.API_PAGES.keys():
         raise ValueError("SSM Session Manager evidence is missing an API sample request")
@@ -9524,9 +9562,9 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
 
     # The reader handles EC2 and hybrid managed-node IDs, which the guide distinguishes; the ECS command has a
     # composite target, which no rule reads.
-    prefixes = source.get("managedNodePrefixes", "")
+    said = source.get("managedNodePrefixes", "")
     if not re.search(r'distinguished from Amazon EC2 instances with the prefix "[a-z]+-"\. '
-                     r'Amazon EC2 instance IDs use the prefix "i-"\.', prefixes) \
+                     r'Amazon EC2 instance IDs use the prefix "i-"\.', said) \
             or not re.search(r"--target ecs:<[^>]+>_<[^>]+>_<[^>]+>", source.get("ecsCommand", "")):
         raise ValueError(f"{operation}: the SSM guide no longer distinguishes EC2, hybrid and ECS targets")
     cli = re.fullmatch(r"aws ssm ([a-z-]+)\s+--([a-z-]+) (i-[A-Za-z0-9]+)",
@@ -9557,10 +9595,10 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
                  if re.fullmatch(r"arn:[^:]+:ec2:[^:]+:[0-9]{12}:instance/[^:/]+", arn)]
     if len(instances) != 1 or instances[0] not in types:
         raise ValueError(f"{operation}: the SSM policy example has no single EC2 type allowed by the reference")
-    # The guide names hybrid-activated managed nodes by their own prefix, which the model's id pattern gives the
+    # The guide names hybrid-activated managed nodes by their own prefix, which the actions on it give the
     # `managed-instance` type: a Target naming one is that type, where the reference lets the action act on it.
-    hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\.', prefixes)
-    managed = sorted(kind for kind, prefix in patterned_id_prefixes(models, formats).items()
+    hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\.', said)
+    managed = sorted(kind for kind, prefix in prefixes.items()
                      if hybrid and prefix == hybrid[1] and kind in types and kind not in instances)
     target_rule = {"types": [*instances, *managed], "through": target}
     if name != start:
@@ -9577,19 +9615,18 @@ NODE_ID_SHAPE = "InstanceId"
 
 
 def node_id_members(resources: list[dict], operation: str, source: dict, types: list[str],
-                    models: dict[str, dict], targets: dict | None) -> list[dict]:
+                    models: dict[str, dict], targets: dict | None, prefixes: dict[str, str]) -> list[dict]:
     """The resources, and each member naming a node of an SSM operation the reference lets act on both an EC2
     instance and a managed node, read through its ID as either type by its prefix: the guide distinguishes hybrid
-    managed nodes by their own prefix, which the model's id pattern gives the `managed-instance` type, and the model's
-    `InstanceId` shape accepts both. Nothing is added where the sources disagree, and a member another rule reads
-    (`targets`) is left to it."""
+    managed nodes by their own prefix, which the actions on it give the `managed-instance` type (`prefixes`,
+    `patterned_id_prefixes`), and the model's `InstanceId` shape accepts both. Nothing is added where the sources
+    disagree, and a member another rule reads (`targets`) is left to it."""
     kinds = ("instance", "managed-instance")
     if not all(kind in types for kind in kinds):
         return resources
     hybrid = re.search(r'distinguished from Amazon EC2 instances with the prefix "([a-z]+-)"\. '
                        r'Amazon EC2 instance IDs use the prefix "(i-)"\.', source.get("managedNodePrefixes", ""))
-    prefixes = patterned_id_prefixes(models, kinds)
-    if hybrid is None or prefixes != {"instance": hybrid[2], "managed-instance": hybrid[1]}:
+    if hybrid is None or [prefixes.get(kind) for kind in kinds] != [hybrid[2], hybrid[1]]:
         return resources
     name = operation.split(":", 1)[1]
     read = {resource.get("through") for resource in resources} | {
@@ -9603,8 +9640,8 @@ def node_id_members(resources: list[dict], operation: str, source: dict, types: 
             continue
         shapes = model["shapes"]
         id_shape = shapes.get(NODE_ID_SHAPE, {})
-        id_prefixes = set(re.findall(r"\^([a-z][a-z0-9]*-)", id_shape.get("pattern", "")))
-        if id_shape.get("type") != "string" or id_prefixes != set(prefixes.values()):
+        if id_shape.get("type") != "string" \
+                or set(ID_PREFIX_RE.findall(id_shape.get("pattern", ""))) != {prefixes[kind] for kind in kinds}:
             continue
         for member, ref in shapes[spec["input"]["shape"]].get("members", {}).items():
             shape = shapes.get(ref["shape"], {})
@@ -10054,15 +10091,23 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     request's member documented as naming them, as an action the Service Reference gives them is (`with_qualifier`:
     Lambda's `Qualifier`, "Specify a version or alias to invoke a published version of the function"): the rules'
     function, named only when the request leaves that member out, then each type the row lists, named only when the
-    request gives it. The resources as they are for any other operation, and for a request no member of which botocore
-    documents as naming them the way `with_qualifier` reads it, its first sentence opening with the version or alias
-    (ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", against
-    ListDurableExecutionsByFunction's "The function version to filter executions by"). The members must be the two the
+    request gives it. An action the guide says Lambda authorizes "against the function ARN from the request"
+    (`requestFunctionArn`, "A policy that grants a qualified ARN matches only requests that use a qualified function
+    name") is read by the member the guide names a version or alias by (`qualifiedBy`'s `qualifier`), where its request
+    has one of that name: ListDurableExecutionJobs' `Qualifier`, whose botocore documentation, "Return only the jobs
+    that you started for this function version", opens with no version or alias. Any other action is read by the
+    member botocore documents the way `with_qualifier` reads it, its first sentence opening with the version or alias
+    (ListDurableExecutionsByFunction's "The function version to filter executions by"). The resources as they are for
+    any other operation, and for a request with no such member. The members must be the two the
     guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a malformed
     `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid one, where
     Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
     kinds = sorted(_qualified_kinds(operation, checked_as, source))
-    qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
+    said = source.get("qualifiedBy")
+    name = operation.split(":", 1)[1]
+    on_request = {action for statement in source.get("requestFunctionArn", []) for action in statement["actions"]}
+    named_by = said["qualifier"] if said is not None and checked_as in on_request else None
+    qualified = with_qualifier([], kinds, formats, members, models, name, named_by) if kinds else []
     if not qualified:
         return resources
     arn_of = qualified[0]["arnOf"]
@@ -10076,7 +10121,6 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     if len(qualifiers) != 1:
         raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, named by {sorted(qualifiers)}, "
                          f"not one member")
-    said = source.get("qualifiedBy")
     if said is not None and (sorted(arn_of), sorted(qualifiers)) != ([said["named"]], [said["qualifier"]]):
         raise ValueError(f"{operation}: botocore names the {kinds} by {sorted(arn_of)} or {sorted(qualifiers)}, the "
                          f"vendored guide by {said['named']} or {said['qualifier']}")
@@ -10495,7 +10539,8 @@ def member_named_resources(operation: str, checked_as: str, resources: list[dict
         own = action.split(":", 1)[1]
         if action not in known or not any(own in model["operations"] for model in models.values()):
             continue
-        read = entry_for(action, {"action": action, "types": known[action]}, formats, models)["resources"]
+        # Only the resources are taken here, and without prefixes an id list is read as one of them, not as `targets`.
+        read = entry_for(action, {"action": action, "types": known[action]}, formats, models, {})["resources"]
         rerooted = [moved for member in members for resource in read
                     if (moved := _rerooted(resource, member, paths)) is not None]
         if rerooted:
@@ -13426,10 +13471,9 @@ def qualified_kinds(formats: dict[str, str]) -> dict[str, dict[str, str]]:
     return found
 
 
-def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
-    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
-    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
-    found: list[str] = []
+def _carried_strings(models: dict[str, dict], operation: str) -> Iterator[tuple[str, dict]]:
+    """Each top-level string member of the operation's request, with its member, that a request carries in its body or
+    located, in a protocol the reader reads."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
@@ -13437,32 +13481,50 @@ def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) 
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if model["shapes"][member["shape"]]["type"] != "string":
-                continue
-            lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
-                            _lead(member.get("documentation")))
-            if not lead or name in found:
-                continue
-            given = {word for word in (lead.group("first"), lead.group("second")) if word}
-            # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
-            # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
-            # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
-            if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
-                found.append(name)
+            if model["shapes"][member["shape"]]["type"] == "string":
+                yield name, member
+
+
+def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
+    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
+    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
+    found: list[str] = []
+    for name, member in _carried_strings(models, operation):
+        lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
+                        _lead(member.get("documentation")))
+        if not lead or name in found:
+            continue
+        given = {word for word in (lead.group("first"), lead.group("second")) if word}
+        # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
+        # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
+        # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
+        if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
+            found.append(name)
+    return found
+
+
+def request_string_members(models: dict[str, dict], operation: str, names: set[str]) -> list[str]:
+    """The top-level string members of the operation's request named one of `names`, that a request carries as
+    `qualifier_members` reads a member (`_carried_strings`)."""
+    found: list[str] = []
+    for name, _member in _carried_strings(models, operation):
+        if name in names and name not in found:
+            found.append(name)
     return found
 
 
 def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, str], members: dict[str, str],
-                   models: dict[str, dict], operation: str) -> list[dict]:
+                   models: dict[str, dict], operation: str, named_by: str | None = None) -> list[dict]:
     """The resources, and each qualified type the action acts on (`qualified_kinds`) that no resource names, named by
     its type's variable and the request's one member documented as naming the qualified types (`qualifier_members`)
-    for its own, the type's member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the
-    function's alias or version its `Qualifier` names. An action acting on the type alone is checked on it as its
-    members name it."""
+    for its own, or the member `named_by` where a vendored source names it (`request_string_members`), the type's
+    member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the function's alias or version its
+    `Qualifier` names. An action acting on the type alone is checked on it as its members name it."""
     found = list(resources)
     for kind, qualified in qualified_kinds(formats).items():
         variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-        named = qualifier_members(models, operation, set(qualified))
+        named = qualifier_members(models, operation, set(qualified)) if named_by is None \
+            else request_string_members(models, operation, {named_by})
         if len(variables) != 1 or len(named) != 1 or members.get(variables[0]) != variables[0]:
             continue
         variable, qualifier = variables[0], named[0]
@@ -13501,14 +13563,23 @@ def acts_on_the_function_alone(models: dict[str, dict], operation: str, formats:
         rf"\b(?:{'|'.join(sorted(map(re.escape, words)))})\b", lead) for lead in leads)
 
 
+def on_the_requested_function() -> set[str]:
+    """The actions the vendored guide says Lambda authorizes "against the function ARN from the request"
+    (`requestFunctionArn`, tools/aws/fetch_lambda_permissions.py), a version or alias its name ends in included."""
+    return {action for statement in load_permission_source("lambda")["requestFunctionArn"]
+            for action in statement["actions"]}
+
+
 def with_the_function_alone(entry: dict | None, models: dict[str, dict], operation: str,
                             formats: dict[str, str]) -> dict | None:
     """The operation's entry, the function its request names checked without the version or alias the name or ARN given
     may end in (`unqualified`), for an operation acting on the function alone (`acts_on_the_function_alone`):
     UpdateFunctionCode of `my-function:1` changes the function, so a grant on version 1 does not give it and a deny on
     the function refuses it, "If there is a mismatch, Lambda denies the request"
-    (https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html)."""
-    if not entry or namespace_of(operation) != "lambda" \
+    (https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html). An action the same page has checked
+    on the function as the request names it (`on_the_requested_function`) keeps the version: "A policy that grants a
+    qualified ARN matches only requests that use a qualified function name", GetDurableExecutionJob's among them."""
+    if not entry or namespace_of(operation) != "lambda" or entry["action"] in on_the_requested_function() \
             or not acts_on_the_function_alone(models, operation.split(":", 1)[1], formats):
         return entry
     member = function_member()
@@ -14389,9 +14460,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                                              for action in document.get("Actions", [])}
                           for document in documents}
     operations = {}
-    prefixes = {namespace: documented_id_prefixes(namespace, load_models(data, set(namespaces[namespace])),
-                                                  load_examples(data, set(namespaces[namespace])))
-                for namespace in ID_TARGETS if namespace in namespaces}
+    prefixes = type_id_prefixes(namespaces, formats, {operation: value["types"] or []
+                                                      for operation, value in covered.items()}, data)
     for operation, value in sorted(covered.items()):
         models = told_apart(load_models(data, set(namespaces[namespace_of(operation)])), operation.split(":", 1)[1])
         if namespace_of(operation) in PERMISSION_SOURCES and namespace_of(operation) in permission_actions \
@@ -14401,7 +14471,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                      "authorized": sorted(authorized.get(operation, set()))}
         operations[operation] = with_the_function_alone(with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
-            models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models),
+            models, prefixes[namespace_of(operation)], forwarded, routed.get(operation)), operation, models),
             models, operation, formats.get(namespace_of(operation), {}))
     acted = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
              for document in documents for action in document.get("Actions", [])}
@@ -16217,9 +16287,11 @@ def derive(document: dict, data: Path) -> list[str]:
             models_by_namespace[namespace] = load_models(data, set(document["namespaces"][namespace]))
         return models_by_namespace[namespace]
 
-    prefixes = {namespace: documented_id_prefixes(namespace, namespace_models(namespace),
-                                                  load_examples(data, set(document["namespaces"][namespace])))
-                for namespace in ID_TARGETS if namespace in document["namespaces"]}
+    try:
+        prefixes = type_id_prefixes(document["namespaces"], document["arnFormats"], {
+            operation: entry["types"] for operation, entry in document["operations"].items()}, data)
+    except ValueError as e:
+        return problems + [str(e)]
     authorized = routed_actions(set(document["namespaces"]))
     if authorized - set(document["operations"]):
         return problems + [f"the file has no {operation}, which the vendored routes of its endpoint authorize"
@@ -16247,7 +16319,7 @@ def derive(document: dict, data: Path) -> list[str]:
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
-            prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models),
+            prefixes[namespace], document["forwardedActions"], routed.get(operation)), operation, models),
             models, operation, document["arnFormats"].get(namespace, {}))
         try:
             for read in (routes_read, dataset):

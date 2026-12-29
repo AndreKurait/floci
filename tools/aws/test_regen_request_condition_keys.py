@@ -2409,10 +2409,14 @@ def test_a_variable_is_filled_from_each_entry_of_a_map_or_element_of_a_list(monk
 
 
 def test_a_key_holding_a_variable_is_named_by_its_request_where_its_namespace_is_granted():
-    keys = ["codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId",
-            "codebuild:RequestTag/${TagKey}"]
-    assert named_candidates("codebuild", {"Name": "CreateProject", "ActionConditionKeys": keys}) == [
-        "codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId"]
+    keys = ["sagemaker:CustomerMetadataProperties/${MetadataKey}", "sagemaker:ModelApprovalStatus",
+            "sagemaker:RequestTag/${TagKey}"]
+    assert named_candidates("sagemaker", {"Name": "CreateModelPackage", "ActionConditionKeys": keys}) == [
+        "sagemaker:CustomerMetadataProperties/${MetadataKey}", "sagemaker:ModelApprovalStatus"]
+    # What fetch_codebuild_conditions.py reads is not named again.
+    keys = ["codebuild:scopeConfiguration.scope", "codebuild:secondarySources/${sourceIdentifier}.location"]
+    assert named_candidates("codebuild", {"Name": "CreateProject", "ActionConditionKeys": keys[1:]}) == []
+    assert named_candidates("codebuild", {"Name": "CreateWebhook", "ActionConditionKeys": keys[:1]}) == keys[:1]
     assert named_candidates("events", {"Name": "PutRawEvents", "ActionConditionKeys": [
         "events:Metadata/${MetadataKey}"]}) == []
 
@@ -2439,7 +2443,11 @@ def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pai
         "secondarySources.*(sourceIdentifier).insecureSsl"] == "boolean"
     # CodeBuild types its buildspec keys as booleans, of a string member: "It doesn't evaluate the content of the
     # buildspec."
-    assert not [key for key in document["actions"]["codebuild:CreateProject"] if "buildspec" in key]
+    assert {key: paths for key, paths in project.items() if "buildspec" in key} == {
+        "codebuild:secondarySources.buildspec": ["secondarySources.*.buildspec.given()"],
+        "codebuild:secondarySources/${sourceIdentifier}.buildspec": [
+            "secondarySources.*(sourceIdentifier).buildspec.given()"],
+        "codebuild:source.buildspec": ["source.buildspec.given()"]}
     assert document["members"]["kms:Decrypt"]["kms:EncryptionContext:${EncryptionContextKey}"] == [
         "EncryptionContext.*()"]
     assert document["members"]["sagemaker:CreateModelPackage"][
@@ -3339,6 +3347,83 @@ def test_the_vendored_table_reads_the_containers_of_a_batch_job_definition():
     broken["nestedEntries"] = {"batch:RegisterJobDefinition":
                                   [*document["nestedEntries"]["batch:RegisterJobDefinition"], "tasks.containers"]}
     assert any("nestedEntries is not what" in problem for problem in validate(broken))
+
+
+@pytest.mark.parametrize("path", ["container.given()", "container.image.given()", "pod.containers.given()",
+                                  "pod.containers.*.image.given()"])
+def test_a_path_may_ask_whether_a_request_gives_a_member_of_any_type(path):
+    json_body = {**JOBS, "metadata": {"protocol": "json"}}
+    carried, _ = r.named_carried(json_body, "Request", path)
+    assert carried == r._input_path(json_body, "Request", path) == path
+    with pytest.raises(ValueError, match="that no JSON or CBOR body carries"):
+        r.named_carried({**JOBS, "metadata": {"protocol": "query"}}, "Request", path)
+
+
+def test_a_key_on_whether_any_entry_gives_a_member_is_not_checked_entry_by_entry(monkeypatch):
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {})
+    members = {"svc:Create": {"svc:source": ["Entries.*.Source.given()"]}}
+    assert r.entry_lists(members, None, {"svc:source": ["Bool"]}) == {}
+
+
+def test_a_key_a_page_gives_an_operation_is_added_where_the_reference_does_not_define_it(monkeypatch, tmp_path):
+    source = tmp_path / "svc.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:Groups", "request": {"Put": {"paths": ["Rule#Groups.*"]}}},
+        {"key": "svc:GroupARNs", "request": {"Put": {"paths": ["Rule#GroupARNs.*"]}}, "undefined": ["ArrayOfString"]}]}))
+    monkeypatch.setattr(r, "CONDITION_SOURCES", {"svc": [{"source": source}]})
+    reference = {"ConditionKeys": [{"Name": "svc:Groups", "Types": ["ArrayOfString"]}],
+                 "Actions": [{"Name": "Get"}, {"Name": "Put", "ActionConditionKeys": ["svc:Groups"]}]}
+    given = r.with_undefined_keys("svc", reference)
+    assert given["ConditionKeys"][1:] == [{"Name": "svc:GroupARNs", "Types": ["ArrayOfString"]}]
+    assert [action.get("ActionConditionKeys") for action in given["Actions"]] == [[], ["svc:Groups", "svc:GroupARNs"]]
+    assert r.with_undefined_keys("other", reference) is reference
+    reference["ConditionKeys"].append({"Name": "svc:groupArns", "Types": ["ArrayOfARN"]})
+    with pytest.raises(ValueError, match="defines svc:GroupARNs, which a vendored page says it does not"):
+        r.with_undefined_keys("svc", reference)
+
+
+def test_the_vendored_table_reads_the_log_groups_of_an_insight_rule_from_its_definition():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["cloudwatch:PutInsightRule"] == {
+        "cloudwatch:requestInsightRuleLogGroupARNs": ["RuleDefinition#LogGroupARNs.*"],
+        "cloudwatch:requestInsightRuleLogGroups": ["RuleDefinition#LogGroupNames.*"]}
+    assert document["members"]["cloudwatch:PutManagedInsightRules"] == {
+        "cloudwatch:requestManagedResourceARNs": ["ManagedRules.*.ResourceARN"]}
+    assert not {"cloudwatch:PutInsightRule", "cloudwatch:PutManagedInsightRules"} & set(document["entryLists"])
+
+
+def test_the_vendored_table_reads_a_build_from_what_it_overrides():
+    document = json.loads(OUTPUT.read_text())
+    for build in ("codebuild:StartBuild", "codebuild:StartBuildBatch"):
+        members, types = document["members"][build], document["memberTypes"][build]
+        assert members["codebuild:source.buildspec"] == ["buildspecOverride.given()"]
+        assert types["buildspecOverride.given()"] == "boolean"
+        assert members["codebuild:environment.image"] == ["imageOverride"]
+        assert members["codebuild:serviceRole"] == ["serviceRoleOverride"]
+        assert members["codebuild:environment.environmentVariables/${name}.value"] \
+            == ["environmentVariablesOverride.*(name).value"]
+        assert {"insecureSslOverride.given()", "sourceTypeOverride.given()"} < set(members["codebuild:source"])
+        assert build not in document["entryLists"]
+    project = document["members"]["codebuild:UpdateProject"]
+    assert project["codebuild:source.buildspec"] == ["source.buildspec.given()"]
+    assert project["codebuild:vpcConfig"] == ["vpcConfig.given()"]
+    assert project["codebuild:serviceRole"] == ["serviceRole"]
+
+
+def test_the_vendored_table_checks_each_decision_of_a_workflow_as_an_action_of_its_own():
+    document = json.loads(OUTPUT.read_text())
+    decided = document["pseudoActions"]["swf:RespondDecisionTaskCompleted"]
+    assert list(document["pseudoActions"]) == ["swf:RespondDecisionTaskCompleted"] and len(decided["actions"]) == 12
+    assert decided["actions"]["swf:ScheduleActivityTask"] == {
+        "swf:activityType.name": "activityType.name", "swf:activityType.version": "activityType.version",
+        "swf:taskList.name": "taskList.name"}
+    assert decided["actions"]["swf:StartTimer"] == {}
+    assert any("does not check each of its decisions" in problem
+               for problem in validate({**document, "pseudoActions": {}}))
+    for broken in ({"entries": "decisions", "actions": {}, "notCarried": []}, {**decided, "notCarried": ["swf:name"]},
+                   {**decided, "actions": {"sns:Publish": {}}}):
+        assert any("pseudoActions is not the entries" in problem for problem in validate(
+            {**document, "pseudoActions": {"swf:RespondDecisionTaskCompleted": broken}}))
 
 
 def test_the_vendored_table_checks_each_entry_of_a_list_with_its_own_keys():
@@ -4451,6 +4536,19 @@ def test_a_list_may_be_counted_in_a_flat_form(path, carried):
 def test_what_is_no_list_is_not_counted():
     with pytest.raises(ValueError, match="counts what is no list"):
         r.flat_carried(shard_model(), "Message", "Mode.count()", "query")
+
+
+def test_a_place_of_a_list_is_read_from_a_json_body_alone():
+    model = {"shapes": {"Start": {"members": {"tagList": {"shape": "Tags"}, "name": {"shape": "Tag"}}},
+                        "Tags": {"type": "list", "member": {"shape": "Tag"}}, "Tag": {"type": "string"}}}
+    assert r.carried_member(model, "Start", "tagList.at(0)", False) == ("tagList.at(0)", "Tag")
+    assert r._input_path(model, "Start", "tagList.at(0)") == "tagList.at(0)"
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "tagList.at(0)", True)
+    with pytest.raises(ValueError, match="no list of a JSON body"):
+        r.carried_member(model, "Start", "name.at(0)", False)
+    with pytest.raises(ValueError, match="steps into a member of the list tagList"):
+        r.flat_carried(model, "Start", "tagList.at(0)", "query")
 
 
 @pytest.mark.parametrize("path", ["Zones.count()", "Shards.distinct()"])

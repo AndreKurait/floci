@@ -52,7 +52,8 @@ class BackupTagCommitTest {
             default -> AccountAwareStorageBackend.inMemory(ACCOUNT);
         });
         service = new BackupService(storage, config, new RegionResolver(REGION, ACCOUNT), JacksonConfig.jsonMapper(),
-                mock(SnsService.class), allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class));
+                mock(SnsService.class), allowing(BackupTopicAccess.class), mock(BackupVaultKeys.class),
+                mock(BackupSourceTags.class));
     }
 
     @AfterEach

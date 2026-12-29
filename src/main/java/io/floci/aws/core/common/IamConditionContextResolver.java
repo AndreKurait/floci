@@ -186,6 +186,19 @@ public class IamConditionContextResolver {
      */
     private static final String DISTINCT_STEP = "distinct()";
 
+    /**
+     * The last step of a member path of a JSON body that holds whether the request gives what is there, {@code true}
+     * or nothing ({@code buildspecOverride.given()}): a structure or a list even without anything in it, and a value
+     * that is not blank.
+     */
+    private static final String GIVEN_STEP = "given()";
+    /** A step into each entry of a list that names the key by a member of the entry. */
+    private static final Pattern NAMED_STEP = Pattern.compile("\\*\\([^)]*\\)");
+    private static final String GIVEN = Boolean.TRUE.toString();
+
+    /** A step of a member path to the one element of a list at a place in it ({@code tagList.at(0)}, the first tag). */
+    private static final Pattern ELEMENT_STEP = Pattern.compile("at\\((\\d+)\\)");
+
     /** What a boolean key holds where the request leaves open which of the two it is: IAM reads it as each. */
     private static final List<String> EITHER = List.of("true", "false");
 
@@ -677,7 +690,7 @@ public class IamConditionContextResolver {
         return inArnScope(resource, () -> {
             Map<String, String> tags = new LinkedHashMap<>();
             for (StoredResourceArns reader : readers) {
-                tags.putAll(reader.storedTags(resource));
+                tags.putAll(StoredResourceArns.withEmptyValues(reader.storedTags(resource)));
             }
             return tags;
         });
@@ -964,6 +977,18 @@ public class IamConditionContextResolver {
                 : Stream.concat(listed.stream(), RequestConditionKeys.requestKeys(action).stream()).distinct().toList();
     }
 
+    /**
+     * The condition keys of its own service that a request for {@code operation} with the JSON {@code body} has no
+     * value for, each as {@link #ownKeys} names it. That of a switch is not among them: one left out is off either way.
+     */
+    public static List<String> keysWithoutValue(String operation, JsonNode body) {
+        return RequestConditionKeys.requestKeys(operation).stream()
+                .filter(key -> RequestConditionKeys.members(operation, key).stream().allMatch(member ->
+                        (member.endsWith(GIVEN_STEP) || !"boolean".equals(RequestConditionKeys.type(operation, member)))
+                                && bodyValues(NAMED_STEP.matcher(member).replaceAll("*"), body).isEmpty()))
+                .map(key -> key.contains("${") ? key.substring(0, key.indexOf("${")) + "*" : key).distinct().toList();
+    }
+
     /** The keys the request-resource table gives the types whose format the ARN {@code resource} fits. */
     private static Map<String, RequestResourceMembers.ResourceKey> typeKeys(String namespace, String resource) {
         RequestResourceMembers.Table table = RequestResourceMembers.table();
@@ -1238,9 +1263,10 @@ public class IamConditionContextResolver {
         String arnRegion = arn.region().isBlank() ? region : arn.region();
         boolean elsewhere = !Objects.equals(arnAccount, accountId) || !Objects.equals(arnRegion, region);
         TaggingStoreTags store = taggingStore.get();
-        List<Map<String, String>> copies = new ArrayList<>(List.of(store.storedTags(accountId, region, resource)));
+        List<Map<String, String>> copies = new ArrayList<>();
+        copies.add(StoredResourceArns.withEmptyValues(store.storedTags(accountId, region, resource)));
         if (elsewhere) {
-            copies.add(store.storedTags(arnAccount, arnRegion, resource));
+            copies.add(StoredResourceArns.withEmptyValues(store.storedTags(arnAccount, arnRegion, resource)));
         }
         copies.removeIf(Map::isEmpty);
         if (copies.isEmpty()) {
@@ -2938,9 +2964,18 @@ public class IamConditionContextResolver {
      * {@code member}, the name the table gives, or a bare number. A path through a list of structures
      * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order. A path
      * ending in {@link #COUNT_STEP} gives how many entries the list has, each a structure to its Query handler, and one
-     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none.
+     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none. The path after {@code #} is
+     * read in the JSON document each value before it holds, as in a JSON body ({@link #memberValues}).
      */
     static List<String> formValues(Map<String, String> form, String member) {
+        int document = member.indexOf('#');
+        if (document >= 0) {
+            List<String> found = new ArrayList<>();
+            for (String text : formValues(form, member.substring(0, document))) {
+                jsonValues(jsonDocument(text), member.substring(document + 1).split("\\."), 0, found, false);
+            }
+            return found;
+        }
         int nested = member.indexOf(".*.");
         if (nested >= 0) {
             // A list of structures: each of its members in order, read for the rest of the path under the prefix its
@@ -3108,8 +3143,10 @@ public class IamConditionContextResolver {
      * will be /name/child~1name"): {@code patchOperations[path=/policy].op}. The {@code value} after such a step is
      * the one the operations leave there ({@link #patched}), and the {@code op} of one that leaves its path empty is
      * {@code remove}, as the API Gateway developer guide turns mutual TLS off by replacing its truststore's URI with
-     * an empty value. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
-     * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list.
+     * an empty value. A step {@link #ELEMENT_STEP} steps into the one element of a list at its place, none where the
+     * list ends before it. A last step {@link #COUNT_STEP} gives how many entries the list there has, and
+     * {@link #DISTINCT_STEP} how many different values, each nothing for none and for what is no list. A last step
+     * {@link #GIVEN_STEP} gives {@code true} once for whatever there is.
      */
     private static List<String> jsonValues(JsonNode node, String[] path, int step, List<String> found, boolean bool) {
         if (node == null || node.isNull() || node.isMissingNode()) {
@@ -3148,6 +3185,11 @@ public class IamConditionContextResolver {
             node.forEach(element -> jsonValues(element, path, step + 1, found, bool));
             return found;
         }
+        Matcher element = ELEMENT_STEP.matcher(path[step]);
+        if (element.matches()) {
+            return jsonValues(node.isArray() ? node.get(Integer.parseInt(element.group(1))) : null, path, step + 1,
+                    found, bool);
+        }
         if (COUNT_STEP.equals(path[step])) {
             found.addAll(counted(node.isArray() ? node.size() : 0));
             return found;
@@ -3155,6 +3197,12 @@ public class IamConditionContextResolver {
         if (DISTINCT_STEP.equals(path[step])) {
             found.addAll(counted(node.isArray()
                     ? distinct(jsonValues(node, new String[] {"*"}, 0, new ArrayList<>(), false)) : 0));
+            return found;
+        }
+        if (GIVEN_STEP.equals(path[step])) {
+            if (!found.contains(GIVEN) && (node.isContainer() || !JsonNodes.asText(node).isBlank())) {
+                found.add(GIVEN);
+            }
             return found;
         }
         return jsonValues(node.get(path[step]), path, step + 1, found, bool);
@@ -3273,6 +3321,9 @@ public class IamConditionContextResolver {
                 continue;
             }
             for (String member : RequestConditionKeys.members(action, key)) {
+                if (member.endsWith("." + GIVEN_STEP) && conditions.containsKey(key)) {
+                    continue;
+                }
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
                     Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
@@ -3558,6 +3609,24 @@ public class IamConditionContextResolver {
                              int step, boolean bool) {
         found.remove(variable);
         found.put(variable, node.isNull() ? null : jsonValues(node, path, step + 1, new ArrayList<>(), bool));
+    }
+
+    /**
+     * The keys {@code action} is checked with where a request holds it as {@code attributes} and none is made for it
+     * ({@link RequestConditionKeys#pseudoAction}): a decision Amazon SWF is answered with. A key whose member
+     * {@code attributes} leaves out has no value. Empty for an action that is none of these.
+     */
+    public static Optional<Map<String, List<String>>> pseudoActionConditions(String action, JsonNode attributes) {
+        return Optional.ofNullable(RequestConditionKeys.pseudoAction(action)).map(pseudo -> {
+            Map<String, List<String>> conditions = new HashMap<>();
+            pseudo.members().forEach((key, member) -> {
+                List<String> values = memberValues(attributes, member, false, JSON_DOCUMENTS);
+                if (!values.isEmpty()) {
+                    conditions.put(key, values);
+                }
+            });
+            return conditions;
+        });
     }
 
     /**
@@ -3943,13 +4012,21 @@ public class IamConditionContextResolver {
      * action ({@link IamGlobalConditionKeys#carriedThroughEndpoint}), takes what the endpoint gives it
      * ({@link IamGlobalConditionKeys#endpointKeys}), none when the endpoint gives nothing. Each S3 key the action takes
      * that holds a property of how the request was signed or sent takes the one the connection gives it
-     * ({@link #putSigningKeys}).
+     * ({@link #putSigningKeys}). A key AWS says is not available for the action has no value
+     * ({@link RequestConditionKeys#pseudoAction}).
      */
     public static void putConnectionKeys(Map<String, List<String>> conditions, RequestConnection connection,
                                          String action) {
-        if (connection == null) {
-            return;
+        if (connection != null) {
+            putKeysOf(conditions, connection, action);
         }
+        RequestConditionKeys.PseudoAction pseudo = RequestConditionKeys.pseudoAction(action);
+        if (pseudo != null) {
+            conditions.keySet().removeIf(pseudo.notCarried()::contains);
+        }
+    }
+
+    private static void putKeysOf(Map<String, List<String>> conditions, RequestConnection connection, String action) {
         boolean viaService = isForwardedCall(conditions);
         RequestEndpoint endpoint = connection.endpoint();
         IamGlobalConditionKeys.requesterAddressKeys().stream()

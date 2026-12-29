@@ -26,6 +26,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
@@ -146,6 +147,20 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "SubnetIds.member.*"));
         assertEquals(List.of("s"), IamConditionContextResolver.formValues(form, "RoleSessionName"));
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
+    }
+
+    /** CloudWatch takes PutInsightRule as a Query request too, its rule's definition a JSON document in a parameter. */
+    @Test
+    void aFormParameterHoldingADocumentIsReadAtThePathInIt() {
+        Map<String, String> form = Map.of("Other", "{\"LogGroupNames\": [", "RuleDefinition", """
+                {"LogGroupNames": ["a", "b*"], "LogFormat": "JSON"}""");
+
+        assertEquals(List.of("a", "b*"),
+                IamConditionContextResolver.formValues(form, "RuleDefinition#LogGroupNames.*"));
+        assertEquals(List.of("JSON"), IamConditionContextResolver.formValues(form, "RuleDefinition#LogFormat"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "RuleDefinition#LogGroupARNs.*"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "Other#LogGroupNames.*"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "Absent#LogGroupNames.*"));
     }
 
     /** A path through a list of structures is read in each of its members, in order, each list as above. */
@@ -665,6 +680,41 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("open"), project.get("codebuild:environment.environmentVariables/MODE.value"));
         assertFalse(project.keySet().stream().anyMatch(key -> key.contains("${") || key.contains("/null.")),
                 project.toString());
+    }
+
+    /** A build's request has its project's settings as {@code ...Override} members, and none of its own. */
+    @Test
+    void aBuildHoldsTheKeysOfTheSettingsItOverrides() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"projectName":"p","buildspecOverride":"version: 0.2","serviceRoleOverride":"arn:aws:iam::1:role/r",
+                 "privilegedModeOverride":true,"logsConfigOverride":{},"cacheOverride":null,"imageOverride":" ",
+                 "environmentVariablesOverride":[{"name":"STAGE","value":"BETA"}],
+                 "secondarySourcesOverride":[{"sourceIdentifier":"a","buildspec":"a.yml"},
+                                             {"sourceIdentifier":"b","buildspec":"b.yml"},{"sourceIdentifier":"c"}],
+                 "buildBatchConfigOverride":{"serviceRole":"batch"}}"""));
+        Map<String, List<String>> given = Map.ofEntries(
+                Map.entry("codebuild:source", List.of("true")),
+                Map.entry("codebuild:source.buildspec", List.of("true")),
+                Map.entry("codebuild:serviceRole", List.of("arn:aws:iam::1:role/r")),
+                Map.entry("codebuild:environment", List.of("true")),
+                Map.entry("codebuild:environment.privilegedMode", List.of("true")),
+                Map.entry("codebuild:environment.environmentVariables", List.of("true")),
+                Map.entry("codebuild:environment.environmentVariables.name", List.of("STAGE")),
+                Map.entry("codebuild:environment.environmentVariables.value", List.of("BETA")),
+                Map.entry("codebuild:environment.environmentVariables/STAGE.value", List.of("BETA")),
+                Map.entry("codebuild:logsConfig", List.of("true")),
+                Map.entry("codebuild:secondarySources", List.of("true")),
+                Map.entry("codebuild:secondarySources.buildspec", List.of("true")),
+                Map.entry("codebuild:secondarySources.sourceIdentifier", List.of("a", "b", "c")),
+                Map.entry("codebuild:secondarySources/a.buildspec", List.of("true")),
+                Map.entry("codebuild:secondarySources/b.buildspec", List.of("true")));
+        assertEquals(given, resolver.resolve("codebuild", "codebuild:StartBuild", request));
+
+        Map<String, List<String>> batch = new HashMap<>(given);
+        batch.put("codebuild:buildBatchConfig", List.of("true"));
+        batch.put("codebuild:buildBatchConfig.serviceRole", List.of("batch"));
+        assertEquals(batch, resolver.resolve("codebuild", "codebuild:StartBuildBatch", request));
     }
 
     /**
@@ -2928,6 +2978,48 @@ class IamConditionContextResolverTest {
         }
     }
 
+    @Test
+    void aDecisionHasTheKeysOfItsAttributesAndNoneOfItsConnection() throws Exception {
+        assertEquals(Optional.of(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.1", List.of("b"),
+                        "swf:workflowType.version", List.of("2"), "swf:workflowTypeVersion", List.of("2"))),
+                IamConditionContextResolver.pseudoActionConditions("swf:ContinueAsNewWorkflowExecution",
+                        mapper.readTree("""
+                                {"taskList": {"name": "own"}, "tagList": [null, "b"], "workflowTypeVersion": 2}""")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions("swf:StartTimer",
+                mapper.readTree("{\"timerId\": \"t\"}")));
+        assertEquals(Optional.of(Map.of()), IamConditionContextResolver.pseudoActionConditions(
+                "swf:ScheduleActivityTask", mapper.missingNode()));
+        assertEquals(Optional.empty(), IamConditionContextResolver.pseudoActionConditions(
+                "swf:RespondDecisionTaskCompleted", mapper.readTree("{}")));
+
+        RequestConnection connection = new RequestConnection("10.0.0.1", true,
+                Map.of("aws:UserAgent", "sdk", "aws:Referer", "page"));
+        Map<String, List<String>> decision = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(decision, connection, "swf:StartTimer");
+        assertEquals(Map.of("aws:Referer", List.of("page")), decision);
+        Map<String, List<String>> answer = new HashMap<>();
+        IamConditionContextResolver.putConnectionKeys(answer, connection, "swf:RespondDecisionTaskCompleted");
+        assertEquals(Set.of("aws:Referer", "aws:SecureTransport", "aws:SourceIp", "aws:UserAgent"), answer.keySet());
+    }
+
+    @Test
+    void eachTagOfAnExecutionIsReadByItsPlace() throws Exception {
+        IamConditionContextResolver reading = resolverReading();
+        assertEquals(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.0", List.of("a"),
+                        "swf:tagList.member.1", List.of("b")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"workflowId": "w", "tagList": ["a", "b"], "taskList": {"name": "own"}}"""),
+                        "us-east-1", "123456789012"));
+        assertEquals(Map.of("swf:tagList.member.0", List.of("a"), "swf:tagList.member.4", List.of("e")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"tagList": ["a", null, {}, [], "e", "f"]}"""), "us-east-1", "123456789012"));
+        for (String none : List.of("{}", "{\"tagList\": []}", "{\"tagList\": \"a\"}",
+                "{\"tagList\": {\"0\": \"a\"}}")) {
+            assertNull(reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree(none), "us-east-1",
+                    "123456789012"));
+        }
+    }
+
     /**
      * A SageMaker request gives a key what each member the key's words name holds, at whatever depth: every instance
      * type of a cluster and of its groups, the key of its volume apart from that of its output, each by its ARN
@@ -3926,6 +4018,22 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("ebs"), fromAmazon.get("ec2:RootDeviceType"));
         assertEquals(List.of("123456789012"), fromOwn.get("ec2:Owner"));
         assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
+    }
+
+    /** A transit gateway attachment's {@code ec2:transitGatewayAttachmentId} is the id EC2 holds it under. */
+    @Test
+    void aTransitGatewayAttachmentsIdKeyIsItsAttachmentId() {
+        TransitGatewayVpcAttachment attachment = new TransitGatewayVpcAttachment();
+        attachment.setTransitGatewayAttachmentId("tgw-attach-0123456789abcdef0");
+        String id = attachment.getTransitGatewayAttachmentId();
+        when(ec2Service.heldResources("us-east-1", "transit-gateway-attachment", List.of(id)))
+                .thenReturn(Map.of(id, attachment));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:AcceptTransitGatewayVpcAttachment",
+                "arn:aws:ec2:us-east-1:123456789012:transit-gateway-attachment/" + id,
+                "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of(id), context.get("ec2:transitGatewayAttachmentId"));
     }
 
     /** A key pair's {@code ec2:KeyPairName} is the name EC2 holds it under. */

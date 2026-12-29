@@ -79,6 +79,8 @@ public final class CfnHandlerAccess {
     private static final String OPEN = "*";
     private static final String TAG_KEYS = CfnResourceAccess.TAG_KEYS;
     private static final String REQUEST_TAG = CfnRequestTags.REQUEST_TAG;
+    /** What the template says of the resource where the template is not at hand, as on a rollback. */
+    private static final Function<String, JsonNode> UNTOLD = property -> null;
     private static final List<String> ANY_TAGS = CfnRequestTags.ANY;
     /** The properties of an API with its OpenAPI definition. */
     private static final List<String> API_DOCUMENT = List.of("Body", "BodyS3Location");
@@ -265,6 +267,7 @@ public final class CfnHandlerAccess {
             // without them, which the provisioner asks for, and none for the domain.
             open.add(IamPolicyEvaluator.NOT_OPEN + "transfer:RequestServerDomain");
         }
+        open.addAll(CfnHandlerRequests.leftOut(need.call(), need.conditions(), given));
         return open;
     }
 
@@ -339,7 +342,7 @@ public final class CfnHandlerAccess {
             boolean tagging = (work == Work.TAG || work == Work.UNTAG)
                     && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
             refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve),
+                    template(properties, resolve),
                     tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
     }
@@ -358,7 +361,7 @@ public final class CfnHandlerAccess {
                         .map(grant -> Written.of(property.getKey(),
                                 CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
                 .forEach(each -> refuse(refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
-                        CfnPropertyValues.given(properties, resolve), updated.of(each.property()), region)));
+                        template(properties, resolve), updated.of(each.property()), region)));
     }
 
     /**
@@ -393,7 +396,7 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);
-            refuse(refusal(resourceType, needs, physicalId, attributes, CfnPropertyValues.given(properties, resolve),
+            refuse(refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
                     needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
@@ -413,7 +416,11 @@ public final class CfnHandlerAccess {
                 needs.removeIf(told.negate());
             }
         }
-        return refusal(resourceType, needs, physicalId, attributes, property -> null, CfnUpdatedValues.NONE, region);
+        return refusal(resourceType, needs, physicalId, attributes, UNTOLD, CfnUpdatedValues.NONE, region);
+    }
+
+    private static Function<String, JsonNode> template(JsonNode properties, UnaryOperator<JsonNode> resolve) {
+        return properties == null ? UNTOLD : CfnPropertyValues.given(properties, resolve);
     }
 
     private static JsonNode kept(Map<String, String> attributes) {
@@ -459,11 +466,12 @@ public final class CfnHandlerAccess {
                         .findFirst().orElse(null);
         needs.removeIf(need -> on(need, known).filter(arn -> !AwsArnUtils.isArnFor(arn, service(need.action())))
                 .isPresent());
-        return anyRefusal(needs, need -> refusal(resourceType, need, known, arns, updated, region));
+        return anyRefusal(needs, need -> refusal(resourceType, need, known, template, arns, updated, region));
     }
 
     private Optional<String> refusal(String resourceType, Need need, Function<String, JsonNode> known,
-                                     List<String> arns, CfnUpdatedValues updated, String region) {
+                                     Function<String, JsonNode> template, List<String> arns, CfnUpdatedValues updated,
+                                     String region) {
         String on = on(need, known).orElse(null);
         List<Need> deletes = CfnHandlerRequests.needs(resourceType, Work.DELETE);
         if (on == null && deletes.size() == 1 && takesArnOfNamed(need, resourceType, deletes.getFirst(), known)
@@ -475,7 +483,7 @@ public final class CfnHandlerAccess {
         }
         List<ObjectNode> bodies = bodiesOfHeld(need, known);
         return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns,
-                updated.tags(need).known(), leftOpen(need, updated)), bodies.stream()
+                updated.tags(need).known(), leftOpen(need, updated, template)), bodies.stream()
                 .flatMap(body -> updated.requests(body, resourceType, need)), region)
                 .or(() -> heldRefusal(need, bodies, region));
     }
@@ -499,9 +507,12 @@ public final class CfnHandlerAccess {
      * The keys the request of an update or a deletion may have beside those it is known to. No AWS page says whether
      * the handler of an Auto Scaling group deletes it by force.
      */
-    private static List<String> leftOpen(Need need, CfnUpdatedValues updated) {
+    private static List<String> leftOpen(Need need, CfnUpdatedValues updated, Function<String, JsonNode> template) {
         List<String> open = new ArrayList<>(updated.tags(need).open());
         open.addAll(updated.unchangedDefaults(need));
+        if (template != UNTOLD) {
+            open.addAll(CfnHandlerRequests.leftOut(need.call(), need.changed(), template));
+        }
         if ("autoscaling:DeleteAutoScalingGroup".equals(need.call())) {
             open.add("autoscaling:ForceDelete");
         }

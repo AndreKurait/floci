@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sns.model.PlatformApplication;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
@@ -88,7 +90,7 @@ public class SnsQueryHandler {
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(params);
             case "Subscribe" -> handleSubscribe(params, region);
-            case "Unsubscribe" -> handleUnsubscribe(params, region);
+            case "Unsubscribe" -> handleUnsubscribe(params, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(params, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(params, region);
             case "Publish" -> handlePublish(params, region, caller);
@@ -358,13 +360,23 @@ public class SnsQueryHandler {
         }
     }
 
-    private Response handleUnsubscribe(MultivaluedMap<String, String> params, String region) {
+    private Response handleUnsubscribe(MultivaluedMap<String, String> params, String region, Caller caller) {
         String subscriptionArn = getParam(params, "SubscriptionArn");
         try {
-            snsService.unsubscribe(subscriptionArn, region);
+            unsubscribe(snsService, subscriptionArn, region, caller);
             return Response.ok(AwsQueryResponse.envelopeNoResult("Unsubscribe", AwsNamespaces.SNS)).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
+        }
+    }
+
+    /** Unsubscribes for the caller, who is nobody unless the request carries a signature for SNS. */
+    static void unsubscribe(SnsService snsService, String subscriptionArn, String region, Caller caller) {
+        if (caller instanceof Caller.Signer signer
+                && !SigV4CredentialScope.serviceName(signer.authorization()).equals(Optional.of("sns"))) {
+            snsService.unsubscribeUnsigned(subscriptionArn, region);
+        } else {
+            snsService.unsubscribe(subscriptionArn, region);
         }
     }
 
@@ -639,7 +651,8 @@ public class SnsQueryHandler {
         String topicArn = getParam(params, "TopicArn");
         String token = getParam(params, "Token");
         try {
-            String subscriptionArn = snsService.confirmSubscription(topicArn, token, region);
+            String subscriptionArn = snsService.confirmSubscription(topicArn, token,
+                    "true".equalsIgnoreCase(getParam(params, "AuthenticateOnUnsubscribe")), region);
             String result = new XmlBuilder().elem("SubscriptionArn", subscriptionArn).build();
             return Response.ok(AwsQueryResponse.envelope("ConfirmSubscription", AwsNamespaces.SNS, result)).build();
         } catch (AwsException e) {

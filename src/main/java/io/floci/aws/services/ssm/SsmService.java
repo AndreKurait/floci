@@ -1918,7 +1918,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     /**
      * The content of the Automation runbook an automation runs, by the name or ARN its request gives, at the version it
-     * gives (the document's current one for none, {@code $DEFAULT} or {@code $LATEST}), for the {@code iam:PassRole}
+     * gives (the document's default one for none, which an update leaves as it was), for the {@code iam:PassRole}
      * check of the role its {@code assumeRole} gives; empty for a document the caller cannot run, one of another type,
      * or a version whose content Floci did not keep.
      */
@@ -1934,11 +1934,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         if (!"Automation".equals(document.getDocumentType())) {
             return Optional.empty();
         }
-        if (version == null || "$DEFAULT".equals(version) || "$LATEST".equals(version)
-                || version.equals(String.valueOf(document.getDocumentVersion()))) {
-            return Optional.ofNullable(document.getContent());
-        }
-        return Optional.ofNullable(document.getContentForVersion(version));
+        String run = version == null || "$DEFAULT".equals(version) ? String.valueOf(document.getDefaultVersion())
+                : "$LATEST".equals(version) ? String.valueOf(document.getDocumentVersion()) : version;
+        return Optional.ofNullable(document.getContentForVersion(run));
     }
 
     public static String documentArn(String region, String accountId, String name) {
@@ -1961,6 +1959,12 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     private static AwsException missingDocument(String name) {
         return new AwsException("InvalidDocument", "Document " + name + " does not exist.", 400);
+    }
+
+    /** What AWS answers for a version that was deleted, and for a version name no version has. */
+    static AwsException missingDocumentVersion(String name, String version) {
+        return new AwsException("InvalidDocument",
+                "Document with name " + name + " with version " + version + " does not exist.", 400);
     }
 
     public synchronized SsmDocument createDocument(String name, String content, String documentType, String region) {
@@ -2035,7 +2039,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                     "The content of the association document matches another document. "
                             + "Change the content of the document and try again.", 400);
         }
-        long newVersion = document.getDocumentVersion() + 1;
+        long newVersion = document.nextVersion();
         document.getVersions();
         document.setDefaultVersion(document.getDefaultVersion());
         document.setContent(content);
@@ -2053,6 +2057,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         } catch (NumberFormatException e) {
             throw new AwsException("InvalidDocumentVersion",
                     "The document version is not valid or does not exist.", 400);
+        }
+        if (document.isDeletedVersion(version)) {
+            throw missingDocumentVersion(name, version);
         }
         if (selectedVersion < 1 || !Long.toString(selectedVersion).equals(version) || !document.hasVersion(version)) {
             throw new AwsException("InvalidDocumentVersion",
@@ -2634,6 +2641,9 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         } else {
             version = requested;
         }
+        if (document.isDeletedVersion(version)) {
+            throw missingDocumentVersion(document.getName(), version);
+        }
         if (!document.hasRetainedContent(version)) {
             throw new AwsException("InvalidDocumentVersion",
                     "The document version is not valid or does not exist.", 400);
@@ -2891,14 +2901,38 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         historyStore.put(storageKey, history);
     }
 
+    /** Deletes a document with every version. One that is still shared stays, as the guide's sharing page says. */
     public synchronized void deleteDocument(String name, String region) {
         String storageKey = regionKey(region, name);
-        if (!documentStore.get(storageKey).isPresent()) {
-            throw new AwsException("InvalidDocument",
-                    "Document " + name + " does not exist.", 400);
+        if (documentStore.get(storageKey).isEmpty()) {
+            throw missingDocument(name);
+        }
+        if (!documentPermissionStore.get(storageKey).orElse(List.of()).isEmpty()) {
+            throw new AwsException("InvalidDocumentOperation", "You attempted to delete a document while it is still "
+                    + "shared. You must stop sharing the document before you can delete it.", 400);
         }
         documentStore.delete(storageKey);
         documentPermissionStore.delete(storageKey);
+    }
+
+    /**
+     * Deletes the one version of a document the request names, by its number or by {@code $DEFAULT} or
+     * {@code $LATEST}, and keeps the others. The default version stays, as AWS refuses to delete it.
+     */
+    public synchronized void deleteDocumentVersion(String name, String requested, String region) {
+        String storageKey = regionKey(region, name);
+        SsmDocument document = documentStore.get(storageKey).orElseThrow(() -> missingDocument(name));
+        String version = "$DEFAULT".equals(requested) ? String.valueOf(document.getDefaultVersion())
+                : "$LATEST".equals(requested) ? String.valueOf(document.getDocumentVersion()) : requested;
+        if (!document.hasVersion(version)) {
+            throw missingDocumentVersion(name, version);
+        }
+        if (version.equals(String.valueOf(document.getDefaultVersion()))) {
+            throw new AwsException("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                    400);
+        }
+        document.deleteVersion(Long.parseLong(version));
+        documentStore.put(storageKey, document);
     }
 
     // ─── Resource Explorer 2 ───────────────────────────────────────────────────

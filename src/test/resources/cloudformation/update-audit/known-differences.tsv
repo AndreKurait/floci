@@ -7,6 +7,7 @@ AgentCoreHarness	both	bedrock-agentcore-harnesses.versions	an update gives a har
 AmplifyApp	ba	amplify-apps.customHeaders	AWS's published handler sends only what the template has, so what it drops stays
 AmplifyApp	ba	amplify-apps.enableBranchAutoDeletion	AWS's published handler sends only what the template has, so what it drops stays
 AmplifyBranch	ba	amplify-branches.framework	AWS's published handler sends only what the template has, so what it drops stays
+AmplifyGen3IntegrationBucket	ba	amplifygen3-integrations.variables.BUCKET_REGION.override	an update leaves a name that it does not give, so the variable gets its own key as the name
 ApiGatewayV2Api	ba	apigatewayv2-apis.corsConfiguration	open: no AWS page says what dropping it does
 ApiGatewayV2Api	ba	apigatewayv2-apis.description	open: no AWS page says what dropping it does
 ApiGatewayV2Api	ba	apigatewayv2-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
@@ -53,9 +54,12 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final VerifiedPermissionsService verifiedPermissions;
+    private final CfnOperationCaller operationCaller;
 
-    public VerifiedPermissionsCfnProvisioner(VerifiedPermissionsService verifiedPermissions) {
+    public VerifiedPermissionsCfnProvisioner(VerifiedPermissionsService verifiedPermissions,
+                                             CfnOperationCaller operationCaller) {
         this.verifiedPermissions = verifiedPermissions;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -131,7 +135,8 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             request.put("deletionProtection", deletionMode);
         }
         r.getAttributes().remove(SNAPSHOT_ATTR);
-        PolicyStore created = verifiedPermissions.createPolicyStore(request, region);
+        PolicyStore created = verifiedPermissions.createPolicyStore(request, region,
+                operationCaller.caller(region));
         String policyStoreId = created.policyStoreId();
         r.setPhysicalId(policyStoreId);
         PolicyStore[] finished = {created};
@@ -202,11 +207,14 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         PolicyStore[] updated = {current};
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
             if (!ctx.leavesAllBut(POLICY_STORE, props, "Schema", "Tags")) {
+                requireKey("UpdatePolicyStore", policyStoreId, region);
                 updated[0] = verifiedPermissions.updatePolicyStore(request, region);
             }
             if (schema != null && !leavesSchema) {
+                requireKey("PutSchema", policyStoreId, region);
                 verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema), region);
             } else if (clearSchema && !leavesSchema && current.schema() != null) {
+                requireKey("PutSchema", policyStoreId, region);
                 verifiedPermissions.putSchema(schemaRequest(policyStoreId, EMPTY_SCHEMA), region);
             }
             if (!leavesTags) {
@@ -233,6 +241,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         if (updatesInPlace(ctx, changes, r.getAttributes())) {
             String priorStoreId = storeOf(ctx.priorPhysicalId());
             String templateId = entityOf(ctx.priorPhysicalId());
+            requireKey("UpdatePolicyTemplate", priorStoreId, region);
             PolicyTemplate current = verifiedPermissions.getPolicyTemplate(priorStoreId, templateId, region);
             ObjectNode snapshot = entitySnapshot(region, priorStoreId, current.statement(), current.description(),
                     current.name());
@@ -245,6 +254,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             template = updated[0];
         } else {
             r.getAttributes().remove(SNAPSHOT_ATTR);
+            requireKey("CreatePolicyTemplate", policyStoreId, region);
             template = verifiedPermissions.createPolicyTemplate(request, region);
         }
 
@@ -277,6 +287,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                 r.getAttributes().remove(SNAPSHOT_ATTR);
                 policy = current;
             } else {
+                requireKey("UpdatePolicy", policyStoreId, region);
                 request.put("policyId", policyId);
                 JsonNode staticDefinition = request.path("definition").path("static");
                 if (staticDefinition instanceof ObjectNode body && !body.has("description")
@@ -296,6 +307,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             }
         } else {
             r.getAttributes().remove(SNAPSHOT_ATTR);
+            requireKey("CreatePolicy", policyStoreId, region);
             policy = verifiedPermissions.createPolicy(request, region);
         }
 
@@ -314,19 +326,31 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         switch (resourceType) {
             case POLICY_STORE -> verifiedPermissions.deletePolicyStore(physicalId, region);
             case POLICY_TEMPLATE -> CfnDeletes.safeDelete("Verified Permissions policy template", physicalId,
-                    () -> verifiedPermissions.deletePolicyTemplate(storeOf(physicalId), entityOf(physicalId), region),
-                    NOT_FOUND);
+                    () -> {
+                        requireKey("DeletePolicyTemplate", storeOf(physicalId), region);
+                        verifiedPermissions.deletePolicyTemplate(storeOf(physicalId), entityOf(physicalId), region);
+                    }, NOT_FOUND);
             case POLICY -> {
                 String policyStoreId = storeOfPolicy(physicalId, region);
                 if (policyStoreId != null) {
                     CfnDeletes.safeDelete("Verified Permissions policy", physicalId,
-                            () -> verifiedPermissions.deletePolicy(policyStoreId, policyIdOf(physicalId), region),
-                            NOT_FOUND);
+                            () -> {
+                                requireKey("DeletePolicy", policyStoreId, region);
+                                verifiedPermissions.deletePolicy(policyStoreId, policyIdOf(physicalId), region);
+                            }, NOT_FOUND);
                 }
             }
             default -> throw new IllegalStateException(
                     "VerifiedPermissionsCfnProvisioner cannot delete " + resourceType);
         }
+    }
+
+    /**
+     * Has whom the stack acts as use the key of the policy store for {@code operation}, as the caller of the API
+     * itself. What puts an update back that a later resource failed asks for nothing.
+     */
+    private void requireKey(String operation, String policyStoreId, String region) {
+        verifiedPermissions.requireKey(operation, policyStoreId, region, operationCaller.caller(region));
     }
 
     @Override

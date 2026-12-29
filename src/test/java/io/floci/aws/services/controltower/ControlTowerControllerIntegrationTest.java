@@ -562,6 +562,39 @@ class ControlTowerControllerIntegrationTest {
         organizationsService.describeOrganizationalUnit(accountId, parent.getId());
     }
 
+    /** Decommissioning disables the controls and deregisters every unit, one that holds a registered unit too. */
+    @Test
+    void deletingTheLandingZoneDeregistersItsUnits() {
+        String accountId = "000000000234";
+        String authorization = auth(accountId, EAST);
+        String landingZone = listLandingZonesArn(authorization);
+        Organization organization = organizationsService.createOrganization(accountId, "ALL");
+        OrganizationalUnit parent = organizationsService.createOrganizationalUnit(
+                accountId, organization.getRoot().getId(), "Workloads", Map.of());
+        OrganizationalUnit child = organizationsService.createOrganizationalUnit(
+                accountId, parent.getId(), "Production", Map.of());
+        String baseline = "arn:aws:controltower:us-east-1::baseline/17BSJV3IGJ2QSGA2";
+        String parentBaseline = enable(authorization, baseline, parent.getArn());
+        String childBaseline = enable(authorization, baseline, child.getArn());
+        String control = post(authorization, "/enable-control", "{\"controlIdentifier\":"
+                + "\"arn:aws:controltower:us-east-1::control/AWS-GR_ENCRYPTED_VOLUMES\",\"targetIdentifier\":\""
+                + parent.getArn() + "\"}").then().statusCode(200).extract().path("arn");
+        assertTrue(hasGuardrail(accountId, parent.getId()));
+
+        post(authorization, "/delete-landingzone", "{\"landingZoneIdentifier\":\"" + landingZone + "\"}")
+                .then().statusCode(200);
+
+        for (String gone : List.of(parentBaseline, childBaseline)) {
+            post(authorization, "/get-enabled-baseline", "{\"enabledBaselineIdentifier\":\"" + gone + "\"}")
+                    .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        }
+        post(authorization, "/get-enabled-control", "{\"enabledControlIdentifier\":\"" + control + "\"}")
+                .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        assertFalse(hasGuardrail(accountId, parent.getId()));
+        assertFalse(hasGuardrail(accountId, child.getId()));
+        organizationsService.describeOrganizationalUnit(accountId, parent.getId());
+    }
+
     @Test
     void theSecurityUnitKeepsTheLandingZonesGuardrail() {
         String accountId = "000000000232";

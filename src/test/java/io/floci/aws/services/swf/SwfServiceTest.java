@@ -3,6 +3,7 @@ package io.floci.aws.services.swf;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -12,6 +13,7 @@ import io.floci.aws.services.swf.SwfService.ExecutionFilter;
 import io.floci.aws.services.swf.SwfService.StartWorkflowExecutionRequest;
 import io.floci.aws.services.swf.model.SwfActivityTask;
 import io.floci.aws.services.swf.model.SwfActivityType;
+import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.swf.model.SwfDecisionTask;
 import io.floci.aws.services.swf.model.SwfDomain;
 import io.floci.aws.services.swf.model.SwfHistoryEvent;
@@ -32,6 +34,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -562,6 +565,83 @@ class SwfServiceTest {
         assertEquals(current.getStartedEventId(), deferred.getPreviousStartedEventId());
         service.respondDecisionTaskCompleted(deferred.getTaskToken(), List.of(), null);
         assertTrue(service.pollForDecisionTask(REGION, DOMAIN, "tl", "d5").isEmpty());
+    }
+
+    @Test
+    void aDecisionThePoliciesRefuseFailsAloneAndTheDeciderIsAskedAgain() {
+        String runId = start("wf-refused");
+        List<Decision> decisions = List.of(
+                refused("ScheduleActivityTask", "activityId", "act"),
+                refused("RequestCancelActivityTask", "activityId", "act"),
+                refused("StartTimer", "timerId", "first"),
+                new Decision("StartTimer", Map.of("timerId", "second", "startToFireTimeout", "60")),
+                refused("CancelTimer", "timerId", "second"),
+                refused("RecordMarker", "markerName", "mark"),
+                refused("SignalExternalWorkflowExecution", "workflowId", "other"),
+                refused("RequestCancelExternalWorkflowExecution", "workflowId", "other"),
+                refused("StartChildWorkflowExecution", "workflowId", "child"),
+                refused("CompleteWorkflowExecution", "result", "done"));
+        service.respondDecisionTaskCompleted(pollFor("wf-refused").getTaskToken(), decisions, null);
+
+        List<SwfHistoryEvent> events = service.getWorkflowExecutionHistory(REGION, DOMAIN, "wf-refused", runId, false);
+        List<SwfHistoryEvent> taken = events.subList(4, events.size());
+        assertEquals(List.of("ScheduleActivityTaskFailed", "RequestCancelActivityTaskFailed", "StartTimerFailed",
+                        "TimerStarted", "CancelTimerFailed", "RecordMarkerFailed",
+                        "SignalExternalWorkflowExecutionFailed", "RequestCancelExternalWorkflowExecutionFailed",
+                        "StartChildWorkflowExecutionFailed", "CompleteWorkflowExecutionFailed",
+                        "DecisionTaskScheduled"),
+                taken.stream().map(SwfHistoryEvent::getEventType).toList());
+        for (int i = 0; i < decisions.size(); i++) {
+            Map<String, Object> attributes = taken.get(i).getAttributes();
+            assertEquals(4L, attributes.get("decisionTaskCompletedEventId"));
+            if (!decisions.get(i).permitted()) {
+                assertEquals("OPERATION_NOT_PERMITTED", attributes.get("cause"));
+                decisions.get(i).attributes().forEach((name, value) ->
+                        assertEquals("result".equals(name) ? null : value, attributes.get(name)));
+            }
+        }
+        assertTrue(service.describeWorkflowExecution(REGION, DOMAIN, "wf-refused", runId).isOpen());
+    }
+
+    @Test
+    void aClosingDecisionThePoliciesRefuseLeavesTheExecutionOpen() {
+        for (String closing : List.of("CompleteWorkflowExecution", "FailWorkflowExecution", "CancelWorkflowExecution",
+                "ContinueAsNewWorkflowExecution")) {
+            String runId = start(closing);
+            service.respondDecisionTaskCompleted(pollFor(closing).getTaskToken(),
+                    List.of(new Decision(closing, Map.of(), false)), null);
+            SwfWorkflowExecution execution = service.describeWorkflowExecution(REGION, DOMAIN, closing, runId);
+            assertEquals("OPERATION_NOT_PERMITTED", lastAttribute(execution, closing + "Failed", "cause"));
+            assertTrue(execution.isOpen());
+            service.respondDecisionTaskCompleted(pollFor(closing).getTaskToken(),
+                    List.of(new Decision(closing, Map.of())), null);
+            assertFalse(service.describeWorkflowExecution(REGION, DOMAIN, closing, runId).isOpen());
+            if ("ContinueAsNewWorkflowExecution".equals(closing)) {
+                service.terminateWorkflowExecution(REGION, DOMAIN, closing, null, null, null, "TERMINATE");
+            }
+        }
+    }
+
+    @Test
+    void everyDecisionButALambdaFunctionsIsAnActionOfItsOwn() {
+        assertEquals(Set.of("ScheduleLambdaFunction"), SwfConstants.DECISION_TYPES.stream()
+                .filter(type -> IamConditionContextResolver.pseudoActionConditions("swf:" + type,
+                        JsonNodeFactory.instance.objectNode()).isEmpty())
+                .collect(Collectors.toSet()));
+    }
+
+    @Test
+    void aNumberInADecisionIsReadAsItsText() {
+        Decision decision = new Decision("StartChildWorkflowExecution", Map.of("workflowId", 7,
+                "workflowType", Map.of("name", "W", "version", 1), "tagList", List.of("a", 5), "input", List.of("x")));
+        assertEquals("7", decision.string("workflowId"));
+        assertEquals("1", decision.nested("workflowType", "version"));
+        assertEquals(List.of("a", "5"), decision.stringList("tagList"));
+        assertNull(decision.string("input"));
+    }
+
+    private static Decision refused(String type, String attribute, String value) {
+        return new Decision(type, Map.of(attribute, value), false);
     }
 
     @Test

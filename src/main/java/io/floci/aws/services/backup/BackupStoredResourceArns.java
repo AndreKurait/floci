@@ -10,8 +10,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks Backup of the resources a request names: the ARN a framework, a report plan or a restore testing
- * plan of a name is stored under, and the tags Backup holds on any of those, a backup vault or a backup plan, which an
- * {@code aws:ResourceTag} condition reads.
+ * plan of a name is stored under, and the tags Backup holds on any of those, a backup vault, a backup plan or a recovery
+ * point, which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class BackupStoredResourceArns implements StoredResourceArns {

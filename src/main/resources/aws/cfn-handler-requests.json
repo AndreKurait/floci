@@ -1922,6 +1922,140 @@
         ]
       }
     },
+    "AWS::AmplifyGen3::IntegrationConfiguration": {
+      "identifier": [
+        "IntegrationArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateIntegrationConfiguration",
+            "call": "amplifygen3:CreateIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName",
+              "ResourceConfiguration.Custom.ResourceArn": "ResourceConfiguration/Custom/ResourceArn",
+              "ResourceConfiguration.Dsql.ClusterArn": "ResourceConfiguration/Dsql/ClusterArn",
+              "ResourceConfiguration.S3.BucketArn": "ResourceConfiguration/S3/BucketArn"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:UpdateIntegrationConfiguration",
+            "call": "amplifygen3:UpdateIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName",
+              "ResourceConfiguration.Custom.ResourceArn": "ResourceConfiguration/Custom/ResourceArn",
+              "ResourceConfiguration.Dsql.ClusterArn": "ResourceConfiguration/Dsql/ClusterArn",
+              "ResourceConfiguration.S3.BucketArn": "ResourceConfiguration/S3/BucketArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteIntegrationConfiguration",
+            "call": "amplifygen3:DeleteIntegrationConfiguration",
+            "members": {
+              "IntegrationName": "IntegrationName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "IntegrationArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "IntegrationArn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConnection": {
+      "identifier": [
+        "ConnectionId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateIntegrationConnection",
+            "call": "amplifygen3:CreateIntegrationConnection",
+            "members": {
+              "EnvironmentArn": "EnvironmentArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteIntegrationConnection",
+            "call": "amplifygen3:DeleteIntegrationConnection"
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyGen3::NetworkConnector": {
+      "identifier": [
+        "NetworkConnectorArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateNetworkConnector",
+            "call": "amplifygen3:CreateNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:UpdateNetworkConnector",
+            "call": "amplifygen3:UpdateNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteNetworkConnector",
+            "call": "amplifygen3:DeleteNetworkConnector",
+            "members": {
+              "NetworkConnectorName": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "NetworkConnectorArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "NetworkConnectorArn"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AmplifyUIBuilder::Component": {
       "identifier": [
         "AppId",
@@ -8684,6 +8818,9 @@
             "members": {
               "RuleName": "RuleName"
             },
+            "conditions": {
+              "RuleDefinition#": "RuleBody"
+            },
             "requestTags": true
           }
         ],
@@ -8693,6 +8830,9 @@
             "call": "cloudwatch:PutInsightRule",
             "members": {
               "RuleName": "Arn"
+            },
+            "changed": {
+              "RuleDefinition#": "RuleBody"
             }
           }
         ],
@@ -9186,12 +9326,15 @@
               "environment.fleet.fleetArn": "Environment/Fleet/FleetArn"
             },
             "conditions": {
+              "artifacts": "Artifacts",
               "artifacts.encryptionDisabled": "Artifacts/EncryptionDisabled",
               "artifacts.location": "Artifacts/Location",
               "autoRetryLimit": "AutoRetryLimit",
+              "buildBatchConfig": "BuildBatchConfig",
               "buildBatchConfig.restrictions.computeTypesAllowed[]": "BuildBatchConfig/Restrictions/ComputeTypesAllowed",
               "buildBatchConfig.restrictions.fleetsAllowed[]": "BuildBatchConfig/Restrictions/FleetsAllowed",
               "buildBatchConfig.serviceRole": "BuildBatchConfig/ServiceRole",
+              "cache": "Cache",
               "cache.location": "Cache/Location",
               "cache.modes[]": "Cache/Modes",
               "cache.type": "Cache/Type",
@@ -9199,36 +9342,47 @@
               "encryptionKey": "EncryptionKey",
               "environment.certificate": "Environment/Certificate",
               "environment.computeType": "Environment/ComputeType",
+              "environment.environmentVariables": "Environment/EnvironmentVariables",
               "environment.environmentVariables[].name": "Environment/EnvironmentVariables[]/Name",
               "environment.environmentVariables[].value": "Environment/EnvironmentVariables[]/Value",
               "environment.image": "Environment/Image",
               "environment.imagePullCredentialsType": "Environment/ImagePullCredentialsType",
               "environment.privilegedMode": "Environment/PrivilegedMode",
+              "environment.registryCredential": "Environment/RegistryCredential",
               "environment.registryCredential.credential": "Environment/RegistryCredential/Credential",
               "environment.registryCredential.credentialProvider": "Environment/RegistryCredential/CredentialProvider",
               "environment.type": "Environment/Type",
               "fileSystemLocations[].identifier": "FileSystemLocations[]/Identifier",
               "fileSystemLocations[].location": "FileSystemLocations[]/Location",
               "fileSystemLocations[].type": "FileSystemLocations[]/Type",
+              "logsConfig": "LogsConfig",
+              "logsConfig.s3Logs": "LogsConfig/S3Logs",
               "logsConfig.s3Logs.encryptionDisabled": "LogsConfig/S3Logs/EncryptionDisabled",
               "logsConfig.s3Logs.location": "LogsConfig/S3Logs/Location",
               "logsConfig.s3Logs.status": "LogsConfig/S3Logs/Status",
+              "secondaryArtifacts": "SecondaryArtifacts",
               "secondaryArtifacts[].artifactIdentifier": "SecondaryArtifacts[]/ArtifactIdentifier",
               "secondaryArtifacts[].encryptionDisabled": "SecondaryArtifacts[]/EncryptionDisabled",
               "secondaryArtifacts[].location": "SecondaryArtifacts[]/Location",
+              "secondarySources": "SecondarySources",
               "secondarySources[].auth.resource": "SecondarySources[]/Auth/Resource",
               "secondarySources[].auth.type": "SecondarySources[]/Auth/Type",
               "secondarySources[].buildStatusConfig.context": "SecondarySources[]/BuildStatusConfig/Context",
               "secondarySources[].buildStatusConfig.targetUrl": "SecondarySources[]/BuildStatusConfig/TargetUrl",
+              "secondarySources[].buildspec": "SecondarySources[]/BuildSpec",
               "secondarySources[].insecureSsl": "SecondarySources[]/InsecureSsl",
               "secondarySources[].location": "SecondarySources[]/Location",
               "secondarySources[].sourceIdentifier": "SecondarySources[]/SourceIdentifier",
+              "serviceRole": "ServiceRole",
+              "source": "Source",
               "source.auth.resource": "Source/Auth/Resource",
               "source.auth.type": "Source/Auth/Type",
               "source.buildStatusConfig.context": "Source/BuildStatusConfig/Context",
               "source.buildStatusConfig.targetUrl": "Source/BuildStatusConfig/TargetUrl",
+              "source.buildspec": "Source/BuildSpec",
               "source.insecureSsl": "Source/InsecureSsl",
               "source.location": "Source/Location",
+              "vpcConfig": "VpcConfig",
               "vpcConfig.securityGroupIds[]": "VpcConfig/SecurityGroupIds",
               "vpcConfig.subnets[]": "VpcConfig/Subnets",
               "vpcConfig.vpcId": "VpcConfig/VpcId"
@@ -9246,12 +9400,15 @@
               "environment.fleet.fleetArn": "Environment/Fleet/FleetArn"
             },
             "changed": {
+              "artifacts": "Artifacts",
               "artifacts.encryptionDisabled": "Artifacts/EncryptionDisabled",
               "artifacts.location": "Artifacts/Location",
               "autoRetryLimit": "AutoRetryLimit",
+              "buildBatchConfig": "BuildBatchConfig",
               "buildBatchConfig.restrictions.computeTypesAllowed[]": "BuildBatchConfig/Restrictions/ComputeTypesAllowed",
               "buildBatchConfig.restrictions.fleetsAllowed[]": "BuildBatchConfig/Restrictions/FleetsAllowed",
               "buildBatchConfig.serviceRole": "BuildBatchConfig/ServiceRole",
+              "cache": "Cache",
               "cache.location": "Cache/Location",
               "cache.modes[]": "Cache/Modes",
               "cache.type": "Cache/Type",
@@ -9259,36 +9416,47 @@
               "encryptionKey": "EncryptionKey",
               "environment.certificate": "Environment/Certificate",
               "environment.computeType": "Environment/ComputeType",
+              "environment.environmentVariables": "Environment/EnvironmentVariables",
               "environment.environmentVariables[].name": "Environment/EnvironmentVariables[]/Name",
               "environment.environmentVariables[].value": "Environment/EnvironmentVariables[]/Value",
               "environment.image": "Environment/Image",
               "environment.imagePullCredentialsType": "Environment/ImagePullCredentialsType",
               "environment.privilegedMode": "Environment/PrivilegedMode",
+              "environment.registryCredential": "Environment/RegistryCredential",
               "environment.registryCredential.credential": "Environment/RegistryCredential/Credential",
               "environment.registryCredential.credentialProvider": "Environment/RegistryCredential/CredentialProvider",
               "environment.type": "Environment/Type",
               "fileSystemLocations[].identifier": "FileSystemLocations[]/Identifier",
               "fileSystemLocations[].location": "FileSystemLocations[]/Location",
               "fileSystemLocations[].type": "FileSystemLocations[]/Type",
+              "logsConfig": "LogsConfig",
+              "logsConfig.s3Logs": "LogsConfig/S3Logs",
               "logsConfig.s3Logs.encryptionDisabled": "LogsConfig/S3Logs/EncryptionDisabled",
               "logsConfig.s3Logs.location": "LogsConfig/S3Logs/Location",
               "logsConfig.s3Logs.status": "LogsConfig/S3Logs/Status",
+              "secondaryArtifacts": "SecondaryArtifacts",
               "secondaryArtifacts[].artifactIdentifier": "SecondaryArtifacts[]/ArtifactIdentifier",
               "secondaryArtifacts[].encryptionDisabled": "SecondaryArtifacts[]/EncryptionDisabled",
               "secondaryArtifacts[].location": "SecondaryArtifacts[]/Location",
+              "secondarySources": "SecondarySources",
               "secondarySources[].auth.resource": "SecondarySources[]/Auth/Resource",
               "secondarySources[].auth.type": "SecondarySources[]/Auth/Type",
               "secondarySources[].buildStatusConfig.context": "SecondarySources[]/BuildStatusConfig/Context",
               "secondarySources[].buildStatusConfig.targetUrl": "SecondarySources[]/BuildStatusConfig/TargetUrl",
+              "secondarySources[].buildspec": "SecondarySources[]/BuildSpec",
               "secondarySources[].insecureSsl": "SecondarySources[]/InsecureSsl",
               "secondarySources[].location": "SecondarySources[]/Location",
               "secondarySources[].sourceIdentifier": "SecondarySources[]/SourceIdentifier",
+              "serviceRole": "ServiceRole",
+              "source": "Source",
               "source.auth.resource": "Source/Auth/Resource",
               "source.auth.type": "Source/Auth/Type",
               "source.buildStatusConfig.context": "Source/BuildStatusConfig/Context",
               "source.buildStatusConfig.targetUrl": "Source/BuildStatusConfig/TargetUrl",
+              "source.buildspec": "Source/BuildSpec",
               "source.insecureSsl": "Source/InsecureSsl",
               "source.location": "Source/Location",
+              "vpcConfig": "VpcConfig",
               "vpcConfig.securityGroupIds[]": "VpcConfig/SecurityGroupIds",
               "vpcConfig.subnets[]": "VpcConfig/Subnets",
               "vpcConfig.vpcId": "VpcConfig/VpcId"

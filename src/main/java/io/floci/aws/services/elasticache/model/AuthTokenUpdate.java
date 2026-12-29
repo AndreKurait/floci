@@ -17,6 +17,7 @@ public record AuthTokenUpdate(Strategy strategy, String token) {
     public static final AuthTokenUpdate NONE = new AuthTokenUpdate(Strategy.NONE, null);
     public static final AuthTokenUpdate DELETE = new AuthTokenUpdate(Strategy.DELETE, null);
 
+    /** 16 to 128 printable ASCII characters, but none of {@code /}, {@code "}, {@code @} and {@code %}. */
     private static final Pattern TOKEN = Pattern.compile("[ -~&&[^/\"@%]]{16,128}");
 
     /** The change {@code AuthToken} and {@code AuthTokenUpdateStrategy} of a request ask for, ROTATE by default. */
@@ -36,8 +37,7 @@ public record AuthTokenUpdate(Strategy strategy, String token) {
                     "AuthTokenUpdateStrategy " + strategy + " must be specified with an AuthToken.", 400);
         }
         if (!TOKEN.matcher(token).matches()) {
-            throw new AwsException("InvalidParameterValue", "AuthToken must be 16 to 128 printable ASCII characters"
-                    + " and cannot contain '/', '\"', '@' or '%'.", 400);
+            throw new AwsException("InvalidParameterValue", "Invalid AuthToken provided.", 400);
         }
         return new AuthTokenUpdate(strategy == null ? Strategy.ROTATE : Strategy.valueOf(strategy), token);
     }

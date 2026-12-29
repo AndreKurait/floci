@@ -18,6 +18,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
 import io.floci.aws.services.msk.model.ClusterSettings;
 import io.floci.aws.services.msk.model.ClusterState;
@@ -27,6 +28,7 @@ import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.ConfigurationState;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
 import io.floci.aws.services.msk.model.CreateClusterV2Request;
+import io.floci.aws.services.msk.model.EncryptionAtRest;
 import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
@@ -98,6 +100,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     private final RegionResolver regionResolver;
     private final RedpandaManager redpandaManager;
     private final MskBrokerAddresses brokerAddresses;
+    private final MskClusterKeys clusterKeys;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private final Object configurationUpdateLock = new Object();
     /**
@@ -116,7 +119,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
     @Inject
     public MskService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, RedpandaManager redpandaManager,
-                      MskBrokerAddresses brokerAddresses) {
+                      MskBrokerAddresses brokerAddresses, MskClusterKeys clusterKeys) {
         this.storage = storageFactory.create("msk", "msk-clusters.json", new TypeReference<Map<String, MskCluster>>() {});
         this.configurationStorage = storageFactory.create("msk", "msk-configurations.json",
                 new TypeReference<Map<String, MskConfiguration>>() {});
@@ -126,6 +129,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         this.regionResolver = regionResolver;
         this.redpandaManager = redpandaManager;
         this.brokerAddresses = brokerAddresses;
+        this.clusterKeys = clusterKeys;
         registerLegacyOwners();
     }
 
@@ -325,7 +329,20 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         return createCluster(request);
     }
 
+    /**
+     * As {@link #createCluster(CreateClusterRequest, Caller)}, with nobody to ask for a key's permissions: with IAM
+     * enforcement on, a request that names one is refused.
+     */
     public MskCluster createCluster(CreateClusterRequest request) {
+        return createCluster(request, null);
+    }
+
+    /** @param caller who sent the request, asked for the permissions on a key it names ({@link MskClusterKeys}) */
+    public MskCluster createCluster(CreateClusterRequest request, Caller caller) {
+        return createCluster("CreateCluster", request, caller);
+    }
+
+    private MskCluster createCluster(String operation, CreateClusterRequest request, Caller caller) {
         validateCreateRequest(request);
         String clusterName = request.getClusterName();
         requireNameIsFree(clusterName);
@@ -333,6 +350,10 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
                 MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
+        String key = dataVolumeKey(request.getEncryptionInfo());
+        if (key != null) {
+            clusterKeys.requireUsable(operation, caller, key, clusterArn);
+        }
 
         String kafkaVersion = request.getKafkaVersion();
         String resolvedKafkaVersion = (kafkaVersion == null || kafkaVersion.isBlank()) ? DEFAULT_KAFKA_VERSION : kafkaVersion;
@@ -377,7 +398,19 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
         return cluster;
     }
 
+    /** The key a request has a cluster's data at rest encrypted with, or null where it names none. */
+    private static String dataVolumeKey(EncryptionInfo encryptionInfo) {
+        EncryptionAtRest atRest = encryptionInfo == null ? null : encryptionInfo.getEncryptionAtRest();
+        return atRest == null ? null : atRest.getDataVolumeKMSKeyId();
+    }
+
+    /** As {@link #createCluster(CreateClusterRequest)}. */
     public MskCluster createCluster(CreateClusterV2Request request) {
+        return createCluster(request, null);
+    }
+
+    /** @param caller who sent the request, asked for the permissions on a key it names ({@link MskClusterKeys}) */
+    public MskCluster createCluster(CreateClusterV2Request request, Caller caller) {
         // A CreateClusterV2 request carries exactly one of provisioned/serverless. A serverless
         // request used to be flattened into a provisioned cluster, which then reported itself as
         // provisioned and echoed broker metadata the caller never asked for.
@@ -412,7 +445,7 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
             merged.setStorageMode(request.getProvisioned().getStorageMode());
             merged.setRebalancing(request.getProvisioned().getRebalancing());
         }
-        return createCluster(merged);
+        return createCluster("CreateClusterV2", merged, caller);
     }
 
     /**

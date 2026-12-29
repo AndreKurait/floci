@@ -1641,6 +1641,22 @@ from a replica copies the live source. `StopDBInstanceAutomatedBackupsReplicatio
 source, keeps the replica as `retained`; a stop with nothing replicating to the Region answers
 `InvalidDBInstanceState`.
 
+Automated backups have tags of their own, which conditions on `aws:ResourceTag/<key>` read, and get none of their
+database's ([AWS's guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html#USER_Tagging.AutomatedBackups)).
+`ListTagsForResource`, `AddTagsToResource` and `RemoveTagsFromResource` take the backup's ARN, that of a live cluster's
+backups being `cluster-auto-backup:<DbClusterResourceId>`, and the answers about automated backups list them as
+`TagList`. A backup gets them when it starts:
+
+- from `TagSpecifications` with the `ResourceType` `auto-backup` in `CreateDBInstance`, `ModifyDBInstance`,
+  `PromoteReadReplica`, `RestoreDBInstanceFromDBSnapshot` and `RestoreDBInstanceToPointInTime`
+- from `TagSpecifications` with the `ResourceType` `cluster-auto-backup` in `CreateDBCluster`,
+  `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime`
+- from the `Tags` of `StartDBInstanceAutomatedBackupsReplication`, for the replica
+
+A request that starts no backups, such as a `ModifyDBInstance` of an instance that has some or one that leaves the
+retention at 0, does not store the tags it gives them. A retained backup keeps its tags; a retention of 0 ends the
+backups and their tags. A read replica starts without backups.
+
 ## Snapshots in a CloudFormation stack
 
 `AWS::RDS::DBSnapshot` and `AWS::RDS::ClusterSnapshot` take a manual snapshot of a DB instance and of a DB cluster, as

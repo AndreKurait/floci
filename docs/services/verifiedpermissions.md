@@ -159,6 +159,47 @@ checked as `verifiedpermissions:IsAuthorized`, `verifiedpermissions:IsAuthorized
 `verifiedpermissions:GetPolicy`, as their API reference pages say. A policy store's tags are read
 for `aws:ResourceTag`.
 
+## Customer managed keys {#kms-keys}
+
+`CreatePolicyStore` uses the key in `encryptionSettings.kmsEncryptionSettings.key` when it makes the
+policy store, and so does a stack's `AWS::VerifiedPermissions::PolicyStore`. The
+[user guide](https://docs.aws.amazon.com/verifiedpermissions/latest/userguide/security-data-protection-cmk.html)
+says that only symmetric keys are supported and that a create fails without access to the key. An
+asymmetric or disabled key and one pending deletion are refused with `ValidationException`, a key that does
+not exist or is in another Region with `AccessDeniedException`, and no policy store is kept. The key of a
+policy store cannot be changed afterwards.
+
+With IAM enforcement on, two principals need `kms:Decrypt`, `kms:DescribeKey`, `kms:Encrypt`,
+`kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom` and `kms:ReEncryptTo` on the key to make a policy
+store:
+
+- Whoever creates it.
+- `verifiedpermissions.amazonaws.com`, which only the key policy can allow. The default key policy does not,
+  so add the statement of the user guide's example key policy. Floci sends the policy store's ARN as
+  `aws:SourceArn` and its account as `aws:SourceAccount`.
+
+Whoever reads or changes what is in such a policy store needs `kms:Decrypt` on its key: `UpdatePolicyStore`,
+`PutSchema`, `GetSchema`, and the create, get, list, update and delete operations of policies, policy templates
+and identity sources. Each item of `BatchGetPolicy` is checked as a `GetPolicy`. The user guide lists that
+permission for the updates, reads and deletes. It says that creates fail without access to the key too, but not
+which permission they need: Floci asks for the same one. While the key is disabled, pending deletion or gone,
+these operations are refused, with and without IAM enforcement.
+
+The requests carry what the user guide's example key policies limit them by:
+
+- `kms:ViaService` is `verifiedpermissions.<region>.amazonaws.com`, for the caller's requests alone.
+- `kms:EncryptionContext:aws:verifiedpermissions:policy-store-arn` is the policy store's ARN, and each pair of
+  the `encryptionContext` it was made with is there too, except for `kms:DescribeKey`. A create that names
+  `aws:verifiedpermissions:policy-store-arn` in its own `encryptionContext` is refused.
+
+A stack needs the same permissions of whoever it acts as. When a stack's update or create is rolled back,
+what it puts back is not checked against the key.
+
+`GetPolicyStore`, `ListPolicyStores`, `DeletePolicyStore`, aliases and tags ask for nothing on the key. Neither
+do the authorization operations such as `IsAuthorized`: the user guide gives no permission for their callers
+and says only that decisions "may be stale or inaccurate" when Verified Permissions cannot use the key. Floci
+goes on deciding with the current policies. It does not encrypt the policy store with the key.
+
 ## Limitations
 
 - Token verification currently supports RS256 JWT signatures. Other OIDC signing algorithms are
@@ -167,8 +208,8 @@ for `aws:ResourceTag`.
   not contact the issuer until a token authorization request requires OIDC discovery or JWKS.
 - The emulator applies state changes synchronously. AWS may expose short eventual-consistency
   windows after some AVP mutations.
-- KMS-backed policy stores resolve and persist the configured KMS key ARN and encryption context,
-  but local policy bytes are not encrypted at rest by Floci's storage backend.
+- The key of a policy store decides who may use the store, but local policy bytes are not encrypted at
+  rest by Floci's storage backend. See [Customer managed keys](#kms-keys).
 
 ## Configuration
 

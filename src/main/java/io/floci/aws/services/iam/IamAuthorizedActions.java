@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,7 +181,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
-                 Map<String, List<Forwarded>> roleKeys,
+                 Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -718,13 +719,16 @@ public final class IamAuthorizedActions {
             }));
         }
 
-        /** This request, its context, where that is what the operation's caller provides alone, of {@code keys}. */
+        /** This request, the pairs of its context that the operation's caller provides being those of {@code keys}. */
         private Forwarded sending(Set<String> keys) {
-            if (context == null || !context.providedAlone()) {
+            if (context == null || !context.leavesPairs()) {
                 return this;
             }
-            ForwardedContext given = keys.isEmpty() ? null : new ForwardedContext(context.member(), null, null, null,
-                    false, keys.stream().collect(Collectors.toUnmodifiableMap(key -> key, key -> CONTEXT_GIVEN)));
+            Map<String, String> pairs = new HashMap<>();
+            keys.forEach(key -> pairs.put(key, CONTEXT_GIVEN));
+            pairs.putAll(context.pairs());
+            ForwardedContext given = pairs.isEmpty() ? null
+                    : new ForwardedContext(context.member(), null, null, null, false, Map.copyOf(pairs));
             return new Forwarded(action, type, viaService, endpoint, source, unless, when, given, calledVia, members,
                     lists, unknown);
         }
@@ -935,7 +939,8 @@ public final class IamAuthorizedActions {
      * {@code key} and {@code arn} are then null.
      *
      * <p>A context of the {@code provided} pairs alone has neither: EMR Serverless sends the one a job run's
-     * {@code diskEncryptionConfiguration} gives, whose keys {@link #jobRunKey} takes.
+     * {@code diskEncryptionConfiguration} gives, whose keys {@link #jobRunKey} takes. Verified Permissions sends the
+     * ones a policy store was created with beside its {@code pairs} ({@link #forwarded(String, Set)}).
      *
      * <p>{@code member} is a path where the request holds the context in another member: a {@code CreateGrant}'s
      * {@code Constraints.EncryptionContextSubset}.
@@ -948,8 +953,8 @@ public final class IamAuthorizedActions {
             this(member, key, arn, bucketKeyArn, provided, Map.of());
         }
 
-        /** Whether the context is the pairs the operation's caller provides, and no other. */
-        private boolean providedAlone() {
+        /** Whether the keys of the pairs the operation's caller provides are still to be named ({@code sending}). */
+        private boolean leavesPairs() {
             return provided && key == null;
         }
 
@@ -978,7 +983,7 @@ public final class IamAuthorizedActions {
          *         would be decided as if AWS sent no such pair
          */
         public ObjectNode request(String arn, Map<String, String> values) {
-            if (providedAlone()) {
+            if (leavesPairs()) {
                 throw new IllegalStateException("The request does not say which encryption context it provides");
             }
             ObjectNode request = JsonNodeFactory.instance.objectNode();
@@ -2417,6 +2422,17 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * As {@link #forwarded(String)}, for an operation on a resource whose encryption context holds pairs its creator
+     * added, as {@code verifiedpermissions:GetPolicy}.
+     *
+     * @param contextKeys the keys of those pairs, whose values the service gives with each request sending them
+     *                    ({@link Forwarded#given})
+     */
+    public static List<Forwarded> forwarded(String operation, Set<String> contextKeys) {
+        return forwarded(operation).stream().map(request -> request.sending(contextKeys)).toList();
+    }
+
+    /**
      * The requests EMR Serverless makes as the user submitting a job run on the key that the run's
      * {@code configuration} names, as {@code s3MonitoringConfiguration}: "If the user who submits the job lacks the KMS
      * key permissions, EMR Serverless rejects the job run submission". They are given by configuration, as the key of
@@ -2445,6 +2461,21 @@ public final class IamAuthorizedActions {
         List<Forwarded> requests = Holder.TABLE.roleKeys().getOrDefault(kind, List.of());
         if (requests.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " gives " + kind + " no request on its key");
+        }
+        return requests;
+    }
+
+    /**
+     * The requests {@code operation}, as {@code cognito-idp:CreateUserPool}, has its service make as the caller on the
+     * customer managed key the resource is encrypted at rest with, for an operation whose request can name a key for
+     * something else too, whose requests are {@link #forwarded(String)}'s.
+     *
+     * @throws IllegalStateException when the file gives {@code operation} none: the key would be used unchecked
+     */
+    public static List<Forwarded> atRestKey(String operation) {
+        List<Forwarded> requests = Holder.TABLE.atRestKeys().getOrDefault(operation, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " no request on a key at rest");
         }
         return requests;
     }
@@ -3102,7 +3133,7 @@ public final class IamAuthorizedActions {
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
-                forwarded(document.path("roleKeys")),
+                forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
@@ -4046,14 +4077,15 @@ public final class IamAuthorizedActions {
             Map<String, String> pairs = new LinkedHashMap<>();
             context.path("pairs").properties().forEach(pair ->
                     pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
-            if (member == null || pairs.isEmpty() || context.size() != 2
+            boolean provided = JsonNodes.asBoolean(context.path("provided"), false);
+            if (member == null || pairs.isEmpty() || context.size() != (provided ? 3 : 2)
                     || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE,
                             CONTEXT_UNDOCUMENTED).containsAll(pairs.values())) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
                         + " that is not a member and pairs each holding the resource's ARN, its name, its account, a"
                         + " value given with the request or one AWS documents nothing of");
             }
-            return new ForwardedContext(member, null, null, null, false, Collections.unmodifiableMap(pairs));
+            return new ForwardedContext(member, null, null, null, provided, Collections.unmodifiableMap(pairs));
         }
         if (member != null && context.size() == 2 && JsonNodes.asBoolean(context.path("provided"), false)) {
             return new ForwardedContext(member, null, null, null, true);

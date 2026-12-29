@@ -997,10 +997,17 @@ class LambdaWebIntegrationTest {
                 .then().statusCode(200).body("revisions", hasSize(1));
 
         kms("EnableKey", "{\"KeyId\": \"" + key + "\"}");
-        String revision = given().contentType("application/json").body(revisionUnder(key)).when().post(revisions)
+        String revision = given().contentType("application/json").body(revisionUnder(key).replace(
+                        "\"serviceConfig\": {", "\"serviceConfig\": {\"environmentVariables\": {\"STAGE\": \"dev\"}, "))
+                .when().post(revisions)
                 .then().statusCode(202).body("kmsKeyArn", equalTo(key)).extract().path("revisionId");
         given().when().get(revisions + "/" + revision).then().statusCode(200)
-                .body("state", equalTo("Active")).body("kmsKeyArn", equalTo(key));
+                .body("state", equalTo("Active")).body("kmsKeyArn", equalTo(key))
+                .body("serviceConfig.environmentVariables.STAGE", equalTo("dev"));
+        // Nobody can decrypt with a disabled key.
+        kms("DisableKey", "{\"KeyId\": \"" + key + "\"}");
+        given().when().get(revisions + "/" + revision).then().statusCode(200)
+                .body("kmsKeyArn", equalTo(key)).body("serviceConfig.environmentVariables", nullValue());
         given().when().delete(BASE + "/web-functions/" + fn).then().statusCode(204);
     }
 

@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elasticache.ElastiCacheKeyAccess;
 import io.floci.aws.services.elasticache.ElastiCacheResourceType;
 import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
@@ -21,10 +23,15 @@ public class ElastiCacheSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String TYPE = "AWS::ElastiCache::Snapshot";
 
     private final ElastiCacheService elastiCache;
+    private final ElastiCacheKeyAccess keyAccess;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public ElastiCacheSnapshotCfnProvisioner(ElastiCacheService elastiCache) {
+    public ElastiCacheSnapshotCfnProvisioner(ElastiCacheService elastiCache, ElastiCacheKeyAccess keyAccess,
+                                             CfnOperationCaller operationCaller) {
         this.elastiCache = elastiCache;
+        this.keyAccess = keyAccess;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -47,6 +54,8 @@ public class ElastiCacheSnapshotCfnProvisioner extends InPlaceCfnLifecycle {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String name = named(values, "SnapshotName", ElastiCacheResourceType.SNAPSHOT, ctx);
         if (creates) {
+            keyAccess.require("CreateSnapshot", operationCaller.caller(ctx.region()), text(values, "KmsKeyId"),
+                    ElastiCacheResourceType.SNAPSHOT, name, ctx.region());
             create(TYPE, name, "SnapshotAlreadyExistsFault", () -> r.setPhysicalId(elastiCache.createSnapshot(name,
                     named(values, "ReplicationGroupId", ElastiCacheResourceType.REPLICATION_GROUP, ctx),
                     named(values, "CacheClusterId", ElastiCacheResourceType.CLUSTER, ctx), tags).getArn()));

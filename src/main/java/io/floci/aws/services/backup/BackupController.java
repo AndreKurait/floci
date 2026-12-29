@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.QueryTimestamps;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
 import io.floci.aws.services.backup.model.BackupRule;
@@ -479,7 +480,11 @@ public class BackupController {
                 ? objectMapper.treeToValue(req.path("Lifecycle"), Lifecycle.class)
                 : null;
 
-        BackupJob job = service.startBackupJob(vaultName, resourceArn, iamRoleArn, lifecycle, region);
+        Map<String, String> recoveryPointTags = readStringMap(req, BackupJob.RECOVERY_POINT_TAGS_FIELD);
+        ReservedTagKeys.requireNone("backup:StartBackupJob", recoveryPointTags.keySet(), List.of(), false);
+
+        BackupJob job = service.startBackupJob(vaultName, resourceArn, iamRoleArn, lifecycle, recoveryPointTags,
+                region);
 
         ObjectNode out = objectMapper.createObjectNode();
         out.put("BackupJobId", job.getBackupJobId());
@@ -532,6 +537,7 @@ public class BackupController {
     private ObjectNode jobJson(BackupJob job) {
         ObjectNode node = objectMapper.valueToTree(job);
         node.remove(BackupVault.VAULT_ID_FIELD);
+        node.remove(BackupJob.RECOVERY_POINT_TAGS_FIELD);
         return node;
     }
 
@@ -543,7 +549,15 @@ public class BackupController {
                                            @PathParam("backupVaultName") String vaultName,
                                            @PathParam("recoveryPointArn") String recoveryPointArn) {
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(service.describeRecoveryPoint(vaultName, recoveryPointArn, region)).build();
+        return Response.ok(recoveryPointJson(service.describeRecoveryPoint(vaultName, recoveryPointArn, region)))
+                .build();
+    }
+
+    /** A recovery point as the API answers it: its tags are ListTags' to answer. */
+    private ObjectNode recoveryPointJson(RecoveryPoint recoveryPoint) {
+        ObjectNode node = objectMapper.valueToTree(recoveryPoint);
+        node.remove(RecoveryPoint.TAGS_FIELD);
+        return node;
     }
 
     @GET
@@ -560,7 +574,7 @@ public class BackupController {
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("RecoveryPoints");
-        page.items().forEach(list::addPOJO);
+        page.items().forEach(recoveryPoint -> list.add(recoveryPointJson(recoveryPoint)));
         if (page.nextToken() != null) {
             out.put("NextToken", page.nextToken());
         }

@@ -201,9 +201,17 @@ public class ControlTowerControlService {
 
     /** Removes every control enabled on a target, as deregistering an organizational unit does. */
     synchronized void removeFromTarget(String region, String targetIdentifier) {
-        String prefix = key(region, targetIdentifier, "");
+        removeAll(region, key(region, targetIdentifier, ""));
+    }
+
+    /** Removes every control enabled in a Region, as decommissioning its landing zone does. */
+    synchronized void removeFromRegion(String region) {
+        removeAll(region, region + "::");
+    }
+
+    private void removeAll(String region, String prefix) {
         for (EnabledControl control : controls.scan(key -> key.startsWith(prefix))) {
-            controls.delete(key(region, targetIdentifier, control.getControlIdentifier()));
+            controls.delete(key(region, control.getTargetIdentifier(), control.getControlIdentifier()));
         }
     }
 

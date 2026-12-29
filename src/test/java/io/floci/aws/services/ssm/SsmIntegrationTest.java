@@ -1071,7 +1071,7 @@ class SsmIntegrationTest {
     }
 
     @Test
-    void deleteDocument_clearsSharePermissionsSoARecreatedDocumentStartsUnshared() {
+    void deleteDocument_refusesASharedDocumentAndARecreatedOneStartsUnshared() {
         given()
             .header("X-Amz-Target", "AmazonSSM.CreateDocument")
             .contentType(SSM_CONTENT_TYPE)
@@ -1094,6 +1094,33 @@ class SsmIntegrationTest {
                     "Name": "Floci-Recreated-Shared-Doc",
                     "PermissionType": "Share",
                     "AccountIdsToAdd": ["444444444444"]
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.DeleteDocument")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                { "Name": "Floci-Recreated-Shared-Doc" }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidDocumentOperation"));
+
+        given()
+            .header("X-Amz-Target", "AmazonSSM.ModifyDocumentPermission")
+            .contentType(SSM_CONTENT_TYPE)
+            .body("""
+                {
+                    "Name": "Floci-Recreated-Shared-Doc",
+                    "PermissionType": "Share",
+                    "AccountIdsToRemove": ["444444444444"]
                 }
                 """)
         .when()

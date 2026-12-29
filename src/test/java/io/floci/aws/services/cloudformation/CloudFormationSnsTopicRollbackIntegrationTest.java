@@ -3,10 +3,14 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.SnsTopicTemplates;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.Subscription;
@@ -22,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * What a failed update of an {@code AWS::SNS::Topic} or an {@code AWS::SNS::Subscription} leaves behind, read
  * back through the AWS SDK's GetTopicAttributes, ListSubscriptionsByTopic and GetSubscriptionAttributes:
  * a later resource fails the update after the topic took its new settings and subscribers, or the
- * subscription its new filter, and the rollback gives back the ones they had.
+ * subscription its new settings, and the rollback gives back the ones they had. After an update paused with
+ * {@code DisableRollback}, {@code RollbackStack} does that.
  */
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
@@ -41,16 +46,16 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     @Test
     void aLaterFailureGivesTheTopicItsPreviousSettingsAndSubscribers() {
         SnsClient sns = stack.client(SnsClient.builder());
-        Stack created = stack.create(topicTemplate("1024", "before", "Q1", false));
-        String topic = output(created, "TopicArn");
-        String firstQueue = output(created, "Q1Arn");
+        String before = "\"MaximumMessageSize\": 1024, \"DisplayName\": \"before\", " + subscriber("+15555550100");
+        String topic = output(stack.create(SnsTopicTemplates.topic(before, false)), "Arn");
 
-        stack.update(topicTemplate("2048", "after", "Q2", true), "UPDATE_ROLLBACK_COMPLETE");
+        String after = "\"MaximumMessageSize\": 2048, \"DisplayName\": \"after\", " + subscriber("+15555550101");
+        stack.update(SnsTopicTemplates.topic(after, true), "UPDATE_ROLLBACK_COMPLETE");
 
         Map<String, String> attributes = sns.getTopicAttributes(request -> request.topicArn(topic)).attributes();
         assertEquals("1024", attributes.get("MaximumMessageSize"));
         assertEquals("before", attributes.get("DisplayName"));
-        assertEquals(List.of(firstQueue), endpoints(sns, topic));
+        assertEquals(List.of("+15555550100"), endpoints(sns, topic));
     }
 
     // Catches: a topic update that only added a subscriber kept it after the rollback, as the update took
@@ -58,31 +63,64 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     @Test
     void aSubscriberAddedByAFailedUpdateIsTakenBack() {
         SnsClient sns = stack.client(SnsClient.builder());
-        Stack created = stack.create(subscriberTemplate(false, false));
-        String topic = output(created, "TopicArn");
+        String topic = output(stack.create(SnsTopicTemplates.topic("\"MaximumMessageSize\": 1024", false)), "Arn");
 
-        stack.update(subscriberTemplate(true, true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(SnsTopicTemplates.topic("\"MaximumMessageSize\": 1024, " + subscriber("+15555550100"), true),
+                "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(List.of(), endpoints(sns, topic));
         assertEquals("1024", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
                 .get("MaximumMessageSize"));
     }
 
-    // Catches: a subscription whose filter and raw delivery were changed by an update that a later resource
-    // failed kept the new ones, as the rollback did not write the previous properties back.
+    // Catches: a subscription whose filter an update changed, that lost its raw delivery and got a filter scope,
+    // kept all of that when a later resource failed, as the previous properties were not written back.
     @Test
-    void aLaterFailureGivesTheSubscriptionItsPreviousFilterAndRawDelivery() {
+    void aLaterFailureGivesTheSubscriptionItsPreviousSettings() {
         SnsClient sns = stack.client(SnsClient.builder());
-        Stack created = stack.create(subscriptionTemplate("blue", true, false));
+        Stack created = stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false));
         String subscription = output(created, "SubscriptionArn");
-        assertTrue(filterPolicy(sns, subscription).contains("blue"));
 
-        stack.update(subscriptionTemplate("red", false, true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"red\"]}, \"FilterPolicyScope\": \"MessageBody\"", true),
+                "UPDATE_ROLLBACK_COMPLETE");
 
-        Map<String, String> attributes = sns.getSubscriptionAttributes(request -> request.subscriptionArn(subscription))
-                .attributes();
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
+        assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
+        assertEquals("MessageAttributes", attributes.get("FilterPolicyScope"));
+        assertEquals("true", attributes.get("RawMessageDelivery"));
+    }
+
+    // Catches: a subscription update that SNS refuses halfway, at a dead-letter queue of another account, keeps the
+    // filter and the delivery setting it had already written, as the failed resource finished no change.
+    @Test
+    void anUpdateRefusedHalfwayGivesTheSubscriptionItsPreviousSettings() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false)), "SubscriptionArn");
+
+        stack.update(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"RedrivePolicy\": "
+                + "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:999988887777:dlq\"}", false),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        Map<String, String> attributes = subscriptionAttributes(sns, subscription);
         assertTrue(attributes.get("FilterPolicy").contains("blue"), attributes.get("FilterPolicy"));
         assertEquals("true", attributes.get("RawMessageDelivery"));
+        assertEquals("", attributes.getOrDefault("RedrivePolicy", ""));
+    }
+
+    // Catches: an update that only changed the display name ended in UPDATE_ROLLBACK_FAILED when a later
+    // resource failed, as nothing recorded the name before it.
+    @Test
+    void aLaterFailureGivesTheTopicItsPreviousDisplayName() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String topic = output(stack.create(SnsTopicTemplates.topic("\"DisplayName\": \"before\"", false)), "Arn");
+
+        stack.update(SnsTopicTemplates.topic("\"DisplayName\": \"after\"", true), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("before", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
+                .get("DisplayName"));
     }
 
     // Catches: an ArchivePolicy the stack sets that GetTopicAttributes does not show, and a failed update that
@@ -101,14 +139,64 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
     }
 
+    // Catches: a RollbackStack that gives a topic two paused updates changed the settings of the first of them. What
+    // the second one replaced is from between the two, so the rollback takes the properties of the stable template.
+    @Test
+    void rollbackStackGivesATopicTwoPausedUpdatesChangedItsStableSettings() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String topic = output(stack.create(SnsTopicTemplates.topic("\"DisplayName\": \"stable\"", false)), "Arn");
+        pauseUpdate(SnsTopicTemplates.topic("\"DisplayName\": \"first\"", true));
+        pauseUpdate(SnsTopicTemplates.topic("\"DisplayName\": \"second\"", true));
+
+        rollbackStack();
+
+        assertEquals("stable", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
+                .get("DisplayName"));
+    }
+
+    // Catches: RollbackStack left the filter policy that only the paused update had added, and its scope, and
+    // reported UPDATE_ROLLBACK_COMPLETE.
+    @ParameterizedTest
+    @CsvSource({"'', MessageAttributes, MessageBody",
+            "', \"FilterPolicyScope\": \"MessageBody\"', MessageBody, MessageAttributes"})
+    void rollbackStackTakesBackTheFilterOnlyThePausedUpdateAdded(String declaredScope, String stableScope,
+                                                                 String pausedScope) {
+        SnsClient sns = stack.client(SnsClient.builder());
+        String subscription = output(stack.create(subscriptionTemplate(
+                "\"RawMessageDelivery\": true" + declaredScope, false)), "SubscriptionArn");
+        pauseUpdate(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"FilterPolicyScope\": \"%s\""
+                .formatted(pausedScope), true));
+
+        rollbackStack();
+
+        assertEquals("", subscriptionAttributes(sns, subscription).getOrDefault("FilterPolicy", ""));
+        assertEquals("true", subscriptionAttributes(sns, subscription).get("RawMessageDelivery"));
+        // SNS reports a scope only beside a filter policy.
+        sns.setSubscriptionAttributes(request -> request.subscriptionArn(subscription)
+                .attributeName("FilterPolicy").attributeValue("{\"color\": [\"blue\"]}"));
+        assertEquals(stableScope, subscriptionAttributes(sns, subscription).get("FilterPolicyScope"));
+    }
+
+    private void pauseUpdate(String template) {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.updateStack(request -> request.stackName(stack.name()).templateBody(template)
+                .disableRollback(true));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
+    }
+
+    private void rollbackStack() {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private static Map<String, String> subscriptionAttributes(SnsClient sns, String subscription) {
+        return sns.getSubscriptionAttributes(request -> request.subscriptionArn(subscription)).attributes();
+    }
+
     private static List<String> endpoints(SnsClient sns, String topic) {
         return sns.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions().stream()
                 .map(Subscription::endpoint).toList();
-    }
-
-    private static String filterPolicy(SnsClient sns, String subscription) {
-        return sns.getSubscriptionAttributes(request -> request.subscriptionArn(subscription)).attributes()
-                .get("FilterPolicy");
     }
 
     private static String archivePolicy(SnsClient sns, String topic) {
@@ -127,41 +215,11 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
                 """.formatted(days, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
     }
 
-    private static String topicTemplate(String size, String displayName, String queue, boolean fail) {
-        return """
-                {
-                  "Resources": {
-                    "Q1": {"Type": "AWS::SQS::Queue"},
-                    "Q2": {"Type": "AWS::SQS::Queue"},
-                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {
-                      "MaximumMessageSize": %s, "DisplayName": "%s",
-                      "Subscription": [{"Protocol": "sqs", "Endpoint": {"Fn::GetAtt": ["%s", "Arn"]}}]}}%s
-                  },
-                  "Outputs": {
-                    "TopicArn": {"Value": {"Ref": "Topic"}},
-                    "Q1Arn": {"Value": {"Fn::GetAtt": ["Q1", "Arn"]}}
-                  }
-                }
-                """.formatted(size, displayName, queue, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
+    private static String subscriber(String number) {
+        return "\"Subscription\": [{\"Protocol\": \"sms\", \"Endpoint\": \"%s\"}]".formatted(number);
     }
 
-    private static String subscriberTemplate(boolean subscribed, boolean fail) {
-        String subscription = subscribed
-                ? ", \"Subscription\": [{\"Protocol\": \"sqs\", \"Endpoint\": {\"Fn::GetAtt\": [\"Q1\", \"Arn\"]}}]"
-                : "";
-        return """
-                {
-                  "Resources": {
-                    "Q1": {"Type": "AWS::SQS::Queue"},
-                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"MaximumMessageSize": 1024%s}}%s
-                  },
-                  "Outputs": {"TopicArn": {"Value": {"Ref": "Topic"}}}
-                }
-                """.formatted(subscription, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
-    }
-
-    private static String subscriptionTemplate(String color, boolean rawDelivery, boolean fail) {
-        String raw = rawDelivery ? ", \"RawMessageDelivery\": true" : "";
+    private static String subscriptionTemplate(String settings, boolean fail) {
         return """
                 {
                   "Resources": {
@@ -170,10 +228,10 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
                     "Subscription": {"Type": "AWS::SNS::Subscription", "Properties": {
                       "TopicArn": {"Ref": "Topic"}, "Protocol": "sqs",
                       "Endpoint": {"Fn::GetAtt": ["Q1", "Arn"]},
-                      "FilterPolicy": {"color": ["%s"]}%s}}%s
+                      %s}}%s
                   },
                   "Outputs": {"SubscriptionArn": {"Value": {"Ref": "Subscription"}}}
                 }
-                """.formatted(color, raw, fail ? CfnStackWaits.failingResourceAfter("Subscription") : "");
+                """.formatted(settings, fail ? CfnStackWaits.failingResourceAfter("Subscription") : "");
     }
 }

@@ -3361,14 +3361,16 @@ function's policy can grant another account (see
 is part of the function checked, `function:<name>:<qualifier>`, but for an operation whose
 `FunctionName` botocore documents as "The name or ARN of the Lambda function" alone and whose request
 has no `Qualifier`, such as `UpdateFunctionCode`: it acts on the function whatever the name ends in, and
-is checked on `function:<name>`. `Qualifier` names a version or alias for the provisioned concurrency
+is checked on `function:<name>`. `ListDurableExecutionJobs`, `GetDurableExecutionJob` and
+`CancelDurableExecutionJob` keep the version in the name, as the guide says Lambda authorizes them "against
+the function ARN from the request". `Qualifier` names a version or alias for the provisioned concurrency
 operations, which the Service Reference gives the function's version and alias, and for the operations
 the Lambda Developer Guide's table restricts to one ("Fine-tuning the Resources and
 Conditions sections of policies"), where botocore documents `Qualifier` as naming it: `AddPermission`,
 `RemovePermission`, `Invoke` and `InvokeWithResponseStream` (as `lambda:InvokeFunction`),
 `ListDurableExecutionsByFunction`, `StopDurableExecutionsByFunction` and the four `FunctionUrlConfig`
-operations. Such a request giving a `Qualifier`, `$LATEST` included, is checked on
-`function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
+operations, and for `ListDurableExecutionJobs`, whose member the guide names. Such a request giving a
+`Qualifier`, `$LATEST` included, is checked on `function:<name>:<qualifier>` and not on the function. A name that already names a version or alias is
 checked on it, whatever `Qualifier` gives, as the guide has a request name one "by passing a version ARN
 or alias ARN in the GetFunction `FunctionName` parameter, or by setting a value in the GetFunction
 `Qualifier` parameter" (the table's `unqualified` alias and version): a name and a `Qualifier` that agree
@@ -3433,8 +3435,9 @@ JSON body or a form: a `GetCompatibleVersions` naming a domain in its body and n
 names no domain.
 The table reads both API versions' operations, `2015-01-01` and `2021-01-01`, the Service Reference
 listing the first's alone, each the action of its own name. A request of an operation whose resource
-the table does not find, an outbound connection's or an OpenSearch application's, is checked on `*`;
-Floci serves neither. Of Access Analyzer's, Floci serves the analyzer operations: `CreateAnalyzer`
+the table does not find is checked on `*`: an outbound connection's, as AWS does not say which of its
+two domains the permission is for, and an OpenSearch application's, which Floci does not serve. Of
+Access Analyzer's, Floci serves the analyzer operations: `CreateAnalyzer`
 is checked on the analyzer its body names, and so are its tags, which also need
 `access-analyzer:TagResource` (below), and `GetAnalyzer` and `DeleteAnalyzer` on the one their path
 names.
@@ -3950,21 +3953,40 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Amazon Data Firehose's come from its developer guide, for the operations that turn a stream's encryption on and those
   that put records. It says nothing of the encryption context or the grant, so the condition keys on them are
   undecided: see [KMS keys](firehose.md#kms-keys).
-  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one, with the
-  encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
+  Lambda's for a Web Function revision come from its developer guide, for the two operations that create one and the one
+  that reads its environment variables, with the encryption context the guide gives. What Lambda itself needs on the key is under `serviceGrants`: see
   [KMS keys](lambda-web-functions.md#kms-keys).
   Bedrock AgentCore's for a memory come from its developer guide's policy for whoever sets one up, which names the
   actions AWS's create handler of `AWS::BedrockAgentCore::Memory` needs too. It says nothing of the grant or the
   encryption context, so the condition keys on them are undecided: see [KMS keys](bedrock-agentcore.md#kms-keys).
+  Verified Permissions' come from its user guide, for the operation that makes a policy store with a key and for those on
+  what is in it, with the encryption context the guide gives: see
+  [Customer managed keys](verifiedpermissions.md#kms-keys).
+  Cognito's comes from its developer guide, for creating or updating a user pool with a custom sender trigger: see
+  [Access to the key](cognito.md#custom-sender-key).
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).
   OpenSearch Service's come from its developer guide's page on encryption at rest, for each operation with a `KmsKeyId`
   in `EncryptionAtRestOptions`. It doesn't say what the grant holds, so the condition keys on it are undecided: see
   [KMS keys](opensearch.md#kms-keys).
+  Amazon MSK's come from the create and update handlers of `AWS::MSK::Cluster`, for each operation with a
+  `dataVolumeKMSKeyId`, where the managed policy `AmazonMSKFullAccess` allows them too: see
+  [KMS keys](msk.md#kms-keys).
+  Amazon ElastiCache's are what the create handlers of its caches and backups all need, for each operation with a
+  `KmsKeyId`, once for each service its user guide has a `kms:ViaService` condition name: see
+  [KMS keys](elasticache.md#kms-keys).
+  AWS DMS's come from its user guide, for each operation with a `KmsKeyId`. It doesn't say which request makes which use
+  of the key, nor what the grant holds: see [KMS keys](dms.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).
+  So is what the service role of a Bedrock AgentCore gateway needs, from the AgentCore developer guide, with the
+  encryption context and the grant's operations its example key policy gives. The guide doesn't say who the grant is
+  for, so a condition on that is undecided: see [KMS keys](bedrock-agentcore.md#gateway-kms-keys).
+  What naming the key a Cognito user pool is encrypted at rest with needs is under `atRestKeys` instead, from the
+  example key policy of the Cognito developer guide, since the same operations can name a custom sender trigger's key
+  too: see [Encryption at rest](cognito.md#encryption-at-rest).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -4295,7 +4317,8 @@ role each passes:
   ARN assumeRole at creation", "Runbook parameter supplied for AssumeRole when the automation is started"), and its
   troubleshooting page names the check at start ("The user attempting to start the automation doesn't have PassRole
   permission for the assume role"). The runbook is the one its `DocumentName` (a remediation's
-  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it. A runbook
+  `TargetId`) names at the version its `DocumentVersion` (`TargetVersion`) names, as Floci's SSM holds it, or at its
+  default version where the request names none or `$DEFAULT`, as an automation runs it. A runbook
   AWS owns, which Floci's SSM holds no copy of, passes the role the request gives the parameter its page in the
   Automation Runbook Reference describes as "the AWS Identity and Access Management (IAM) role that allows Systems
   Manager Automation to perform the actions on your behalf", the parameter the Automation variables page's example
@@ -4760,8 +4783,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
   and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
-  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  tagging action all the same (RDS `DeleteDBInstance` and CloudFormation `ExecuteChangeSet`, among others), and
+  one whose tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`.
@@ -5250,8 +5273,9 @@ member read included: a launch's third interface's groups are checked past a sec
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
 
-`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
-botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. An EC2 instance's ARN and a
+managed node's both end in `${InstanceId}`. Botocore's patterns tell them apart: the `InstanceId` of an action on managed
+nodes alone, such as `DeregisterManagedInstance`, begins `mi-` or `eks_c:`, and that of an action on both `i-` or `mi-`.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
@@ -6500,10 +6524,12 @@ floci populates:
   `codebuild:secondarySources/mySecondSource.location` from the location of the secondary source whose
   `sourceIdentifier` is `mySecondSource`. A blank value is read as the request gives it, and a later element of a name
   replaces an earlier one, as CodeBuild's build takes the last environment variable of a name. A key the Service
-  Reference types as a boolean is read only from a boolean member: CodeBuild's `codebuild:source.buildspec`, which its
-  guide says "supports only the Null operator" and "doesn't evaluate the content of the buildspec", names a string and
-  is not read. `StartBuild` and `StartBuildBatch` send their settings as `...Override` members, which no key names, so
-  their CodeBuild keys are not read. An EC2 Instance
+  Reference types as a boolean is read only from a boolean member, but for CodeBuild's, which
+  `tools/aws/fetch_codebuild_conditions.py` reads from the CodeBuild user guide: a key on an argument that is no boolean
+  holds `true` where the request has the argument and is absent where it has not, as `codebuild:source.buildspec`, which
+  "supports only the Null operator" and "doesn't evaluate the content of the buildspec". `StartBuild` and
+  `StartBuildBatch` are checked with the settings of the project they override: `codebuild:source.buildspec` from
+  `buildspecOverride`, `codebuild:environment.image` from `imageOverride`. An EC2 Instance
   Connect `OpenTunnel` is a WebSocket upgrade botocore does not model, and its `ec2-instance-connect:remotePort`,
   `privateIpAddress` and `maxTunnelDuration` are read from the parameters of its presigned URL: a vendored source,
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
@@ -6658,6 +6684,16 @@ floci populates:
   not override from its job definition. A vendored source, `tools/aws/sources/batch-condition-keys.json`, written by
   `tools/aws/fetch_batch_conditions.py`, pairs each key's row with the member of its name of the API reference's data
   types.
+- `cloudwatch:requestInsightRuleLogGroups` and `cloudwatch:requestInsightRuleLogGroupARNs`: the log groups the rule in a
+  `PutInsightRule` request's `RuleDefinition` names in `LogGroupNames`, and those it names in `LogGroupARNs`, "as written
+  in the rule definition", a wildcard included. A rule gives one of the lists, and the other's key has no value on it, so
+  `ForAllValues` on `requestInsightRuleLogGroups` alone allows a rule that names its log groups by ARN; a `Null` check on
+  the key beside it refuses that. `cloudwatch:requestManagedResourceARNs` is the `ResourceARN` of each of a
+  `PutManagedInsightRules` request's rules and of a `ListManagedInsightRules` request. The Service Reference does not
+  define the key of the ARNs, which the
+  [CloudWatch user guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/iam-cw-condition-keys-contributor.html)
+  gives beside the other; `tools/aws/fetch_cloudwatch_insight_rule_conditions.py` vendors both from that page. A stack's
+  `AWS::CloudWatch::InsightRule` is checked with the log groups its `RuleBody` names.
 - `events:source`, `events:detail-type`, `events:detail.service`, `events:detail.eventTypeCode` and
   `events:detail.userIdentity.principalId`: each literal string a `PutRule` request's event pattern gives the
   event's field of that name, and `events:TargetArn`: the `Arn` of each target a `PutTargets` request adds, not its

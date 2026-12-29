@@ -14,6 +14,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 
@@ -1718,6 +1719,24 @@ class SwfIntegrationTest {
                 .statusCode(200)
                 .body("executionInfos", hasSize(1))
                 .body("executionInfos[0].execution.workflowId", equalTo("wf-tagged"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "ListClosedWorkflowExecutions|\"typeFilter\": {\"name\": \"a\"}, "
+                    + "\"closeStatusFilter\": {\"status\": \"FAILED\"}|[WorkflowTypeFilter, CloseStatusFilter]",
+            "CountClosedWorkflowExecutions|\"typeFilter\": {\"name\": \"a\"}, "
+                    + "\"closeStatusFilter\": {\"status\": \"FAILED\"}|[WorkflowTypeFilter, CloseStatusFilter]",
+            "ListOpenWorkflowExecutions|\"tagFilter\": {\"tag\": \"a\"}, \"executionFilter\": {\"workflowId\": \"w\"}"
+                    + "|[WorkflowExecutionFilter, TagFilter]"})
+    void aRequestHasAtMostOneOfTheExclusiveFilters(String action, String filters, String named) {
+        String domain = uniqueName("exclusive");
+        registerDomain(domain);
+        call(action, "{\"domain\": \"" + domain + "\", \"startTimeFilter\": {\"oldestDate\": 1}, " + filters + "}")
+                .then()
+                .statusCode(400)
+                .body("__type", containsString("ValidationException"))
+                .body("message", equalTo("Cannot specify more than one exclusive filters in the same query: " + named));
     }
 
     @Test

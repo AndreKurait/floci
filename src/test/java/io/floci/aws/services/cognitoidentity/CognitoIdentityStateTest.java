@@ -15,8 +15,11 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -131,6 +134,20 @@ class CognitoIdentityStateTest {
     }
 
     @Test
+    void aDeveloperIdentityIsReturnedWithTheDateItIsStoredWith() {
+        AtomicLong millis = new AtomicLong();
+        Clock moving = mock(Clock.class);
+        when(moving.instant()).thenAnswer(call -> Instant.ofEpochMilli(millis.incrementAndGet()));
+        CognitoIdentityService service = service(ACCOUNT, moving);
+        IdentityPool pool = service.createIdentityPool(spec(), REGION);
+
+        CognitoIdentity alice = service.developerIdentity(pool.getIdentityPoolId(), null,
+                Map.of(PROVIDER, "alice"), REGION);
+
+        assertEquals(alice, service.publicIdentity(alice.identityId(), REGION));
+    }
+
+    @Test
     void failedTokenPreparationDoesNotPublishADeveloperLink() {
         CognitoIdentityService service = service(ACCOUNT);
         IdentityPool pool = service.createIdentityPool(spec(), REGION);
@@ -143,10 +160,15 @@ class CognitoIdentityStateTest {
     }
 
     private CognitoIdentityService service(String account) {
+        return service(account, Clock.systemUTC());
+    }
+
+    private CognitoIdentityService service(String account, Clock clock) {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(call ->
                 store(account, call.getArgument(1), call.getArgument(2)));
-        return new CognitoIdentityService(factory, new RegionResolver(REGION, account));
+        return new CognitoIdentityService(factory, new RegionResolver(REGION, account), JacksonConfig.jsonMapper(),
+                null, clock);
     }
 
     private <T> StorageBackend<String, T> store(String account, String filename, TypeReference<Map<String, T>> type) {

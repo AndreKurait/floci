@@ -290,13 +290,14 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("es:UpgradeDomain"));
     }
 
-    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for.
+    // Catches: a Web Function revision whose key only its creator, or nobody, is asked for, or not its reader.
     @Test
     void theCreatorOfAWebFunctionRevisionAndLambdaItselfAreAskedForItsKey() {
         for (String operation : List.of("CreateWebFunction", "CreateWebFunctionRevision")) {
             assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey", "kms:Decrypt"),
                     keyActions("lambda:" + operation));
         }
+        assertEquals(List.of("kms:Decrypt"), keyActions("lambda:GetWebFunctionRevision"));
         assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("lambda", "kms"));
     }
 
@@ -310,6 +311,75 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("bedrock-agentcore:UpdateMemory"));
     }
 
+    /** AWS's handlers of AWS::MSK::Cluster need these two, and AmazonMSKFullAccess allows them. */
+    @Test
+    void theOperationsThatEncryptAnMskClusterNeedTheKeyActionsOfItsHandlers() {
+        for (String operation : List.of("CreateCluster", "CreateClusterV2", "UpdateSecurity")) {
+            assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"), keyActions("kafka:" + operation));
+        }
+        assertEquals(List.of(), keyActions("kafka:UpdateMonitoring"));
+    }
+
+    /**
+     * AWS's create handlers of ElastiCache's caches and backups all need these two, through each of the two services
+     * its user guide says a kms:ViaService condition has to name.
+     */
+    @Test
+    void theOperationsThatEncryptACacheOrABackupNeedTheKeyActionsOfElastiCachesHandlers() {
+        for (String operation : List.of("CreateReplicationGroup", "CreateServerlessCache", "CreateSnapshot",
+                "CopySnapshot", "CreateServerlessCacheSnapshot", "CopyServerlessCacheSnapshot")) {
+            List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("elasticache:" + operation);
+            assertEquals(List.of("elasticache kms:CreateGrant", "elasticache kms:DescribeKey", "dax kms:CreateGrant",
+                    "dax kms:DescribeKey"), uses.stream().map(use -> use.endpoint() + " " + use.action()).toList());
+        }
+        assertEquals(List.of(), keyActions("elasticache:ModifyReplicationGroup"));
+    }
+
+    /** The DMS user guide allows these to whoever uses DMS with a custom KMS key, its wildcard spelled out. */
+    @Test
+    void theOperationsThatGiveDmsAKeyNeedTheKeyActionsOfItsGuide() {
+        for (String operation : List.of("CreateEndpoint", "ModifyEndpoint", "CreateReplicationInstance",
+                "CreateReplicationConfig", "ModifyReplicationConfig", "ImportCertificate")) {
+            assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant", "kms:Encrypt", "kms:ReEncryptFrom",
+                    "kms:ReEncryptTo"), keyActions("dms:" + operation));
+        }
+        assertEquals(List.of(), keyActions("dms:ModifyReplicationInstance"));
+    }
+
+    // Catches: an operation on what a policy store holds that takes no access to its key, or a request whose encryption
+    // context leaves out the pairs the store was created with, or gives the store's ARN away to one of them.
+    @Test
+    void whoeverUsesWhatIsInAPolicyStoreIsAskedForItsKey() {
+        Set<String> owner = Set.of("policy_owner");
+        assertEquals(List.of("kms:Decrypt", "kms:Encrypt", "kms:ReEncryptTo", "kms:ReEncryptFrom", "kms:DescribeKey",
+                "kms:GenerateDataKeyWithoutPlaintext"), keyActions("verifiedpermissions:CreatePolicyStore"));
+        for (String operation : List.of("UpdatePolicyStore", "PutSchema", "GetSchema", "CreatePolicy", "GetPolicy",
+                "ListPolicies", "UpdatePolicy", "DeletePolicy", "CreatePolicyTemplate", "GetPolicyTemplate",
+                "ListPolicyTemplates", "UpdatePolicyTemplate", "DeletePolicyTemplate", "CreateIdentitySource",
+                "GetIdentitySource", "ListIdentitySources", "UpdateIdentitySource", "DeleteIdentitySource")) {
+            assertEquals(List.of("kms:Decrypt"), keyActions("verifiedpermissions:" + operation), operation);
+        }
+        for (String operation : List.of("GetPolicyStore", "ListPolicyStores", "DeletePolicyStore",
+                "CreatePolicyStoreAlias", "ListPolicyStoreAliases", "IsAuthorized")) {
+            assertEquals(List.of(), keyActions("verifiedpermissions:" + operation), operation);
+        }
+
+        String store = "arn:aws:verifiedpermissions::111122223333:policy-store/PSt123456789012";
+        IamAuthorizedActions.Forwarded read =
+                IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy", owner).getFirst();
+        assertEquals(owner, read.given());
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        request.putObject("EncryptionContext").put("aws:verifiedpermissions:policy-store-arn", store)
+                .put("policy_owner", "Tim");
+        assertEquals(request, read.request(store, Map.of("policy_owner", "Tim")));
+        IamAuthorizedActions.Forwarded taken = IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy",
+                Set.of("aws:verifiedpermissions:policy-store-arn")).getFirst();
+        assertEquals(Set.of(), taken.given());
+        IamAuthorizedActions.Forwarded unsaid =
+                IamAuthorizedActions.forwarded("verifiedpermissions:GetPolicy").getFirst();
+        assertThrows(IllegalStateException.class, () -> unsaid.request(store, Map.of()));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {
@@ -317,6 +387,14 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.roleKey("pipes:pipe").stream()
                         .map(IamAuthorizedActions.Forwarded::action).toList());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.roleKey("pipes:other"));
+    }
+
+    /** The AgentCore guide's key policy allows these to "the gateway service role". AWS names the first in a refusal. */
+    @Test
+    void theRoleOfAGatewayNeedsTheKeyActionsOfTheAgentCoreGuide() {
+        assertEquals(List.of("kms:GenerateDataKey", "kms:DescribeKey", "kms:Decrypt", "kms:CreateGrant"),
+                IamAuthorizedActions.roleKey("bedrock-agentcore:gateway").stream()
+                        .map(IamAuthorizedActions.Forwarded::action).toList());
     }
 
     private static List<String> keyActions(String operation) {

@@ -35,7 +35,7 @@ class BackupVaultLockServiceTest {
         service = new BackupService(new InMemoryStorageFactory(ACCOUNT),
                 mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), new RegionResolver(REGION, ACCOUNT),
                 JacksonConfig.jsonMapper(), mock(SnsService.class), allowing(BackupTopicAccess.class),
-                mock(BackupVaultKeys.class), clock);
+                mock(BackupVaultKeys.class), mock(BackupSourceTags.class), clock);
         service.createBackupVault(VAULT, null, null, Map.of(), REGION);
         service.putBackupVaultLockConfiguration(VAULT, REGION, 7L, 30L, GRACE_PERIOD.toDays());
     }

@@ -3418,9 +3418,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             throw new AwsException("InvalidParameterCombination", "The auth token can be changed from engine version "
                     + oldest + " on, not in " + group.getEngineVersion() + ".", 400);
         }
-        boolean optional = group.getAuthToken() != null && group.getAuthMode() != AuthMode.PASSWORD;
         if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
-            if (group.getPreviousAuthToken() == null && !optional) {
+            if (!group.rotatesAuthToken()) {
                 throw new AwsException("InvalidParameterCombination",
                         "AuthTokenUpdateStrategy SET is allowed only after ROTATE.", 400);
             }
@@ -3490,7 +3489,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return key.getArn();
     }
 
-    private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
+    static AwsException kmsKeyNotAccessible(String kmsKeyId) {
         return new AwsException("InvalidParameterValue",
                 "KMS key does not exist with key id: " + kmsKeyId, 400);
     }

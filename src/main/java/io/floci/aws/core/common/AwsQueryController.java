@@ -304,7 +304,8 @@ public class AwsQueryController {
             case "sns" -> snsQueryHandler.handle(action, formParams, region, authorization);
             case "iam" -> iamQueryHandler.handle(action, formParams, authorization);
             case "sts" -> stsQueryHandler.handle(action, formParams);
-            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, request, region);
+            case "elasticache" -> elastiCacheQueryHandler.handle(action, formParams, request, region,
+                    Caller.signer(authorization));
             case "rds" -> {
                 // Neptune signs requests with "rds" credential scope (same wire protocol).
                 // Route to Neptune when Engine=neptune (create ops), when the cluster/instance

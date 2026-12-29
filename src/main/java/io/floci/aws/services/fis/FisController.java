@@ -241,7 +241,7 @@ public class FisController {
             if (request == null || !request.isObject()) {
                 throw validation("Request body must be a JSON object.");
             }
-            return JsonNodes.dropNulls(request);
+            return JsonNodes.dropNulls(request, "actions", "parameters", "resourceTags", "tags", "targets");
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {

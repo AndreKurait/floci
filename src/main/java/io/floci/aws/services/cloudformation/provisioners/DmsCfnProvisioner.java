@@ -2,7 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.dms.DmsKeyAccess;
 import io.floci.aws.services.dms.DmsService;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
@@ -36,10 +38,14 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String GONE = "ResourceNotFoundFault";
 
     private final DmsService dms;
+    private final DmsKeyAccess keyAccess;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public DmsCfnProvisioner(DmsService dms) {
+    public DmsCfnProvisioner(DmsService dms, DmsKeyAccess keyAccess, CfnOperationCaller operationCaller) {
         this.dms = dms;
+        this.keyAccess = keyAccess;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -110,6 +116,7 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             request.setAll(take(values, "KmsKeyId", "ResourceIdentifier"));
             request.set("Tags", list(tags));
+            requireKeys("CreateEndpoint", request, ctx);
             make(r, request, "EndpointIdentifier", "EndpointArn", NAME_MAX, ctx, dms::createEndpoint);
         } else {
             if (!request.has("SslMode")) {
@@ -144,6 +151,7 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
             request.setAll(take(values, "AvailabilityZone", "DnsNameServers", "KmsKeyId", "PubliclyAccessible",
                     "ReplicationSubnetGroupIdentifier", "ResourceIdentifier"));
             request.set("Tags", list(tags));
+            requireKeys("CreateReplicationInstance", request, ctx);
             make(r, request, "ReplicationInstanceIdentifier", "ReplicationInstanceArn", INSTANCE_NAME_MAX, ctx,
                     dms::createReplicationInstance);
         } else {
@@ -191,12 +199,22 @@ public class DmsCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             request.setAll(take(values, "ResourceIdentifier"));
             request.set("Tags", list(tags));
+            requireKeys("CreateReplicationConfig", request, ctx);
             make(r, request, "ReplicationConfigIdentifier", "ReplicationConfigArn", NAME_MAX, ctx,
                     dms::createReplicationConfig);
         } else {
-            changeStopped(r, request, "ReplicationConfigArn", tags, ctx, dms::modifyReplicationConfig);
+            changeStopped(r, request, "ReplicationConfigArn", tags, ctx, (changed, region) -> {
+                keyAccess.requireNew("ModifyReplicationConfig", operationCaller.caller(region), changed,
+                        dms.describeByArn(r.getPhysicalId(), region).getAttributes(), region);
+                return dms.modifyReplicationConfig(changed, region);
+            });
         }
         r.getAttributes().put("ReplicationConfigArn", r.getPhysicalId());
+    }
+
+    /** The keys a new resource is encrypted with are asked for of whoever the stack acts as. */
+    private void requireKeys(String operation, JsonNode request, ProvisionContext ctx) {
+        keyAccess.require(operation, operationCaller.caller(ctx.region()), request, ctx.region());
     }
 
     private void make(StackResource r, ObjectNode request, String nameMember, String arnMember, int nameMax,

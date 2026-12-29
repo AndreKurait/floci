@@ -1516,6 +1516,10 @@ class CfnHandlerAccessTest {
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:secondarySources.location | {"Name": "p", "SecondarySources": [{"Location": "other"}, {"Location": "%s"}]}
+            AWS::CloudWatch::InsightRule | cloudwatch:PutInsightRule | cloudwatch:requestInsightRuleLogGroups | {"RuleName": "r", "RuleBody": "{\\"LogGroupNames\\": [\\"a\\", \\"%s\\"]}"}
+            AWS::CloudWatch::InsightRule | cloudwatch:PutInsightRule | cloudwatch:requestInsightRuleLogGroupARNs | {"RuleName": "r", "RuleBody": "{\\"LogGroupARNs\\": [\\"%s\\"]}"}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:serviceRole | {"Name": "p", "ServiceRole": "%s"}
+            AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:source.location | {"Name": "p", "Source": {"Type": "S3", "BuildSpec": "b", "Location": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:vpcConfig.subnets | {"Name": "p", "VpcConfig": {"Subnets": ["other", "%s"]}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionKey | {"ExportConfig": {"S3Destination": {"EncryptionKey": "%s"}}}
             AWS::CodeBuild::Project | codebuild:UpdateProjectVisibility | codebuild:projectVisibility | {"Name": "p", "Visibility": "%s"}
@@ -1561,6 +1565,56 @@ class CfnHandlerAccessTest {
                  "Condition":{"ForAnyValue:StringLike":{"%s":"*allowed"}}}""".formatted(action, action, key);
         assertRefused(() -> create(allow, type, properties.formatted("denied")));
         assertDoesNotThrow(() -> create(allow, type, properties.formatted("allowed")));
+    }
+
+    /** "The policy enforces the VPC requirement when creating or updating projects.", and so do those of others. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            cache | "Cache": {"Type": "LOCAL"} | "Name": "p"
+            logsConfig.s3Logs | "LogsConfig": {"S3Logs": {"Status": "DISABLED"}} \
+            | "LogsConfig": {"CloudWatchLogs": {"Status": "ENABLED"}}
+            secondarySources.buildspec | "SecondarySources": [{"Type": "S3"}, {"Type": "S3", "BuildSpec": "b"}] \
+            | "SecondarySources": [{"Type": "S3"}]
+            source | "Source": {"Type": "NO_SOURCE"} | "Name": "p"
+            source.buildspec | "Source": {"Type": "NO_SOURCE", "BuildSpec": "b"} | "Source": {"Type": "NO_SOURCE"}
+            vpcConfig | "VpcConfig": {"Subnets": ["subnet-1"]} | "Name": "p"
+            vpcConfig.vpcId | "VpcConfig": {"VpcId": "vpc-1"} | "VpcConfig": {"Subnets": ["subnet-1"]}
+            """)
+    void aProjectIsCheckedOnWhetherItsTemplateHasASetting(String key, String given, String left) {
+        String type = "AWS::CodeBuild::Project";
+        String statement = "{\"Effect\": \"%s\", \"Action\": \"codebuild:CreateProject\", \"Resource\": \"*\", "
+                + "\"Condition\": {\"Null\": {\"codebuild:" + key + "\": \"false\"}}}";
+        String allow = statement.formatted("Allow");
+        assertDoesNotThrow(() -> create(allow, type, "{" + given + "}"));
+        assertRefused(() -> create(allow, type, "{" + left + "}"));
+        String deny = statement("Allow", "codebuild:CreateProject") + "," + statement.formatted("Deny");
+        assertRefused(() -> create(deny, type, "{" + given + "}"));
+        assertDoesNotThrow(() -> create(deny, type, "{" + left + "}"));
+    }
+
+    /** A template has the whole definition of a rule, so one that names its log groups by ARN names none by name. */
+    @Test
+    void aRuleOfAStackHasTheKeyOfTheListItsDefinitionGivesAlone() {
+        String byName = """
+                {"Effect":"Allow","Action":"cloudwatch:PutInsightRule","Resource":"*",
+                 "Condition":{"ForAllValues:StringLike":{"cloudwatch:requestInsightRuleLogGroups":"app-*"},
+                   "Null":{"cloudwatch:requestInsightRuleLogGroups":"false"}}}""";
+        String type = "AWS::CloudWatch::InsightRule";
+        String rule = "{\"RuleName\": \"r\", \"RuleBody\": \"{\\\"%s\\\": [\\\"%s\\\"]}\"}";
+        assertDoesNotThrow(() -> create(byName, type, rule.formatted("LogGroupNames", "app-1")));
+        assertRefused(() -> create(byName, type, rule.formatted("LogGroupNames", "audit")));
+        assertRefused(() -> create(byName, type, rule.formatted("LogGroupARNs", "app-1")));
+    }
+
+    /** A switch the template leaves out is off, whether AWS's handler says so in its request or not. */
+    @Test
+    void aProjectWithoutASwitchPassesAPolicyThatWantsItOff() {
+        String off = """
+                {"Effect":"Allow","Action":"codebuild:CreateProject","Resource":"*",
+                 "Condition":{"Bool":{"codebuild:environment.privilegedMode":"false"}}}""";
+        String type = "AWS::CodeBuild::Project";
+        assertDoesNotThrow(() -> create(off, type, "{\"Environment\": {\"Type\": \"LINUX_CONTAINER\"}}"));
+        assertRefused(() -> create(off, type, "{\"Environment\": {\"PrivilegedMode\": true}}"));
     }
 
     /** "only if a launch template and the version number of the launch template are specified" */
