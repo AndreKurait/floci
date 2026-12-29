@@ -12,7 +12,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
-/** A reset of a Floci without a Docker daemon. VPC networks are on by default, but off in the tests' configuration. */
+/**
+ * A reset of a Floci without a Docker daemon. VPC networks are on by default, but off in the tests' configuration.
+ * Security group enforcement is the other way round, and with it Floci does not start without Docker.
+ */
 @QuarkusTest
 @TestProfile(StateResetWithoutDockerIntegrationTest.WithoutDocker.class)
 class StateResetWithoutDockerIntegrationTest {
@@ -21,7 +24,8 @@ class StateResetWithoutDockerIntegrationTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of("floci.docker.docker-host", "unix:///nonexistent/docker.sock",
-                    "floci.services.ec2.vpc-networks.enabled", "true");
+                    "floci.services.ec2.vpc-networks.enabled", "true",
+                    "floci.network.security-group-enforcement.enabled", "false");
         }
     }
 
