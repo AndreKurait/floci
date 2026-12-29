@@ -34284,7 +34284,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
                     networkCardIndex, false);
             storeInstance(region, inst);
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
@@ -34327,7 +34327,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attached.setSubnetId(ni.getSubnetId());
         attached.setVpcId(ni.getVpcId());
         attached.setDescription(ni.getDescription());
-        attached.setOwnerId(ni.getOwnerId());
+        attached.setOwnerId(account);
         attached.setStatus("in-use");
         attached.setMacAddress(ni.getMacAddress());
         attached.setPrivateIpAddress(ni.getPrivateIpAddress());
@@ -34541,10 +34541,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The interface holding {@code attachmentId} in this Region, with its owning account: one of the caller's, or
-     * another account's attached to an instance of the caller's, which the instance owner may detach as AWS lets it
-     * under the {@code INSTANCE-ATTACH} permission that attached it. The one answer for the detach and for the
-     * resources IAM checks it on, so the two cannot disagree.
+     * The interface holding {@code attachmentId} in this Region: one of the caller's, or another account's attached to
+     * an instance of the caller's, which the instance owner may detach as AWS lets it under the
+     * {@code INSTANCE-ATTACH} permission that attached it. The account is the one that has the record, as a record of an
+     * earlier version may name another as the owner, and one as the instance's that does not have it. The one answer
+     * for the detach and for the resources IAM checks it on, so the two cannot disagree.
      */
     private Optional<AccountAwareStorageBackend.OwnedEntry<NetworkInterface>> attachmentHolder(String region,
                                                                                               String attachmentId) {
@@ -34559,14 +34560,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(caller, own.get()));
         }
         if (networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware) {
-            for (Map.Entry<String, NetworkInterface> entry : aware.scanAllAccountsWithRawKeys().entrySet()) {
-                NetworkInterface candidate = entry.getValue();
-                NetworkInterfaceAttachment attachment = candidate.getAttachment();
+            for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                    : aware.scanAllAccountEntries(k -> k.startsWith(region + "::"))) {
+                NetworkInterfaceAttachment attachment = entry.value().getAttachment();
                 if (attachment != null && attachmentId.equals(attachment.getAttachmentId())
-                        && entry.getKey().contains("/" + region + "::")
                         && caller.equals(attachment.getInstanceOwnerId())
-                        && candidate.getOwnerId() != null && !caller.equals(candidate.getOwnerId())) {
-                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(candidate.getOwnerId(), candidate));
+                        && getForOwner(instances, caller, key(region, attachment.getInstanceId())).isPresent()) {
+                    return Optional.of(new AccountAwareStorageBackend.OwnedEntry<>(entry.accountId(), entry.value()));
                 }
             }
         }
@@ -34599,7 +34599,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
-            instanceRoutesOfVpcChanged(ni.getOwnerId(), region, ni.getVpcId());
+            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             unpluggedInstance = holder;
             unpluggedInterface = device;
             result = detached;

@@ -3060,6 +3060,52 @@ class Ec2ServiceTest {
                         .map(InstanceNetworkInterface::getOwnerId).toList()));
     }
 
+    /** The name in a record from an earlier version may be the default account's. The account that has it counts. */
+    @Test
+    void attachingAndDetachingALentInterfaceGoByTheAccountThatHasItsRecord() {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        stores.context.setAccountId("111111111111");
+        String lent = service.createNetworkInterface("us-east-1", publicSubnet(service, "us-east-1", "10.243.0.0/24"),
+                null, "10.243.0.10", List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        service.createNetworkInterfacePermission("us-east-1", lent, "222222222222", null, Ec2Service.INSTANCE_ATTACH);
+        NetworkInterface record = stores.interfaces.get("us-east-1::" + lent).orElseThrow();
+        record.setOwnerId("000000000000");
+        stores.interfaces.put("us-east-1::" + lent, record);
+
+        stores.context.setAccountId("222222222222");
+        InstanceNetworkInterface attached = stores.instanceWith(
+                publicSubnet(service, "us-east-1", "10.244.0.0/24"), lent).getNetworkInterfaces().get(1);
+        service.detachNetworkInterface("us-east-1", attached.getAttachmentId(), false);
+
+        List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> records =
+                stores.interfaces.findAllAccountEntries("us-east-1::" + lent);
+        assertEquals(List.of("111111111111"), records.stream()
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).toList());
+        assertEquals("available", records.getFirst().value().getStatus());
+        assertNull(records.getFirst().value().getAttachment());
+        assertEquals("111111111111", attached.getOwnerId());
+    }
+
+    /** Its attachment names the interface's owner as the instance's, too, which does not have that instance. */
+    @Test
+    void theOwnerOfALentInterfaceDetachesNothingByTheBorrowersSecondRecord() {
+        InterfaceStores stores = new InterfaceStores();
+        stores.interfaces.putForAccount("111111111111", "us-east-1::eni-lent", interfaceOf("111111111111", "eni-lent"));
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setAttachmentId("eni-attach-1");
+        attachment.setInstanceId("i-borrower");
+        attachment.setInstanceOwnerId("111111111111");
+        attachment.setDeviceIndex(1);
+        NetworkInterface second = interfaceOf("111111111111", "eni-lent");
+        second.setAttachment(attachment);
+        stores.interfaces.putForAccount("222222222222", "us-east-1::eni-lent", second);
+        stores.context.setAccountId("111111111111");
+
+        assertEquals("InvalidAttachmentID.NotFound", assertThrows(AwsException.class, () ->
+                stores.service.detachNetworkInterface("us-east-1", "eni-attach-1", false)).getErrorCode());
+    }
+
     /**
      * The start drops a second record only where one record alone names its own account, which the default account's
      * does by itself only in a subnet of its own that is no default one, and where the borrower lent nothing on.
