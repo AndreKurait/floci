@@ -424,9 +424,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             "This policy has more than one version. Before you delete a policy, you must delete"
                     + " the policy's versions. The default version is deleted with the policy.";
     /**
-     * What a managed policy delete answers while an entity still has it attached, AWS's own
-     * sentence. It is also what clearing the policy's other versions answers, since the clearing
-     * is only ever on the way to the delete.
+     * What a managed policy delete answers while an entity still has it, attached or as its permissions
+     * boundary, AWS's own sentence for both. It is also what clearing the policy's other versions answers,
+     * since the clearing is only ever on the way to the delete.
      */
     private static final String POLICY_STILL_ATTACHED =
             "Cannot delete a policy attached to entities.";
@@ -1169,11 +1169,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
-        if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn = requireNotReserved(
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                permissionsBoundaryArn = requireNotReserved(
+                        requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
+            }
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "User with name " + userName + " already exists.", 409);
@@ -1685,11 +1685,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
         requireTrustPolicyWithinQuota(assumeRolePolicyDocument);
         validateRoleDescription(description);
-        if (permissionsBoundaryArn != null) {
-            // validate before creation
-            permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                // validate before creation, under the lock DeletePolicy holds
+                permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
+            }
             if (containsNameIgnoreCase(roles, IamRole::getRoleName, roleName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "Role with name " + roleName + " already exists.", 409);
@@ -2914,7 +2914,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Deletes a customer-managed policy, which AWS does only once nothing is left on it: no
-     * entity attached to it, and no version beside the default one the delete takes with it. A
+     * entity attached to it, none that has it as its permissions boundary, and no version beside the
+     * default one the delete takes with it. A
      * policy an update published a new document for still holds the document before it, and that
      * is enough to refuse the delete, so whoever wants the policy gone clears those versions
      * first; {@link #clearNonDefaultPolicyVersions} is what Floci's own stacks do it with.
@@ -2931,14 +2932,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = getPolicy(policyArn);
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             if (hasAVersionBesideItsDefault(policy)) {
                 throw new AwsException("DeleteConflict", MUST_DELETE_POLICY_VERSIONS_FIRST, 409);
             }
             policies.delete(policyArn);
             LOG.infov("Deleted IAM policy: {0}", policyArn);
+        }
+    }
+
+    /** Refuses the delete of a policy that an entity has, attached to it or as its permissions boundary. */
+    private void requireHeldByNoEntity(IamPolicy policy) {
+        if (policy.getAttachmentCount() > 0 || permissionsBoundaryUsageCounts().containsKey(policy.getArn())) {
+            throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
         }
     }
 
@@ -2975,13 +2981,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             // Asked before a single version goes. The delete this clears the way for is refused
-            // while anything still has the policy attached, a principal the caller never recorded
+            // while anything still has the policy, a principal the caller never recorded
             // included, and a clearing that ran first would have spent the history on a delete
             // that was never going to happen. It is the published order too: detach, then the
             // versions, then the policy.
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             Map<String, PolicyVersion> versions = policy.getVersions();
             boolean cleared;
             synchronized (versions) {
