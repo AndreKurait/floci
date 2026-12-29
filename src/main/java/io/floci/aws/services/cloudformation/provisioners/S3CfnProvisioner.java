@@ -496,6 +496,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 xml.end("ApplyServerSideEncryptionByDefault");
             }
             appendResolved(xml, "BucketKeyEnabled", rule, "BucketKeyEnabled", ctx);
+            JsonNode blocked = declared(rule, "BlockedEncryptionTypes");
+            if (blocked != null) {
+                xml.start("BlockedEncryptionTypes");
+                ctx.engine().resolveStringList(blocked.get("EncryptionType"))
+                        .forEach(type -> xml.elem("EncryptionType", type));
+                xml.end("BlockedEncryptionTypes");
+            }
             xml.end("Rule");
         }
         s3Service.putBucketEncryption(bucketName, xml.end("ServerSideEncryptionConfiguration").build());
