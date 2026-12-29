@@ -992,9 +992,10 @@ class VpcPublicPeerRoutingTest {
         ConflictException original = new ConflictException("NAT exec unavailable");
         IllegalStateException inspectionFailure = new IllegalStateException("Docker inspection unavailable");
         ExecCreateCmd ordinary = docker.execCreateCmd("nat-helper");
-        AtomicBoolean once = new AtomicBoolean();
+        // The write and the question whether the helper still runs commands.
+        AtomicInteger refused = new AtomicInteger();
         when(docker.execCreateCmd("nat-helper")).thenAnswer(invocation -> {
-            if (once.compareAndSet(false, true)) {
+            if (refused.incrementAndGet() <= 2) {
                 throw original;
             }
             return ordinary;
@@ -1009,6 +1010,33 @@ class VpcPublicPeerRoutingTest {
         assertEquals(Set.of("172.18.0.2"), manager.publicInstanceAddresses());
     }
 
+    /** It has refused its routes, so nothing is asked of Docker before all are closed. */
+    @Test
+    void aRunningNatThatTakesNoRoutesClosesEveryNamespaceAtOnce() throws Exception {
+        admit("first", 2, true);
+        installUnrelatedNat();
+        manager.reconcile();
+        ConflictException original = new ConflictException("NAT exec unavailable");
+        ExecCreateCmd ordinary = docker.execCreateCmd("nat-helper");
+        AtomicBoolean once = new AtomicBoolean();
+        when(docker.execCreateCmd("nat-helper")).thenAnswer(invocation -> {
+            if (once.compareAndSet(false, true)) {
+                throw original;
+            }
+            return ordinary;
+        });
+        when(docker.inspectContainerCmd("nat-helper").exec())
+                .thenThrow(new IllegalStateException("Docker inspection unavailable"));
+        ec2.describeInternetGateways(REGION, List.of(), Map.of()).getLast().setAttachments(List.of());
+
+        assertSame(original, assertThrows(ConflictException.class, manager::reconcile));
+
+        assertEquals(0, original.getSuppressed().length);
+        assertFalse(latest("first").contains("accept"));
+        assertEquals(VpcRoutingCommands.natGuard(), latest("nat-helper"));
+        verify(docker, never()).stopContainerCmd("nat-helper");
+    }
+
     @Test
     void inabilityToInspectAnAffectedNamespacePreservesTheOriginalFailure() {
         admit("first", 2, true);
@@ -1018,15 +1046,16 @@ class VpcPublicPeerRoutingTest {
         IllegalStateException inspectionFailure = new IllegalStateException("Docker inspection unavailable");
         ExecCreateCmd ordinary = docker.execCreateCmd("second");
         InspectContainerResponse present = docker.inspectContainerCmd("second").exec();
-        AtomicBoolean once = new AtomicBoolean();
+        // The write and the question whether the helper still runs commands.
+        AtomicInteger refused = new AtomicInteger();
         when(docker.execCreateCmd("second")).thenAnswer(invocation -> {
-            if (once.compareAndSet(false, true)) {
+            if (refused.incrementAndGet() <= 2) {
                 throw original;
             }
             return ordinary;
         });
         when(docker.inspectContainerCmd("second").exec()).thenAnswer(invocation -> {
-            if (once.get()) {
+            if (refused.get() > 0) {
                 throw inspectionFailure;
             }
             return present;
