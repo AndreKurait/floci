@@ -564,6 +564,36 @@ Under IAM enforcement a request naming a connection, as this one names `aws:s3ta
 
 Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables`, `GetTable` and `SearchTables` read its tables from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Under IAM enforcement, a request's `CatalogId` puts the catalog's path before its database, as on the Iceberg REST endpoint: `GetTable` with `CatalogId` `s3tablescatalog/<bucket>` is checked on `database/s3tablescatalog/<bucket>/<database>` and `table/s3tablescatalog/<bucket>/<database>/<table>`, in the account the ID leads with. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) is not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
 
+### Permissions on a table bucket's catalog
+
+Under IAM enforcement a request on a table bucket's catalog needs the caller's permissions of S3 Tables beside Glue's: "you need IAM permissions on both S3 Tables resources and Data Catalog objects to access resources", says the [Glue Developer Guide](https://docs.aws.amazon.com/glue/latest/dg/glue-federation-s3tables.html). For the Iceberg REST endpoint they are those the S3 User Guide gives [the same request to S3 Tables' own endpoint](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html); Glue's own API asks for the one S3 Tables needs to answer the same:
+
+| Iceberg REST route | Glue's API | Permissions of S3 Tables |
+|---|---|---|
+| `GetConfig` | `GetCatalog` | `s3tables:GetTableBucket` on the table bucket |
+| `ListNamespaces` | `GetDatabases` | `s3tables:ListNamespaces` on the table bucket |
+| `LoadNamespaceMetadata` | `GetDatabase` | `s3tables:GetNamespace` on the table bucket |
+| `CreateNamespace` | | `s3tables:CreateNamespace` on the table bucket |
+| `DeleteNamespace` | | `s3tables:DeleteNamespace` on the table bucket |
+| `ListTables` | `GetTables`, `SearchTables` | `s3tables:ListTables` on the table bucket |
+| `TableExists` | `GetTable` | `s3tables:GetTable` on the table |
+| `LoadTable` | | `s3tables:GetTableMetadataLocation` and `s3tables:GetTableData` on the table |
+| `CreateTable` | | `s3tables:CreateTable` on the table bucket and `s3tables:PutTableData` on the table |
+| `UpdateTable` | | `s3tables:UpdateTableMetadataLocation`, `s3tables:PutTableData` and `s3tables:GetTableData` on the table |
+| `DeleteTable` | | `s3tables:DeleteTable` on the table |
+
+A table that does not exist yet has no ID, so a policy that names tables has to hold for `<table-bucket-arn>/table/*`. The policies of the table bucket and the table count too, and Glue makes the request for the caller, so `aws:ViaAWSService` is `true`; AWS doesn't document the name `aws:CalledVia` has for Glue. `GetCatalogs` needs no permission of S3 Tables. What Athena asks of the catalog needs [its caller's](athena.md#s3-tables-permissions-under-iam-enforcement).
+
+Under Lake Formation's access control the caller needs none of S3 Tables' permissions on AWS "when a registered role is configured and credential vending is enabled", since Lake Formation vends the credentials. A request signed for Glue then needs `lakeformation:GetDataAccess` instead, as in the [S3 User Guide's policy](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-glue-endpoint.html) for a client of the endpoint. Floci takes that to be so where all of this holds, as the [Lake Formation guide](https://docs.aws.amazon.com/lake-formation/latest/dg/change-access-iam-to-lf.html) sets it up, and asks the caller for the permissions above otherwise:
+
+- The catalog has `AllowFullTableExternalDataAccess` set to `True`, and `CreateDatabaseDefaultPermissions` and `CreateTableDefaultPermissions` set to `[]`. With `IAM_ALLOWED_PRINCIPALS` in them it is under IAM's access control.
+- The table bucket, or every bucket (`arn:aws:s3tables:<region>:<account>:bucket/*`), is registered with `RegisterResource`, `WithFederation` and a `RoleArn`, and not with `HybridAccessEnabled`. A registration of the bucket itself decides before the one for every bucket.
+- The role exists, trusts `lakeformation.amazonaws.com` and has the permissions above that the request needs.
+
+Lake Formation's grants on the catalog are not evaluated. The pages are vendored by `tools/aws/fetch_glue_s3tables_permissions.py`.
+
+### Operations on other catalogs
+
 Catalog-scoped database, table, partition, version, column-statistics and user-defined-function operations without a federated implementation reject a non-default `CatalogId` before accessing the account's default catalog. This includes the seven connection actions and `GetDataCatalogEncryptionSettings` and `PutDataCatalogEncryptionSettings`. `BatchDeleteConnection` reports each name in `Errors` without deleting it; `DeleteConnection` reports `EntityNotFoundException`. Catalog management and the federated read operations described above remain available. Omitting `CatalogId` or using the account ID continues to select the default catalog.
 
 ## Configuration

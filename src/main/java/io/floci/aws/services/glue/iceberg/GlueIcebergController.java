@@ -25,8 +25,8 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Under IAM enforcement each route is checked as the Glue operation AWS's Glue Developer Guide documents it as, its
  * IAM action and CloudTrail event, from the routes vendored in {@code aws/rest-routes.json}, before it reaches this
  * controller. A bearer token Floci minted for its own query engine is not checked again as Glue's caller: Floci's
- * Athena hands it to the engine for a caller IAM already checked. What it asks of a table bucket is, as that caller's
- * request to S3 Tables ({@link IcebergMetadataAccess#requireS3Tables}).
+ * Athena hands it to the engine for a caller IAM already checked. What a request asks of a table bucket is checked as
+ * its caller's, or that caller's, request to S3 Tables too ({@link IcebergMetadataAccess#requireS3Tables}).
  */
 @Path(GlueIcebergRouteFilter.INTERNAL_PREFIX + GlueIcebergRouteFilter.ICEBERG_PATH + "/v1")
 @ApplicationScoped

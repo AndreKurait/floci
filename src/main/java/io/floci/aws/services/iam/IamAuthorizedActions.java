@@ -2531,14 +2531,17 @@ public final class IamAuthorizedActions {
         return heldDataActions().values().stream().anyMatch(actions -> actions.containsValue(action));
     }
 
-    /** An action a request to a catalog needs, on a resource of the one {@code type} it is on. */
+    /** An action a request to a catalog needs, on a resource of {@code type}, {@code *} for an action on none. */
     public record CatalogAction(String action, String type) {
     }
 
     /**
-     * What the caller of {@code service} ({@code athena}) has to be allowed for the service to ask {@code operation} of
-     * S3 Tables' Iceberg REST catalog for it, the operation named as S3 Tables does: s3tables:GetTable and
-     * s3tables:GetTableData on the table to load one. None for an operation the service does not ask.
+     * What the caller of {@code service} has to be allowed for the service to ask {@code operation} of S3 Tables'
+     * Iceberg REST catalog for it, the operation named as S3 Tables does. For {@code athena} it is s3tables:GetTable and
+     * s3tables:GetTableData on the table, and glue:GetTable on it and its database, to load one; for {@code glue}, whose
+     * requests are decided on Glue's own actions already, what they need of S3 Tables; for {@code lakeformation}, what
+     * those need instead where Lake Formation holds a role for the table bucket. None for an operation the service does
+     * not ask.
      */
     public static List<CatalogAction> catalogActions(String service, String operation) {
         return Holder.TABLE.catalogActions().getOrDefault(service, Map.of()).getOrDefault(operation, List.of());

@@ -200,11 +200,14 @@ public class GlueCatalogService {
      */
     public Optional<FederatedBucket> federatedTableBucket(String catalogId, String region) {
         return federated(catalogId, region).map(found -> new FederatedBucket(found.bucket().getArn(),
-                found.bucket().getName(), found.catalogId()));
+                found.bucket().getName(), found.catalogId(), found.vendsCredentials()));
     }
 
-    /** A table bucket a federated catalog names, and the catalog's qualified id. */
-    public record FederatedBucket(String bucketArn, String bucketName, String catalogId) {
+    /**
+     * A table bucket a federated catalog names, the catalog's qualified id, and whether the catalog is under Lake
+     * Formation's access control with credentials vended ({@link GlueCatalogService#vendsCredentials}).
+     */
+    public record FederatedBucket(String bucketArn, String bucketName, String catalogId, boolean vendsCredentials) {
     }
 
     public GlueService.Page<Database> getDatabases(String catalogId, Integer maxResults, String nextToken,
@@ -364,7 +367,7 @@ public class GlueCatalogService {
     }
 
     /** A table bucket a federated catalog id names, and the catalog's id as catalogs answer it. */
-    private record Federated(TableBucket bucket, String catalogId) {
+    private record Federated(TableBucket bucket, String catalogId, boolean vendsCredentials) {
     }
 
     /** The table bucket a federated catalog id names; empty for the default catalog or any other catalog. */
@@ -373,8 +376,23 @@ public class GlueCatalogService {
         if (path.isDefault() || path.child() == null) {
             return Optional.empty();
         }
-        return catalogStore.get(path.name()).flatMap(parent -> bucket(parent, path.child(), region))
-                .map(bucket -> new Federated(bucket, qualified(path.name() + "/" + path.child())));
+        return catalogStore.get(path.name()).flatMap(parent -> bucket(parent, path.child(), region)
+                .map(bucket -> new Federated(bucket, qualified(path.name() + "/" + path.child()),
+                        vendsCredentials(parent))));
+    }
+
+    /**
+     * Whether {@code catalog} is set up for Lake Formation's access control with credentials vended, as its developer
+     * guide sets it up: no default permissions, which "ensures that databases and tables in the catalog are managed
+     * using Lake Formation grants instead of IAM-based default permissions"
+     * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/change-access-iam-to-lf.html">guide</a>), and
+     * {@code AllowFullTableExternalDataAccess}, which "allows third-party engines to access data in Amazon S3 locations
+     * that are registered with Lake Formation". One that leaves any of them out is not.
+     */
+    private static boolean vendsCredentials(GlueCatalog catalog) {
+        return "True".equals(catalog.getAllowFullTableExternalDataAccess())
+                && Optional.ofNullable(catalog.getCreateDatabaseDefaultPermissions()).filter(List::isEmpty).isPresent()
+                && Optional.ofNullable(catalog.getCreateTableDefaultPermissions()).filter(List::isEmpty).isPresent();
     }
 
     private Federated requireFederated(String catalogId, String databaseName, String region) {

@@ -10821,6 +10821,8 @@ def test_the_vendored_s3_tables_sources_are_required(tmp_path):
         r.load_s3tables_data_actions(tmp_path / "s3tables-data-actions.json")
     with pytest.raises(FileNotFoundError):
         r.load_athena_s3tables_permissions(tmp_path / "athena-s3tables-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_glue_s3tables_permissions(tmp_path / "glue-s3tables-permissions.json")
 
 
 TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
@@ -10881,14 +10883,16 @@ GLUE_TABLE = {**GLUE_DATABASE, "Name": "{table}"}
 
 
 def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None, routes=True, model=None,
-                    companions=("s3tables:GetTableData",), glue_types=None, glue_routes=None):
-    """`r.catalog_actions` on a list of the Athena guide and the operations of both Iceberg REST endpoints: the S3
-    guide's of S3 Tables and the Glue guide's of Glue."""
+                    companions=("s3tables:GetTableData",), glue_types=None, glue_routes=None,
+                    registered=("lakeformation:GetDataAccess",), resources="*"):
+    """`r.catalog_actions` on a list of the Athena guide, the operations of both Iceberg REST endpoints, the S3 guide's
+    of S3 Tables and the Glue guide's of Glue, and the statement on Lake Formation of a client of Glue's."""
     documents = [{"Name": name, "Actions": [
         {"Name": action, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
         for action, kind in kinds.items()]}
         for name, kinds in (("s3tables", {**TABLES_CATALOG_TYPES, **(types or {})}),
-                            ("glue", {**GLUE_CATALOG_TYPES, **(glue_types or {})}))]
+                            ("glue", {**GLUE_CATALOG_TYPES, **(glue_types or {})}),
+                            ("lakeformation", {"GetDataAccess": (), "GrantPermissions": "catalog"}))]
     below = "/iceberg/v1/{prefix}/namespaces/{namespace}/tables"
     operations = {"GetTableMetadataLocation": {"method": "GET", "requestUri": below + "/{table}",
                                                "companions": [{"action": action} for action in companions]},
@@ -10910,6 +10914,7 @@ def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None
         documents, {"s3tables-iceberg-rest": {"operations": operations},
                     "glue-iceberg-rest": {"operations": glue}} if routes else {},
         {"namespace": namespace, "actions": [f"s3tables:{name}" for name in listed]},
+        {"registered": {"actions": list(registered), "resources": resources}},
         model or {"operations": {**{name: {"output": {"shape": name}} for name in answers}, "RenameTable": {}},
                   "shapes": {name: {"members": dict.fromkeys(members)} for name, members in answers.items()}})
 
@@ -10918,7 +10923,7 @@ def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guid
     found = catalog_actions()
     # The Athena guide lists no action for a table's metadata location, which GetTable answers too, and no rename.
     in_glue = [{"action": "glue:GetTable", "type": "database"}, {"action": "glue:GetTable", "type": "table"}]
-    assert found == {"athena": {
+    assert found["athena"] == {
         "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
                         {"action": "s3tables:PutTableData", "type": "Table"},
                         {"action": "glue:CreateTable", "type": "database"},
@@ -10927,15 +10932,26 @@ def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guid
         "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
                                      {"action": "s3tables:GetTableData", "type": "Table"}, *in_glue],
         "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"},
-                       {"action": "glue:GetTables", "type": "database"}]}}
+                       {"action": "glue:GetTables", "type": "database"}]}
+    # Glue's own endpoint has no rename. A request signed for it has Glue's action already.
+    assert found["glue"] == {
+        "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
+                        {"action": "s3tables:PutTableData", "type": "Table"}],
+        "GetTable": [{"action": "s3tables:GetTable", "type": "Table"}],
+        "GetTableMetadataLocation": [{"action": "s3tables:GetTableMetadataLocation", "type": "Table"},
+                                     {"action": "s3tables:GetTableData", "type": "Table"}],
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}
+    assert found["lakeformation"] == dict.fromkeys(
+        found["glue"], [{"action": "lakeformation:GetDataAccess", "type": "*"}])
     assert r._section_problems({"catalogActions": found}, {}) == r._section_problems({}, {})
     assert catalog_actions((*TABLES_CATALOG_LIST, "GetTableMetadataLocation"))["athena"]["GetTableMetadataLocation"][0] \
         == {"action": "s3tables:GetTableMetadataLocation", "type": "Table"}
     assert catalog_actions(routes=False) == {}
     assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}},
-                                  "glue-iceberg-rest": {"operations": {}}}, {}) == {}
+                                  "glue-iceberg-rest": {"operations": {}}}, {}, {}) == {}
     vendored = json.loads(r.OUTPUT.read_text())["catalogActions"]
-    assert list(vendored) == ["athena"]
+    assert list(vendored) == ["athena", "glue", "lakeformation"]
+    assert set(vendored["glue"]) == set(vendored["lakeformation"]) == set(vendored["athena"])
     assert {each["action"] for needed in vendored["athena"].values() for each in needed
             if each["action"].startswith("s3tables:")} == set(r.load_athena_s3tables_permissions()["actions"])
     # A request that names the catalog alone needs nothing of Glue: the guides don't agree on the catalog's ARN.
@@ -10951,6 +10967,9 @@ def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guid
     ({"companions": ("s3tables:GetTableData", "s3tables:RenameTable")}, "list doesn't hold them all"),
     ({"glue_routes": {"GetTables": {"method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/tables"}}},
      "no route for ListTables of S3 Tables"),
+    ({"registered": ("lakeformation:GrantPermissions",)}, "lists on no resource"),
+    ({"registered": ("lakeformation:GetAccess",)}, "lists on no resource"),
+    ({"resources": "arn:aws:glue:us-east-1:111122223333:catalog"}, "lists on no resource"),
     ({"glue_types": {"GetTables": ["catalog", "table"]}}, r"glue:GetTables names \['database'\]"),
     ({"glue_routes": {"GetTables": {
         "method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables",

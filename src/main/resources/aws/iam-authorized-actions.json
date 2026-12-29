@@ -15882,6 +15882,158 @@
           "type": "table"
         }
       ]
+    },
+    "glue": {
+      "CreateNamespace": [
+        {
+          "action": "s3tables:CreateNamespace",
+          "type": "TableBucket"
+        }
+      ],
+      "CreateTable": [
+        {
+          "action": "s3tables:CreateTable",
+          "type": "TableBucket"
+        },
+        {
+          "action": "s3tables:PutTableData",
+          "type": "Table"
+        }
+      ],
+      "DeleteNamespace": [
+        {
+          "action": "s3tables:DeleteNamespace",
+          "type": "TableBucket"
+        }
+      ],
+      "DeleteTable": [
+        {
+          "action": "s3tables:DeleteTable",
+          "type": "Table"
+        }
+      ],
+      "GetNamespace": [
+        {
+          "action": "s3tables:GetNamespace",
+          "type": "TableBucket"
+        }
+      ],
+      "GetTable": [
+        {
+          "action": "s3tables:GetTable",
+          "type": "Table"
+        }
+      ],
+      "GetTableBucket": [
+        {
+          "action": "s3tables:GetTableBucket",
+          "type": "TableBucket"
+        }
+      ],
+      "GetTableMetadataLocation": [
+        {
+          "action": "s3tables:GetTableMetadataLocation",
+          "type": "Table"
+        },
+        {
+          "action": "s3tables:GetTableData",
+          "type": "Table"
+        }
+      ],
+      "ListNamespaces": [
+        {
+          "action": "s3tables:ListNamespaces",
+          "type": "TableBucket"
+        }
+      ],
+      "ListTables": [
+        {
+          "action": "s3tables:ListTables",
+          "type": "TableBucket"
+        }
+      ],
+      "UpdateTableMetadataLocation": [
+        {
+          "action": "s3tables:UpdateTableMetadataLocation",
+          "type": "Table"
+        },
+        {
+          "action": "s3tables:PutTableData",
+          "type": "Table"
+        },
+        {
+          "action": "s3tables:GetTableData",
+          "type": "Table"
+        }
+      ]
+    },
+    "lakeformation": {
+      "CreateNamespace": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "CreateTable": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "DeleteNamespace": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "DeleteTable": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "GetNamespace": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "GetTable": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "GetTableBucket": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "GetTableMetadataLocation": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "ListNamespaces": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "ListTables": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ],
+      "UpdateTableMetadataLocation": [
+        {
+          "action": "lakeformation:GetDataAccess",
+          "type": "*"
+        }
+      ]
     }
   },
   "heldForwarded": {

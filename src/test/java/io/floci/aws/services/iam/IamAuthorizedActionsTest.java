@@ -513,7 +513,24 @@ class IamAuthorizedActionsTest {
                 IamAuthorizedActions.catalogActions("athena", "CreateNamespace"));
         assertEquals(List.of("s3tables:ListNamespaces"), catalogActions("ListNamespaces"));
         assertEquals(List.of(), catalogActions("RenameTable"));
-        assertEquals(List.of(), IamAuthorizedActions.catalogActions("glue", "DeleteTable"));
+        assertEquals(List.of(), IamAuthorizedActions.catalogActions("redshift", "DeleteTable"));
+    }
+
+    /**
+     * A request signed for Glue needs what the Amazon S3 user guide gives the operation at S3 Tables' own endpoint
+     * ("you need IAM permissions on both S3 Tables resources and Data Catalog objects", Glue Developer Guide), or
+     * lakeformation:GetDataAccess where Lake Formation vends the credentials.
+     */
+    @Test
+    void whatIsAskedOfGlueOnAnS3TablesCatalogNeedsTheActionsOfS3TablesOrLakeFormations() {
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:DeleteTable", "Table")),
+                IamAuthorizedActions.catalogActions("glue", "DeleteTable"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("s3tables:GetTableMetadataLocation", "Table"),
+                        new IamAuthorizedActions.CatalogAction("s3tables:GetTableData", "Table")),
+                IamAuthorizedActions.catalogActions("glue", "GetTableMetadataLocation"));
+        assertEquals(List.of(), IamAuthorizedActions.catalogActions("glue", "RenameTable"));
+        assertEquals(List.of(new IamAuthorizedActions.CatalogAction("lakeformation:GetDataAccess", "*")),
+                IamAuthorizedActions.catalogActions("lakeformation", "DeleteTable"));
     }
 
     /** An action that is none, one on no type of resource and an operation without any fail. */

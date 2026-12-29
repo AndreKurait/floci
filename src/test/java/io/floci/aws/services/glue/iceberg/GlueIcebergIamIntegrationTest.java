@@ -188,7 +188,7 @@ class GlueIcebergIamIntegrationTest {
      * as the Glue Developer Guide gives it ({@code table/s3tablescatalog/<bucket>/<namespace>/<table>}): through the
      * Iceberg REST endpoint, whose prefix spells the catalog ID's {@code /} as {@code :}, and through Glue's own API
      * naming the catalog by its {@code CatalogId}. A policy on the default catalog's table of that name neither allows
-     * nor refuses it.
+     * nor refuses it. The caller's permissions of S3 Tables, which such a table needs too, are allowed here.
      */
     @Test
     void aFederatedCatalogsTableIsCheckedOnItsOwnArn() throws Exception {
@@ -219,7 +219,7 @@ class GlueIcebergIamIntegrationTest {
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
                     policy(allow("glue:GetTable", glue + "catalog") + "," + allow("glue:GetTable",
                             glue + "database/" + under + "/sales") + "," + allow("glue:GetTable",
-                            glue + "table/" + under + "/sales/orders")))) {
+                            glue + "table/" + under + "/sales/orders") + "," + allow("s3tables:GetTable*", "*")))) {
                 AwsRequestSigner signer = user.signer("glue");
                 send(signer, "GET", iceberg, null).then().statusCode(200);
                 send(signer, "GET", "/iceberg/v1/catalogs/000000000000:s3tablescatalog:" + bucketName
@@ -245,7 +245,8 @@ class GlueIcebergIamIntegrationTest {
                         .body("__type", equalTo("AccessDeniedException"));
             }
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
-                    policy(allow("glue:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"glue:GetTable\","
+                    policy(allow("glue:*", "*") + "," + allow("s3tables:GetTable*", "*")
+                            + ",{\"Effect\":\"Deny\",\"Action\":\"glue:GetTable\","
                             + "\"Resource\":\"" + glue + "table/sales/orders\"}"))) {
                 send(user.signer("glue"), "GET", iceberg, null).then().statusCode(200);
                 glueJson(user.signer("glue"), "GetTable", getTable).then().statusCode(200);
