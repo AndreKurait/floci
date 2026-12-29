@@ -65,6 +65,14 @@ class SensitiveDataMaskerTest {
         assertEquals("abc", masker(DataProtectionPolicies.maskingCustom("Nothing", "x*")).mask("abc"));
     }
 
+    /** AWS's list of the characters of an expression leaves the colon out, but CloudWatch Logs takes it. */
+    @Test
+    void aCustomExpressionMayHaveAColon() {
+        String policy = DataProtectionPolicies.maskingCustom("Badge", "Badge:\\\\s*[^\\\\s]+");
+        DataProtectionPolicyDocument.requested(policy);
+        assertEquals("a ************ b", masker(policy).mask("a Badge: 12345 b"));
+    }
+
     @Test
     void severalPoliciesMaskTogether() {
         assertEquals("******* ********", SensitiveDataMasker.of(List.of(DataProtectionPolicies.masking("EmailAddress"),
