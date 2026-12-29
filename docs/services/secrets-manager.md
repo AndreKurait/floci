@@ -392,6 +392,10 @@ aws secretsmanager validate-resource-policy \
   the policy through Zelkova; a pass here is weaker than a pass on AWS. `PutResourcePolicy` with
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
   leaves such a policy alone when the flag is absent.
+- **A request is held to the API model**, generated from botocore's: a value outside a member's length, range, pattern
+  or enum, and a required member left out, get one `ValidationException` that names every violation in AWS's words. As
+  on AWS, `SecretId`, a `KmsKeyId` of more than 2,048 characters and the `Filters` of `BatchGetSecretValue` have
+  refusals of their own. A secret that an earlier version stored under a name outside the rules is still found by it.
 - **A deletion can be asked for again.** `DeleteSecret` on a secret already scheduled starts a new recovery window,
   `RestoreSecret` succeeds on a secret that is not scheduled, and `ForceDeleteWithoutRecovery` succeeds for a secret
   that does not exist, answering its name and an ARN, all as on AWS. `DeleteSecret`'s `DeletionDate` is the end of the
