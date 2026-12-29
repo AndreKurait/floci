@@ -345,4 +345,150 @@ class RdsAutomatedBackupsIntegrationTest {
         .when().post("/").then().statusCode(404)
                 .body(containsString("<Code>DBClusterAutomatedBackupNotFoundFault</Code>"));
     }
+
+    private static final String SPECIFICATION = "TagSpecifications.item.1.";
+
+    /** Gives the request a tag for the automated backups that start with it. */
+    private static RequestSpecification tagging(RequestSpecification request, String resourceType, String owner) {
+        return request.formParam(SPECIFICATION + "ResourceType", resourceType)
+                .formParam(SPECIFICATION + "Tags.Tag.1.Key", "Owner")
+                .formParam(SPECIFICATION + "Tags.Tag.1.Value", owner);
+    }
+
+    /** The value of the {@code Owner} tag of the answer, empty where it has none. */
+    private static String owner(XmlPath answer) {
+        return String.join(",", answer.getList(
+                "**.findAll { it.name() == 'Tag' && it.Key.text() == 'Owner' }.Value", String.class));
+    }
+
+    private static String ownerOf(String arn, String region) {
+        return owner(query("ListTagsForResource", region).formParam("ResourceName", arn)
+                .when().post("/").then().statusCode(200).extract().xmlPath());
+    }
+
+    private static String backupOwner(String id) {
+        String dbi = dbiResourceId(id);
+        String listed = ownerOf("arn:aws:rds:" + SOURCE_REGION + ":000000000000:auto-backup:ab-" + dbi.substring(3),
+                SOURCE_REGION);
+        assertEquals(listed, owner(backupsOf(dbi, SOURCE_REGION)));
+        return listed;
+    }
+
+    private static void delete(String id) {
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", id).formParam("SkipFinalSnapshot", "true")
+                .when().post("/").then().statusCode(200);
+    }
+
+    @Test
+    void theTagSpecificationsOfARequestTagTheInstanceBackupsItStarts() {
+        createInstance("ab-src");
+        assertEquals("", backupOwner("ab-src"));
+        // Backups that exist already are tagged with AddTagsToResource alone.
+        tagging(query("ModifyDBInstance").formParam("DBInstanceIdentifier", "ab-src")
+                .formParam("BackupRetentionPeriod", "4"), "auto-backup", "late")
+        .when().post("/").then().statusCode(200);
+        assertEquals("", backupOwner("ab-src"));
+
+        tagging(query("CreateDBInstance").formParam("DBInstanceIdentifier", "ab-live")
+                .formParam("Engine", "postgres").formParam("DBInstanceClass", "db.t3.micro")
+                .formParam("MasterUsername", "admin").formParam("MasterUserPassword", "password123")
+                .formParam("AllocatedStorage", "20").formParam("Tags.Tag.1.Key", "Owner")
+                .formParam("Tags.Tag.1.Value", "database"), "auto-backup", "created")
+        .when().post("/").then().statusCode(200)
+                .body(containsString("<TagList><Tag><Key>Owner</Key><Value>database</Value></Tag></TagList>"));
+        assertEquals("created", backupOwner("ab-live"));
+
+        query("ModifyDBInstance").formParam("DBInstanceIdentifier", "ab-live").formParam("BackupRetentionPeriod", "0")
+                .when().post("/").then().statusCode(200);
+        tagging(query("ModifyDBInstance").formParam("DBInstanceIdentifier", "ab-live")
+                .formParam("BackupRetentionPeriod", "2"), "auto-backup", "modified")
+        .when().post("/").then().statusCode(200);
+        assertEquals("modified", backupOwner("ab-live"));
+
+        tagging(query("RestoreDBInstanceToPointInTime").formParam("SourceDBInstanceIdentifier", "ab-src")
+                .formParam("TargetDBInstanceIdentifier", "ab-restored")
+                .formParam("UseLatestRestorableTime", "true"), "auto-backup", "to-a-time")
+        .when().post("/").then().statusCode(200);
+        assertEquals("to-a-time", backupOwner("ab-restored"));
+        delete("ab-restored");
+
+        query("CreateDBSnapshot").formParam("DBSnapshotIdentifier", "ab-snapshot")
+                .formParam("DBInstanceIdentifier", "ab-src").when().post("/").then().statusCode(200);
+        tagging(query("RestoreDBInstanceFromDBSnapshot").formParam("DBSnapshotIdentifier", "ab-snapshot")
+                .formParam("DBInstanceIdentifier", "ab-restored"), "auto-backup", "from-a-snapshot")
+        .when().post("/").then().statusCode(200);
+        assertEquals("from-a-snapshot", backupOwner("ab-restored"));
+        delete("ab-restored");
+        query("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", "ab-snapshot")
+                .when().post("/").then().statusCode(200);
+
+        query("CreateDBInstanceReadReplica").formParam("SourceDBInstanceIdentifier", "ab-src")
+                .formParam("DBInstanceIdentifier", "ab-restored").when().post("/").then().statusCode(200);
+        tagging(query("PromoteReadReplica").formParam("DBInstanceIdentifier", "ab-restored"), "auto-backup", "promoted")
+        .when().post("/").then().statusCode(200);
+        assertEquals("promoted", backupOwner("ab-restored"));
+    }
+
+    @Test
+    void theTagsOfAReplicationAreTheReplicas() {
+        createInstance("ab-src");
+        String dbi = dbiResourceId("ab-src");
+        String sourceArn = "arn:aws:rds:" + SOURCE_REGION + ":000000000000:db:ab-src";
+        String replicaArn = "arn:aws:rds:" + DESTINATION_REGION + ":000000000000:auto-backup:ab-" + dbi.substring(3);
+        query("StartDBInstanceAutomatedBackupsReplication", DESTINATION_REGION)
+                .formParam("SourceDBInstanceArn", sourceArn)
+                .formParam("Tags.Tag.1.Key", "Owner").formParam("Tags.Tag.1.Value", "replica")
+        .when().post("/").then().statusCode(200)
+                .body(containsString("<TagList><Tag><Key>Owner</Key><Value>replica</Value></Tag></TagList>"));
+        assertEquals("replica", ownerOf(replicaArn, DESTINATION_REGION));
+        assertEquals("", backupOwner("ab-src"));
+
+        query("AddTagsToResource", DESTINATION_REGION).formParam("ResourceName", replicaArn)
+                .formParam("Tags.Tag.1.Key", "Owner").formParam("Tags.Tag.1.Value", "changed")
+        .when().post("/").then().statusCode(200);
+        assertEquals("changed", owner(backupsOf(dbi, DESTINATION_REGION)));
+        query("StopDBInstanceAutomatedBackupsReplication", DESTINATION_REGION)
+                .formParam("SourceDBInstanceArn", sourceArn).when().post("/").then().statusCode(200);
+        query("RemoveTagsFromResource", DESTINATION_REGION).formParam("ResourceName", replicaArn)
+                .formParam("TagKeys.member.1", "Owner").when().post("/").then().statusCode(200);
+        assertEquals("", owner(backupsOf(dbi, DESTINATION_REGION)));
+        query("DeleteDBInstanceAutomatedBackup", DESTINATION_REGION).formParam("DBInstanceAutomatedBackupsArn", replicaArn)
+        .when().post("/").then().statusCode(200);
+        query("ListTagsForResource", DESTINATION_REGION).formParam("ResourceName", replicaArn)
+        .when().post("/").then().statusCode(404)
+                .body(containsString("<Code>DBInstanceAutomatedBackupNotFound</Code>"));
+    }
+
+    @Test
+    void theTagSpecificationsOfARequestTagTheClusterBackupsItStarts() {
+        tagging(query("CreateDBCluster").formParam("DBClusterIdentifier", "abc-kept")
+                .formParam("Engine", "aurora-postgresql").formParam("MasterUsername", "admin")
+                .formParam("MasterUserPassword", "password123"), "cluster-auto-backup", "created")
+        .when().post("/").then().statusCode(200).body(containsString("<TagList></TagList>"));
+        String created = clusterBackupArn("abc-kept");
+        assertEquals("created", ownerOf(created, SOURCE_REGION));
+
+        tagging(query("RestoreDBClusterToPointInTime").formParam("SourceDBClusterIdentifier", "abc-kept")
+                .formParam("DBClusterIdentifier", "abc-restored")
+                .formParam("UseLatestRestorableTime", "true"), "cluster-auto-backup", "restored")
+        .when().post("/").then().statusCode(200);
+        assertEquals("restored", ownerOf(clusterBackupArn("abc-restored"), SOURCE_REGION));
+
+        query("DeleteDBCluster").formParam("DBClusterIdentifier", "abc-kept")
+                .formParam("SkipFinalSnapshot", "true").formParam("DeleteAutomatedBackups", "false")
+        .when().post("/").then().statusCode(200);
+        assertEquals("created", owner(query("DescribeDBClusterAutomatedBackups")
+                .formParam("DBClusterIdentifier", "abc-kept")
+                .when().post("/").then().statusCode(200).extract().xmlPath()));
+        query("DeleteDBClusterAutomatedBackup")
+                .formParam("DbClusterResourceId", created.substring(created.lastIndexOf(':') + 1))
+        .when().post("/").then().statusCode(200);
+    }
+
+    private static String clusterBackupArn(String id) {
+        return "arn:aws:rds:" + SOURCE_REGION + ":000000000000:cluster-auto-backup:"
+                + query("DescribeDBClusters").formParam("DBClusterIdentifier", id)
+                        .when().post("/").then().statusCode(200)
+                        .extract().xmlPath().getString("**.find { it.name() == 'DbClusterResourceId' }");
+    }
 }

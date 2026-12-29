@@ -79,6 +79,8 @@ public class DbCluster {
     private int proxyPort;
     private Integer requestedPort;
     private volatile Map<String, String> tags = new LinkedHashMap<>();
+    /** The tags of its automated backups, which are not its own. */
+    private volatile Map<String, String> automatedBackupTags = new LinkedHashMap<>();
     private List<DbRoleAssociation> associatedRoles = new ArrayList<>();
     private String engineMode;
     private boolean storageEncrypted;
@@ -317,6 +319,11 @@ public class DbCluster {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>(); }
+
+    public Map<String, String> getAutomatedBackupTags() { return automatedBackupTags; }
+    public void setAutomatedBackupTags(Map<String, String> tags) {
+        this.automatedBackupTags = tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>();
+    }
 
     public String getEngineMode() { return engineMode; }
     public void setEngineMode(String engineMode) { this.engineMode = engineMode; }
