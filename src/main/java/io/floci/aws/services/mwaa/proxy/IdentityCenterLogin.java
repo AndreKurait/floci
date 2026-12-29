@@ -51,8 +51,12 @@ final class IdentityCenterLogin {
     private final BiFunction<String, Boolean, String> tokenCookie;
     private final String cookieName;
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
-    /** Airflow's token of each session, and when the session ends. */
-    private final Map<String, Instant> sessions = new ConcurrentHashMap<>();
+    /** The sessions by Airflow's token of each. */
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+
+    /** Whose session it is, by their ID in the identity store, and when it ends. */
+    private record Session(String userId, Instant end) {
+    }
 
     /**
      * {@code airflowToken} asks Airflow for a token of a user in the teams and with the session it is given, or none,
@@ -99,7 +103,8 @@ final class IdentityCenterLogin {
         }
         Instant now = Instant.now();
         return !tokens.isEmpty()
-                && tokens.stream().map(sessions::get).allMatch(end -> end != null && now.isBefore(end));
+                && tokens.stream().map(sessions::get).allMatch(session -> session != null
+                        && now.isBefore(session.end()) && signIn.hasAccess(session.userId()));
     }
 
     private static void withForm(HttpServerRequest req, Runnable handler) {
@@ -154,8 +159,8 @@ final class IdentityCenterLogin {
         vertx.executeBlocking(() -> signIn.session(user, role).orElse(null), false)
                 .compose(session -> airflowToken.apply(user.teams(), session)).onSuccess(token -> {
             Instant now = Instant.now();
-            sessions.values().removeIf(end -> !now.isBefore(end));
-            sessions.put(token, now.plus(role.session()));
+            sessions.values().removeIf(session -> !now.isBefore(session.end()));
+            sessions.put(token, new Session(user.id(), now.plus(role.session())));
             req.response().putHeader("Set-Cookie", tokenCookie.apply(token, req.isSSL())
                     + "; Max-Age=" + role.session().toSeconds());
             redirect(req, attempt.next);

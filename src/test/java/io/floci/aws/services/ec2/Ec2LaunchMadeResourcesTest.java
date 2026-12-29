@@ -121,16 +121,15 @@ class Ec2LaunchMadeResourcesTest {
     }
 
     /**
-     * A made volume carries the IOPS IAM reads as ec2:VolumeIops only where they are provisioned, for "the IOPS
-     * provisioned for the volume" (Service Authorization Reference): io1, io2 and gp3. A gp2, standard, st1 or sc1
-     * volume, the image's gp2 root among them, carries none, though DescribeVolumes reports a gp2 volume's baseline.
+     * A made volume carries as ec2:VolumeIops the IOPS DescribeVolumes will report for it: those provisioned for an
+     * io1, io2 or gp3 volume, and a gp2 volume's baseline for its size. A standard, st1 or sc1 volume has none.
      */
     @Test
-    void aMadeVolumeCarriesOnlyProvisionedIops() {
+    void aMadeVolumeCarriesTheIopsItWillHold() {
         service.ensureDefaultResources(REGION);
 
-        assertEquals(0, volumes(Map.of("ImageId", IMAGE)).getFirst().getIops(), "the image's gp2 root");
-        assertEquals(0, dataVolume("gp2", null, "100").getIops());
+        assertEquals(100, volumes(Map.of("ImageId", IMAGE)).getFirst().getIops(), "the image's gp2 root");
+        assertEquals(300, dataVolume("gp2", null, "100").getIops());
         assertEquals(0, dataVolume("standard", null, "100").getIops());
         assertEquals(0, dataVolume("st1", null, "500").getIops());
         assertEquals(4000, dataVolume("io1", "4000", "100").getIops());
@@ -139,7 +138,7 @@ class Ec2LaunchMadeResourcesTest {
 
         Volume held = service.createVolume(REGION, REGION + "a", "gp2", 8, false, 0, null, null, List.of());
         assertEquals(100, service.describeVolumes(REGION, List.of(held.getVolumeId()), Map.of())
-                .getFirst().getIops(), "DescribeVolumes keeps the gp2 baseline");
+                .getFirst().getIops());
     }
 
     private Volume dataVolume(String type, String iops, String size) {
@@ -411,8 +410,8 @@ class Ec2LaunchMadeResourcesTest {
     }
 
     /**
-     * A volume a fleet's override defines is read as every volume a request makes is: with the IOPS provisioned for
-     * it alone, so none for a gp2 one, and with the id of its zone.
+     * A volume a fleet's override defines is read as every volume a request makes is: with the IOPS it will hold, a
+     * gp2 one's for its size, and with the id of its zone.
      */
     @Test
     void aFleetsVolumeIsReadAsIamReadsAVolume() {
@@ -433,14 +432,14 @@ class Ec2LaunchMadeResourcesTest {
 
         Ec2Service.IamReadVolume read = assertInstanceOf(Ec2Service.IamReadVolume.class, made);
         assertEquals("gp2", read.getVolumeType());
-        assertEquals(0, read.getIops());
+        assertEquals(600, read.getIops());
         assertEquals(zoneId("c"), read.getAvailabilityZoneId());
     }
 
     /**
      * The volumes a fleet's launch uses beside those its override defines, its image's and its template's, which it
-     * is checked on as a launch of its template is, are read as every volume a request makes is: with the IOPS
-     * provisioned for each alone, and with the id of its zone.
+     * is checked on as a launch of its template is, are read as every volume a request makes is: with the IOPS each
+     * will hold, and with the id of its zone.
      */
     @Test
     void theVolumesAFleetsLaunchUsesAreReadAsIamReadsAVolume() {
@@ -462,7 +461,7 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(1, volumes.size(), "the image's root");
         Ec2Service.IamReadVolume read = assertInstanceOf(Ec2Service.IamReadVolume.class, volumes.getFirst());
         assertEquals("gp2", read.getVolumeType());
-        assertEquals(0, read.getIops());
+        assertEquals(100, read.getIops());
         assertEquals(zoneId("c"), read.getAvailabilityZoneId());
     }
 

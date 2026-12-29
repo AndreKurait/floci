@@ -158,6 +158,10 @@ public class WafV2Service {
         return acl;
     }
 
+    public WebAcl getWebAcl(String arn) {
+        return requireArn(webAclStore, arn);
+    }
+
     public WebAcl getWebAcl(String scope, String id, String name) {
         return require(webAclStore, scope, id, name);
     }
@@ -391,6 +395,10 @@ public class WafV2Service {
         group.setArn(buildArn(scope, WafV2ResourceType.RULE_GROUP, name, group.getId(), region));
         ruleGroupStore.put(key(scope, group.getId(), region), group);
         return group;
+    }
+
+    public RuleGroup getRuleGroup(String arn) {
+        return requireArn(ruleGroupStore, arn);
     }
 
     public RuleGroup getRuleGroup(String scope, String id, String name) {
@@ -746,6 +754,23 @@ public class WafV2Service {
         } else if (resource instanceof RuleGroup g) {
             ruleGroupStore.put(keyOf(g), g);
         }
+    }
+
+    private <V extends WafV2Resource> V requireArn(StorageBackend<String, V> store, String arn) {
+        V resource = scanArn(store, arn);
+        if (resource != null) {
+            return resource;
+        }
+        Optional<AwsArnUtils.Arn> parsed = reachableArn(arn);
+        if (parsed.isEmpty()) {
+            throw invalidParameter("RESOURCE_ARN", arn, "The ARN isn't valid. A valid ARN begins with arn: and includes "
+                    + "other information separated by colons or slashes.");
+        }
+        if (store == webAclStore && parsed.get().accountId().equals(regionResolver.getAccountId())
+                && parsed.get().resource().matches("regional/ipset/[^/:]+/[^/:]+")) {
+            throw new AwsException("AccessDeniedException", "Invalid ARN provided for GetWebACLRequest " + arn, 400);
+        }
+        throw nonexistentItem();
     }
 
     /** The resource {@code arn} names, if the request's Region reaches it ({@link #reachableArn}). */

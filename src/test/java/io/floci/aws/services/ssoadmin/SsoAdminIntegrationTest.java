@@ -168,6 +168,15 @@ class SsoAdminIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", Matchers.containsString("ConflictException"));
+
+        // No instance can be deleted while an additional Region is left.
+        given()
+            .contentType("application/x-amz-json-1.1")
+            .header("Authorization", AUTH_HEADER)
+            .header("X-Amz-Target", "SWBExternalService.RemoveRegion")
+            .body(request)
+        .when().post("/")
+        .then().statusCode(200);
     }
 
     @Test

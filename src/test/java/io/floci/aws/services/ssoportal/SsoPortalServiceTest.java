@@ -16,6 +16,7 @@ import io.floci.aws.services.ssoportal.model.PortalRoleCredentials;
 import io.floci.aws.services.ssoportal.model.PortalRoleInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
@@ -102,6 +103,40 @@ class SsoPortalServiceTest {
 
         verify(iamService).registerSessionForAccount(eq(accountId), any(), any(), any(), eq(roleArn), any(), eq(null),
                 eq(null), eq(null));
+    }
+
+    @Test
+    void theAccountsAreOpenToATokenWithTheirScopeOrOfAClientWithoutScopes() {
+        String application = "arn:aws:sso::123456789012:application/ssoins-7223b02a5d9f7c8e/apl-1111111111111111";
+        token("portal", "client-id", List.of("openid", "sso:account:access"));
+        token("no scopes", "client-id", List.of());
+        token("application", application, List.of("openid", "sso:account:access"));
+        for (String open : List.of("portal", "no scopes", "application")) {
+            assertEquals(List.of(), service.listAccounts(open, null, null).items());
+        }
+
+        token("other scope", "client-id", List.of("codewhisperer:completions"));
+        token("openid alone", application, List.of("openid"));
+        token("application without scopes", application, List.of());
+        for (String closed : List.of("other scope", "openid alone", "application without scopes")) {
+            assertUnauthorized(() -> service.listAccounts(closed, null, null));
+            assertUnauthorized(() -> service.listAccountRoles(closed, "123456789012", null, null));
+            assertUnauthorized(() -> service.getRoleCredentials(closed, "123456789012", "PlatformAdmins"));
+            service.logout(closed);
+            verify(oidcService).revokeAccessTokenSession(closed);
+        }
+    }
+
+    private void token(String accessToken, String clientId, List<String> scopes) {
+        when(oidcService.requireAccessToken(accessToken)).thenReturn(new TokenSession(
+                accessToken, null, clientId, scopes,
+                Instant.now().plusSeconds(3600).getEpochSecond(), 0, "principal"));
+    }
+
+    private static void assertUnauthorized(Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals("UnauthorizedException", refused.getErrorCode());
+        assertEquals("The access token does not have the scope sso:account:access.", refused.getMessage());
     }
 
     @Test

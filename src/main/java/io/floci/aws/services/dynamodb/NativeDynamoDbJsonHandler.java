@@ -210,7 +210,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /** Serves a request of {@code caller}'s, null for one that names nobody. */
-    public Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
+    public Response handle(String action, JsonNode body, String region, Caller caller) throws Exception {
+        JsonNode request = DynamoDbRequestShapes.withoutNullMembers(action, body);
         return switch (action) {
             case "DescribeTableReplicaAutoScaling" -> {
                 dynamoDbService.requireTableCallArn(textOrNull(request, "TableName"), region);
@@ -1084,7 +1085,6 @@ public class NativeDynamoDbJsonHandler {
     // DynamoDB refuses bad Base64 while it reads the request.
     private static void readLegacyEntries(JsonNode request, List<String> members) {
         attributeValues(request, List.of(), members).forEach(DynamoDbAttributeValueValidator::requireBase64);
-        members.forEach(member -> DynamoDbLegacyWriteEntries.dropNullMembers(request.path(member)));
     }
 
     private Response handlePutItem(JsonNode request, String region) {
@@ -2458,7 +2458,7 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode createNode = update.path("Create");
                 if (createNode.isObject()) {
                     String memberPath = "vectorIndexUpdates." + updatePosition + ".member.create";
-                    DynamoDbVectorIndexChecks.requireValidIndex(createNode, newAttrDefs);
+                    DynamoDbVectorIndexChecks.requireValidNewIndex(createNode, newAttrDefs);
                     vectorCreates.add(new DynamoDbService.VectorIndexCreate(
                             parseVectorIndex(createNode, memberPath), memberPath));
                 }
@@ -3092,12 +3092,12 @@ public class NativeDynamoDbJsonHandler {
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
         addKeySchemaViolations(request.path("KeySchema"), "keySchema", violations);
         violations.addAll(throughputViolations(request.path("ProvisionedThroughput"), "provisionedThroughput"));
+        forEachMember(request.path("VectorIndexes"), "vectorIndexes",
+                (index, member) -> addVectorIndexViolations(index, member, violations));
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         addAttributeDefinitionViolations(request, violations);
         forEachMember(request.path("LocalSecondaryIndexes"), "localSecondaryIndexes",
                 (index, member) -> addIndexViolations(index, member, false, violations));
-        forEachMember(request.path("VectorIndexes"), "vectorIndexes",
-                (index, member) -> addVectorIndexViolations(index, member, violations));
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 

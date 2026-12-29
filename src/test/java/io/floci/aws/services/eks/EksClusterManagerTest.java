@@ -1324,8 +1324,9 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
-            labelsAnswerAtOnce("cid-old");
-            labelsAnswerAtOnce("cid-new");
+            // The surviving node's label command answers at once; an exec left silent waits out its 15-second timeout.
+            ContainerExecStubs.completeEveryExec(dockerClient, "cid-old", 0L, "", "");
+            ContainerExecStubs.completeEveryExec(dockerClient, "cid-new", 0L, "", "");
 
             Cluster cluster = computeCluster(true);
             manager.restoreCluster(cluster);
@@ -1503,21 +1504,14 @@ class EksClusterManagerTest {
                     EksClusterManager.EGRESS_SELECTOR_LABEL, egress)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
-            labelsAnswerAtOnce("cid-1");
+            // The node's label command answers at once; an exec left silent waits out its 15-second timeout.
+            ContainerExecStubs.completeEveryExec(dockerClient, "cid-1", 0L, "", "");
 
             Cluster cluster = computeCluster(compute);
             manager.restoreCluster(cluster);
 
             assertEquals("cid-1", cluster.getContainerId());
             verify(lifecycleManager, never()).create(any());
-        }
-
-        /**
-         * A cluster with a compute config has its node's Auto Mode label set by a {@code kubectl} exec in
-         * {@code containerId}: it completes at once, rather than waiting out the exec's timeout on the mocked client.
-         */
-        private void labelsAnswerAtOnce(String containerId) {
-            ContainerExecStubs.completeEveryExec(dockerClient, containerId, 0L, "", "");
         }
 
         private Cluster computeCluster(boolean compute) {

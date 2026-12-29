@@ -12,7 +12,7 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | Action | Description |
 | --- | --- |
 | `CreateWebACL` | Creates a web ACL |
-| `GetWebACL` | Returns a web ACL by name/id/scope |
+| `GetWebACL` | Returns a web ACL by ARN or by name, scope and ID. ARN takes precedence. |
 | `UpdateWebACL` | Updates a web ACL (requires the current `LockToken`) |
 | `DeleteWebACL` | Deletes a web ACL |
 | `ListWebACLs` | Lists web ACLs for a scope |
@@ -27,7 +27,7 @@ Floci emulates the AWS WAF v2 management API. Web ACLs, IP sets, regex pattern s
 | `DeleteRegexPatternSet` | Deletes a regex pattern set |
 | `ListRegexPatternSets` | Lists regex pattern sets for a scope |
 | `CreateRuleGroup` | Creates a rule group |
-| `GetRuleGroup` | Returns a rule group |
+| `GetRuleGroup` | Returns a rule group by ARN or by name, scope and ID |
 | `UpdateRuleGroup` | Updates a rule group |
 | `DeleteRuleGroup` | Deletes a rule group |
 | `ListRuleGroups` | Lists rule groups for a scope |
@@ -73,7 +73,9 @@ Floci keeps on the web ACL, IP set, regex pattern set or rule group.
 
 ## Scope
 
-WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call. `CLOUDFRONT`-scoped requests, and stacks with `CLOUDFRONT`-scoped resources, [have to be sent to](https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html) `us-east-1`; any other Region answers `WAFInvalidParameterException`, as on AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. In China, where AWS WAF is [not available for CloudFront](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), Floci still serves the scope, in `cn-northwest-1`. See [AWS Partitions](../configuration/partitions.md).
+WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. For `aws wafv2 get-web-acl` and `aws wafv2 get-rule-group`, use either `--arn` alone or `--name`, `--scope` and `--id` together. Commands such as `aws wafv2 get-permission-policy` take `--resource-arn` and do not accept `--scope`.
+
+`CLOUDFRONT`-scoped requests, and stacks with `CLOUDFRONT`-scoped resources, [have to be sent to](https://docs.aws.amazon.com/waf/latest/APIReference/API_CreateWebACL.html) `us-east-1`; any other Region answers `WAFInvalidParameterException`, as on AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. In China, where AWS WAF is [not available for CloudFront](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html), Floci still serves the scope, in `cn-northwest-1`. See [AWS Partitions](../configuration/partitions.md).
 
 An [Amplify app](amplify.md) takes only a `CLOUDFRONT` web ACL, whichever Region the app is in: `AssociateWebACL` refuses a `REGIONAL` one with `WAFInvalidParameterException`.
 
@@ -87,7 +89,7 @@ An [Amplify app](amplify.md) takes only a `CLOUDFRONT` web ACL, whichever Region
 
 ## Resource names
 
-Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or rule group requires a `Name` of 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`. A resource that an earlier version of Floci stored under another name can still be read, updated and deleted.
+When you specify a `Name` for a web ACL, IP set, regex pattern set or rule group, use 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`. A resource that an earlier version of Floci stored under another name can still be read, updated and deleted.
 
 ## Tags
 

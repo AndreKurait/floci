@@ -62,6 +62,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.written;
 import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -1406,11 +1407,11 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200);
         refused(user.query("sqs", "SendMessage").formParam("QueueUrl", other).formParam("MessageBody", "x")
                 .post("/").then(), "sqs:SendMessage");
-        refusedSqs(user.json("sqs", "AmazonSQS.SendMessage", "1.0").body("{\"QueueUrl\":\"" + other
+        refusedJson(user.json("sqs", "AmazonSQS.SendMessage", "1.0").body("{\"QueueUrl\":\"" + other
                 + "\",\"MessageBody\":\"x\"}").post("/").then(), "sqs:SendMessage");
         user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + tagged + "\"}").post("/")
                 .then().statusCode(200);
-        refusedSqs(user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + other + "\"}")
+        refusedJson(user.json("sqs", "AmazonSQS.GetQueueAttributes", "1.0").body("{\"QueueUrl\":\"" + other + "\"}")
                 .post("/").then(), "sqs:GetQueueAttributes");
         refused(user.query("sqs", "GetQueueAttributes").formParam("QueueUrl", other).post("/").then(),
                 "sqs:GetQueueAttributes");
@@ -2552,8 +2553,10 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * A grant on the volumes a launch makes conditioned on their IOPS, throughput or parent snapshot, which the Service
-     * Reference also gives a launch's volumes: each volume is checked on what it will hold, and one made with none of
-     * the key's value carries no key, so the grant refuses it.
+     * Reference also gives a launch's volumes: each volume is checked on what it will hold, its type's baseline
+     * included (the image's gp2 root holds 100 IOPS for its 8 GiB), and one made with none of the key's value (an st1
+     * volume's IOPS, a gp2 volume's throughput) carries no key, so the grant refuses it. A Deny above a number of IOPS
+     * refuses a gp2 volume whose size gives it more.
      */
     @Test
     void eachVolumeTheLaunchMakesIsCheckedOnItsIopsThroughputAndParentSnapshot() {
@@ -2573,7 +2576,17 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
         refused(rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "4000", "VolumeSize", "100"))
                 .post("/").then(), "ec2:RunInstances");
-        refused(runInstancesDryRun(iops).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(iops).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(iops).formParam("BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "st1")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "125").post("/").then(), "ec2:RunInstances");
+
+        User fast = user("res-made-fast");
+        fast.policy(allowOn("ec2:RunInstances", "*") + "," + denyAbove3000Iops("ec2:RunInstances"));
+        rootDryRun(fast, Map.of("VolumeType", "gp2", "VolumeSize", "1000"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(rootDryRun(fast, Map.of("VolumeType", "gp2", "VolumeSize", "1001"))
+                .post("/").then(), "ec2:RunInstances");
 
         User throughput = volumesOnlyIf("res-made-throughput",
                 "{\"NumericLessThanEquals\":{\"ec2:VolumeThroughput\":\"250\"}}");
@@ -2593,8 +2606,8 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * CreateVolume is checked on the volume it makes with the keys the volume will hold, as the Service Reference
-     * lists them on volume for CreateVolume: a gp3 the request names no IOPS for holds its 3000, which a grant up to
-     * 3000 allows and one of io1 at 4000 does not; ec2:KmsKeyId is the key the request gives; ec2:AvailabilityZoneId is
+     * lists them on volume for CreateVolume: a gp3 the request names no IOPS for holds its 3000 and a gp2 3 for each GiB,
+     * which a grant up to 3000 allows and one of io1 at 4000 does not; ec2:KmsKeyId is the key the request gives; ec2:AvailabilityZoneId is
      * the id of the zone it names. A dry run makes nothing.
      */
     @Test
@@ -2604,8 +2617,9 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(412).body(containsString("DryRunOperation"));
         refused(createVolumeDryRun(iops, Map.of("VolumeType", "io1", "Size", "100", "Iops", "4000")),
                 "ec2:CreateVolume");
-        // A gp2 volume has no provisioned IOPS, so a numeric condition on them does not hold.
-        refused(createVolumeDryRun(iops, Map.of("VolumeType", "gp2", "Size", "10")), "ec2:CreateVolume");
+        createVolumeDryRun(iops, Map.of("VolumeType", "gp2", "Size", "1000"))
+                .statusCode(412).body(containsString("DryRunOperation"));
+        refused(createVolumeDryRun(iops, Map.of("VolumeType", "gp2", "Size", "1001")), "ec2:CreateVolume");
 
         String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
         User byKey = createVolumeOnlyIf("res-cv-kms", "{\"StringEquals\":{\"ec2:KmsKeyId\":\"" + key + "\"}}");
@@ -2676,6 +2690,32 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .formParam("VolumeId.1", volume).post("/").then().statusCode(200)
                 .body(containsString("<volumeType>gp3</volumeType>")).body(containsString("<iops>3000</iops>"))
                 .body(containsString("<key>team</key>")).body(containsString("<value>data</value>"));
+    }
+
+    /** A stored gp2 volume holds the IOPS its size gives it, so a Deny above fewer refuses its attach. */
+    @Test
+    void anAttachOfAGp2VolumeIsCheckedOnTheIopsItsSizeGives() {
+        String large = createVolume("1001");
+        String small = createVolume("1000");
+        User fast = user("res-attach-fast");
+        fast.policy(allowOn("ec2:AttachVolume", "*") + "," + denyAbove3000Iops("ec2:AttachVolume"));
+
+        refused(attach(fast, large), "ec2:AttachVolume");
+        attach(fast, small).statusCode(400).body(not(containsString("not authorized")));
+    }
+
+    private String createVolume(String size) {
+        String volume = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("AvailabilityZone", REGION + "a").formParam("Size", size).formParam("VolumeType", "gp2")
+                .post("/").then().statusCode(200).extract().path("CreateVolumeResponse.volumeId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVolume").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200));
+        return volume;
+    }
+
+    private static String denyAbove3000Iops(String action) {
+        return "{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"arn:aws:ec2:*:*:volume/*\","
+                + "\"Condition\":{\"NumericGreaterThan\":{\"ec2:VolumeIops\":\"3000\"}}}";
     }
 
     private static ValidatableResponse attach(User user, String volume) {
@@ -6704,6 +6744,21 @@ class IamRequestResourceEnforcementIntegrationTest {
                 tags);
     }
 
+    /** GetWebACL reads the web ACL its {@code ARN} names, so it is checked on that one, whatever else it names. */
+    @Test
+    void aWafV2LookupByArnIsCheckedOnTheWebAclOfTheArn() {
+        JsonPath data = webAcl("data");
+        JsonPath web = webAcl("web");
+        User user = user("res-waf-arn");
+        String get = "wafv2:GetWebACL";
+        user.policy(allowOn(get, data.getString("Summary.ARN")));
+        wafV2(user, "GetWebACL", "{\"ARN\":\"" + data.getString("Summary.ARN") + "\"}").statusCode(200)
+                .body("WebACL.Id", equalTo(data.getString("Summary.Id")));
+        String other = "\"ARN\":\"" + web.getString("Summary.ARN") + "\"";
+        refusedJson(wafV2(user, "GetWebACL", "{" + other + "}"), get);
+        refusedJson(wafV2(user, "GetWebACL", "{" + webAclKey(data) + "," + other + "}"), get);
+    }
+
     /** A regional web ACL allowing every request, tagged with the team, deleted afterwards; its summary. */
     private JsonPath webAcl(String team) {
         JsonPath acl = adminJson("wafv2", "AWSWAF_20190729.CreateWebACL").body("{\"Name\":\"res-waf-" + team + "-"
@@ -8058,19 +8113,13 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
-        response.statusCode(403).body(containsString("not authorized to perform: " + action));
+        response.statusCode(403).body(containsString("not authorized to perform: " + written(action)));
     }
 
-    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400. */
-    /** SQS answers its JSON protocol with the status of its Query protocol. */
-    private static void refusedSqs(ValidatableResponse response, String action) {
-        response.statusCode(403).body(containsString("com.amazon.coral.service#AccessDeniedException"))
-                .body(containsString("not authorized to perform: " + action));
-    }
-
+    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400, and SQS as a 403. */
     private static void refusedJson(ValidatableResponse response, String action) {
-        response.statusCode(400).body(containsString("AccessDeniedException"))
-                .body(containsString("not authorized to perform: " + action)).body(not(containsString("NotFound")));
+        response.statusCode(action.startsWith("sqs:") ? 403 : 400).body(containsString("AccessDeniedException"))
+                .body(containsString("not authorized to perform: " + written(action))).body(not(containsString("NotFound")));
     }
 
     private static String allowOn(String action, String resource) {
