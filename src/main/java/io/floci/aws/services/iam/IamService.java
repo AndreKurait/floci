@@ -7356,9 +7356,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * What an IAM user signs with: its active access key, whichever account holds it, or a live session of
-     * GetSessionToken, which has a token and an end.
+     * GetSessionToken, which has a token, an end and an issue time.
      */
-    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration) {
+    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration,
+                          Instant issuedAt) {
         @Override
         public String toString() {
             return "UserCredential[redacted]";
@@ -7369,11 +7370,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return activeAccessKeyInAnyAccount(accessKeyId)
                 .filter(key -> !accountClosed(key.accountId()))
                 .flatMap(key -> findUser(key.accountId(), key.value().getUserName()).map(user -> new UserCredential(
-                        key.accountId(), user, key.value().getSecretAccessKey(), "", null)))
+                        key.accountId(), user, key.value().getSecretAccessKey(), "", null, null)))
                 .or(() -> acceptedSession(accessKeyId).filter(SessionCredential::isSessionTokenCredential)
                         .flatMap(session -> issuingUser(session).map(user -> new UserCredential(
                                 session.getOriginAccountId(), user, session.getSecretAccessKey(),
-                                session.getSessionToken(), session.getExpiration()))));
+                                session.getSessionToken(), session.getExpiration(), session.getIssuedAt()))));
     }
 
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}

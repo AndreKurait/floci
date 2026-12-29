@@ -105,6 +105,21 @@ class IssuedSessionVerifierTest {
     }
 
     @Test
+    void namesWhenAVerifiedSessionWasIssued() throws Exception {
+        Instant issued = NOW.minusSeconds(600);
+        sessions.get(KEY).orElseThrow().setIssuedAt(issued);
+
+        Identity identity = verifier.verify(proof());
+        assertEquals(issued.toString(), identity.issuedAt());
+        assertEquals(issued.toString(), json.valueToTree(identity).get("issuedAt").asString());
+        assertNull(verifier.lookup(Map.of("correlationId", "test-1", "principalArn", identity.principalArn())).issuedAt(),
+                "several sessions can share what a lookup names");
+
+        sessions.get(KEY).orElseThrow().setIssuedAt(null);
+        assertFalse(json.valueToTree(verifier.verify(proof())).has("issuedAt"), "a record from before it was kept");
+    }
+
+    @Test
     void verifiesOriginalProofAndReturnsOnlySafeCurrentIdentity() throws Exception {
         Identity identity = verifier.verify(proof());
         assertEquals("Verify", identity.operation());
@@ -254,6 +269,7 @@ class IssuedSessionVerifierTest {
         SessionCredential session = new SessionCredential(key, "dummy-secret", "dummy-token",
                 role.getArn(), expiry, null, ACCOUNT);
         session.setEcsTaskArn(workloadArn);
+        session.setIssuedAt(NOW.minusSeconds(60));
         session.setRoleSessionName(TASK_ID);
         session.setAssumedRoleId(role.getRoleId() + ":" + TASK_ID);
         iam.registerEcsTaskRoleSession(session);
@@ -261,7 +277,7 @@ class IssuedSessionVerifierTest {
     }
 
     private Map<String, Object> taskRoleIdentity(String correlationId, String operation) {
-        return new HashMap<>(Map.ofEntries(Map.entry("correlationId", correlationId),
+        Map<String, Object> identity = new HashMap<>(Map.ofEntries(Map.entry("correlationId", correlationId),
                 Map.entry("operation", operation), Map.entry("kind", "ECS_TASK_ROLE"),
                 Map.entry("accountId", ACCOUNT), Map.entry("originAccountId", ACCOUNT),
                 Map.entry("roleArn", role.getArn()), Map.entry("roleId", role.getRoleId()),
@@ -270,6 +286,10 @@ class IssuedSessionVerifierTest {
                 Map.entry("principalId", role.getRoleId() + ":" + TASK_ID),
                 Map.entry("expiresAt", NOW.plusSeconds(3600).toString()),
                 Map.entry("sessionPolicyPresent", false)));
+        if (operation.equals("Verify")) {
+            identity.put("issuedAt", NOW.minusSeconds(60).toString());
+        }
+        return identity;
     }
 
     @Test

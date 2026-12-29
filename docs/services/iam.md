@@ -8276,7 +8276,7 @@ change how the other AWS-compatible APIs are configured or authorized.
 
 `Verify` also takes a proof signed by an IAM user: with its access key and an empty `sessionToken`, or with a
 session of GetSessionToken and its token. The answer has `kind` `USER`, the user's ARN and unique ID as
-`principalArn` and `principalId`, no role fields, and `expiresAt` only for a session. An inactive key, a deleted
+`principalArn` and `principalId`, no role fields, and `expiresAt` and `issuedAt` only for a session. An inactive key, a deleted
 user and a session of the account's root are refused. And it takes one signed by a Lambda function with the credentials
 of its execution role: `kind` is `LAMBDA_EXECUTION`, the role fields are those of that role, and `expiresAt` is one hour
 from the answer. `Verify` asks for no more than for every other session: that Floci still has it, and that the role
@@ -8296,7 +8296,12 @@ session: `sessionPolicy` is the inline policy document as a string, just as the 
 `sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. `sessionTags` is an object
 with the session's tags, those that came along from the session that assumed the role included, for a consumer that
 decides on `aws:PrincipalTag`; the tags of the role itself are read from IAM. Each is omitted when the
-session has none, and `Lookup` never returns them. Consumers must
+session has none, and `Lookup` never returns them. `issuedAt` is the time that Floci's own policy evaluation uses as
+the session's `aws:TokenIssueTime`, so that a consumer can apply the policy with which the IAM console revokes the
+sessions of a role. A function keeps its credentials, so for `LAMBDA_EXECUTION` it is the time when its execution
+environment got them, even though `expiresAt` moves on with each answer; the same holds for the session of a job. It is
+omitted for a user's access key and for a session stored before Floci kept the time, and `Lookup` never returns it.
+Consumers must
 apply their own authorization and inspect current public IAM policies and
 permissions boundaries.
 

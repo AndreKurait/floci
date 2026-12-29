@@ -60,8 +60,9 @@ public class IssuedSessionVerifier {
      * Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only.
      * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched, and
      * {@code sessionPolicy}, {@code sessionPolicyArns} and {@code sessionTags} only in Verify, for a session issued
-     * with them; the tags with the transitive ones of the sessions before it. An IAM user has no role, and its own
-     * access key no end.
+     * with them; the tags with the transitive ones of the sessions before it. {@code issuedAt} is what IAM evaluates
+     * as the session's {@code aws:TokenIssueTime}, also only in Verify, and absent where the record has none. An IAM
+     * user has no role, and its own access key no end and no issue time.
      */
     @RegisterForReflection
     public record Identity(String correlationId, String operation, String kind, String accountId,
@@ -74,12 +75,14 @@ public class IssuedSessionVerifier {
                            @JsonInclude(JsonInclude.Include.NON_NULL) String ecsServiceArn,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String sessionPolicy,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> sessionPolicyArns,
-                           @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> sessionTags) {}
+                           @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> sessionTags,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String issuedAt) {}
 
     record Snapshot(String kind, String accessKey, String secret, String token, String account, String origin,
                             String roleArn, String roleId, String sessionName, String principalArn,
                             String principalId, Instant expiry, boolean policyPresent, String ecsServiceArn,
-                            String sessionPolicy, List<String> sessionPolicyArns, Map<String, String> sessionTags) {
+                            String sessionPolicy, List<String> sessionPolicyArns, Map<String, String> sessionTags,
+                            Instant issuedAt) {
         @Override
         public String toString() {
             return "IssuedSessionSnapshot[redacted]";
@@ -88,13 +91,13 @@ public class IssuedSessionVerifier {
         Identity verified(String correlation, Instant expiration) {
             return new Identity(correlation, "Verify", kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, Objects.toString(expiration, null), policyPresent, null,
-                    ecsServiceArn, sessionPolicy, sessionPolicyArns, sessionTags);
+                    ecsServiceArn, sessionPolicy, sessionPolicyArns, sessionTags, Objects.toString(issuedAt, null));
         }
 
         Identity lookedUp(String correlation, Instant expiration, boolean includeAccessKey) {
             return new Identity(correlation, "Lookup", kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, expiration.toString(), policyPresent,
-                    includeAccessKey ? accessKey : null, ecsServiceArn, null, List.of(), Map.of());
+                    includeAccessKey ? accessKey : null, ecsServiceArn, null, List.of(), Map.of(), null);
         }
     }
 
@@ -121,7 +124,7 @@ public class IssuedSessionVerifier {
         return !sessions.isEmpty() ? sessions : iam.userCredential(accessKeyId).stream().map(found -> new Snapshot(
                 "USER", accessKeyId, found.secretAccessKey(), found.sessionToken(), found.accountId(), found.accountId(),
                 null, null, null, found.user().getArn(), found.user().getUserId(), found.expiration(), false, null, null,
-                List.of(), Map.of())).toList();
+                List.of(), Map.of(), found.issuedAt())).toList();
     }
 
     /** Whether a proof names a role's or a user's key, with the token that a temporary one has. */
@@ -339,7 +342,7 @@ public class IssuedSessionVerifier {
                 session.getExpiration() == null ? Instant.MAX : session.getExpiration(),
                 session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent(),
                 task == null ? null : task.serviceArn(), session.getSessionPolicyDocument(),
-                session.getManagedSessionPolicyArns(), session.getSessionTags());
+                session.getManagedSessionPolicyArns(), session.getSessionTags(), session.getIssuedAt());
     }
 
     private static String[] validateStringToSign(String value, Clock clock, long maxAgeSeconds,
