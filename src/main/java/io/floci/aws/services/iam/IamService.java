@@ -276,6 +276,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_NAME_MAX_LENGTH = 64;
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    /** The role whose sessions identify an EC2 instance, a name for which IAM holds no role. */
+    public static final String INSTANCE_IDENTITY_ROLE = "aws:ec2-instance";
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
     private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
     private static final int IAM_RESOURCE_NAME_MAX_LENGTH = 128;
@@ -7176,10 +7178,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         && instance.resource().equals(Ec2ResourceType.INSTANCE.prefix() + session.getEc2InstanceId())
                         && instance.accountId().equals(session.getOriginAccountId())
                         && session.getEc2InstanceId().equals(session.getRoleSessionName())
-                        && (instance.accountId() + ":aws:ec2-instance:" + session.getEc2InstanceId())
+                        && (instance.accountId() + ":" + INSTANCE_IDENTITY_ROLE + ":" + session.getEc2InstanceId())
                         .equals(session.getAssumedRoleId())
                         && AwsArnUtils.Arn.global(instance.partition(), "iam", instance.accountId(),
-                        IamResourceType.ROLE.prefix() + "aws:ec2-instance").toString().equals(session.getRoleArn());
+                        IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE).toString().equals(session.getRoleArn());
             } catch (IllegalArgumentException invalidIdentity) {
                 LOG.debug("Refusing an invalid EC2 instance-identity credential record");
                 return false;
@@ -8659,7 +8661,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * minted with another session's key, an inactive or another account's key, or stored before the
      * issuer was recorded), or its user has since been deleted or recreated under the same name.
      * Such a session is no credential at all, so that neither a resource policy nor a fallback to the
-     * account root can act on its behalf.
+     * account root can act on its behalf. Neither is a session whose role is gone
+     * ({@link #isSessionOfAGoneRole}).
      *
      * <p>A delegated session is not one of these. It records its approver rather than an issuer,
      * by design, so it would read as orphaned on the issuer being absent and stop routing to the
@@ -8672,7 +8675,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         boolean issued = isFederatedUserSession(session)
                 || (session.getRoleArn() == null && session.getPresignedAction() == null);
-        return issued && !issuedByRoot(session) && issuingUser(session).isEmpty();
+        return issued ? !issuedByRoot(session) && issuingUser(session).isEmpty() : isSessionOfAGoneRole(session);
+    }
+
+    /**
+     * Whether the role {@code session} assumed, by the role ID it recorded, was deleted since, whether or not another
+     * role has its name now. Without IAM enforcement such a session goes on working, as any key does. One that never
+     * expires is the session of a workload whose service does not renew it, so it goes on as the role that has the name
+     * now, as a renewed one would. The credentials that identify an EC2 instance have no role that could be deleted.
+     */
+    private boolean isSessionOfAGoneRole(SessionCredential session) {
+        String roleArn = session.getRoleArn();
+        boolean namesItsRole = session.getAssumedRoleId() != null || session.getEc2RoleId() != null;
+        if (!enforcementEnabled || !namesItsRole || isAccountRootArn(roleArn) || roleArn != null
+                && roleArn.endsWith(":" + IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE)) {
+            return false;
+        }
+        return roleFromArnOrName(roleArn)
+                .filter(role -> session.getExpiration() == null || role.getRoleId() == null || assumedAs(session, role))
+                .isEmpty();
     }
 
     /** A session GetFederationToken minted: its role ARN slot holds the federated user's ARN. */

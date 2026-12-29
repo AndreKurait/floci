@@ -312,7 +312,8 @@ public class IamAuthValidator {
         }
         CallerContext caller = iamService.resolveCallerContext(accessKeyId);
         if (caller == null) {
-            return false;
+            // A credential whose identity went since the request was authenticated is known no more.
+            return !iamService.isKnownAccessKey(accessKeyId);
         }
         String action = IamAuthorizedActions.graphqlAction();
         return iamPolicyEvaluator.evaluate(caller, null, action, resourceArn,
