@@ -11863,6 +11863,7 @@ class Ec2ServiceTest {
         verify(forwarding).setPersister(any());
         verify(containers).setPersister(any());
         verify(containers).setGuestShutdownHandler(any());
+        verify(containers).setVpcDomainName(any());
         verify(containers).setNamespaceListener(any());
         if (enabled) {
             verify(containers).restoreMetadataRegistration(instance);
