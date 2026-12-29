@@ -1743,7 +1743,9 @@ public class CloudFrontController {
             requireWellFormed(body);
             String callerReference = XmlParser.extractFirst(body, "CallerReference", null);
             Map<String, String> tags = parseTags(body);
-            Distribution dist = service.copyDistribution(primaryId, callerReference, tags);
+            // AWS enables the copy unless the request says otherwise, whatever the primary's own setting is.
+            boolean enabled = !Boolean.FALSE.equals(xmlBoolean(XmlParser.extractFirst(body, "Enabled", null)));
+            Distribution dist = service.copyDistribution(primaryId, callerReference, enabled, tags);
             String xml = xmlDistribution(dist);
             return Response.created(URI.create("/2020-05-31/distribution/" + dist.getId()))
                     .type(XML)
@@ -2443,7 +2445,8 @@ public class CloudFrontController {
         if (cfg == null) {
             return "";
         }
-        // A multi-tenant distribution has no price class, IPv6 flag or aliases of its own, and AWS leaves them out.
+        // A multi-tenant distribution has no price class, IPv6 flag, aliases or continuous deployment of its own,
+        // and AWS leaves them out.
         boolean multiTenant = "tenant-only".equals(cfg.getConnectionMode());
         XmlBuilder xml = new XmlBuilder()
                 .elem("CallerReference", cfg.getCallerReference() != null ? cfg.getCallerReference() : "")
@@ -2454,7 +2457,10 @@ public class CloudFrontController {
                 .elem("PriceClass", multiTenant ? null
                         : cfg.getPriceClass() != null ? cfg.getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", multiTenant ? null : String.valueOf(cfg.isIPV6Enabled()))
-                .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "");
+                .elem("WebACLId", cfg.getWebAclId() != null ? cfg.getWebAclId() : "")
+                .elem("ContinuousDeploymentPolicyId", multiTenant ? null
+                        : cfg.getContinuousDeploymentPolicyId() != null ? cfg.getContinuousDeploymentPolicyId() : "")
+                .elem("Staging", multiTenant ? null : String.valueOf(cfg.isStaging()));
 
         List<Origin> origins = cfg.getOrigins();
         xml.raw(xmlQuantityItems("Origins", "Origin", origins != null ? origins.size() : 0,
@@ -3026,7 +3032,8 @@ public class CloudFrontController {
                         ? d.getConfig().getPriceClass() : "PriceClass_All")
                 .elem("IsIPV6Enabled", d.getConfig() != null && d.getConfig().isIPV6Enabled())
                 .elem("WebACLId", cfg != null && cfg.getWebAclId() != null
-                        ? cfg.getWebAclId() : "");
+                        ? cfg.getWebAclId() : "")
+                .elem("Staging", cfg != null && cfg.isStaging());
 
         List<Origin> origins = cfg != null ? cfg.getOrigins() : null;
         xml.raw(xmlQuantityItems("Origins", "Origin",

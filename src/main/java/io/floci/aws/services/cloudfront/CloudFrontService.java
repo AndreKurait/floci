@@ -232,8 +232,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
     private final AccountAwareStorageBackend<VpcOrigin> vpcOriginStore;
-    /** Copies a tenant's distribution for serving, the way storage writes and reads it back. */
-    private final JsonMapper tenantViewMapper = JacksonConfig.jsonMapper();
+    /** Copies a distribution, or its configuration alone, the way storage writes and reads it back. */
+    private final JsonMapper copyMapper = JacksonConfig.jsonMapper();
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
     private final StorageBackend<String, List<Invalidation>> tenantInvalidationStore;
     private final StorageBackend<String, CachePolicy> cachePolicyStore;
@@ -1258,7 +1258,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
         ConnectionGroup group = tenant.getConnectionGroupId() == null ? null
                 : connectionGroupStore.getForAccount(accountId, tenant.getConnectionGroupId()).orElse(null);
-        Distribution view = tenantViewMapper.convertValue(parent, Distribution.class);
+        Distribution view = copyMapper.convertValue(parent, Distribution.class);
         DistributionConfig config = view.getConfig();
         config.setEnabled(parent.getConfig().isEnabled() && !Boolean.FALSE.equals(tenant.getEnabled())
                 && (group == null || !Boolean.FALSE.equals(group.getEnabled())));
@@ -4003,15 +4003,21 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CopyDistribution ──────────────────────────────────────────────────────
 
+    /**
+     * Makes a staging distribution with a configuration of its own, which starts as the primary's does. The primary
+     * is only read.
+     */
     public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
-                                                       Map<String, String> tags) {
+                                                       boolean enabled, Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
-        Distribution copy = new Distribution();
-        copy.setConfig(primary.getConfig());
-        if (copy.getConfig() != null) {
-            copy.getConfig().setCallerReference(callerReference);
-            copy.getConfig().setStaging(true);
+        DistributionConfig config = copyMapper.convertValue(primary.getConfig(), DistributionConfig.class);
+        if (config != null) {
+            config.setCallerReference(callerReference);
+            config.setStaging(true);
+            config.setEnabled(enabled);
         }
+        Distribution copy = new Distribution();
+        copy.setConfig(config);
         return createDistribution(copy, tags);
     }
 

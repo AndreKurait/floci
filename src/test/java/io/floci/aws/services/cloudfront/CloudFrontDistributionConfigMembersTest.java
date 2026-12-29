@@ -500,7 +500,9 @@ class CloudFrontDistributionConfigMembersTest {
 
         given().when().get(API + id + "/config").then()
                 .statusCode(200)
-                .body(hasXPath("//*[local-name()='ConnectionMode']", equalTo("tenant-only")));
+                .body(hasXPath("//*[local-name()='ConnectionMode']", equalTo("tenant-only")))
+                .body(hasXPath("count(//*[local-name()='Staging'])", equalTo("0")))
+                .body(hasXPath("count(//*[local-name()='ContinuousDeploymentPolicyId'])", equalTo("0")));
         given().when().get(API + id).then()
                 .statusCode(200)
                 .body(hasXPath(CONNECTION_MODE, equalTo("tenant-only")));
