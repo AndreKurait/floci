@@ -318,15 +318,22 @@ public class CloudFormationService implements ResourceProvider {
 
     @PostConstruct
     void loadPersistedState() {
+        for (AccountEntry<String> entry : exportBackend.scanAllAccountEntries(k -> true)) {
+            exports.put(accountExportKey(entry.accountId(), entry.key()), entry.value());
+        }
         for (AccountEntry<Stack> entry : stackBackend.scanAllAccountEntries(k -> true)) {
             Stack stack = entry.value();
             if (stack.getAccountId() == null) {
                 stack.setAccountId(entry.accountId());
             }
             stacks.put(stackKey(stack.getAccountId(), stack.getStackName(), stack.getRegion()), stack);
-        }
-        for (AccountEntry<String> entry : exportBackend.scanAllAccountEntries(k -> true)) {
-            exports.put(accountExportKey(entry.accountId(), entry.key()), entry.value());
+            if ("UPDATE_ROLLBACK_FAILED".equals(stack.getStatus())
+                    || "UPDATE_ROLLBACK_IN_PROGRESS".equals(stack.getStatus())) {
+                // A failed export write can leave the index behind the stack that ListExports serves.
+                // Imports must read the same values until ContinueUpdateRollback repairs the index.
+                stack.exportsSnapshot().forEach((name, value) ->
+                        exports.put(accountExportKey(stack.getAccountId(), exportKey(stack.getRegion(), name)), value));
+            }
         }
         if (!stacks.isEmpty() || !exports.isEmpty()) {
             LOG.infov("Loaded {0} CloudFormation stack(s) and {1} export(s) from storage",
@@ -4545,25 +4552,26 @@ public class CloudFormationService implements ResourceProvider {
 
     // ── Private ───────────────────────────────────────────────────────────────
 
-    private void removeStackExports(Stack stack, String region) {
-        removeExports(stack, region, stack.exportsSnapshot().keySet(), Set.of());
+    private static Set<String> obsoleteExportNames(Set<String> former, Set<String> retained) {
+        Set<String> obsolete = new LinkedHashSet<>(former);
+        obsolete.removeAll(retained);
+        return obsolete;
     }
 
     /**
-     * Removes the {@code former} exports of the stack that are not among {@code kept}. An update registers its exports
-     * first and calls this afterwards, so another stack's {@code Fn::ImportValue} finds each export that stays at every
-     * moment of the update, as on AWS.
+     * Removes the exports of a stack that go. An update registers its exports first and calls this afterwards, so
+     * another stack's {@code Fn::ImportValue} finds each export that stays at every moment of the update, as on AWS.
      */
-    private void removeExports(Stack stack, String region, Set<String> former, Set<String> kept) {
-        String accountId = ownerAccount(stack);
-        for (String exportName : former) {
-            if (kept.contains(exportName)) {
-                continue;
-            }
-            String logicalKey = exportKey(region, exportName);
-            exports.remove(accountExportKey(accountId, logicalKey));
-            exportBackend.deleteForAccount(accountId, logicalKey);
+    private void removeExports(String accountId, String region, Set<String> names) {
+        for (String name : names) {
+            removeExport(accountId, region, name);
         }
+    }
+
+    private void removeExport(String accountId, String region, String exportName) {
+        String logicalKey = exportKey(region, exportName);
+        exports.remove(accountExportKey(accountId, logicalKey));
+        exportBackend.deleteForAccount(accountId, logicalKey);
     }
 
     /**
@@ -5028,7 +5036,7 @@ public class CloudFormationService implements ResourceProvider {
                 exports.put(accountExportKey(accountId, key), value);
                 exportBackend.putForAccount(accountId, key, value);
             });
-            removeExports(stack, region, formerExports, prepared.exports().keySet());
+            removeExports(accountId, region, obsoleteExportNames(formerExports, prepared.exports().keySet()));
             recordDynamicReferenceDigests(stack, prepared.template(), region);
             for (ResourceToImport request : changeSet.getResourcesToImport()) {
                 String physicalId = prepared.physicalIds().get(request.logicalResourceId());
@@ -5698,14 +5706,13 @@ public class CloudFormationService implements ResourceProvider {
             stack.setImportedExports(CfnImports.importedNames(template, finalEngine, conditions));
             recordDynamicReferenceDigests(stack, template, region);
             newExports.forEach((exportName, value) -> {
-                String logicalKey = region + ":" + exportName;
-                String exportKey = accountExportKey(accountId, logicalKey);
-                exports.put(exportKey, value);
+                String logicalKey = exportKey(region, exportName);
+                exports.put(accountExportKey(accountId, logicalKey), value);
                 exportBackend.putForAccount(accountId, logicalKey, value);
                 LOG.infov("Registered export {0} = {1} from stack {2}",
                         exportName, value, stack.getStackName());
             });
-            removeExports(stack, region, oldExports.keySet(), newExports.keySet());
+            removeExports(accountId, region, obsoleteExportNames(oldExports.keySet(), newExports.keySet()));
 
             if (isCreate) {
                 stack.replaceTags(operationTags);
@@ -7706,7 +7713,8 @@ public class CloudFormationService implements ResourceProvider {
     private void restoreOutputAndExportState(
             Stack stack, String region, StackUpdateSnapshot previousState) {
         RuntimeException storageFailure = null;
-        Set<String> failedExports = stack.exportsSnapshot().keySet();
+        String accountId = ownerAccount(stack);
+        Set<String> attemptedExports = stack.exportsSnapshot().keySet();
         stack.replaceOutputs(previousState.outputs());
         stack.replaceExports(previousState.exports());
         stack.replaceOutputExportNames(previousState.outputExportNames());
@@ -7716,23 +7724,18 @@ public class CloudFormationService implements ResourceProvider {
 
         for (Map.Entry<String, String> entry : previousState.exports().entrySet()) {
             String logicalKey = exportKey(region, entry.getKey());
-            String key = accountExportKey(ownerAccount(stack), logicalKey);
+            String key = accountExportKey(accountId, logicalKey);
             exports.put(key, entry.getValue());
             try {
-                exportBackend.putForAccount(ownerAccount(stack), logicalKey, entry.getValue());
+                exportBackend.putForAccount(accountId, logicalKey, entry.getValue());
             } catch (RuntimeException e) {
                 storageFailure = appendFailure(storageFailure, e);
             }
         }
         // Last, so that the exports of before are never missing for a stack that imports them.
-        for (String exportName : failedExports) {
-            if (previousState.exports().containsKey(exportName)) {
-                continue;
-            }
-            String logicalKey = exportKey(region, exportName);
-            exports.remove(accountExportKey(ownerAccount(stack), logicalKey));
+        for (String exportName : obsoleteExportNames(attemptedExports, previousState.exports().keySet())) {
             try {
-                exportBackend.deleteForAccount(ownerAccount(stack), logicalKey);
+                removeExport(accountId, region, exportName);
             } catch (RuntimeException e) {
                 storageFailure = appendFailure(storageFailure, e);
             }
@@ -8799,7 +8802,7 @@ public class CloudFormationService implements ResourceProvider {
             stack.setStatus("DELETE_COMPLETE");
             addEvent(stack, stack.getStackName(), stack.getStackId(),
                     STACK_TYPE, "DELETE_COMPLETE", null);
-            removeStackExports(stack, region);
+            removeExports(ownerAccount(stack), region, stack.exportsSnapshot().keySet());
             // Retained before it leaves the live map, never after: the other order leaves a window
             // in which the stack is in neither, and a ListStacks landing there loses it entirely.
             // Overlapping instead is harmless, since both maps hold this same Stack and listStacks
