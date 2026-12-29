@@ -5735,7 +5735,9 @@ floci populates:
   `ec2:PlacementGroupName`. `ec2:NewInstanceProfile`, "the ARN of the instance profile being attached", is the profile
   an `AssociateIamInstanceProfile` or a `ReplaceIamInstanceProfileAssociation` names, by its ARN or by its name
   (`requested` in the vendored file). Not read yet, so absent: an instance's `ec2:PlacementGroup`, `ec2:ProductCode` and
-  `ec2:ManagedResourceOperator`, and a VPN connection's keys.
+  `ec2:ManagedResourceOperator`, and a VPN connection's keys. A stack's instance, volume, key pair, VPC peering
+  connection and placement group is checked on the whole request that makes it, right before it is made, so a policy
+  that asks for `ec2:Encrypted` holds for a stack's volume too.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
