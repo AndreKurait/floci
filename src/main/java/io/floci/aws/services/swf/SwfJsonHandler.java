@@ -2,11 +2,13 @@ package io.floci.aws.services.swf;
 
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.swf.SwfService.Decision;
 import io.floci.aws.services.swf.SwfService.ExecutionFilter;
 import io.floci.aws.services.swf.SwfService.StartWorkflowExecutionRequest;
 import io.floci.aws.services.swf.model.SwfActivityTask;
 import io.floci.aws.services.swf.model.SwfActivityType;
+import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.swf.model.SwfDecisionTask;
 import io.floci.aws.services.swf.model.SwfDomain;
 import io.floci.aws.services.swf.model.SwfHistoryEvent;
@@ -28,6 +30,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
@@ -295,7 +298,7 @@ public class SwfJsonHandler {
                 text(request, "executionStartToCloseTimeout"),
                 text(request, "taskStartToCloseTimeout"),
                 text(request, "childPolicy"),
-                parseStringList(request.path("tagList")),
+                executionTags(request.path("tagList")),
                 text(request, "lambdaRole")));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("runId", runId);
@@ -414,35 +417,32 @@ public class SwfJsonHandler {
     /**
      * Builds the filter from whichever of the mutually exclusive filter members is present.
      * SWF applies at most one of executionFilter/typeFilter/tagFilter, plus the time filter
-     * that matches the list flavour (startTimeFilter for open, either for closed).
+     * that matches the list flavour (startTimeFilter for open, either for closed). A filter without the member it
+     * filters by is refused, not dropped: its answer would hold every execution.
      */
     private ExecutionFilter buildFilter(JsonNode request, boolean closed) {
         ExecutionFilter filter = ExecutionFilter.all();
 
-        JsonNode executionFilter = request.path("executionFilter");
-        if (executionFilter.hasNonNull("workflowId")) {
-            String workflowId = JsonNodes.asText(executionFilter.path("workflowId"));
+        String workflowId = filterValue(request, "executionFilter", "workflowId");
+        if (workflowId != null) {
             filter = filter.and(execution -> workflowId.equals(execution.getWorkflowId()));
         }
 
-        JsonNode typeFilter = request.path("typeFilter");
-        if (typeFilter.hasNonNull("name")) {
-            String name = JsonNodes.asText(typeFilter.path("name"));
-            String version = JsonNodes.asText(typeFilter.path("version"), null);
+        String name = filterValue(request, "typeFilter", "name");
+        if (name != null) {
+            String version = nested(request, "typeFilter", "version");
             filter = filter.and(execution -> name.equals(execution.getWorkflowTypeName())
                     && (version == null || version.isEmpty() || version.equals(execution.getWorkflowTypeVersion())));
         }
 
-        JsonNode tagFilter = request.path("tagFilter");
-        if (tagFilter.hasNonNull("tag")) {
-            String tag = JsonNodes.asText(tagFilter.path("tag"));
+        String tag = filterValue(request, "tagFilter", "tag");
+        if (tag != null) {
             filter = filter.and(execution -> execution.getTagList().contains(tag));
         }
 
         if (closed) {
-            JsonNode closeStatusFilter = request.path("closeStatusFilter");
-            if (closeStatusFilter.hasNonNull("status")) {
-                String status = JsonNodes.asText(closeStatusFilter.path("status"));
+            String status = filterValue(request, "closeStatusFilter", "status");
+            if (status != null) {
                 filter = filter.and(execution -> status.equals(execution.getCloseStatus()));
             }
             filter = filter.and(timeFilter(request.path("closeTimeFilter"),
@@ -450,6 +450,14 @@ public class SwfJsonHandler {
         }
         return filter.and(timeFilter(request.path("startTimeFilter"),
                 SwfWorkflowExecution::getStartTimestamp));
+    }
+
+    private static String filterValue(JsonNode request, String filter, String member) {
+        String value = nested(request, filter, member);
+        if (value == null && request.hasNonNull(filter)) {
+            throw SwfFaults.missingRequired(filter + "." + member);
+        }
+        return value;
     }
 
     private ExecutionFilter timeFilter(JsonNode filterNode,
@@ -491,6 +499,11 @@ public class SwfJsonHandler {
                 throw SwfFaults.invalidPageToken();
             }
             task = service.decisionTaskForToken(page.taskToken());
+            // "Keep all other arguments unchanged": the domain and the task list are what the caller was checked on.
+            if (!Objects.equals(task.getDomain(), text(request, "domain"))
+                    || !Objects.equals(task.getTaskList(), nested(request, "taskList", "name"))) {
+                throw SwfFaults.invalidPageToken();
+            }
             offset = page.offset();
         } else {
             Optional<SwfDecisionTask> maybeTask = service.pollForDecisionTask(region,
@@ -710,6 +723,29 @@ public class SwfJsonHandler {
                     tags.put(key, JsonNodes.asText(entry.path("value"), ""));
                 }
             }
+        }
+        return tags;
+    }
+
+    /** The tags of an execution, at most five, each a string: IAM reads each by its place in the list. */
+    private static List<String> executionTags(JsonNode tagList) {
+        List<String> tags = parseStringList(tagList);
+        if (tags == null) {
+            return null;
+        }
+        for (int i = 0; i < tags.size(); i++) {
+            JsonNode tag = tagList.get(i);
+            if (tag.isNull()) {
+                throw SwfFaults.missingRequired("tagList." + (i + 1) + ".member");
+            }
+            if (!tag.isValueNode()) {
+                throw SwfFaults.validationConstraint(tag.toString(), "tagList." + (i + 1) + ".member",
+                        "Member must be a string.");
+            }
+        }
+        if (tags.size() > SwfConstants.MAX_EXECUTION_TAGS) {
+            throw SwfFaults.validation(SmithyValidationErrors.message(List.of(SmithyValidationErrors.sizeOutOfRange(
+                    "tagList", tags.size(), 0, SwfConstants.MAX_EXECUTION_TAGS))));
         }
         return tags;
     }

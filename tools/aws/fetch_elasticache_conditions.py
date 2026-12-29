@@ -88,6 +88,7 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/elasticache-condition-keys.json"
 KEY_RE = re.compile(r"^elasticache:\S+$")
 # The steps of a path that count the structures of a list, and its different values, as the generator reads them.
 COUNT, DISTINCT = ".count()", ".distinct()"
+ELEMENT_STEP_RE = re.compile(r"at\(\d+\)")
 CREATE, MODIFY = "CreateReplicationGroup", "ModifyReplicationGroup"
 CREATE_CACHE, MODIFY_CACHE = "CreateServerlessCache", "ModifyServerlessCache"
 SHARDS = "NodeGroupConfiguration" + COUNT
@@ -264,11 +265,13 @@ def listed(key: str, reference: Mapping) -> list[str]:
 
 
 def member_shape(model: Mapping, operation: str, path: str) -> dict | None:
-    """The shape botocore gives the request member at a path of `operation`, a list counted being the list; None where
-    its request has none."""
+    """The shape botocore gives the request member at a path of `operation`, a list counted being the list and one
+    element of a list (`at(0)`) its element; None where its request has none."""
     members, shape = request_members(model, operation), None
     for step in path.removesuffix(COUNT).removesuffix(DISTINCT).split("."):
-        if step == "*":
+        if step == "*" or ELEMENT_STEP_RE.fullmatch(step):
+            if "member" not in (shape or {}):
+                return None
             shape = model["shapes"][shape["member"]["shape"]]
         elif step not in members:
             return None

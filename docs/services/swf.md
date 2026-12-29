@@ -80,7 +80,22 @@ A worker's or decider's answer carries only the `taskToken` of its task
 `RespondActivityTaskFailed`, `RespondActivityTaskCanceled` and
 `RecordActivityTaskHeartbeat`), and is checked against the domain that task is in.
 A token of no task is checked against `Resource: "*"` and then refused as unknown.
-SWF-specific condition keys are not yet evaluated.
+
+A condition can constrain the parameters that the
+[API summary of the SWF developer guide](https://docs.aws.amazon.com/amazonswf/latest/developerguide/swf-dev-iam.api.html)
+lists for an action. A key has no value where the request leaves its parameter out:
+
+| Key | Requests |
+|-----|----------|
+| `swf:taskList.name` | `PollForDecisionTask`, `PollForActivityTask`, `CountPendingDecisionTasks`, `CountPendingActivityTasks`, `StartWorkflowExecution` |
+| `swf:workflowType.name`, `swf:workflowType.version` | `StartWorkflowExecution`, and `DescribeWorkflowType`, `DeprecateWorkflowType`, `UndeprecateWorkflowType`, `DeleteWorkflowType` |
+| `swf:activityType.name`, `swf:activityType.version` | `DescribeActivityType`, `DeprecateActivityType`, `UndeprecateActivityType`, `DeleteActivityType` |
+| `swf:name`, `swf:version`, `swf:defaultTaskList.name` | `RegisterWorkflowType`, `RegisterActivityType` |
+| `swf:typeFilter.name`, `swf:typeFilter.version`, `swf:tagFilter.tag` | `ListOpenWorkflowExecutions`, `ListClosedWorkflowExecutions`, `CountOpenWorkflowExecutions`, `CountClosedWorkflowExecutions` |
+| `swf:tagList.member.0` to `swf:tagList.member.4` | `StartWorkflowExecution`: each key holds the tag at its place in `tagList` |
+
+An execution takes at most five tags, each a string, and a filter needs the member that it filters by. The next page
+of a decision task's history is returned only for the domain and the task list that the task was polled with.
 
 ## Decisions
 

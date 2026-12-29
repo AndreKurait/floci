@@ -2928,6 +2928,24 @@ class IamConditionContextResolverTest {
         }
     }
 
+    @Test
+    void eachTagOfAnExecutionIsReadByItsPlace() throws Exception {
+        IamConditionContextResolver reading = resolverReading();
+        assertEquals(Map.of("swf:taskList.name", List.of("own"), "swf:tagList.member.0", List.of("a"),
+                        "swf:tagList.member.1", List.of("b")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"workflowId": "w", "tagList": ["a", "b"], "taskList": {"name": "own"}}"""),
+                        "us-east-1", "123456789012"));
+        assertEquals(Map.of("swf:tagList.member.0", List.of("a"), "swf:tagList.member.4", List.of("e")),
+                reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree("""
+                        {"tagList": ["a", null, {}, [], "e", "f"]}"""), "us-east-1", "123456789012"));
+        for (String none : List.of("{}", "{\"tagList\": []}", "{\"tagList\": \"a\"}",
+                "{\"tagList\": {\"0\": \"a\"}}")) {
+            assertNull(reading.jsonRequestConditions("swf:StartWorkflowExecution", mapper.readTree(none), "us-east-1",
+                    "123456789012"));
+        }
+    }
+
     /**
      * A SageMaker request gives a key what each member the key's words name holds, at whatever depth: every instance
      * type of a cluster and of its groups, the key of its volume apart from that of its output, each by its ARN
