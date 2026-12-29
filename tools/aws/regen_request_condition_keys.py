@@ -222,6 +222,10 @@ it. Two readings say which, and where:
   or opened the other (`redshift-data:statement-owner-iam-userid`, `redshift-data:session-owner-iam-userid`): that of
   the one it names (`namedRecordKeys`), and the caller's own on a request for the caller's (`callerUserKeys`), as
   fetch_redshift_data_conditions.py reads the Redshift management guide.
+- `identitystore`: a request is checked with the primary Region of the identity store it names
+  (`identitystore:PrimaryRegion`), and one on a user or a group with the issuers of the external identifiers that one
+  has (`identitystore:UserExternalIdIssuers`, `identitystore:GroupExternalIdIssuers`; `namedRecordKeys`), as
+  fetch_identitystore_conditions.py reads the Service Authorization Reference and AWS's managed policy.
 - `connect`: a request within an instance is checked with the instance's ID (`connect:InstanceId`), read from its
   `InstanceId`, in the path for most (`PATH_MEMBER_NAMESPACES`), which may be the instance's ARN (`addressForms`), and one
   on a storage configuration with its `ResourceType` (`connect:StorageResourceType`), as fetch_connect_conditions.py
@@ -375,6 +379,7 @@ import fetch_elasticache_conditions
 import fetch_emr_containers_conditions
 import fetch_eventbridge_conditions
 import fetch_glue_connection_conditions
+import fetch_identitystore_conditions
 import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_lambda_conditions
@@ -701,6 +706,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                     "fetcher": fetch_cloudwatch_insight_rule_conditions}],
     "organizations": [{"model": "organizations", "source": fetch_organizations_conditions.OUTPUT,
                        "fetcher": fetch_organizations_conditions}],
+    "identitystore": [{"model": "identitystore", "source": fetch_identitystore_conditions.OUTPUT,
+                       "fetcher": fetch_identitystore_conditions}],
     "redshift-data": [{"model": "redshift-data", "source": fetch_redshift_data_conditions.OUTPUT,
                        "fetcher": fetch_redshift_data_conditions}],
     "connect": [{"model": "connect", "source": fetch_connect_conditions.OUTPUT, "fetcher": fetch_connect_conditions}],
@@ -2829,6 +2836,11 @@ def validate(document: dict) -> list[str]:
     elif any(named.get(f"organizations:{operation}", {}).get("organizations:PolicyType", {}).get("member") != "Type"
              for operation in fetch_organizations_conditions.NAMED):
         problems.append("a request on a policy does not give organizations:PolicyType the type of the policy it names")
+    elif any(named.get(f"identitystore:{operation}", {}).get(key, {}).get("member")
+             != fetch_identitystore_conditions.OF[key][2]
+             for key, operations in fetch_identitystore_conditions.NAMED.items() for operation in operations):
+        problems.append("a request on an identity store, a user or a group does not give the identitystore keys its "
+                        "primary Region and its external identifiers' issuers")
     owned = document.get("callerUserKeys", {})
     if not isinstance(owned, dict) or any(
             key not in actions.get(action, []) or key in members.get(action, {}) or set(read) - {"roleLevel"}

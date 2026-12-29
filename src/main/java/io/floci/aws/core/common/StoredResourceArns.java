@@ -265,6 +265,19 @@ public interface StoredResourceArns {
     }
 
     /**
+     * What the resource of {@code type} that {@code request} names by {@code name} records in {@code member}, for a
+     * condition key of a request the service refuses where there is no such resource: each value of a member that
+     * holds a list, and none for no such resource, or one that records nothing there. Empty where the key's value is
+     * not known, as the request changes what the member holds and no page says which of the two the key has. By
+     * default what {@link #recorded} gives of the one {@link #find} finds.
+     */
+    default Optional<List<String>> recordedOf(String type, String name, String member, JsonNode request,
+                                              String region) {
+        return Optional.of(find(type, List.of(name), region).flatMap(found -> recorded(found, member)).stream()
+                .toList());
+    }
+
+    /**
      * The record the service holds for the resource {@code arn} names, in the account and Region the ARN names, as the
      * handler acting on it for the request's caller finds it, read without changing what the service holds: its
      * fields named as botocore names the members of the resource's shape, letter case aside (a resource share's

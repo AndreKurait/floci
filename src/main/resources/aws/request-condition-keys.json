@@ -5615,8 +5615,74 @@
     "iam:UpdateSAMLProvider": [
       "iam:RequestIdentityCenterInstanceArn"
     ],
+    "identitystore:CreateGroup": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:CreateGroupMembership": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:CreateUser": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DeleteGroup": [
+      "identitystore:GroupExternalIdIssuers",
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DeleteGroupMembership": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DeleteUser": [
+      "identitystore:PrimaryRegion",
+      "identitystore:UserExternalIdIssuers"
+    ],
+    "identitystore:DescribeGroup": [
+      "identitystore:GroupExternalIdIssuers",
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DescribeGroupMembership": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DescribeIdentityStore": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:DescribeUser": [
+      "identitystore:PrimaryRegion",
+      "identitystore:UserExternalIdIssuers"
+    ],
+    "identitystore:GetGroupId": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:GetGroupMembershipId": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:GetUserId": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:IsMemberInGroups": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:ListGroupMemberships": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:ListGroupMembershipsForMember": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:ListGroups": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:ListUsers": [
+      "identitystore:PrimaryRegion"
+    ],
+    "identitystore:UpdateGroup": [
+      "identitystore:GroupExternalIdIssuers",
+      "identitystore:PrimaryRegion"
+    ],
     "identitystore:UpdateIdentityStore": [
       "identitystore:VpceAccessRequired"
+    ],
+    "identitystore:UpdateUser": [
+      "identitystore:PrimaryRegion",
+      "identitystore:UserExternalIdIssuers"
     ],
     "inspector2:CreateFindingsReport": [
       "inspector2:ExpectedBucketOwner"
@@ -10784,6 +10850,15 @@
     ],
     "iam:RequestSigninSessionDuration": [
       "Numeric"
+    ],
+    "identitystore:GroupExternalIdIssuers": [
+      "ArrayOfARN"
+    ],
+    "identitystore:PrimaryRegion": [
+      "String"
+    ],
+    "identitystore:UserExternalIdIssuers": [
+      "ArrayOfARN"
     ],
     "identitystore:VpceAccessRequired": [
       "Bool"
@@ -41729,6 +41804,228 @@
         "type": "connection",
         "member": "PhysicalConnectionRequirements.SubnetId",
         "vpc": true
+      }
+    },
+    "identitystore:CreateGroup": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:CreateGroupMembership": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:CreateUser": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DeleteGroup": {
+      "identitystore:GroupExternalIdIssuers": {
+        "names": "GroupId",
+        "type": "Group",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DeleteGroupMembership": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DeleteUser": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:UserExternalIdIssuers": {
+        "names": "UserId",
+        "type": "User",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DescribeGroup": {
+      "identitystore:GroupExternalIdIssuers": {
+        "names": "GroupId",
+        "type": "Group",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DescribeGroupMembership": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DescribeIdentityStore": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:DescribeUser": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:UserExternalIdIssuers": {
+        "names": "UserId",
+        "type": "User",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:GetGroupId": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:GetGroupMembershipId": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:GetUserId": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:IsMemberInGroups": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:ListGroupMemberships": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:ListGroupMembershipsForMember": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:ListGroups": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:ListUsers": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:UpdateGroup": {
+      "identitystore:GroupExternalIdIssuers": {
+        "names": "GroupId",
+        "type": "Group",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      }
+    },
+    "identitystore:UpdateUser": {
+      "identitystore:PrimaryRegion": {
+        "names": "IdentityStoreId",
+        "type": "Identitystore",
+        "member": "PrimaryRegion",
+        "vpc": false,
+        "refused": true
+      },
+      "identitystore:UserExternalIdIssuers": {
+        "names": "UserId",
+        "type": "User",
+        "member": "ExternalIds.Issuer",
+        "vpc": false,
+        "refused": true
       }
     },
     "organizations:AttachPolicy": {

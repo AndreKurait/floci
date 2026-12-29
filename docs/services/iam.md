@@ -7039,6 +7039,11 @@ floci populates:
   `tools/aws/fetch_organizations_conditions.py` vendors the
   [Organizations guide's](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_permissions_overview.html)
   words on it into `tools/aws/sources/organizations-condition-keys.json`.
+- `identitystore:PrimaryRegion`, the primary Region of the identity store a request names, and
+  `identitystore:UserExternalIdIssuers` and `identitystore:GroupExternalIdIssuers`, the issuers of the external
+  identifiers of the user or the group it names ([Identity Store](identitystore.md)).
+  `tools/aws/fetch_identitystore_conditions.py` vendors the rows of the Service Authorization Reference and the form of
+  an issuer in AWS's managed policy into `tools/aws/sources/identitystore-condition-keys.json`.
 - `redshift-data:statement-owner-iam-userid` and `redshift-data:session-owner-iam-userid`, the `aws:userid` of whoever
   submitted the statement or opened the session a request to the Amazon Redshift Data API names, and the caller's own on
   a request for what is the caller's ([Redshift Data](redshift-data.md#whose-a-statement-is)).

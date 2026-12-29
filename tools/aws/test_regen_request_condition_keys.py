@@ -4562,6 +4562,24 @@ def test_a_key_that_is_its_caller_is_read_from_the_record_only_where_a_request_m
         r.caller_user_keys(asked, None)
 
 
+def test_a_request_on_an_identity_store_a_user_or_a_group_has_its_region_and_issuers():
+    document = json.loads(OUTPUT.read_text())
+    named = document["namedRecordKeys"]
+    region = {"identitystore:PrimaryRegion": {"names": "IdentityStoreId", "type": "Identitystore",
+                                              "member": "PrimaryRegion", "vpc": False, "refused": True}}
+    assert named["identitystore:CreateUser"] == named["identitystore:ListGroups"] == region
+    for kind in ("User", "Group"):
+        issuers = {f"identitystore:{kind}ExternalIdIssuers": {
+            "names": f"{kind}Id", "type": kind, "member": "ExternalIds.Issuer", "vpc": False, "refused": True}}
+        for verb in ("Delete", "Describe", "Update"):
+            assert named[f"identitystore:{verb}{kind}"] == region | issuers
+    assert not any("ReservedUserId" in key for keys in named.values() for key in keys)
+    for action in ("identitystore:UpdateUser", "identitystore:CreateGroup"):
+        unread = {other: read for other, read in named.items() if other != action}
+        assert any("does not give the identitystore keys" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+
+
 def test_a_request_on_a_statement_or_a_session_of_the_data_api_has_whose_it_is():
     document = json.loads(OUTPUT.read_text())
     statement, session = "redshift-data:statement-owner-iam-userid", "redshift-data:session-owner-iam-userid"

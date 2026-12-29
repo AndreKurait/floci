@@ -7,8 +7,10 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -59,6 +61,35 @@ public class IdentityStoreStoredResourceArns implements StoredResourceArns {
         String storeId = names.getFirst();
         return ssoAdmin.identityStoreOwner(storeId).map(owner -> RequestResources.idArn(namespace(), type, storeId,
                 regions.partitionForRegion(region), region, owner));
+    }
+
+    /**
+     * The primary Region of the identity store a request names, or the issuers of the external identifiers of the
+     * user or the group it names. An issuer is given as AWS's managed policy
+     * {@code AWSIdentityCenterExternalManagementPolicy} names one, by the ARN of the identity store with
+     * {@code /provisioningtenant/} and the issuer after it. They are unknown to an update that changes them: no page
+     * says whether the key has those before it or after it.
+     */
+    @Override
+    public Optional<List<String>> recordedOf(String type, String name, String member, JsonNode request,
+                                             String region) {
+        String id = name.substring(name.lastIndexOf('/') + 1);
+        JsonNode operations = request.get("Operations");
+        return switch (type) {
+            case "User" -> identityStore.findUser(id).map(user -> issuerArns(user.identityStoreId(),
+                    identityStore.externalIdIssuers(user.attributes(), operations, true), region))
+                    .orElse(Optional.of(List.of()));
+            case "Group" -> identityStore.findGroup(id).map(group -> issuerArns(group.identityStoreId(),
+                    identityStore.externalIdIssuers(group.attributes(), operations, false), region))
+                    .orElse(Optional.of(List.of()));
+            default -> Optional.of(ssoAdmin.instanceOfIdentityStore(id).map(SsoInstance::primaryRegion).stream()
+                    .toList());
+        };
+    }
+
+    private Optional<List<String>> issuerArns(String storeId, Optional<List<String>> issuers, String region) {
+        String store = ssoAdmin.identityStoreArn(storeId, regions.getAccountId(), region);
+        return issuers.map(known -> known.stream().map(issuer -> store + "/provisioningtenant/" + issuer).toList());
     }
 
     /**

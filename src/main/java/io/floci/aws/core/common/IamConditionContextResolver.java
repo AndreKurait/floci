@@ -1485,7 +1485,7 @@ public class IamConditionContextResolver {
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
-            case "glue", "organizations", "redshift-data" -> namedRecordContext(action, ctx);
+            case "glue", "identitystore", "organizations", "redshift-data" -> namedRecordContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
@@ -4751,7 +4751,8 @@ public class IamConditionContextResolver {
      * resource the request names doesn't exist, or a subnet whose VPC it holds: the service takes such a request, and
      * what it will use is then decided by whoever makes that resource. Where the service refuses such a request, the
      * key has no value ({@code organizations:PolicyType}, the type of the policy a request names;
-     * {@code redshift-data:statement-owner-iam-userid}, who submitted the statement it names).
+     * {@code redshift-data:statement-owner-iam-userid}, who submitted the statement it names), and is unknown where
+     * the request changes what it holds ({@code identitystore:UserExternalIdIssuers} on an update of them).
      */
     private Map<String, List<String>> namedRecordConditions(String action, JsonNode body, String region,
                                                             String accountId) {
@@ -4768,10 +4769,11 @@ public class IamConditionContextResolver {
             boolean known = true;
             for (String name : new LinkedHashSet<>(bodyValues(named.names(), body))) {
                 if (named.refused()) {
-                    values.addAll(RequestScopes.callInAccount(accountId, region, () -> stored.stream()
-                            .map(reader -> reader.find(named.type(), List.of(name), region)
-                                    .flatMap(found -> reader.recorded(found, named.member())))
-                            .flatMap(Optional::stream).toList()));
+                    List<Optional<List<String>>> held = RequestScopes.callInAccount(accountId, region,
+                            () -> stored.stream().map(reader -> reader.recordedOf(named.type(), name, named.member(),
+                                    body, region)).toList());
+                    known &= held.stream().allMatch(Optional::isPresent);
+                    held.stream().flatMap(Optional::stream).forEach(values::addAll);
                     continue;
                 }
                 String arn = RequestResources.idArn(namespace, named.type(), name,
