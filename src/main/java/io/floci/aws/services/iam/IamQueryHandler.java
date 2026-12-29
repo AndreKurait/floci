@@ -1623,7 +1623,7 @@ public class IamQueryHandler {
                 getParam(params, "Description"),
                 getIntParam(params, "MaxSessionDuration", 0),
                 getOptionalIntParam(params, "MaxSigninSessionDuration"),
-                getBooleanParam(params, "ResetMaxSigninSessionDuration", false), null);
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 

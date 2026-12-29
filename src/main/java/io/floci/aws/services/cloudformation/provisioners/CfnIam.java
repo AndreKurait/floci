@@ -82,8 +82,8 @@ public class CfnIam {
                 tags, permissionsBoundary);
     }
 
-    IamRole updateRole(String roleName, String description, int maxSessionDuration, String expectedRoleId) {
-        return updateRole(roleName, description, maxSessionDuration, null, false, expectedRoleId);
+    IamRole updateRole(String roleName, String description, int maxSessionDuration) {
+        return updateRole(roleName, description, maxSessionDuration, null, false);
     }
 
     /**
@@ -91,11 +91,10 @@ public class CfnIam {
      * {@code resetMaxSigninSessionDuration} takes it off the role; with neither the limit stays as it is.
      */
     IamRole updateRole(String roleName, String description, int maxSessionDuration, Integer maxSigninSessionDuration,
-                       boolean resetMaxSigninSessionDuration, String expectedRoleId) {
+                       boolean resetMaxSigninSessionDuration) {
         if (access.enforces()) {
             IamRole role = iam.getRole(roleName);
-            if (role.getRoleId().equals(expectedRoleId)
-                    && (description == null || description.equals(Objects.requireNonNullElse(role.getDescription(), "")))
+            if ((description == null || description.equals(Objects.requireNonNullElse(role.getDescription(), "")))
                     && (maxSessionDuration <= 0 || maxSessionDuration == role.getMaxSessionDuration())
                     && sameSigninLimit(role, maxSigninSessionDuration, resetMaxSigninSessionDuration)) {
                 return role;
@@ -106,14 +105,14 @@ public class CfnIam {
                         : Integer.toString(maxSigninSessionDuration),
                 "ResetMaxSigninSessionDuration", resetMaxSigninSessionDuration ? "true" : null));
         return iam.updateRole(roleName, description, maxSessionDuration, maxSigninSessionDuration,
-                resetMaxSigninSessionDuration, expectedRoleId);
+                resetMaxSigninSessionDuration);
     }
 
     /** Puts back the description that an update of a role replaced, or takes the update's away where it had none. */
-    IamRole restoreRoleDescription(String roleName, String description, String expectedRoleId) {
+    IamRole restoreRoleDescription(String roleName, String description) {
         access.requireIam("iam:UpdateRole", form("RoleName", roleName,
                 "Description", Objects.requireNonNullElse(description, "")));
-        return iam.restoreRoleDescription(roleName, description, expectedRoleId);
+        return iam.restoreRoleDescription(roleName, description);
     }
 
     private static boolean sameSigninLimit(IamRole role, Integer limit, boolean reset) {
@@ -124,41 +123,40 @@ public class CfnIam {
     }
 
     /** Updates the trust policy and answers it as the role holds it then. */
-    String updateAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
+    String updateAssumeRolePolicy(String roleName, String document) {
         if (access.enforces()) {
             IamRole role = iam.getRole(roleName);
-            if (role.getRoleId().equals(expectedRoleId)
-                    && sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
+            if (sameJson(document, iam.renderAssumeRolePolicy(role.getAssumeRolePolicyDocument()))) {
                 return role.getAssumeRolePolicyDocument();
             }
         }
         requireTrustUpdate(roleName, document);
-        return iam.updateAssumeRolePolicy(roleName, document, expectedRoleId);
+        return iam.updateAssumeRolePolicy(roleName, document);
     }
 
-    void restoreAssumeRolePolicy(String roleName, String document, String expectedRoleId) {
+    void restoreAssumeRolePolicy(String roleName, String document) {
         if (access.enforces()) {
             IamRole role = iam.getRole(roleName);
-            if (role.getRoleId().equals(expectedRoleId) && document.equals(role.getAssumeRolePolicyDocument())) {
+            if (document.equals(role.getAssumeRolePolicyDocument())) {
                 return;
             }
         }
         requireTrustUpdate(roleName, document);
-        iam.restoreAssumeRolePolicy(roleName, document, expectedRoleId);
+        iam.restoreAssumeRolePolicy(roleName, document);
     }
 
     private void requireTrustUpdate(String roleName, String document) {
         access.requireIam("iam:UpdateAssumeRolePolicy", form("RoleName", roleName, "PolicyDocument", document));
     }
 
-    void putRolePermissionsBoundary(String roleName, String policyArn, String expectedRoleId) {
+    void putRolePermissionsBoundary(String roleName, String policyArn) {
         requireRoleBoundaryWrite(roleName, policyArn);
-        iam.putRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
+        iam.putRolePermissionsBoundary(roleName, policyArn);
     }
 
-    void restoreRolePermissionsBoundary(String roleName, String policyArn, String expectedRoleId) {
+    void restoreRolePermissionsBoundary(String roleName, String policyArn) {
         requireRoleBoundaryWrite(roleName, policyArn);
-        iam.restoreRolePermissionsBoundary(roleName, policyArn, expectedRoleId);
+        iam.restoreRolePermissionsBoundary(roleName, policyArn);
     }
 
     private void requireRoleBoundaryWrite(String roleName, String policyArn) {
@@ -166,9 +164,9 @@ public class CfnIam {
                 form("RoleName", roleName, "PermissionsBoundary", policyArn));
     }
 
-    void deleteRolePermissionsBoundary(String roleName, String expectedRoleId) {
+    void deleteRolePermissionsBoundary(String roleName) {
         access.requireIam("iam:DeleteRolePermissionsBoundary", form("RoleName", roleName));
-        iam.deleteRolePermissionsBoundary(roleName, expectedRoleId);
+        iam.deleteRolePermissionsBoundary(roleName);
     }
 
     void tagRole(String roleName, Map<String, String> tags) {
@@ -233,7 +231,7 @@ public class CfnIam {
 
     InlinePolicyChange putRolePolicyWithRollback(String roleName, String policyName, String document) {
         if (holdsRolePolicy(roleName, policyName, document)) {
-            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, 0, NOTHING_TO_UNDO);
         }
         requirePut("Role", roleName, policyName, document);
         return checkedUndo("Role", roleName, policyName,
@@ -263,10 +261,9 @@ public class CfnIam {
         return held(() -> iam.getRolePolicy(roleName, policyName));
     }
 
-    /** Deletes a role, but not another one that has taken its name when {@code expectedRoleId} is given. */
-    void deleteRole(String roleName, String expectedRoleId) {
+    void deleteRole(String roleName) {
         access.requireIam("iam:DeleteRole", form("RoleName", roleName));
-        iam.deleteRole(roleName, expectedRoleId);
+        iam.deleteRole(roleName);
     }
 
     IamRole createServiceLinkedRole(String serviceName, String customSuffix, String description) {
@@ -276,22 +273,15 @@ public class CfnIam {
     }
 
     void deleteServiceLinkedRoleIfPresent(String roleName) {
-        if (requireServiceLinkedDelete(roleName, null)) {
+        if (requireServiceLinkedDelete(roleName)) {
             iam.deleteServiceLinkedRoleIfPresent(roleName);
         }
     }
 
-    void deleteServiceLinkedRoleIfPresent(String roleName, String expectedRoleId) {
-        if (requireServiceLinkedDelete(roleName, expectedRoleId)) {
-            iam.deleteServiceLinkedRoleIfPresent(roleName, expectedRoleId);
-        }
-    }
-
     /** False where there is no such role to delete, which needs no permission. */
-    private boolean requireServiceLinkedDelete(String roleName, String expectedRoleId) {
+    private boolean requireServiceLinkedDelete(String roleName) {
         if (access.enforces()) {
-            Optional<IamRole> role = held(() -> iam.getRole(roleName)).filter(IamRole::isServiceLinkedRole)
-                    .filter(found -> expectedRoleId == null || expectedRoleId.equals(found.getRoleId()));
+            Optional<IamRole> role = held(() -> iam.getRole(roleName)).filter(IamRole::isServiceLinkedRole);
             if (role.isEmpty()) {
                 return false;
             }
@@ -312,19 +302,19 @@ public class CfnIam {
         return iam.createUser(userName, path, permissionsBoundary);
     }
 
-    void updateUser(String userName, String newPath, String expectedUserId) {
+    void updateUser(String userName, String newPath) {
         access.requireIam("iam:UpdateUser", form("UserName", userName, "NewPath", newPath));
-        iam.updateUser(userName, null, newPath, expectedUserId);
+        iam.updateUser(userName, null, newPath);
     }
 
-    void putUserPermissionsBoundary(String userName, String policyArn, String expectedUserId) {
+    void putUserPermissionsBoundary(String userName, String policyArn) {
         requireUserBoundaryWrite(userName, policyArn);
-        iam.putUserPermissionsBoundary(userName, policyArn, expectedUserId);
+        iam.putUserPermissionsBoundary(userName, policyArn);
     }
 
-    void restoreUserPermissionsBoundary(String userName, String policyArn, String expectedUserId) {
+    void restoreUserPermissionsBoundary(String userName, String policyArn) {
         requireUserBoundaryWrite(userName, policyArn);
-        iam.restoreUserPermissionsBoundary(userName, policyArn, expectedUserId);
+        iam.restoreUserPermissionsBoundary(userName, policyArn);
     }
 
     private void requireUserBoundaryWrite(String userName, String policyArn) {
@@ -332,9 +322,9 @@ public class CfnIam {
                 form("UserName", userName, "PermissionsBoundary", policyArn));
     }
 
-    void deleteUserPermissionsBoundary(String userName, String expectedUserId) {
+    void deleteUserPermissionsBoundary(String userName) {
         access.requireIam("iam:DeleteUserPermissionsBoundary", form("UserName", userName));
-        iam.deleteUserPermissionsBoundary(userName, expectedUserId);
+        iam.deleteUserPermissionsBoundary(userName);
     }
 
     void tagUser(String userName, Map<String, String> tags) {
@@ -413,7 +403,7 @@ public class CfnIam {
 
     InlinePolicyChange putUserPolicyWithRollback(String userName, String policyName, String document) {
         if (holdsUserPolicy(userName, policyName, document)) {
-            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, 0, NOTHING_TO_UNDO);
         }
         requirePut("User", userName, policyName, document);
         return checkedUndo("User", userName, policyName,
@@ -562,7 +552,7 @@ public class CfnIam {
 
     InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {
         if (holdsGroupPolicy(groupName, policyName, document)) {
-            return new InlinePolicyChange(document, null, 0, NOTHING_TO_UNDO);
+            return new InlinePolicyChange(document, 0, NOTHING_TO_UNDO);
         }
         requirePut("Group", groupName, policyName, document);
         return checkedUndo("Group", groupName, policyName,
@@ -833,9 +823,9 @@ public class CfnIam {
         return iam.getRole(roleName);
     }
 
-    /** {@link IamService#withVerifiedRole}: what {@code operation} calls here is checked as it is outside. */
-    <T> T withVerifiedRole(String roleName, String expectedRoleId, Function<IamRole, T> operation) {
-        return iam.withVerifiedRole(roleName, expectedRoleId, operation);
+    /** {@link IamService#withRole}: what {@code operation} calls here is checked as it is outside. */
+    <T> T withRole(String roleName, Function<IamRole, T> operation) {
+        return iam.withRole(roleName, operation);
     }
 
     List<IamRole> listRoles(String pathPrefix) {
@@ -850,9 +840,9 @@ public class CfnIam {
         return iam.getUser(userName);
     }
 
-    /** {@link IamService#withVerifiedUser}, whose calls are checked as those of {@link #withVerifiedRole} are. */
-    <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
-        return iam.withVerifiedUser(userName, expectedUserId, operation);
+    /** {@link IamService#withUser}, whose calls are checked as those of {@link #withRole} are. */
+    <T> T withUser(String userName, Function<IamUser, T> operation) {
+        return iam.withUser(userName, operation);
     }
 
     List<IamUser> listUsers(String pathPrefix) {
@@ -875,11 +865,6 @@ public class CfnIam {
         return iam.getGroup(groupName);
     }
 
-    /** The group with this ID under the name it has now; see {@link IamService#getGroupById}. */
-    IamGroup getGroupById(String groupId, String groupName) {
-        return iam.getGroupById(groupId, groupName);
-    }
-
     List<IamGroup> listGroupsForUser(String userName) {
         return iam.listGroupsForUser(userName);
     }
@@ -894,10 +879,6 @@ public class CfnIam {
 
     String canonicalPolicyArn(String policyArn) {
         return iam.canonicalPolicyArn(policyArn);
-    }
-
-    Optional<String> getCustomerPolicyId(String policyArn) {
-        return iam.customerPolicyId(policyArn);
     }
 
     PolicyVersion getPolicyVersion(String policyArn, String versionId) {
@@ -945,11 +926,16 @@ public class CfnIam {
         access.requireIam("iam:Delete" + kind + "Policy", form(kind + "Name", principal, "PolicyName", policyName));
     }
 
+    /** False for a change that found the principal with the document already, and so wrote and measured nothing. */
+    static boolean written(InlinePolicyChange change) {
+        return change.rollback() != NOTHING_TO_UNDO;
+    }
+
     /** {@code change} with an undo that asks for the request it stands for: a put of the earlier document, or a delete. */
     private InlinePolicyChange checkedUndo(String kind, String principal, String policyName,
                                            InlinePolicyChange change) {
         String previous = change.previousDocument();
-        return new InlinePolicyChange(previous, change.principalId(), change.previousSize(), () -> {
+        return new InlinePolicyChange(previous, change.previousSize(), () -> {
             if (previous == null) {
                 access.requireIam("iam:Delete" + kind + "Policy",
                         form(kind + "Name", principal, "PolicyName", policyName));

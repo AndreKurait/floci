@@ -232,7 +232,7 @@ class IamTrustPrincipalBindingTest {
     }
 
     @Test
-    void rawRestorationKeepsHistoricalPoliciesAndChecksTheTargetId() {
+    void rawRestorationKeepsHistoricalPoliciesAndGoesToTheRoleOfTheName() {
         IamService iam = memory();
         IamRole target = role(iam, "target", trust(ROOT));
         IamRole live = role(iam, "live", trust(ROOT));
@@ -240,20 +240,18 @@ class IamTrustPrincipalBindingTest {
         for (String historical : List.of("historical non-json", trust("AROASTALE"),
                 trust("arn:aws:iam::" + ACCOUNT + ":role/deleted"),
                 trust(live.getRoleId()) + " {}", trust(live.getRoleId()) + " trailing-garbage")) {
-            iam.restoreAssumeRolePolicy("target", historical, target.getRoleId());
+            iam.restoreAssumeRolePolicy("target", historical);
             assertEquals(historical, target.getAssumeRolePolicyDocument());
             assertEquals(historical, iam.renderAssumeRolePolicy(historical));
         }
         String before = target.getAssumeRolePolicyDocument();
         malformed(assertThrows(AwsException.class,
-                () -> iam.updateAssumeRolePolicy("target", trust("AROASTALE"), target.getRoleId())), "AROASTALE");
+                () -> iam.updateAssumeRolePolicy("target", trust("AROASTALE"))), "AROASTALE");
         assertEquals(before, target.getAssumeRolePolicyDocument());
         iam.deleteRole("target");
         IamRole replacement = role(iam, "target", trust(ROOT));
-        AwsException error = assertThrows(AwsException.class,
-                () -> iam.restoreAssumeRolePolicy("target", before, target.getRoleId()));
-        assertEquals("EntityAlreadyExists", error.getErrorCode());
-        assertEquals(trust(ROOT), replacement.getAssumeRolePolicyDocument());
+        iam.restoreAssumeRolePolicy("target", before);
+        assertEquals(before, replacement.getAssumeRolePolicyDocument());
     }
 
     @Test

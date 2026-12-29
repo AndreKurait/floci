@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AccountResolver;
@@ -1315,18 +1316,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void updateUser(String userName, String newUserName, String newPath) {
-        updateUser(userName, newUserName, newPath, null);
-    }
-
-    /**
-     * Same as {@link #updateUser(String, String, String)}, but verifies {@code expectedUserId}
-     * against the resolved user's immutable ID before applying the update, atomically with the
-     * name-based lookup.
-     */
-    public void updateUser(String userName, String newUserName, String newPath, String expectedUserId) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            requireSameUser(user, userName, expectedUserId);
             if (newUserName != null && !newUserName.equals(userName)) {
                 boolean nameTaken = resourcesInCurrentAccount(users)
                         .filter(existing -> !existing.getUserId().equals(user.getUserId()))
@@ -1414,14 +1405,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Runs several changes to one user as one step, as {@link #withVerifiedRole} does for a role. A
+     * Runs several changes to the user of this name as one step, as {@link #withRole} does for a role. A
      * group cannot be recreated and the user's tags cannot change in between either.
      */
-    public <T> T withVerifiedUser(String userName, String expectedUserId, Function<IamUser, T> operation) {
+    public <T> T withUser(String userName, Function<IamUser, T> operation) {
         synchronized (resourceNameLock) {
-            IamUser user = getUser(userName);
-            requireSameUser(user, userName, expectedUserId);
-            return operation.apply(user);
+            return operation.apply(getUser(userName));
         }
     }
 
@@ -1467,15 +1456,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public IamGroup getGroup(String groupName) {
         return groups.get(groupName).orElseThrow(() -> groupNotFound(groupName));
-    }
-
-    /**
-     * The group with this ID, whatever its name is now. {@code groupName} is the name it was known by, for
-     * the error when it is gone; another group that took that name since is not returned.
-     */
-    public IamGroup getGroupById(String groupId, String groupName) {
-        return groups.scan(k -> true).stream().filter(group -> group.getGroupId().equals(groupId))
-                .findFirst().orElseThrow(() -> groupNotFound(groupName));
     }
 
     private static AwsException groupNotFound(String groupName) {
@@ -1712,6 +1692,39 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             roles.put(roleName, role);
             LOG.infov("Created IAM role: {0}", roleName);
             return role;
+        }
+    }
+
+    /**
+     * Creates a role IAM Identity Center makes, as its service-linked role does (its guide allows it
+     * {@code iam:CreateRole} on such a role), and marks it Identity Center's: the one kind of role
+     * {@link IdentityCenterRoles} refuses the account changes to. Its name is the prefix and its path starts with the
+     * path the guide gives Identity Center's roles ({@link IdentityCenterRoles#madeWith}), each followed by what
+     * Identity Center adds to it.
+     */
+    public IamRole createIdentityCenterRole(String nameSuffix, String subPath, String assumeRolePolicyDocument) {
+        IdentityCenterRoles.Reserved reserved = IdentityCenterRoles.madeWith();
+        String roleName = reserved.namePrefix() + nameSuffix;
+        synchronized (resourceNameLock) {
+            IamRole role = createRole(roleName, reserved.path() + subPath, assumeRolePolicyDocument, null, 0, null);
+            role.setIdentityCenterRole(true);
+            roles.put(roleName, role);
+            return role;
+        }
+    }
+
+    /**
+     * Marks the role Identity Center made before its roles were marked, the one of that name with the ID its
+     * provisioning recorded, and answers it; none where another role has the name since.
+     */
+    public Optional<IamRole> markIdentityCenterRole(String roleName, String roleId) {
+        synchronized (resourceNameLock) {
+            return roles.get(roleName).filter(role -> role.getRoleId().equals(roleId)).map(role -> {
+                IamRole marked = new IamRole(role);
+                marked.setIdentityCenterRole(true);
+                roles.put(roleName, marked);
+                return marked;
+            });
         }
     }
 
@@ -2103,6 +2116,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Refuses {@code operation} on a role IAM Identity Center made, as its guide says IAM answers a change to one
+     * ({@link IdentityCenterRoles}), then on a service-linked role as {@link #requireNotServiceLinked} does.
+     */
+    private static void requireModifiable(IamRole role, String roleName, String operation) {
+        IdentityCenterRoles.refusal(operation, role).ifPresent(refusal -> {
+            throw refusal;
+        });
+        requireNotServiceLinked(role, roleName, operation);
+    }
+
+    /**
      * The one place the mark is tested, each caller naming the sentence its own site answers, so a
      * change to what counts as service-linked or to how it is refused is made once. The sentence is
      * built only once the mark is there, since the linked service is read off a path only such a
@@ -2121,23 +2145,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void deleteRole(String roleName) {
-        deleteRole(roleName, null);
+        deleteRole(roleName, true);
     }
 
     /**
-     * A service cleanup must not delete a different role that has since taken the name.
-     *
-     * <p>One dependency is named at a time, and which one comes first is part of what AWS was
+     * Deletes a role IAM Identity Center made, as Identity Center does through its service-linked role, which its guide
+     * allows {@code iam:DeleteRole} on such a role: the account's own DeleteRole refuses one
+     * ({@link IdentityCenterRoles}).
+     */
+    public void deleteIdentityCenterRole(String roleName) {
+        deleteRole(roleName, false);
+    }
+
+    /**
+     * One dependency is named at a time, and which one comes first is part of what AWS was
      * recorded answering: a role both held by an instance profile and carrying attached policies
      * is refused for the profile. Attached policies ahead of inline ones is the order
      * {@link #deleteUser} already answers; which of those two AWS reports first is not recorded.
      */
-    public void deleteRole(String roleName, String expectedRoleId) {
+    private void deleteRole(String roleName, boolean byTheAccount) {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName, "DeleteRole");
+            if (byTheAccount) {
+                requireModifiable(role, roleName, "DeleteRole");
+            } else {
+                requireNotServiceLinked(role, roleName, "DeleteRole");
+            }
             if (heldByAnInstanceProfile(roleName)) {
                 throw new AwsException("DeleteConflict", MUST_REMOVE_PROFILE_ROLES_FIRST, 409);
             }
@@ -2163,7 +2197,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Refuses up front what {@link #deleteRole} refuses for an instance profile. A caller that
      * clears a role's own policies before deleting it asks first: otherwise a role held by a
      * profile it does not own is stripped of its permissions and then cannot be deleted, which
-     * leaves it live and weaker than it was. Outside {@link #withVerifiedRole} the pairing can still
+     * leaves it live and weaker than it was. Outside {@link #withRole} the pairing can still
      * be made after this answers, and such a caller is no worse off then than it was before the
      * delete checked at all.
      */
@@ -2379,14 +2413,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * is, and the find and the delete share the lock, so a role deleted in between is not an error.
      */
     public void deleteServiceLinkedRoleIfPresent(String roleName) {
-        deleteServiceLinkedRoleIfPresent(roleName, null);
-    }
-
-    /** A later role with the same name does not belong to the original owner. */
-    public void deleteServiceLinkedRoleIfPresent(String roleName, String expectedRoleId) {
         synchronized (resourceNameLock) {
-            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole)
-                    .filter(role -> expectedRoleId == null || expectedRoleId.equals(role.getRoleId())).isPresent()) {
+            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole).isPresent()) {
                 deleteServiceLinkedRole(roleName);
             }
         }
@@ -2480,12 +2508,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * request carrying both is refused whole, before the description is written.
      */
     public IamRole updateRole(String roleName, String description, int maxSessionDuration) {
-        return updateRole(roleName, description, maxSessionDuration, null);
-    }
-
-    /** Applies an update only to the verified role, even if another role has since taken its name. */
-    public IamRole updateRole(String roleName, String description, int maxSessionDuration, String expectedRoleId) {
-        return updateRole(roleName, description, maxSessionDuration, null, false, expectedRoleId);
+        return updateRole(roleName, description, maxSessionDuration, null, false);
     }
 
     /**
@@ -2495,13 +2518,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * limit is held back from a service-linked role like the session duration.
      */
     public IamRole updateRole(String roleName, String description, int maxSessionDuration,
-                              Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration,
-                              String expectedRoleId) {
+                              Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        return updateRole("UpdateRole", roleName, description, maxSessionDuration, maxSigninSessionDuration,
+                resetMaxSigninSessionDuration);
+    }
+
+    private IamRole updateRole(String operation, String roleName, String description, int maxSessionDuration,
+                               Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
         validateRoleName(roleName);
         validateRoleDescription(description);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
+            IdentityCenterRoles.refusal(operation, role).ifPresent(refusal -> {
+                throw refusal;
+            });
             if (maxSessionDuration > 0 || maxSigninSessionDuration != null || resetMaxSigninSessionDuration) {
                 requireNotServiceLinked(role, roleName, "UpdateRole");
             }
@@ -2523,13 +2553,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Runs several changes to one role as one step: the role is verified by its ID, and neither it
-     * nor a policy can be deleted and recreated under the same name until {@code operation} returns.
+     * Runs several changes to the role of this name as one step: neither it nor a policy can be deleted
+     * and recreated under the same name until {@code operation} returns.
      */
-    public <T> T withVerifiedRole(String roleName, String expectedRoleId, Function<IamRole, T> operation) {
+    public <T> T withRole(String roleName, Function<IamRole, T> operation) {
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
             return operation.apply(role);
         }
     }
@@ -2542,47 +2571,36 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code arn:aws:iam::*:role/aws-service-role/*} for editing the description of one.
      */
     public IamRole updateRoleDescription(String roleName, String description) {
-        return updateRole(roleName, description, 0);
+        return updateRole("UpdateRoleDescription", roleName, description, 0, null, false);
     }
 
     /**
-     * Gives the verified role the description it had before an update, none where {@code description} is null.
+     * Gives the role the description it had before an update, none where {@code description} is null.
      * UpdateRole can only empty a description, so this serves the undo of an update alone.
      */
-    public IamRole restoreRoleDescription(String roleName, String description, String expectedRoleId) {
+    public IamRole restoreRoleDescription(String roleName, String description) {
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
             role.setDescription(description);
             roles.put(roleName, role);
             return role;
         }
     }
 
-    public void updateAssumeRolePolicy(String roleName, String policyDocument) {
+    /** Answers the document as the role holds it, its principals bound to their IDs. */
+    public String updateAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
         requireTrustPolicyWithinQuota(policyDocument);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName, "UpdateAssumeRolePolicy");
+            requireModifiable(role, roleName, "UpdateAssumeRolePolicy");
             String boundTrust = bindTrustPolicy(policyDocument,
                     AwsArnUtils.partitionOrDefault(role.getArn(), regionResolver.getPartition()));
             commitField(roles, roleName, role, IamRole::getAssumeRolePolicyDocument,
                     IamRole::setAssumeRolePolicyDocument, boundTrust);
+            return boundTrust;
         }
-    }
-
-    /**
-     * Same as {@link #updateAssumeRolePolicy(String, String)}, but verifies {@code expectedRoleId}
-     * against the resolved role's immutable ID before applying the update, atomically with the
-     * name-based lookup. For callers (e.g. CloudFormation role adoption) that already verified role
-     * identity by ID earlier: without this, a role deleted and recreated under the same name between
-     * that check and this call would silently receive the update meant for the original role.
-     * Answers the document as the role holds it, its principals bound to their IDs.
-     */
-    public String updateAssumeRolePolicy(String roleName, String policyDocument, String expectedRoleId) {
-        return updateAssumeRolePolicy(roleName, policyDocument, expectedRoleId, true);
     }
 
     /**
@@ -2593,27 +2611,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * roll back. A new write is held to the reading; putting an old one back is
      * not, which is the same rule as reading a stored document exactly as it was.
      */
-    public void restoreAssumeRolePolicy(String roleName, String policyDocument, String expectedRoleId) {
-        updateAssumeRolePolicy(roleName, policyDocument, expectedRoleId, false);
-    }
-
-    private String updateAssumeRolePolicy(String roleName, String policyDocument, String expectedRoleId,
-                                          boolean heldToBeingAPolicy) {
+    public void restoreAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
-        if (heldToBeingAPolicy) {
-            IamPolicyDocuments.checkTrustPolicy(policyDocument);
-            requireTrustPolicyWithinQuota(policyDocument);
-        }
         synchronized (resourceNameLock) {
-            IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
-            String boundTrust = heldToBeingAPolicy
-                    ? bindTrustPolicy(policyDocument,
-                            AwsArnUtils.partitionOrDefault(role.getArn(), regionResolver.getPartition()))
-                    : policyDocument;
-            commitField(roles, roleName, role, IamRole::getAssumeRolePolicyDocument,
-                    IamRole::setAssumeRolePolicyDocument, boundTrust);
-            return boundTrust;
+            commitField(roles, roleName, getRole(roleName), IamRole::getAssumeRolePolicyDocument,
+                    IamRole::setAssumeRolePolicyDocument, policyDocument);
         }
     }
 
@@ -2673,16 +2675,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** Resolves known policy identity without attachment counts, retaining an unresolved ARN as given. */
     public String canonicalPolicyArn(String policyArn) {
         return resolvePolicy(policyArn).map(IamPolicy::getArn).orElse(policyArn);
-    }
-
-    /**
-     * The immutable ID of the customer managed policy {@code policyArn} names now, which tells it
-     * from one deleted and recreated under the same ARN. Empty for an ARN that names none and for an
-     * AWS managed policy, which nobody can recreate and whose ID Floci makes anew at every start.
-     */
-    public Optional<String> customerPolicyId(String policyArn) {
-        return AwsManagedPolicies.isManagedPolicyArn(policyArn)
-                ? Optional.empty() : resolvePolicy(policyArn).map(IamPolicy::getPolicyId);
     }
 
     public IamPolicy getPolicy(String policyArn) {
@@ -3496,7 +3488,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName, "AttachRolePolicy");
+            requireModifiable(role, roleName, "AttachRolePolicy");
             IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.ROLE);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
                 List<String> next = new ArrayList<>(role.getAttachedPolicyArns());
@@ -3512,7 +3504,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName, "DetachRolePolicy");
+            requireModifiable(role, roleName, "DetachRolePolicy");
             String canonicalArn = canonicalPolicyArn(policyArn);
             List<String> next = new ArrayList<>(role.getAttachedPolicyArns());
             if (!next.remove(canonicalArn)) {
@@ -3603,12 +3595,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /** Reprovisions a service-managed role only after the complete desired policy set validates. */
-    public void replaceRolePolicies(String roleName, String expectedRoleId, List<String> policyArns,
-                                    Map<String, String> inlinePolicies, String boundaryArn, int maxSessionDuration) {
+    public void replaceRolePolicies(String roleName, List<String> policyArns, Map<String, String> inlinePolicies,
+                                    String boundaryArn, int maxSessionDuration) {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
             requireNotServiceLinked(role, roleName, null);
             // These are attachments, so they read with the attach family rather than with the
             // default: a replacement that cannot find one of them is the same answer an attach
@@ -3804,7 +3795,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName, "PutRolePolicy");
+            requireModifiable(role, roleName, "PutRolePolicy");
             if (heldToBeingAPolicy) {
                 IamPolicyDocuments.checkInlinePolicy(policyDocument);
             }
@@ -3891,16 +3882,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 inlinePolicyOwners.remove(key);
                 InlinePolicyOwner owner = new InlinePolicyOwner(key);
                 inlinePolicyOwners.put(key, new WeakReference<>(owner));
-                return new InlinePolicyChange(previousDocument, principalId, previousSize, () -> {
+                return new InlinePolicyChange(previousDocument, previousSize, () -> {
                     synchronized (resourceNameLock) {
                         if (!account.equals(regionResolver.getAccountId())) {
                             throw inlinePolicyRollbackConflict(principal, policyName);
                         }
                         T current = store.get(principal).orElseThrow(() ->
                                 inlinePolicyRollbackConflict(principal, policyName));
-                        if (!Objects.equals(principalId, identity.apply(current))) {
-                            throw inlinePolicyRollbackConflict(principal, policyName);
-                        }
                         Map<String, String> currentPolicies = policies.apply(current);
                         synchronized (currentPolicies) {
                             if (inlinePolicyOwner(key) != owner
@@ -3982,21 +3970,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /** {@code previousSize} counts every inline policy the principal had, as its quota does. */
-    public record InlinePolicyChange(String previousDocument, String principalId, long previousSize,
-                                     Runnable rollback) {}
+    public record InlinePolicyChange(String previousDocument, long previousSize, Runnable rollback) {}
 
     /**
      * An {@link InlinePolicyChange} a caller stored, for an undo after its {@code rollback} is gone.
-     * {@code refused} is one that {@code rollback} refused already, because of a later write.
+     * {@code refused} is one that {@code rollback} refused already, because of a later write. A change
+     * stored before the undo went by the principal's name holds its ID as well, which is not read.
      */
     @RegisterForReflection
-    public record StoredInlinePolicyChange(String principalId, String before, String after, long previousSize,
-                                           boolean refused) {}
+    @JsonIgnoreProperties("principalId")
+    public record StoredInlinePolicyChange(String before, String after, long previousSize, boolean refused) {}
 
     /**
-     * Undoes {@code change} while the policy is still the document the change left. A later write is kept
-     * and refused with ConcurrentModification. A policy that is as before already, one the change did not
-     * alter, and one added to a principal that is gone or was recreated since have nothing to undo.
+     * Undoes {@code change} on the principal of this name while the policy is still the document the change
+     * left. A later write is kept and refused with ConcurrentModification. A policy that is as before already,
+     * one the change did not alter, and one added to a principal that is gone since have nothing to undo.
      * As in {@link InlinePolicyChange}, a document saved before the quotas were enforced can return, as
      * long as the principal does not end up with more than it had. Without the room it fails with
      * LimitExceeded, and can be tried again once there is.
@@ -4030,14 +4018,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 return;
             }
             T current = lookup.get();
-            boolean recreated = !change.principalId().equals(identity.apply(current));
             Map<String, String> inlinePolicies = policies.apply(current);
             synchronized (inlinePolicies) {
                 String live = inlinePolicies.get(policyName);
-                if (recreated ? before == null : Objects.equals(before, live)) {
+                if (Objects.equals(before, live)) {
                     return;
                 }
-                if (recreated || change.refused() || !Objects.equals(change.after(), live)) {
+                if (change.refused() || !Objects.equals(change.after(), live)) {
                     throw inlinePolicyRollbackConflict(principal, policyName);
                 }
                 if (before != null && inlinePolicySize(inlinePolicies, policyName, before) > change.previousSize()) {
@@ -4051,7 +4038,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     restored.put(policyName, before);
                 }
                 commitInlinePolicies(store, principal, current, policies, publish, restored);
-                invalidateInlinePolicyOwner(kind, change.principalId(), policyName);
+                invalidateInlinePolicyOwner(kind, identity.apply(current), policyName);
             }
         }
     }
@@ -4108,7 +4095,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName, "DeleteRolePolicy");
+            requireModifiable(role, roleName, "DeleteRolePolicy");
             Map<String, String> next = new LinkedHashMap<>(role.getInlinePolicies());
             if (next.remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
@@ -4389,7 +4376,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             InstanceProfile profile = getInstanceProfile(instanceProfileName);
-            requireNotServiceLinked(getRole(roleName), roleName, "AddRoleToInstanceProfile");
+            requireModifiable(getRole(roleName), roleName, "AddRoleToInstanceProfile");
             List<String> roleNames = profile.getRoleNames();
             synchronized (roleNames) {
                 if (!roleNames.isEmpty()) {
@@ -4415,7 +4402,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             InstanceProfile profile = getInstanceProfile(instanceProfileName);
             // Tolerates an already-deleted role that the profile still lists, so guard only what
             // is still there; what the profile never held is a different case and AWS refuses it.
-            roles.get(roleName).ifPresent(role -> requireNotServiceLinked(role, roleName, "RemoveRoleFromInstanceProfile"));
+            roles.get(roleName).ifPresent(role -> requireModifiable(role, roleName, "RemoveRoleFromInstanceProfile"));
             List<String> roleNames = profile.getRoleNames();
             // Whether the pairing is there and the removal of it are one decision, taken on the
             // monitor the attach path holds, so a concurrent attach cannot land between them.
@@ -10137,31 +10124,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn) {
-        putUserPermissionsBoundary(userName, permissionsBoundaryArn, null);
-    }
-
-    /**
-     * Same as {@link #putUserPermissionsBoundary(String, String)}, but refuses the write if the user
-     * named here is no longer the one with {@code expectedUserId}, like
-     * {@link #updateUser(String, String, String, String)}. A null ID skips the check.
-     */
-    public void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId) {
-        putUserPermissionsBoundary(userName, permissionsBoundaryArn, expectedUserId, true);
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, true);
     }
 
     /**
      * Puts back the boundary the user had before a failed CloudFormation update, a policy AWS keeps for service-linked
      * roles among them: refused on the way back, it would leave the user without the cap it had.
      */
-    public void restoreUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId) {
-        putUserPermissionsBoundary(userName, permissionsBoundaryArn, expectedUserId, false);
+    public void restoreUserPermissionsBoundary(String userName, String permissionsBoundaryArn) {
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, false);
     }
 
-    private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn, String expectedUserId,
+    private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn,
                                             boolean heldToBeingAttachable) {
         synchronized (resourceNameLock) {
             IamUser user = boundaryUser(userName);
-            requireSameUser(user, userName, expectedUserId);
             String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
                     heldToBeingAttachable);
             commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
@@ -10177,14 +10154,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void deleteUserPermissionsBoundary(String userName) {
-        deleteUserPermissionsBoundary(userName, null);
-    }
-
-    /** ID-verified like {@link #putUserPermissionsBoundary(String, String, String)}. */
-    public void deleteUserPermissionsBoundary(String userName, String expectedUserId) {
         synchronized (resourceNameLock) {
             IamUser user = boundaryUser(userName);
-            requireSameUser(user, userName, expectedUserId);
             if (user.getPermissionsBoundaryArn() == null) {
                 throw noBoundary(user.getUserId());
             }
@@ -10195,30 +10166,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn) {
-        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, null);
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, true);
     }
 
-    /**
-     * Same as {@link #putRolePermissionsBoundary(String, String)}, but refuses the write if the role
-     * named here is no longer the one with {@code expectedRoleId}, like
-     * {@link #updateAssumeRolePolicy(String, String, String)}. A null ID skips the check.
-     */
-    public void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId) {
-        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, expectedRoleId, true);
+    /** Puts back the boundary a role had, like {@link #restoreUserPermissionsBoundary(String, String)}. */
+    public void restoreRolePermissionsBoundary(String roleName, String permissionsBoundaryArn) {
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, false);
     }
 
-    /** Puts back the boundary a role had, like {@link #restoreUserPermissionsBoundary(String, String, String)}. */
-    public void restoreRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId) {
-        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, expectedRoleId, false);
-    }
-
-    private void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn, String expectedRoleId,
+    private void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn,
                                             boolean heldToBeingAttachable) {
         validateRoleName(roleName);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName, "PutRolePermissionsBoundary");
+            requireModifiable(role, roleName, "PutRolePermissionsBoundary");
             String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE,
                     heldToBeingAttachable);
             commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
@@ -10228,16 +10189,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void deleteRolePermissionsBoundary(String roleName) {
-        deleteRolePermissionsBoundary(roleName, null);
-    }
-
-    /** ID-verified like {@link #putRolePermissionsBoundary(String, String, String)}. */
-    public void deleteRolePermissionsBoundary(String roleName, String expectedRoleId) {
         validateRoleName(roleName);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
-            requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName, "DeleteRolePermissionsBoundary");
+            requireModifiable(role, roleName, "DeleteRolePermissionsBoundary");
             if (role.getPermissionsBoundaryArn() == null) {
                 throw noBoundary(role.getRoleId());
             }
@@ -10250,22 +10205,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** What AWS answers a boundary's removal with where there is none, the user or role named by its unique ID. */
     private static AwsException noBoundary(String principalId) {
         return new AwsException("NoSuchEntity", "Principal " + principalId + " does not have scope", 404);
-    }
-
-    private static void requireSameUser(IamUser user, String userName, String expectedUserId) {
-        if (expectedUserId != null && !expectedUserId.equals(user.getUserId())) {
-            throw new AwsException("EntityAlreadyExists",
-                    "User " + userName + " was replaced by a different user of the same name; "
-                            + "refusing to apply an update meant for the original user.", 409);
-        }
-    }
-
-    private static void requireSameRole(IamRole role, String roleName, String expectedRoleId) {
-        if (expectedRoleId != null && !expectedRoleId.equals(role.getRoleId())) {
-            throw new AwsException("EntityAlreadyExists",
-                    "Role " + roleName + " was replaced by a different role of the same name; "
-                            + "refusing to apply an update meant for the original role.", 409);
-        }
     }
 
     /**

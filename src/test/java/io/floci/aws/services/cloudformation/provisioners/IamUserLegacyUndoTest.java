@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
@@ -193,19 +192,21 @@ class IamUserLegacyUndoTest {
         assertThrows(AwsException.class, () -> iam.getUser("app-user"));
     }
 
-    /** Someone deleted the user and made another of the same name, which is not the stack's. */
+    /** Someone deleted the user and made another of the same name, which CloudFormation tells by the name alone. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void aUserReplacedSinceTheUpdateIsLeftAlone(boolean created) {
-        StackResource resource = updatedUser(created ? CREATED : UPDATED);
-        String updated = iam.getUser("app-user").getUserId();
-        iam.getUser("app-user").setUserId("AIDAOTHER");
+    void aUserReplacedSinceTheUpdateIsRolledBackByItsName(boolean created) {
+        StackResource resource = updatedUser(created ? CREATED : UPDATED.replace("USER_ID", "AIDAEARLIER"));
+        resource.getAttributes().put("__FlociUserId", "AIDAEARLIER");
 
-        assertThrows(RuntimeException.class, () -> provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
 
-        assertLeftAsTheUpdateMadeIt();
-        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
-        iam.getUser("app-user").setUserId(updated);
+        if (created) {
+            assertThrows(AwsException.class, () -> iam.getUser("app-user"));
+        } else {
+            assertRestored(resource);
+        }
+        assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
     }
 
     /** Whose record it is cannot be told, and a rollback that reported success would leave the user as it is. */
@@ -213,7 +214,6 @@ class IamUserLegacyUndoTest {
     @ValueSource(strings = {
             "{\"created\":true}",
             "{\"created\":true,\"name\":\"\",\"id\":\"USER_ID\"}",
-            "{\"created\":true,\"name\":\"app-user\"}",
             "{\"created\":false,\"id\":\"USER_ID\",\"changes\":{}}",
             "{\"created\":true,\"userName\":\"\"}",
             "{\"created\":true,\"userName\":null}",
@@ -232,25 +232,12 @@ class IamUserLegacyUndoTest {
         assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
     }
 
-    /** Without its ID, the user of that name now need not be the one the update created. */
-    @ParameterizedTest
-    @ValueSource(strings = {"", " "})
-    void aCreatedUserWithoutAStoredIdIsNotDeleted(String userId) {
-        StackResource resource = updatedUser(CREATED);
-        resource.getAttributes().put("__FlociUserId", userId);
-
-        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
-
-        assertLeftAsTheUpdateMadeIt();
-        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
-    }
-
     /** The boundary the user had is refused, so what the update took away stays away. */
     @Test
     void nothingReturnsWithoutTheBoundaryTheUserHad() {
         StackResource resource = updatedUser(UPDATED);
         doThrow(new AwsException("ServiceFailure", "boundary failed", 500)).doCallRealMethod()
-                .when(iam).restoreUserPermissionsBoundary(eq("app-user"), eq(oldPolicy), any());
+                .when(iam).restoreUserPermissionsBoundary(eq("app-user"), eq(oldPolicy));
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
 

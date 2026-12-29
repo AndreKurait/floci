@@ -62,7 +62,7 @@ class IamReplaceRoleAtomicityTest {
         first = iam.createPolicy("first", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         second = iam.createPolicy("second", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         boundary = iam.createPolicy("boundary", "/", null, IDENTITY_POLICY, Map.of()).getArn();
-        iam.replaceRolePolicies("worker", roleId, List.of(first), Map.of("old", policyDocument("old")), boundary, 3600);
+        iam.replaceRolePolicies("worker", List.of(first), Map.of("old", policyDocument("old")), boundary, 3600);
     }
 
     @Test
@@ -70,7 +70,7 @@ class IamReplaceRoleAtomicityTest {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
             hold.set(true);
-            Future<?> replacement = pool.submit(() -> iam.replaceRolePolicies("worker", roleId, List.of(second),
+            Future<?> replacement = pool.submit(() -> iam.replaceRolePolicies("worker", List.of(second),
                     Map.of("new", policyDocument("new")), null, 7200));
             assertTrue(entered.await(10, TimeUnit.SECONDS), "the replacement never reached the store");
 

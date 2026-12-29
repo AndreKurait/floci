@@ -646,10 +646,9 @@ class IamPolicyCfnProvisionerTest {
         attempted.getAttributes().putAll(originalAttributes);
         doAnswer(call -> {
             InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-            return new InlinePolicyChange(change.previousDocument(), change.principalId(), change.previousSize(),
-                    () -> {
-                        throw new AwsException("ServiceFailure", "undo failed", 500);
-                    });
+            return new InlinePolicyChange(change.previousDocument(), change.previousSize(), () -> {
+                throw new AwsException("ServiceFailure", "undo failed", 500);
+            });
         }).when(realIam).putRolePolicyWithRollback(eq("first"), eq("app"), any());
 
         assertThrows(AwsException.class, () -> owner.provision(attempted,
@@ -701,8 +700,9 @@ class IamPolicyCfnProvisionerTest {
         assertEquals("first", r.getAttributes().get("InlineRoleTargets"));
     }
 
+    /** The rollback goes to the role the name names, as AWS's handlers name a policy's roles by RoleName. */
     @Test
-    void rollbackDoesNotGiveAPolicyToARoleRecreatedUnderTheSameName() throws Exception {
+    void rollbackGivesThePolicyBackToTheRoleTheNameNamesNow() throws Exception {
         IamService realIam = realIam();
         IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
@@ -711,17 +711,15 @@ class IamPolicyCfnProvisionerTest {
         realIam.deleteRole("first");
         createRole(realIam, "first");
 
-        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
+        assertTrue(owner.rollbackUpdate(r));
 
-        assertEquals("ConcurrentModification", failure.getErrorCode());
-        assertEquals("Cannot restore inline policy app on first because its rollback ownership or state changed"
-                + " after the update.", failure.getMessage());
-        assertEquals(Map.of(), realIam.getRole("first").getInlinePolicies());
+        assertEquals(Set.of("app"), realIam.getRole("first").getInlinePolicies().keySet());
         assertEquals(Map.of(), realIam.getRole("second").getInlinePolicies());
     }
 
+    /** A policy written since the update on the role recreated under the name is kept, as on any role. */
     @Test
-    void rollbackLeavesAPolicyOfARoleRecreatedAfterTheUpdateAddedOne() throws Exception {
+    void rollbackKeepsAPolicyWrittenOnTheRoleRecreatedUnderTheName() throws Exception {
         IamService realIam = realIam();
         IamPolicyCfnProvisioner owner = new IamPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
@@ -732,8 +730,9 @@ class IamPolicyCfnProvisionerTest {
         createRole(realIam, "second");
         realIam.putRolePolicy("second", "app", EMPTY_POLICY_DOCUMENT);
 
-        assertTrue(owner.rollbackUpdate(r));
+        AwsException failure = assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
 
+        assertEquals("ConcurrentModification", failure.getErrorCode());
         assertEquals(EMPTY_POLICY_DOCUMENT, realIam.getRolePolicy("second", "app"));
     }
 
@@ -868,7 +867,7 @@ class IamPolicyCfnProvisionerTest {
         attempted.getAttributes().putAll(previous.getAttributes());
         doAnswer(call -> {
             InlinePolicyChange change = (InlinePolicyChange) call.callRealMethod();
-            return new InlinePolicyChange(change.previousDocument(), change.principalId(), change.previousSize(),
+            return new InlinePolicyChange(change.previousDocument(), change.previousSize(),
                     () -> {
                         throw new AwsException("AccessDenied", "no", 403);
                     });
