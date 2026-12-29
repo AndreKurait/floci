@@ -8818,6 +8818,9 @@
             "members": {
               "RuleName": "RuleName"
             },
+            "conditions": {
+              "RuleDefinition#": "RuleBody"
+            },
             "requestTags": true
           }
         ],
@@ -8827,6 +8830,9 @@
             "call": "cloudwatch:PutInsightRule",
             "members": {
               "RuleName": "Arn"
+            },
+            "changed": {
+              "RuleDefinition#": "RuleBody"
             }
           }
         ],

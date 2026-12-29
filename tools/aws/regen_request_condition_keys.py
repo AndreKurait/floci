@@ -206,6 +206,10 @@ it. Two readings say which, and where:
   an account, on a registry's account setting, on a role, a login profile or an identity provider, on a delivery source
   or destination, on a service's quota, on a web ACL's logging or on a resource policy gives its key the member
   fetch_named_member_conditions.py names, whose docstring lists each.
+- `cloudwatch`: a PutInsightRule request is checked with the log groups its rule names, read from the document in
+  `RuleDefinition` (`cloudwatch:requestInsightRuleLogGroups` from `RuleDefinition#LogGroupNames.*`), as
+  fetch_cloudwatch_insight_rule_conditions.py reads the CloudWatch user guide, and a request on managed rules with the
+  resource each is for.
 - `codebuild`: a request on a project or a fleet is checked with its arguments, and one that starts a build with the
   settings of its project that it overrides (`codebuild:source.buildspec` from `buildspecOverride.given()`), as
   fetch_codebuild_conditions.py reads the CodeBuild user guide. A key the reference types as a boolean, on an argument
@@ -338,6 +342,7 @@ import fetch_bedrock_agentcore_conditions
 import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
+import fetch_cloudwatch_insight_rule_conditions
 import fetch_codebuild_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
@@ -669,6 +674,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],
+    "cloudwatch": [{"model": "cloudwatch", "source": fetch_cloudwatch_insight_rule_conditions.OUTPUT,
+                    "fetcher": fetch_cloudwatch_insight_rule_conditions}],
     "codebuild": [{"model": "codebuild", "source": fetch_codebuild_conditions.OUTPUT,
                    "fetcher": fetch_codebuild_conditions}],
     "swf": [{"model": "swf", "source": fetch_swf_conditions.OUTPUT, "fetcher": fetch_swf_conditions}],
@@ -2805,6 +2812,27 @@ def _reference(namespace: str, source_dir: Path | None) -> dict:
     return json.loads(http_fetch.get(url(namespace), headers={"Accept": "application/json"}, timeout=30))
 
 
+def with_undefined_keys(namespace: str, reference: dict) -> dict:
+    """The Service Reference of a namespace with each key it does not define that a vendored page conditions an operation
+    on (`undefined`, the types of the key's values), on the actions of those operations: the CloudWatch user guide's
+    policy on PutInsightRule with `cloudwatch:requestInsightRuleLogGroupARNs`. Refused once the reference defines the key,
+    which then says itself which actions take it."""
+    added = {entry["key"]: entry for vendored in CONDITION_SOURCES.get(namespace, ())
+             for entry in json.loads(vendored["source"].read_text(encoding="utf-8")).get("keys", ())
+             if "undefined" in entry}
+    defined = {key["Name"].lower() for key in reference.get("ConditionKeys", ())}
+    if both := sorted(key for key in added if key.lower() in defined):
+        raise ValueError(f"the Service Reference defines {', '.join(both)}, which a vendored page says it does not")
+    if not added:
+        return reference
+    return {**reference,
+            "ConditionKeys": [*reference.get("ConditionKeys", ()),
+                              *({"Name": key, "Types": entry["undefined"]} for key, entry in added.items())],
+            "Actions": [{**action, "ActionConditionKeys": [*(action.get("ActionConditionKeys") or ()), *(
+                key for key, entry in added.items() if action["Name"] in entry["request"])]}
+                        for action in reference["Actions"]]}
+
+
 @functools.cache
 def _model(data: Path, client: str) -> dict:
     return load_model(latest_model_dir(data, client))
@@ -2882,7 +2910,7 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) \
     for namespace in wanted:
         if namespace in skipped:
             continue
-        reference = references[namespace] = _reference(namespace, source_dir)
+        reference = references[namespace] = with_undefined_keys(namespace, _reference(namespace, source_dir))
         loaded[namespace] = _models(data, namespace)
         taken = action_keys(namespace, reference, loaded[namespace])
         actions.update(taken)

@@ -3365,6 +3365,33 @@ def test_a_key_on_whether_any_entry_gives_a_member_is_not_checked_entry_by_entry
     assert r.entry_lists(members, None, {"svc:source": ["Bool"]}) == {}
 
 
+def test_a_key_a_page_gives_an_operation_is_added_where_the_reference_does_not_define_it(monkeypatch, tmp_path):
+    source = tmp_path / "svc.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:Groups", "request": {"Put": {"paths": ["Rule#Groups.*"]}}},
+        {"key": "svc:GroupARNs", "request": {"Put": {"paths": ["Rule#GroupARNs.*"]}}, "undefined": ["ArrayOfString"]}]}))
+    monkeypatch.setattr(r, "CONDITION_SOURCES", {"svc": [{"source": source}]})
+    reference = {"ConditionKeys": [{"Name": "svc:Groups", "Types": ["ArrayOfString"]}],
+                 "Actions": [{"Name": "Get"}, {"Name": "Put", "ActionConditionKeys": ["svc:Groups"]}]}
+    given = r.with_undefined_keys("svc", reference)
+    assert given["ConditionKeys"][1:] == [{"Name": "svc:GroupARNs", "Types": ["ArrayOfString"]}]
+    assert [action.get("ActionConditionKeys") for action in given["Actions"]] == [[], ["svc:Groups", "svc:GroupARNs"]]
+    assert r.with_undefined_keys("other", reference) is reference
+    reference["ConditionKeys"].append({"Name": "svc:groupArns", "Types": ["ArrayOfARN"]})
+    with pytest.raises(ValueError, match="defines svc:GroupARNs, which a vendored page says it does not"):
+        r.with_undefined_keys("svc", reference)
+
+
+def test_the_vendored_table_reads_the_log_groups_of_an_insight_rule_from_its_definition():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["cloudwatch:PutInsightRule"] == {
+        "cloudwatch:requestInsightRuleLogGroupARNs": ["RuleDefinition#LogGroupARNs.*"],
+        "cloudwatch:requestInsightRuleLogGroups": ["RuleDefinition#LogGroupNames.*"]}
+    assert document["members"]["cloudwatch:PutManagedInsightRules"] == {
+        "cloudwatch:requestManagedResourceARNs": ["ManagedRules.*.ResourceARN"]}
+    assert not {"cloudwatch:PutInsightRule", "cloudwatch:PutManagedInsightRules"} & set(document["entryLists"])
+
+
 def test_the_vendored_table_reads_a_build_from_what_it_overrides():
     document = json.loads(OUTPUT.read_text())
     for build in ("codebuild:StartBuild", "codebuild:StartBuildBatch"):

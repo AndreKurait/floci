@@ -582,11 +582,21 @@
     "cloudwatch:GetResourceMetricsConfiguration": [
       "cloudwatch:ResourceArn"
     ],
+    "cloudwatch:ListManagedInsightRules": [
+      "cloudwatch:requestManagedResourceARNs"
+    ],
     "cloudwatch:PutCompositeAlarm": [
       "cloudwatch:AlarmActions"
     ],
+    "cloudwatch:PutInsightRule": [
+      "cloudwatch:requestInsightRuleLogGroupARNs",
+      "cloudwatch:requestInsightRuleLogGroups"
+    ],
     "cloudwatch:PutLogAlarm": [
       "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutManagedInsightRules": [
+      "cloudwatch:requestManagedResourceARNs"
     ],
     "cloudwatch:PutMetricAlarm": [
       "cloudwatch:AlarmActions"
@@ -6129,6 +6139,15 @@
     "cloudwatch:namespace": [
       "String"
     ],
+    "cloudwatch:requestInsightRuleLogGroupARNs": [
+      "ArrayOfString"
+    ],
+    "cloudwatch:requestInsightRuleLogGroups": [
+      "ArrayOfString"
+    ],
+    "cloudwatch:requestManagedResourceARNs": [
+      "ArrayOfARN"
+    ],
     "codebuild:artifacts": [
       "Bool"
     ],
@@ -11153,14 +11172,32 @@
         "ResourceArn"
       ]
     },
+    "cloudwatch:ListManagedInsightRules": {
+      "cloudwatch:requestManagedResourceARNs": [
+        "ResourceARN"
+      ]
+    },
     "cloudwatch:PutCompositeAlarm": {
       "cloudwatch:AlarmActions": [
         "AlarmActions.*"
       ]
     },
+    "cloudwatch:PutInsightRule": {
+      "cloudwatch:requestInsightRuleLogGroupARNs": [
+        "RuleDefinition#LogGroupARNs.*"
+      ],
+      "cloudwatch:requestInsightRuleLogGroups": [
+        "RuleDefinition#LogGroupNames.*"
+      ]
+    },
     "cloudwatch:PutLogAlarm": {
       "cloudwatch:AlarmActions": [
         "AlarmActions.*"
+      ]
+    },
+    "cloudwatch:PutManagedInsightRules": {
+      "cloudwatch:requestManagedResourceARNs": [
+        "ManagedRules.*.ResourceARN"
       ]
     },
     "cloudwatch:PutMetricAlarm": {
@@ -20703,11 +20740,21 @@
     "cloudwatch:GetResourceMetricsConfiguration": {
       "ResourceArn": "ResourceArn"
     },
+    "cloudwatch:ListManagedInsightRules": {
+      "ResourceARN": "AmazonResourceName"
+    },
     "cloudwatch:PutCompositeAlarm": {
       "AlarmActions.*": "ResourceName"
     },
+    "cloudwatch:PutInsightRule": {
+      "RuleDefinition#LogGroupARNs.*": "InsightRuleDefinition",
+      "RuleDefinition#LogGroupNames.*": "InsightRuleDefinition"
+    },
     "cloudwatch:PutLogAlarm": {
       "AlarmActions.*": "ResourceName"
+    },
+    "cloudwatch:PutManagedInsightRules": {
+      "ManagedRules.*.ResourceARN": "AmazonResourceName"
     },
     "cloudwatch:PutMetricAlarm": {
       "AlarmActions.*": "ResourceName"
@@ -25576,11 +25623,21 @@
     "cloudwatch:GetResourceMetricsConfiguration": {
       "ResourceArn": "string"
     },
+    "cloudwatch:ListManagedInsightRules": {
+      "ResourceARN": "string"
+    },
     "cloudwatch:PutCompositeAlarm": {
       "AlarmActions.*": "string"
     },
+    "cloudwatch:PutInsightRule": {
+      "RuleDefinition#LogGroupARNs.*": "string",
+      "RuleDefinition#LogGroupNames.*": "string"
+    },
     "cloudwatch:PutLogAlarm": {
       "AlarmActions.*": "string"
+    },
+    "cloudwatch:PutManagedInsightRules": {
+      "ManagedRules.*.ResourceARN": "string"
     },
     "cloudwatch:PutMetricAlarm": {
       "AlarmActions.*": "string"
@@ -30614,8 +30671,11 @@
     "cloudwatch:CreateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
     "cloudwatch:DeleteResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
     "cloudwatch:GetResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:ListManagedInsightRules": "smithy-rpc-v2-cbor",
     "cloudwatch:PutCompositeAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutInsightRule": "smithy-rpc-v2-cbor",
     "cloudwatch:PutLogAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutManagedInsightRules": "smithy-rpc-v2-cbor",
     "cloudwatch:PutMetricAlarm": "smithy-rpc-v2-cbor",
     "cloudwatch:PutMetricData": "smithy-rpc-v2-cbor",
     "cloudwatch:UpdateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
