@@ -19,21 +19,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Predicate;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
-/** A call that has read an index or view and not yet written: the call that comes second waits for it. */
+/** Two calls at once for one index, view or Region: the call that comes second waits for the first. */
 class ResourceExplorer2ConcurrencyTest {
 
     private static final String REGION = "eu-west-1";
     private static final String OTHER_REGION = "eu-central-1";
 
-    private final ReadStore<Index> indexes = new ReadStore<>();
-    private final ReadStore<View> views = new ReadStore<>();
+    private final ParkingStore<Index> indexes = new ParkingStore<>();
+    private final ParkingStore<View> views = new ParkingStore<>();
     private final InMemoryStorage<String, String> defaultViews = new InMemoryStorage<>();
     @SuppressWarnings("unchecked")
     private final ResourceExplorer2Service service = new ResourceExplorer2Service(mock(Instance.class),
@@ -49,21 +49,64 @@ class ResourceExplorer2ConcurrencyTest {
     }
 
     @Test
-    void aViewDeletedDuringItsUpdateStaysDeleted() throws Exception {
-        views.reads.parkNextRead();
+    void theNextIndexWaitsForTheCleanupAndKeepsItsView() throws Exception {
+        views.parkNextScan();
 
-        assertOperationWaitsForParkedStore(views.reads,
-                () -> service.updateView(view, new SearchFilter("service:s3"), null), () -> service.deleteView(view));
+        assertOperationWaitsForParkedStore(views, () -> service.deleteIndex(index), () -> {
+            service.createIndex(REGION, Map.of());
+            createView("next");
+        });
+
+        assertDeletedAlready();
+        assertEquals(List.of("next"), viewNames());
+    }
+
+    @Test
+    void aSecondDeletionWaitsAndIsRefused() throws Exception {
+        indexes.parkNextRead();
+
+        assertOperationWaitsForParkedStore(indexes, () -> service.deleteIndex(index), this::assertDeletedAlready);
+    }
+
+    @Test
+    void aViewDeletedMeanwhileDoesNotStopTheCleanup() throws Exception {
+        createView("second");
+        views.parkNextScan();
+
+        assertOperationWaitsForParkedStore(views, () -> service.deleteIndex(index), () -> {
+            AwsException gone = assertThrows(AwsException.class, () -> service.deleteView(view));
+            assertEquals("ResourceNotFoundException", gone.getErrorCode());
+        });
+
+        assertEquals(List.of(), viewNames());
+    }
+
+    @Test
+    void aSetupDeletedMeanwhileFindsNoIndex() throws Exception {
+        service.deleteView(view);
+        AtomicReference<String> task = new AtomicReference<>();
+        indexes.parkNextRead();
+
+        assertOperationWaitsForParkedStore(indexes, () -> service.deleteIndex(index),
+                () -> task.set(service.deleteResourceExplorerSetup(false, List.of(REGION))));
+
+        assertEquals("ResourceNotFoundException", indexOutcome(task.get()).at("/ErrorDetails/Code").asString());
+    }
+
+    @Test
+    void aViewDeletedDuringItsUpdateStaysDeleted() throws Exception {
+        views.parkNextRead();
+
+        assertOperationWaitsForParkedStore(views, this::filterView, () -> service.deleteView(view));
 
         assertEquals(List.of(), viewNames());
     }
 
     @Test
     void aViewTaggedDuringItsUpdateKeepsBoth() throws Exception {
-        views.reads.parkNextRead();
+        views.parkNextRead();
 
-        assertOperationWaitsForParkedStore(views.reads,
-                () -> service.updateView(view, new SearchFilter("service:s3"), null),
+        assertOperationWaitsForParkedStore(views, this::filterView,
                 () -> service.tagResource(view, Map.of("team", "search")));
 
         assertEquals("service:s3", service.getView(view).filters().filterString());
@@ -72,9 +115,9 @@ class ResourceExplorer2ConcurrencyTest {
 
     @Test
     void anIndexDeletedDuringTheChangeOfItsTypeStaysDeleted() throws Exception {
-        indexes.reads.parkNextRead();
+        indexes.parkNextRead();
 
-        assertOperationWaitsForParkedStore(indexes.reads,
+        assertOperationWaitsForParkedStore(indexes,
                 () -> service.updateIndexType(index, IndexType.AGGREGATOR), () -> service.deleteIndex(index));
 
         assertEquals(IndexState.DELETED, indexes.get(index).orElseThrow().state());
@@ -83,20 +126,23 @@ class ResourceExplorer2ConcurrencyTest {
     @Test
     void onlyOneOfTwoIndexesBecomesTheAggregator() throws Exception {
         String other = service.createIndex(OTHER_REGION, Map.of()).arn();
-        indexes.reads.parkNextRead();
+        indexes.parkNextRead();
 
-        assertOperationWaitsForParkedStore(indexes.reads,
+        assertOperationWaitsForParkedStore(indexes,
                 () -> service.updateIndexType(index, IndexType.AGGREGATOR),
-                () -> assertConflict(() -> service.updateIndexType(other, IndexType.AGGREGATOR)));
+                () -> assertRefused("ConflictException", 409,
+                        "You already have an AGGREGATOR index in a different AWS Region. "
+                                + "Only one aggregator index is allowed per account.",
+                        () -> service.updateIndexType(other, IndexType.AGGREGATOR)));
 
         assertEquals(IndexType.LOCAL, service.getIndex(OTHER_REGION).type());
     }
 
     @Test
     void aViewDeletedWhileItBecomesTheDefaultLeavesNoDefault() throws Exception {
-        views.reads.parkNextRead();
+        views.parkNextRead();
 
-        assertOperationWaitsForParkedStore(views.reads,
+        assertOperationWaitsForParkedStore(views,
                 () -> service.associateDefaultView(REGION, view), () -> service.deleteView(view));
 
         assertEquals(Optional.empty(), defaultViews.get(REGION));
@@ -104,9 +150,9 @@ class ResourceExplorer2ConcurrencyTest {
 
     @Test
     void anIndexDeletedDuringASetupTakesTheNewViewWithIt() throws Exception {
-        indexes.reads.parkNextRead();
+        indexes.parkNextScan();
 
-        assertOperationWaitsForParkedStore(indexes.reads, () -> setUp("second"), () -> service.deleteIndex(index));
+        assertOperationWaitsForParkedStore(indexes, () -> setUp("second"), () -> service.deleteIndex(index));
 
         assertEquals(List.of(), viewNames());
         assertEquals(Optional.empty(), defaultViews.get(REGION));
@@ -117,38 +163,44 @@ class ResourceExplorer2ConcurrencyTest {
         service.deleteIndex(index);
         AtomicReference<String> first = new AtomicReference<>();
         AtomicReference<String> second = new AtomicReference<>();
-        indexes.reads.parkNextRead();
+        indexes.parkNextScan();
 
-        assertOperationWaitsForParkedStore(indexes.reads,
+        assertOperationWaitsForParkedStore(indexes,
                 () -> first.set(setUp("one")), () -> second.set(setUp("two")));
 
-        String created = indexOf(first.get());
-        assertEquals(service.getIndex(REGION).arn(), created);
-        assertEquals(created, indexOf(second.get()));
+        String created = service.getIndex(REGION).arn();
+        assertEquals(created, indexOutcome(first.get()).at("/Index/Arn").asString());
+        assertEquals(created, indexOutcome(second.get()).at("/Index/Arn").asString());
     }
 
     @Test
     void twoViewsOfARegionDoNotGetOneName() throws Exception {
-        views.reads.parkNextRead();
+        views.parkNextScan();
 
-        assertOperationWaitsForParkedStore(views.reads,
-                () -> createView("second"), () -> assertConflict(() -> createView("second")));
+        assertOperationWaitsForParkedStore(views,
+                () -> createView("second"),
+                () -> assertRefused("ConflictException", 409,
+                        "A view with the name second already exists in this AWS Region.",
+                        () -> createView("second")));
 
         assertEquals(List.of("first", "second"), viewNames());
     }
 
-    private static void assertConflict(Runnable call) {
-        assertEquals("ConflictException", assertThrows(AwsException.class, call::run).getErrorCode());
+    private void assertDeletedAlready() {
+        assertRefused("ValidationException", "The index " + index + " is in the DELETED state.",
+                () -> service.deleteIndex(index));
+    }
+
+    private void filterView() {
+        service.updateView(view, new SearchFilter("service:s3"), null);
     }
 
     private String setUp(String viewName) {
         return service.createResourceExplorerSetup(List.of(REGION), viewName, null);
     }
 
-    private String indexOf(String task) {
-        JsonNode outcome = service.getResourceExplorerSetup(task, null, null).at("/Regions/0/Index");
-        assertEquals("SUCCEEDED", outcome.at("/Status").asString());
-        return outcome.at("/Index/Arn").asString();
+    private JsonNode indexOutcome(String task) {
+        return service.getResourceExplorerSetup(task, null, null).at("/Regions/0/Index");
     }
 
     private String createView(String name) {
@@ -157,25 +209,5 @@ class ResourceExplorer2ConcurrencyTest {
 
     private List<String> viewNames() {
         return views.scan(_ -> true).stream().map(View::viewName).sorted().toList();
-    }
-
-    /** Holds an armed call once it has read an entry or looked through all of them. */
-    private static final class ReadStore<V> extends InMemoryStorage<String, V> {
-
-        private final ParkingStore<V> reads = new ParkingStore<>();
-
-        @Override
-        public Optional<V> get(String key) {
-            Optional<V> found = super.get(key);
-            reads.get(key);
-            return found;
-        }
-
-        @Override
-        public List<V> scan(Predicate<String> keyFilter) {
-            List<V> found = super.scan(keyFilter);
-            reads.get("scan");
-            return found;
-        }
     }
 }
