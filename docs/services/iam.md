@@ -6898,6 +6898,24 @@ floci populates:
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.
+- The keys whose row in the Service Authorization Reference names what the request holds, under another name than the
+  request's own member. Each is read from that member, for a direct request and for one a stack makes, and has no value
+  where the request leaves it out:
+
+    | Key | Member | Operations |
+    |---|---|---|
+    | `account:AlternateContactTypes` | `AlternateContactType` | `PutAlternateContact`, `GetAlternateContact`, `DeleteAlternateContact` |
+    | `ecr:AccountSetting` | `name` | `PutAccountSetting`, `GetAccountSetting` |
+    | `iam:RequestSigninSessionDuration` | `MaxSigninSessionDuration` | `CreateRole`, `UpdateRole`, `CreateLoginProfile`, `UpdateLoginProfile` |
+    | `iam:RequestIdentityCenterInstanceArn` | `IdentityCenterInstanceArn` | `CreateOpenIDConnectProvider`, `UpdateOpenIDConnectProvider`, `CreateSAMLProvider`, `UpdateSAMLProvider` |
+    | `logs:DeliveryDestinationResourceArn` | `deliveryDestinationConfiguration.destinationResourceArn` | `PutDeliveryDestination` |
+    | `logs:LogGeneratingResourceArns` | `resourceArn` | `PutDeliverySource` |
+    | `servicequotas:service` | `ServiceCode` | `GetServiceQuota`, `RequestServiceQuotaIncrease`, `ListRequestedServiceQuotaChangeHistoryByQuota`, `PutServiceQuotaIncreaseRequestIntoTemplate`, `GetServiceQuotaIncreaseRequestFromTemplate` |
+    | `wafv2:LogDestinationResource` | `LoggingConfiguration.LogDestinationConfigs` | `PutLoggingConfiguration` |
+    | `xray:ResourcePolicyName` | `PolicyName` | `PutResourcePolicy`, `DeleteResourcePolicy` |
+
+  The same script vendors the rows and botocore's words on each member into
+  `tools/aws/sources/<service>-request-condition-keys.json`.
 - The AWS Glue keys on the network of a job, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html)
   gives them: `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` of a `CreateJob` or `UpdateJob`, made directly

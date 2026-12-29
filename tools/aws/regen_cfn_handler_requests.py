@@ -1512,11 +1512,13 @@ def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
 
 def conditions(keys: dict[str, list[str]], named: Collection[str], properties: list[str],
                inputs: dict[str, str] | None = None,
-               held: Callable[[str, list[str]], list[str] | None] = lambda name, steps: None) -> dict[str, str]:
+               held: Callable[[str, list[str]], list[str] | None] = lambda name, steps: None,
+               around: Collection[str] = ()) -> dict[str, str]:
     """The property giving each member the condition keys read, besides those naming the resource: a member of the
     SDK's input, as `inputs` names the one at a path of the wire, a list as `Layers[]`. One inside a structure is given
-    where the structure's property has it, by its own name, letter case aside, and at its own place (`held`), and one
-    that a patch operation changes by the path it names (`patchOperations[path=/name].value`)."""
+    where the structure's property has it, by its own name, letter case aside, and at its own place (`held`), or, in a
+    structure that is no property but holds the type's own (`around`), where that property has it, and one that a patch
+    operation changes by the path it names (`patchOperations[path=/name].value`)."""
     by_name = {name.lower(): name for name in properties}
     found, inside = {}, {}
     for path in sorted({each for paths in keys.values() for path in paths
@@ -1538,6 +1540,8 @@ def conditions(keys: dict[str, list[str]], named: Collection[str], properties: l
         member = path.removesuffix(".*")
         name, *steps = member.split(".")
         given = by_name.get(name.lower())
+        if given is None and steps and name in around:
+            given, steps = by_name.get(steps[0].lower()), steps[1:]
         if given is None or member in named:
             continue
         if not steps or steps == ["Value"] and held(given, steps) is None:
@@ -2263,8 +2267,12 @@ class Needs:
                 for key, paths in (self.condition_keys.get(call, {}) | present).items()}
         always = {key for key in keys if operation == CREATE or key in present or key in self.associated.get(call, {})}
         reads = self.condition_reads.get(call, {}) | present
+        # The structure of a request whose members are the type's properties: `LoggingConfiguration`, by its
+        # `ResourceArn`.
+        around = {member.split(".")[0] for member, given in members.items()
+                  if member.count(".") == 1 and member.split(".")[1] == given}
         read, changed = (conditions({key: reads[key] for key in chosen}, named, properties, self.inputs.get(call),
-                                    holding(self.shapes, resource_type)) if operation in (CREATE, UPDATE) else {}
+                                    holding(self.shapes, resource_type), around) if operation in (CREATE, UPDATE) else {}
                          for chosen in (always, keys.keys() - always))
         if operation in (CREATE, UPDATE):
             read |= {member: part for member in self.passed.get(call, ())

@@ -6,14 +6,23 @@
     "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "account:DeleteAlternateContact": [
+      "account:AlternateContactTypes"
+    ],
     "account:DisableRegion": [
       "account:TargetRegion"
     ],
     "account:EnableRegion": [
       "account:TargetRegion"
     ],
+    "account:GetAlternateContact": [
+      "account:AlternateContactTypes"
+    ],
     "account:GetRegionOptStatus": [
       "account:TargetRegion"
+    ],
+    "account:PutAlternateContact": [
+      "account:AlternateContactTypes"
     ],
     "account:PutMpaConfiguration": [
       "account:MpaApprovalTeamArn"
@@ -1493,6 +1502,12 @@
     "ec2:ResetSnapshotAttribute": [
       "ec2:Attribute"
     ],
+    "ecr:GetAccountSetting": [
+      "ecr:AccountSetting"
+    ],
+    "ecr:PutAccountSetting": [
+      "ecr:AccountSetting"
+    ],
     "ecs:CreateCapacityProvider": [
       "ecs:instance-metadata-tags-propagation",
       "ecs:propagate-tags"
@@ -2068,6 +2083,30 @@
       "glue:SecurityGroupIds",
       "glue:SubnetIds",
       "glue:VpcIds"
+    ],
+    "iam:CreateLoginProfile": [
+      "iam:RequestSigninSessionDuration"
+    ],
+    "iam:CreateOpenIDConnectProvider": [
+      "iam:RequestIdentityCenterInstanceArn"
+    ],
+    "iam:CreateRole": [
+      "iam:RequestSigninSessionDuration"
+    ],
+    "iam:CreateSAMLProvider": [
+      "iam:RequestIdentityCenterInstanceArn"
+    ],
+    "iam:UpdateLoginProfile": [
+      "iam:RequestSigninSessionDuration"
+    ],
+    "iam:UpdateOpenIDConnectProvider": [
+      "iam:RequestIdentityCenterInstanceArn"
+    ],
+    "iam:UpdateRole": [
+      "iam:RequestSigninSessionDuration"
+    ],
+    "iam:UpdateSAMLProvider": [
+      "iam:RequestIdentityCenterInstanceArn"
     ],
     "identitystore:UpdateIdentityStore": [
       "identitystore:VpceAccessRequired"
@@ -2749,6 +2788,12 @@
     "lambda:UpdateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType",
       "lambda:Resource/WebFunctionAuthType"
+    ],
+    "logs:PutDeliveryDestination": [
+      "logs:DeliveryDestinationResourceArn"
+    ],
+    "logs:PutDeliverySource": [
+      "logs:LogGeneratingResourceArns"
     ],
     "memorydb:CreateCluster": [
       "memorydb:TLSEnabled"
@@ -4629,6 +4674,21 @@
     "servicediscovery:UpdateInstanceCustomHealthStatus": [
       "servicediscovery:ServiceArn"
     ],
+    "servicequotas:GetServiceQuota": [
+      "servicequotas:service"
+    ],
+    "servicequotas:GetServiceQuotaIncreaseRequestFromTemplate": [
+      "servicequotas:service"
+    ],
+    "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota": [
+      "servicequotas:service"
+    ],
+    "servicequotas:PutServiceQuotaIncreaseRequestIntoTemplate": [
+      "servicequotas:service"
+    ],
+    "servicequotas:RequestServiceQuotaIncrease": [
+      "servicequotas:service"
+    ],
     "ses:AssociateEmailIdentityCertificate": [
       "ses:ApiVersion",
       "ses:FromAddress"
@@ -5408,6 +5468,7 @@
       "wafv2:LogScope"
     ],
     "wafv2:PutLoggingConfiguration": [
+      "wafv2:LogDestinationResource",
       "wafv2:LogScope"
     ],
     "wellarchitected:CreateWorkload": [
@@ -5421,9 +5482,18 @@
     ],
     "workmail:AssumeImpersonationRole": [
       "workmail:ImpersonationRoleId"
+    ],
+    "xray:DeleteResourcePolicy": [
+      "xray:ResourcePolicyName"
+    ],
+    "xray:PutResourcePolicy": [
+      "xray:ResourcePolicyName"
     ]
   },
   "keyTypes": {
+    "account:AlternateContactTypes": [
+      "ArrayOfString"
+    ],
     "account:MpaApprovalTeamArn": [
       "ARN"
     ],
@@ -6711,6 +6781,9 @@
     "ec2:Attribute/VpnTunnelOutsideIpAddress": [
       "String"
     ],
+    "ecr:AccountSetting": [
+      "String"
+    ],
     "ecs:capacity-provider": [
       "ArrayOfARN"
     ],
@@ -6981,6 +7054,12 @@
     ],
     "glue:VpcIds": [
       "ArrayOfString"
+    ],
+    "iam:RequestIdentityCenterInstanceArn": [
+      "ARN"
+    ],
+    "iam:RequestSigninSessionDuration": [
+      "Numeric"
     ],
     "identitystore:VpceAccessRequired": [
       "Bool"
@@ -7332,6 +7411,12 @@
     ],
     "lambda:VpcIds": [
       "String"
+    ],
+    "logs:DeliveryDestinationResourceArn": [
+      "ARN"
+    ],
+    "logs:LogGeneratingResourceArns": [
+      "ArrayOfARN"
     ],
     "memorydb:TLSEnabled": [
       "Bool"
@@ -7870,6 +7955,9 @@
     "servicediscovery:ServiceName": [
       "String"
     ],
+    "servicequotas:service": [
+      "String"
+    ],
     "ses:AddonSubscriptionArn": [
       "ARN"
     ],
@@ -8038,6 +8126,9 @@
     "vpc-lattice:VpcEndpointId": [
       "String"
     ],
+    "wafv2:LogDestinationResource": [
+      "ARN"
+    ],
     "wafv2:LogScope": [
       "String"
     ],
@@ -8045,6 +8136,9 @@
       "String"
     ],
     "workmail:ImpersonationRoleId": [
+      "String"
+    ],
+    "xray:ResourcePolicyName": [
       "String"
     ]
   },
@@ -9530,6 +9624,11 @@
     ]
   },
   "members": {
+    "account:DeleteAlternateContact": {
+      "account:AlternateContactTypes": [
+        "AlternateContactType"
+      ]
+    },
     "account:DisableRegion": {
       "account:TargetRegion": [
         "RegionName"
@@ -9540,9 +9639,19 @@
         "RegionName"
       ]
     },
+    "account:GetAlternateContact": {
+      "account:AlternateContactTypes": [
+        "AlternateContactType"
+      ]
+    },
     "account:GetRegionOptStatus": {
       "account:TargetRegion": [
         "RegionName"
+      ]
+    },
+    "account:PutAlternateContact": {
+      "account:AlternateContactTypes": [
+        "AlternateContactType"
       ]
     },
     "account:PutMpaConfiguration": {
@@ -12675,6 +12784,16 @@
         "Attribute"
       ]
     },
+    "ecr:GetAccountSetting": {
+      "ecr:AccountSetting": [
+        "name"
+      ]
+    },
+    "ecr:PutAccountSetting": {
+      "ecr:AccountSetting": [
+        "name"
+      ]
+    },
     "ecs:CreateCapacityProvider": {
       "ecs:instance-metadata-tags-propagation": [
         "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
@@ -13570,6 +13689,46 @@
       "glue:InstanceUrl": [
         "ConnectionInput.ConnectionProperties.INSTANCE_URL",
         "ConnectionInput.ConnectionProperties.URL"
+      ]
+    },
+    "iam:CreateLoginProfile": {
+      "iam:RequestSigninSessionDuration": [
+        "MaxSigninSessionDuration"
+      ]
+    },
+    "iam:CreateOpenIDConnectProvider": {
+      "iam:RequestIdentityCenterInstanceArn": [
+        "IdentityCenterInstanceArn"
+      ]
+    },
+    "iam:CreateRole": {
+      "iam:RequestSigninSessionDuration": [
+        "MaxSigninSessionDuration"
+      ]
+    },
+    "iam:CreateSAMLProvider": {
+      "iam:RequestIdentityCenterInstanceArn": [
+        "IdentityCenterInstanceArn"
+      ]
+    },
+    "iam:UpdateLoginProfile": {
+      "iam:RequestSigninSessionDuration": [
+        "MaxSigninSessionDuration"
+      ]
+    },
+    "iam:UpdateOpenIDConnectProvider": {
+      "iam:RequestIdentityCenterInstanceArn": [
+        "IdentityCenterInstanceArn"
+      ]
+    },
+    "iam:UpdateRole": {
+      "iam:RequestSigninSessionDuration": [
+        "MaxSigninSessionDuration"
+      ]
+    },
+    "iam:UpdateSAMLProvider": {
+      "iam:RequestIdentityCenterInstanceArn": [
+        "IdentityCenterInstanceArn"
       ]
     },
     "identitystore:UpdateIdentityStore": {
@@ -14909,6 +15068,16 @@
     "lambda:UpdateWebFunctionEndpoint": {
       "lambda:Request/WebFunctionAuthType": [
         "authType"
+      ]
+    },
+    "logs:PutDeliveryDestination": {
+      "logs:DeliveryDestinationResourceArn": [
+        "deliveryDestinationConfiguration.destinationResourceArn"
+      ]
+    },
+    "logs:PutDeliverySource": {
+      "logs:LogGeneratingResourceArns": [
+        "resourceArn"
       ]
     },
     "memorydb:CreateCluster": {
@@ -18323,6 +18492,31 @@
         "ServiceId"
       ]
     },
+    "servicequotas:GetServiceQuota": {
+      "servicequotas:service": [
+        "ServiceCode"
+      ]
+    },
+    "servicequotas:GetServiceQuotaIncreaseRequestFromTemplate": {
+      "servicequotas:service": [
+        "ServiceCode"
+      ]
+    },
+    "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota": {
+      "servicequotas:service": [
+        "ServiceCode"
+      ]
+    },
+    "servicequotas:PutServiceQuotaIncreaseRequestIntoTemplate": {
+      "servicequotas:service": [
+        "ServiceCode"
+      ]
+    },
+    "servicequotas:RequestServiceQuotaIncrease": {
+      "servicequotas:service": [
+        "ServiceCode"
+      ]
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "ses:FromAddress": [
         "FromAddress"
@@ -18798,6 +18992,9 @@
       ]
     },
     "wafv2:PutLoggingConfiguration": {
+      "wafv2:LogDestinationResource": [
+        "LoggingConfiguration.LogDestinationConfigs.*"
+      ],
       "wafv2:LogScope": [
         "LoggingConfiguration.LogScope"
       ]
@@ -18821,6 +19018,16 @@
       "workmail:ImpersonationRoleId": [
         "ImpersonationRoleId"
       ]
+    },
+    "xray:DeleteResourcePolicy": {
+      "xray:ResourcePolicyName": [
+        "PolicyName"
+      ]
+    },
+    "xray:PutResourcePolicy": {
+      "xray:ResourcePolicyName": [
+        "PolicyName"
+      ]
     }
   },
   "memberSeparators": {
@@ -18835,14 +19042,23 @@
     }
   },
   "memberShapes": {
+    "account:DeleteAlternateContact": {
+      "AlternateContactType": "AlternateContactType"
+    },
     "account:DisableRegion": {
       "RegionName": "RegionName"
     },
     "account:EnableRegion": {
       "RegionName": "RegionName"
     },
+    "account:GetAlternateContact": {
+      "AlternateContactType": "AlternateContactType"
+    },
     "account:GetRegionOptStatus": {
       "RegionName": "RegionName"
+    },
+    "account:PutAlternateContact": {
+      "AlternateContactType": "AlternateContactType"
     },
     "account:PutMpaConfiguration": {
       "MpaApprovalTeamArn": "MpaApprovalTeamArn"
@@ -20356,6 +20572,12 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "SnapshotAttributeName"
     },
+    "ecr:GetAccountSetting": {
+      "name": "AccountSettingName"
+    },
+    "ecr:PutAccountSetting": {
+      "name": "AccountSettingName"
+    },
     "ecs:CreateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
       "managedInstancesProvider.propagateTags": "PropagateMITags"
@@ -20794,6 +21016,30 @@
       "ConnectionInput.ConnectionProperties.INSTANCE_URL": "ValueString",
       "ConnectionInput.ConnectionProperties.URL": "ValueString",
       "ConnectionInput.ConnectionType": "ConnectionType"
+    },
+    "iam:CreateLoginProfile": {
+      "MaxSigninSessionDuration": "maxSigninSessionDurationType"
+    },
+    "iam:CreateOpenIDConnectProvider": {
+      "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
+    },
+    "iam:CreateRole": {
+      "MaxSigninSessionDuration": "maxSigninSessionDurationType"
+    },
+    "iam:CreateSAMLProvider": {
+      "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
+    },
+    "iam:UpdateLoginProfile": {
+      "MaxSigninSessionDuration": "maxSigninSessionDurationType"
+    },
+    "iam:UpdateOpenIDConnectProvider": {
+      "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
+    },
+    "iam:UpdateRole": {
+      "MaxSigninSessionDuration": "maxSigninSessionDurationType"
+    },
+    "iam:UpdateSAMLProvider": {
+      "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
     },
     "identitystore:UpdateIdentityStore": {
       "NetworkConfiguration.VpceAccessRequired": "BooleanType"
@@ -21302,6 +21548,12 @@
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "AuthType"
+    },
+    "logs:PutDeliveryDestination": {
+      "deliveryDestinationConfiguration.destinationResourceArn": "Arn"
+    },
+    "logs:PutDeliverySource": {
+      "resourceArn": "Arn"
     },
     "memorydb:CreateCluster": {
       "TLSEnabled": "BooleanOptional"
@@ -23104,6 +23356,21 @@
     "servicediscovery:UpdateInstanceCustomHealthStatus": {
       "ServiceId": "Arn"
     },
+    "servicequotas:GetServiceQuota": {
+      "ServiceCode": "ServiceCode"
+    },
+    "servicequotas:GetServiceQuotaIncreaseRequestFromTemplate": {
+      "ServiceCode": "ServiceCode"
+    },
+    "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota": {
+      "ServiceCode": "ServiceCode"
+    },
+    "servicequotas:PutServiceQuotaIncreaseRequestIntoTemplate": {
+      "ServiceCode": "ServiceCode"
+    },
+    "servicequotas:RequestServiceQuotaIncrease": {
+      "ServiceCode": "ServiceCode"
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "EmailAddress"
     },
@@ -23356,6 +23623,7 @@
       "LogScope": "LogScope"
     },
     "wafv2:PutLoggingConfiguration": {
+      "LoggingConfiguration.LogDestinationConfigs.*": "ResourceArn",
       "LoggingConfiguration.LogScope": "LogScope"
     },
     "wellarchitected:CreateWorkload": {
@@ -23369,17 +23637,32 @@
     },
     "workmail:AssumeImpersonationRole": {
       "ImpersonationRoleId": "ImpersonationRoleId"
+    },
+    "xray:DeleteResourcePolicy": {
+      "PolicyName": "PolicyName"
+    },
+    "xray:PutResourcePolicy": {
+      "PolicyName": "PolicyName"
     }
   },
   "memberTypes": {
+    "account:DeleteAlternateContact": {
+      "AlternateContactType": "string"
+    },
     "account:DisableRegion": {
       "RegionName": "string"
     },
     "account:EnableRegion": {
       "RegionName": "string"
     },
+    "account:GetAlternateContact": {
+      "AlternateContactType": "string"
+    },
     "account:GetRegionOptStatus": {
       "RegionName": "string"
+    },
+    "account:PutAlternateContact": {
+      "AlternateContactType": "string"
     },
     "account:PutMpaConfiguration": {
       "MpaApprovalTeamArn": "string"
@@ -24893,6 +25176,12 @@
     "ec2:ResetSnapshotAttribute": {
       "Attribute": "string"
     },
+    "ecr:GetAccountSetting": {
+      "name": "string"
+    },
+    "ecr:PutAccountSetting": {
+      "name": "string"
+    },
     "ecs:CreateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
       "managedInstancesProvider.propagateTags": "string"
@@ -25331,6 +25620,30 @@
       "ConnectionInput.ConnectionProperties.INSTANCE_URL": "string",
       "ConnectionInput.ConnectionProperties.URL": "string",
       "ConnectionInput.ConnectionType": "string"
+    },
+    "iam:CreateLoginProfile": {
+      "MaxSigninSessionDuration": "integer"
+    },
+    "iam:CreateOpenIDConnectProvider": {
+      "IdentityCenterInstanceArn": "string"
+    },
+    "iam:CreateRole": {
+      "MaxSigninSessionDuration": "integer"
+    },
+    "iam:CreateSAMLProvider": {
+      "IdentityCenterInstanceArn": "string"
+    },
+    "iam:UpdateLoginProfile": {
+      "MaxSigninSessionDuration": "integer"
+    },
+    "iam:UpdateOpenIDConnectProvider": {
+      "IdentityCenterInstanceArn": "string"
+    },
+    "iam:UpdateRole": {
+      "MaxSigninSessionDuration": "integer"
+    },
+    "iam:UpdateSAMLProvider": {
+      "IdentityCenterInstanceArn": "string"
     },
     "identitystore:UpdateIdentityStore": {
       "NetworkConfiguration.VpceAccessRequired": "boolean"
@@ -25839,6 +26152,12 @@
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "string"
+    },
+    "logs:PutDeliveryDestination": {
+      "deliveryDestinationConfiguration.destinationResourceArn": "string"
+    },
+    "logs:PutDeliverySource": {
+      "resourceArn": "string"
     },
     "memorydb:CreateCluster": {
       "TLSEnabled": "boolean"
@@ -27641,6 +27960,21 @@
     "servicediscovery:UpdateInstanceCustomHealthStatus": {
       "ServiceId": "string"
     },
+    "servicequotas:GetServiceQuota": {
+      "ServiceCode": "string"
+    },
+    "servicequotas:GetServiceQuotaIncreaseRequestFromTemplate": {
+      "ServiceCode": "string"
+    },
+    "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota": {
+      "ServiceCode": "string"
+    },
+    "servicequotas:PutServiceQuotaIncreaseRequestIntoTemplate": {
+      "ServiceCode": "string"
+    },
+    "servicequotas:RequestServiceQuotaIncrease": {
+      "ServiceCode": "string"
+    },
     "ses:AssociateEmailIdentityCertificate": {
       "FromAddress": "string"
     },
@@ -27893,6 +28227,7 @@
       "LogScope": "string"
     },
     "wafv2:PutLoggingConfiguration": {
+      "LoggingConfiguration.LogDestinationConfigs.*": "string",
       "LoggingConfiguration.LogScope": "string"
     },
     "wellarchitected:CreateWorkload": {
@@ -27906,6 +28241,12 @@
     },
     "workmail:AssumeImpersonationRole": {
       "ImpersonationRoleId": "string"
+    },
+    "xray:DeleteResourcePolicy": {
+      "PolicyName": "string"
+    },
+    "xray:PutResourcePolicy": {
+      "PolicyName": "string"
     }
   },
   "omittedPlaces": {
@@ -28549,9 +28890,12 @@
     }
   },
   "protocols": {
+    "account:DeleteAlternateContact": "rest-json",
     "account:DisableRegion": "rest-json",
     "account:EnableRegion": "rest-json",
+    "account:GetAlternateContact": "rest-json",
     "account:GetRegionOptStatus": "rest-json",
+    "account:PutAlternateContact": "rest-json",
     "account:PutMpaConfiguration": "rest-json",
     "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
@@ -28879,6 +29223,8 @@
     "ec2:ResetFpgaImageAttribute": "ec2",
     "ec2:ResetImageAttribute": "ec2",
     "ec2:ResetSnapshotAttribute": "ec2",
+    "ecr:GetAccountSetting": "json",
+    "ecr:PutAccountSetting": "json",
     "ecs:CreateCapacityProvider": "json",
     "ecs:CreateCluster": "json",
     "ecs:CreateDaemon": "json",
@@ -28982,6 +29328,14 @@
     "geo:BatchGetDevicePosition": "rest-json",
     "glue:CreateConnection": "json",
     "glue:UpdateConnection": "json",
+    "iam:CreateLoginProfile": "query",
+    "iam:CreateOpenIDConnectProvider": "query",
+    "iam:CreateRole": "query",
+    "iam:CreateSAMLProvider": "query",
+    "iam:UpdateLoginProfile": "query",
+    "iam:UpdateOpenIDConnectProvider": "query",
+    "iam:UpdateRole": "query",
+    "iam:UpdateSAMLProvider": "query",
     "identitystore:UpdateIdentityStore": "json",
     "inspector2:CreateFindingsReport": "rest-json",
     "inspector2:CreateSbomExport": "rest-json",
@@ -29040,6 +29394,8 @@
     "lambda:UpdateFunctionConfiguration": "rest-json",
     "lambda:UpdateFunctionUrlConfig": "rest-json",
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
+    "logs:PutDeliveryDestination": "json",
+    "logs:PutDeliverySource": "json",
     "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateUser": "smithy-rpc-v2-cbor",
@@ -29441,6 +29797,11 @@
     "servicediscovery:ListInstances": "smithy-rpc-v2-cbor",
     "servicediscovery:RegisterInstance": "smithy-rpc-v2-cbor",
     "servicediscovery:UpdateInstanceCustomHealthStatus": "smithy-rpc-v2-cbor",
+    "servicequotas:GetServiceQuota": "json",
+    "servicequotas:GetServiceQuotaIncreaseRequestFromTemplate": "json",
+    "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota": "json",
+    "servicequotas:PutServiceQuotaIncreaseRequestIntoTemplate": "json",
+    "servicequotas:RequestServiceQuotaIncrease": "json",
     "ses:AssociateEmailIdentityCertificate": "rest-json",
     "ses:CreateAddonInstance": "smithy-rpc-v2-cbor",
     "ses:CreateIngressPoint": "smithy-rpc-v2-cbor",
@@ -29511,7 +29872,9 @@
     "wellarchitected:CreateWorkload": "rest-json",
     "wellarchitected:UpdateGlobalSettings": "rest-json",
     "wellarchitected:UpdateWorkload": "rest-json",
-    "workmail:AssumeImpersonationRole": "json"
+    "workmail:AssumeImpersonationRole": "json",
+    "xray:DeleteResourcePolicy": "rest-json",
+    "xray:PutResourcePolicy": "rest-json"
   },
   "callerAccountKeys": [
     "events:creatorAccount",

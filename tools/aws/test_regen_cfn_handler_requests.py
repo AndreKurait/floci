@@ -136,6 +136,22 @@ def test_a_condition_key_inside_a_structure_is_given_where_the_property_has_it_b
         "Vpc.SubnetIds[]": "Vpc/SubnetIds"}
 
 
+def test_a_condition_key_inside_the_structure_of_a_request_that_holds_the_types_own_properties_is_given_by_them():
+    keys = {"test:Target": ["Configuration.Targets.*"], "test:Arn": ["Configuration.Arn"], "test:Size": ["Other.Size"]}
+
+    assert r.conditions(keys, {"Configuration.Arn": "Arn"}, ["Arn", "Targets", "Size"], around={"Configuration"}) == {
+        "Configuration.Targets[]": "Targets"}
+    assert r.conditions(keys, {}, ["Arn", "Targets", "Size"]) == {}
+
+
+def test_a_web_acls_log_destinations_are_given_inside_the_request_that_sets_them():
+    needs = json.loads(r.OUTPUT.read_text())["types"]["AWS::WAFv2::LoggingConfiguration"]["needs"]
+
+    destinations = {"LoggingConfiguration.LogDestinationConfigs[]": "LogDestinationConfigs"}
+    assert [need["conditions"] for need in needs["create"]] == [destinations]
+    assert [need["changed"] for need in needs["update"]] == [destinations]
+
+
 def test_a_condition_member_inside_a_structure_is_matched_letter_case_aside_and_by_entry_where_a_name_differs():
     shapes = {THING: {"members": {"Vpc": "V", "Mappings": "L", "Variables": "W"}},
               "V": {"type": "structure", "members": {"SubnetIds": "S", "Public": "Boolean", "public": "Boolean"}},
