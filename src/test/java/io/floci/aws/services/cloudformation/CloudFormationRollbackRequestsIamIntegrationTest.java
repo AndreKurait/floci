@@ -6,7 +6,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CostAndUsageReportFixtures;
 import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** The rollback of an update makes the opposite requests, so it needs the right to those and not to the update's. */
 @QuarkusTest
-@TestProfile(IamEnforcementProfile.class)
+@TestProfile(RdsMockEnforcementProfile.class)
 class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnforcementFixture {
 
     private static final String ALL = statement("Allow", "*", "*");
