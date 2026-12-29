@@ -5523,6 +5523,40 @@ class CognitoServiceTest {
         assertEquals("bob", found.getUsername());
     }
 
+    /** Such a name would answer to the address or number by which another user signs in. */
+    @ParameterizedTest
+    @CsvSource({"email, alice@example.com, email format, email",
+            "email, alice@intranet, email format, email",
+            "phone_number, +15551234567, phone number format, phone number"})
+    void aPoolWithAContactAliasTakesNoUsernameOfItsFormat(String alias, String contact, String format, String name) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool",
+                "AliasAttributes", List.of(alias, "preferred_username")), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        String poolId = pool.getId();
+        service.adminCreateUser(poolId, "bob", Map.of(alias, contact, alias + "_verified", "true"), "TempPass1!");
+        String refusal = "Username cannot be of " + format + ", since user pool is configured for " + name + " alias.";
+
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.signUp(client.getClientId(), contact, "Perm1234!", Map.of(), Map.of(), Map.of()));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminCreateUser(poolId, contact, Map.of(), "TempPass1!"));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminCreateUser(poolId, "carol", Map.of("preferred_username", contact), "TempPass1!"));
+        service.adminCreateUser(poolId, "dave", Map.of(), "TempPass1!");
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminUpdateUserAttributes(poolId, "dave", Map.of("preferred_username", contact)));
+        assertEquals("bob", service.adminGetUser(poolId, contact).getUsername());
+    }
+
+    @Test
+    void aUsernameOfTheOtherContactsFormatIsTaken() {
+        UserPool pool = service.createUserPool(
+                Map.of("PoolName", "TestPool", "AliasAttributes", List.of("phone_number")), "us-east-1");
+
+        assertEquals("alice@example.com", service.adminCreateUser(pool.getId(), "alice@example.com",
+                Map.of("preferred_username", "+15551234567"), "TempPass1!").getUsername());
+    }
+
     @Test
     void adminGetUserByEmailAlias() {
         UserPool pool = service.createUserPool(
@@ -5626,13 +5660,21 @@ class CognitoServiceTest {
         assertEquals(400, ex.getHttpStatus());
     }
 
+    /** As one an earlier version of Floci took: a pool with the email alias makes none now. */
+    private void storeUserNamedAsAnAddress(UserPool pool, String username) {
+        CognitoUser user = service.adminCreateUser(pool.getId(), "owner", Map.of("email", "owner@example.com"), null);
+        user.setUsername(username);
+        userStore.delete(pool.getId() + "::owner");
+        userStore.put(pool.getId() + "::" + username, user);
+    }
+
     @Test
     void adminGetUserRejectsAmbiguousLookupValueCreatedViaAdminCreateUser() {
         UserPool pool = service.createUserPool(
                 Map.of("PoolName", "TestPool", "AliasAttributes", List.of("email")),
                 "us-east-1"
         );
-        service.adminCreateUser(pool.getId(), "shared-lookup@example.com", Map.of("email", "owner@example.com"), null);
+        storeUserNamedAsAnAddress(pool, "shared-lookup@example.com");
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "shared-lookup@example.com", "email_verified", "true"), null);
 
@@ -5648,7 +5690,7 @@ class CognitoServiceTest {
                 Map.of("PoolName", "TestPool", "AliasAttributes", List.of("email")),
                 "us-east-1"
         );
-        service.adminCreateUser(pool.getId(), "shared-lookup@example.com", Map.of("email", "owner@example.com"), null);
+        storeUserNamedAsAnAddress(pool, "shared-lookup@example.com");
         service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
         service.adminUpdateUserAttributes(pool.getId(), "alice",
                 Map.of("email", "shared-lookup@example.com", "email_verified", "true"));

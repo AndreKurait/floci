@@ -160,6 +160,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int MAX_QUERY_LIMIT = 60;
     private static final int MAX_RESOURCE_SERVERS_PAGE = 50;
     private static final Duration LIST_USERS_TOKEN_LIFETIME = Duration.ofHours(1);
+    private static final Pattern PHONE_USERNAME_PATTERN = Pattern.compile("\\+[0-9]{1,15}");
     private static final Pattern EVENT_ID_PATTERN = Pattern.compile("[\\w+-]+");
     private static final int EVENT_ID_MAX_LENGTH = 50;
     private static final Pattern FEEDBACK_TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9-_=.]+");
@@ -2780,6 +2781,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("UsernameExistsException", "User account already exists", 400);
         }
         try {
+            requireNoAliasFormat(pool, username);
             requireUsernameAvailable(pool, username);
             String sub = attributes == null || usesAliasUsernames(pool) ? null : attributes.get("sub");
             return withUnusedSub(pool, sub, () -> {
@@ -2944,6 +2946,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
 
         validateSchemaAttributes(pool, resolvedAttributes);
+        requireNoAliasFormatPreferred(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         CognitoUser user = new CognitoUser();
@@ -3523,6 +3526,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         CognitoUser currentUser = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
         validateSchemaAttributes(pool, attributes);
+        requireNoAliasFormatPreferred(pool, attributes);
         boolean stagesContactUpdate = attributes.entrySet().stream()
                 .anyMatch(attribute -> isVerifiableContactAttribute(attribute.getKey())
                         && shouldVerifyAttribute(pool, attribute.getKey())
@@ -4740,6 +4744,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             String username, String password, Map<String, String> attributes,
             Map<String, String> validationData, Map<String, String> clientMetadata) {
         UserPool pool = describeUserPool(userPoolId);
+        requireNoAliasFormat(pool, username);
         requireAvailableSignUpUsername(pool, username);
 
         boolean aliasPool = usesAliasUsernames(pool);
@@ -4757,6 +4762,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
 
         validateSchemaAttributes(pool, resolvedAttributes);
+        requireNoAliasFormatPreferred(pool, resolvedAttributes);
         validateEmailAttribute(resolvedAttributes, false);
 
         String key = userKey(userPoolId, canonicalUsername);
@@ -6298,6 +6304,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     private void validateAttributeChange(UserPool pool, CognitoUser currentUser, Map<String, String> attributes) {
         validateSchemaAttributes(pool, attributes);
+        requireNoAliasFormatPreferred(pool, attributes);
         validateEmailAttribute(attributes, true);
         // Validate every entry (alias availability) before mutating the user or issuing any
         // verification code. Otherwise a later entry failing leaves an earlier entry's code
@@ -6412,10 +6419,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return;
         }
         // Use Cognito's 2048-character attribute limit, not SES's envelope-address limit.
-        if (email == null || email.length() > EMAIL_ATTRIBUTE_MAX_LENGTH
-                || !EMAIL_ATTRIBUTE_PATTERN.matcher(email).matches() || !hasEmailSeparator(email)) {
+        if (email == null || email.length() > EMAIL_ATTRIBUTE_MAX_LENGTH || !isEmailAddress(email)) {
             throw new AwsException("InvalidParameterException", "Invalid email address format.", 400);
         }
+    }
+
+    private static boolean isEmailAddress(String value) {
+        return EMAIL_ATTRIBUTE_PATTERN.matcher(value).matches() && hasEmailSeparator(value);
     }
 
     private static boolean hasEmailSeparator(String email) {
@@ -8842,6 +8852,33 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
+     * A pool with email addresses or phone numbers as aliases takes none for a username: it would answer to the
+     * address or number by which another user signs in. "If you select email address as an alias, Amazon Cognito
+     * doesn't accept a username that matches a valid email address format", and the same for a phone number.
+     */
+    private static void requireNoAliasFormat(UserPool pool, String username) {
+        if (username == null) {
+            return;
+        }
+        if (pool.getAliasAttributes().contains("email") && isEmailAddress(username)) {
+            throw new AwsException("InvalidParameterException",
+                    "Username cannot be of email format, since user pool is configured for email alias.", 400);
+        }
+        if (pool.getAliasAttributes().contains("phone_number") && PHONE_USERNAME_PATTERN.matcher(username).matches()) {
+            throw new AwsException("InvalidParameterException",
+                    "Username cannot be of phone number format, since user pool is configured for phone number alias.",
+                    400);
+        }
+    }
+
+    /** A preferred username that is an alias follows the username's rules; one that is not is any text. */
+    private static void requireNoAliasFormatPreferred(UserPool pool, Map<String, String> attributes) {
+        if (pool.getAliasAttributes().contains("preferred_username")) {
+            requireNoAliasFormat(pool, attributes.get("preferred_username"));
+        }
+    }
+
+    /**
      * Resolves which alias attribute ("email"/"phone_number") a supplied sign-in value maps
      * to for an alias-configured pool, mirroring AWS's format validation. Throws
      * {@code InvalidParameterException} when the value matches none of the pool's
@@ -8855,7 +8892,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if (allowsEmail && value.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
                 return "email";
             }
-            if (allowsPhone && value.matches("\\+[0-9]{1,15}")) {
+            if (allowsPhone && PHONE_USERNAME_PATTERN.matcher(value).matches()) {
                 return "phone_number";
             }
         }

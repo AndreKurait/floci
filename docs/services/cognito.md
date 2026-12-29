@@ -1376,6 +1376,10 @@ Floci follows real Cognito semantics for pools created with `UsernameAttributes`
 Pools **without** `UsernameAttributes` (classic pools, and pools using `AliasAttributes`) keep the
 literal `Username` you supply, unchanged.
 
+A pool with `email` or `phone_number` in its `AliasAttributes` takes no `Username`, and no `preferred_username` that is
+an alias too, in the format of an email address or phone number: `SignUp`, `AdminCreateUser`, `UpdateUserAttributes` and
+`AdminUpdateUserAttributes` fail with `InvalidParameterException`, as on AWS. Users stored with such a name stay.
+
 With `UsernameConfiguration.CaseSensitive=false`, username, email and `preferred_username`
 lookups and duplicate checks ignore case. An omitted setting or `CaseSensitive=true` keeps
 exact matching. Email sign-in still resolves to the same canonical UUID, and `SECRET_HASH`
