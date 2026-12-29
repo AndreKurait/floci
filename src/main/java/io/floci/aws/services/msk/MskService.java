@@ -915,9 +915,19 @@ public class MskService implements ResourceProvider, Resettable, ContainerTeardo
                              String address) {
     }
 
+    /**
+     * The addresses the cluster's clients connect to other than with IAM; null while only its IAM clients have one
+     * ({@link #getBootstrapBrokersSaslIam}). A cluster without either is refused, as MSK does for one whose brokers have
+     * not started, or did not start.
+     */
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
-        return cluster.getBootstrapBrokers();
+        String brokers = cluster.getBootstrapBrokers();
+        if (brokers == null && cluster.getBootstrapBrokersSaslIam() == null) {
+            throw new AwsException("BadRequestException",
+                    "You can't get bootstrap broker nodes for a cluster in " + cluster.getState() + " state.", 400);
+        }
+        return brokers;
     }
 
     /** The names and port the cluster's IAM clients connect to in its VPC; null while they are not served there. */

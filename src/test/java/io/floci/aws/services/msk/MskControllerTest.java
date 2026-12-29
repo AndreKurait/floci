@@ -63,12 +63,9 @@ class MskControllerTest {
         return (Map<String, Object>) response.getEntity();
     }
 
-    // Catches: the bootstrap brokers of a cluster whose brokers have not started, or did not start, answered with a
-    // 500.
+    // Catches: an address reported under the member of another way to sign in, or a member without an address.
     @Test
-    void aClusterWithoutBrokersHasNoBootstrapBrokers() {
-        assertEquals(Map.of(), entityOf(controller.getBootstrapBrokers("arn")));
-
+    void everyBootstrapStringIsNamedByHowItsClientsSignIn() {
         when(mskService.getBootstrapBrokers("arn")).thenReturn("b-1.orders:9092");
         assertEquals(Map.of("bootstrapBrokerString", "b-1.orders:9092"),
                 entityOf(controller.getBootstrapBrokers("arn")));
