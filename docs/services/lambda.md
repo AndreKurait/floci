@@ -998,7 +998,12 @@ weighted invocation and provisioned allocation support are unchanged.
 `412` `PreconditionFailedException` and change nothing, as `UpdateFunctionCode` and `UpdateFunctionConfiguration` do. A
 policy's revision is the one `GetPolicy` answers; it moves with the policy's statements, not with the function. A
 published version gives the function a new revision too; with nothing changed since, publishing again answers that
-version.
+version and keeps the revision, which AWS's pages leave open.
+
+`UpdateFunctionCode` and `UpdateFunctionConfiguration` change `$LATEST` alone. A name with a version or an alias answers
+`InvalidParameterValueException`, "This API only supports unqualified ARN or $LATEST.", and changes nothing.
+`CreateAlias` and `UpdateAlias` answer `404` `ResourceNotFoundException` for a `FunctionVersion` the function doesn't
+have; an alias stored with one stays, and its other members can be changed.
 
 **AWS-managed layers:** a layer AWS publishes for every account attaches to a function by its ARN with no
 configuration (`lambda/aws-managed-layers.tsv` lists each region's owner account, from the AppConfig and
@@ -1352,7 +1357,7 @@ An `AWS::Lambda::CodeSigningConfig` in a CloudFormation stack applies its `Tags`
 reconciles them on update: a key the template dropped is removed, and a rollback puts back the
 tags the update started from.
 
-`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
+`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
 
 ## Configuration
 

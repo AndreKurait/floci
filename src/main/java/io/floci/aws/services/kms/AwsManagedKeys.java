@@ -59,6 +59,11 @@ final class AwsManagedKeys {
         return aliasName != null && aliasName.startsWith(RESERVED_ALIAS_PREFIX);
     }
 
+    /** Whether AWS refuses {@code aliasName} for a new alias: it reads the reserved prefix in any case there. */
+    static boolean isRefusedForNewAlias(String aliasName) {
+        return aliasName.regionMatches(true, 0, RESERVED_ALIAS_PREFIX, 0, RESERVED_ALIAS_PREFIX.length());
+    }
+
     private static List<AwsManagedKeyDef> load() {
         try (InputStream in = Thread.currentThread().getContextClassLoader()
                 .getResourceAsStream(CATALOG_RESOURCE_NAME)) {

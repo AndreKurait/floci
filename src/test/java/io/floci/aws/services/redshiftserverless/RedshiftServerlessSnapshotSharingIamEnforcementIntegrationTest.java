@@ -137,6 +137,41 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
         call(callerKey, "ListSnapshots", list).statusCode(200).body("snapshots", hasSize(0));
     }
 
+    /**
+     * A policy names a user by its unique ID once it is saved: "The policy no longer applies, even if you recreate the
+     * user" (IAM User Guide, "AWS JSON policy elements: Principal").
+     */
+    @Test
+    void aUserMadeAgainUnderItsNameDoesNotReadASnapshotSharedWithTheOneBefore() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String name = "kept-" + suffix;
+        String snapshot = "kept-snap-" + suffix;
+        createNamespace(OWNER, "kept-src-" + suffix, Map.of());
+        String arn = createSnapshot(snapshot, "kept-src-" + suffix);
+        String reads = """
+                {"Statement":[{"Effect":"Allow","Action":["redshift-serverless:GetSnapshot",
+                 "redshift-serverless:ListSnapshots"],"Resource":"*"}]}
+                """;
+        Map<String, String> share = Map.of("resourceArn", arn, "policy", """
+                {"Statement":{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
+                 "Action":"redshift-serverless:GetSnapshot"}}
+                """.formatted(CALLER, name));
+        Map<String, String> byName = Map.of("snapshotName", snapshot, "ownerAccount", OWNER);
+        String before = user(CALLER, name, reads);
+        call(OWNER, "PutResourcePolicy", share).statusCode(200);
+        call(before, "GetSnapshot", byName).statusCode(200);
+
+        EnforcementFixtures.removeUser(endpoint.getPort(), auth(CALLER, "iam"), name);
+        String again = user(CALLER, name, reads);
+
+        call(OWNER, "GetResourcePolicy", Map.of("resourceArn", arn)).statusCode(200)
+                .body("resourcePolicy.policy", containsString("AIDA"));
+        readDenied(call(again, "GetSnapshot", byName));
+        call(again, "ListSnapshots", Map.of("ownerAccount", OWNER)).statusCode(200).body("snapshots", hasSize(0));
+        call(OWNER, "PutResourcePolicy", share).statusCode(200);
+        call(again, "GetSnapshot", byName).statusCode(200);
+    }
+
     private static void readDenied(ValidatableResponse response) {
         response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("redshift-serverless:GetSnapshot"));
@@ -353,7 +388,10 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
     }
 
     private String user(String account, String policy) {
-        String name = "share-" + UUID.randomUUID().toString().substring(0, 8);
+        return user(account, "share-" + UUID.randomUUID().toString().substring(0, 8), policy);
+    }
+
+    private String user(String account, String name, String policy) {
         String authorization = auth(account, "iam");
         String accessKeyId = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name)
                 .accessKeyId();

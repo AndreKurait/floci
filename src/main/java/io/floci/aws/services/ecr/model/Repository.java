@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -32,6 +33,8 @@ public class Repository {
     private List<String> kmsGrantIds = List.of();
     private String lifecyclePolicyText;
     private String repositoryPolicyText;
+    /** The unique id of each role, user and role session the repository's policy names, by the ARN it names it by. */
+    private Map<String, String> policyPrincipalIds;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public Repository() {}
@@ -54,6 +57,7 @@ public class Repository {
         kmsGrantIds = List.copyOf(source.kmsGrantIds);
         lifecyclePolicyText = source.lifecyclePolicyText;
         repositoryPolicyText = source.repositoryPolicyText;
+        policyPrincipalIds = source.policyPrincipalIds;
         tags = source.tags == null ? new HashMap<>() : new HashMap<>(source.tags);
     }
 
@@ -113,6 +117,12 @@ public class Repository {
 
     public String getRepositoryPolicyText() { return repositoryPolicyText; }
     public void setRepositoryPolicyText(String repositoryPolicyText) { this.repositoryPolicyText = repositoryPolicyText; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new HashMap<>() : tags; }

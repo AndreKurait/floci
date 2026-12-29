@@ -133,6 +133,27 @@ class IamPassRoleEnforcementIntegrationTest {
                 .delete("/2015-03-31/functions/{name}", name));
     }
 
+    // Catches: a role of another account passed to an operation whose service refuses one, answered by IAM's PassRole
+    // check where AWS's evaluation suite records the service's own refusal, whether or not the caller may pass it.
+    @Test
+    void anotherAccountsRoleIsRefusedByAServiceThatRefusesOneWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "eks-foreign-" + suffix(), EnforcementFixtures.serviceTrust("eks.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-foreign-eks");
+        String body = "{\"name\":\"passrole-foreign-" + suffix() + "\",\"roleArn\":\"" + foreign + "\"}";
+
+        user.policy(allow("eks:CreateCluster", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
+
+        user.policy(allow("eks:CreateCluster", "*") + "," + allow("iam:PassRole", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
+    }
+
     @Test
     void replicatingABucketNeedsPassRoleOnTheRoleItsConfigurationNamesForS3() {
         // S3 authorizes PutBucketReplication as s3:PutReplicationConfiguration, and its role is the Role of the
@@ -1363,8 +1384,11 @@ class IamPassRoleEnforcementIntegrationTest {
         for (String text : List.of(nodeName, otherPath)) {
             String create = "{\"name\":\"passrole-node-" + suffix() + "\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
                     + ":role/passrole-cluster\"," + autoMode.formatted(text);
-            user.rest("eks").body(create).post("/clusters").then().statusCode(400)
-                    .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
+            // A name, which is no ARN, is refused as another account's role is, before the service's own checks.
+            boolean named = text.equals(nodeName);
+            user.rest("eks").body(create).post("/clusters").then().statusCode(named ? 403 : 400)
+                    .body("message", containsString(named ? "Cross-account pass role is not allowed."
+                            : "nodeRoleArn must be the ARN of an IAM role"));
             user.rest("eks").body(("{" + autoMode).formatted(text)).post("/clusters/" + cluster + "/update-config")
                     .then().statusCode(400)
                     .body("message", containsString("nodeRoleArn must be the ARN of an IAM role"));
@@ -1450,6 +1474,21 @@ class IamPassRoleEnforcementIntegrationTest {
                 .statusCode(200);
         user.policy(actions + "," + passRole(role, "cloudformation.amazonaws.com"));
         cloudControl(user, "ListResources").body(list).post("/").then().statusCode(200);
+    }
+
+    // Catches: a role of another account that CloudFormation may assume, passed to an operation whose service records
+    // no refusal of its own (Cloud Control), let through by a PassRole grant on every resource: the account owning the
+    // role grants nobody to pass it, so IAM refuses it as it does any request on another account's resource.
+    @Test
+    void aCloudControlRequestNamingAnotherAccountsRoleIsRefusedWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "cloudcontrol-foreign-" + suffix(), EnforcementFixtures.serviceTrust("cloudformation.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-cloudcontrol-foreign");
+
+        user.policy(allow("cloudformation:ListResources", "*") + "," + allow("iam:PassRole", "*"));
+        deniedJson(cloudControl(user, "ListResources")
+                .body("{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + foreign + "\"}").post("/").then());
     }
 
     @Test

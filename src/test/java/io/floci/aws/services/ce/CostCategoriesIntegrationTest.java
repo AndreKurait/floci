@@ -6,14 +6,12 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.time.Clock;
 import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static io.floci.aws.testing.CostExplorerRequests.costExplorer;
@@ -31,22 +29,17 @@ class CostCategoriesIntegrationTest {
 
     private static final String S3 = "'Filter':{'Dimensions':{'Key':'SERVICE','Values':['AmazonS3']}}";
 
+    private static final String VERSION = "'RuleVersion':'CostCategoryExpression.v1',";
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private final String account = TestAccounts.randomId();
-    @Inject
-    Clock clock;
-    private YearMonth month;
+    private final YearMonth month = YearMonth.now(ZoneOffset.UTC);
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    @BeforeEach
-    void readTheMonth() {
-        month = YearMonth.now(clock);
     }
 
     @Test
@@ -94,6 +87,52 @@ class CostCategoriesIntegrationTest {
         ce("GetTags", "{'TimePeriod':" + period(0) + ",'Filter':{'CostCategories':{'Key':'Team'}}}").statusCode(400)
                 .body("__type", equalTo("ValidationException"))
                 .body("message", equalTo("CostCategories filter requires a Key and Values."));
+    }
+
+    @Test
+    void costsAreFilteredAndTheirValuesSearchedAndSortedByMonth() {
+        bucket("red");
+        bucket("blue");
+        bucket("blue");
+        String arn = define(VERSION + "'Name':'Team','DefaultValue':'shared','Rules':[{'Type':'INHERITED_VALUE',"
+                + "'InheritedValue':{'DimensionName':'TAG','DimensionKey':'team'}}]");
+        define(VERSION + "'Name':'Unit','Rules':[{'Value':'warm','Rule':{'CostCategories':{'Key':'Team',"
+                + "'Values':['red']}}}]");
+
+        for (String filter : List.of("{'Key':'Team','Values':['red']}", "{'Key':'Unit','Values':['warm']}")) {
+            String cost = ce("GetCostAndUsage", "{'TimePeriod':" + period(1) + ",'Granularity':'MONTHLY',"
+                    + "'Metrics':['UnblendedCost'],'Filter':{'CostCategories':" + filter + "}}").statusCode(200)
+                    .body("ResultsByTime[0].Total.UnblendedCost", nullValue())
+                    .extract().path("ResultsByTime[1].Total.UnblendedCost.Amount");
+            assertThat(filter, Double.parseDouble(cost), greaterThan(0.0));
+        }
+        String read = "{'TimePeriod':" + period(0);
+        ce("GetCostCategories", read + ",'SearchString':'ni'}").body("CostCategoryNames", equalTo(List.of("Unit")));
+        String values = read + ",'CostCategoryName':'Team'";
+        ce("GetCostCategories", values + "}").body("CostCategoryValues", equalTo(List.of("blue", "red")))
+                .body("ReturnSize", equalTo(2)).body("TotalSize", equalTo(2));
+        ce("GetCostCategories", values + ",'MaxResults':1,'SortBy':[{'Key':'UnblendedCost'}]}")
+                .body("CostCategoryValues", equalTo(List.of("blue")));
+        ce("GetCostCategories", values + ",'SortBy':[{'Key':'UnblendedCost','SortOrder':'ASCENDING'}]}")
+                .body("CostCategoryValues", equalTo(List.of("red", "blue")));
+        for (String refused : List.of(",'MaxResults':1001,'SortBy':[{'Key':'UnblendedCost'}]}",
+                ",'SortBy':[{'Key':'Name'}]}")) {
+            ce("GetCostCategories", read + refused).statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+        ce("GetCostCategories", "{'TimePeriod':{'Start':'" + month.minusMonths(1) + "-01','End':'" + month + "-01'}}")
+                .statusCode(200).body("CostCategoryNames", empty());
+
+        String byTeam = "{'TimePeriod':" + period(1) + ",'Granularity':'MONTHLY','Metrics':['UnblendedCost'],"
+                + "'GroupBy':[{'Type':'COST_CATEGORY','Key':'Team'}]}";
+        ce("UpdateCostCategoryDefinition", "{'CostCategoryArn':'" + arn + "'," + VERSION
+                + "'EffectiveStart':'" + month.minusMonths(1) + "-01T00:00:00Z','Rules':[{'Value':'all','Rule':"
+                + "{'Dimensions':{'Key':'LINKED_ACCOUNT','Values':['" + account + "']}}}]}").statusCode(200);
+        ce("GetCostAndUsage", byTeam).body("ResultsByTime.Groups.collect { it.Keys.flatten() }",
+                equalTo(List.of(List.of("Team$all"), List.of("Team$all"))));
+        ce("DeleteCostCategoryDefinition", "{'CostCategoryArn':'" + arn + "'}").statusCode(200);
+        ce("GetCostAndUsage", byTeam).body("ResultsByTime.Groups.collect { it.Keys.flatten() }",
+                equalTo(List.of(List.of("Team$all"), List.of("Team$"))));
     }
 
     @Test
@@ -190,8 +229,12 @@ class CostCategoriesIntegrationTest {
     }
 
     private String create(String name, String settings, String team, String tags) {
+        return define("'Name':'" + name + "'," + settings + "," + tags + "," + rules(team));
+    }
+
+    private String define(String definition) {
         String arn = ce("CreateCostCategoryDefinition",
-                "{'Name':'" + name + "'," + settings + "," + tags + "," + rules(team) + "}")
+                "{" + definition + "}")
                 .statusCode(200).extract().path("CostCategoryArn");
         cleanup.register(() -> ce("DeleteCostCategoryDefinition", "{'CostCategoryArn':'" + arn + "'}"));
         return arn;

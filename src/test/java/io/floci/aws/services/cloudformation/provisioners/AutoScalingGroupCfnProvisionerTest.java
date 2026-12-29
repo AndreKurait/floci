@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.AutoScalingService.TrafficSourceIdentifier;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
@@ -16,7 +17,6 @@ import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationOptions;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
-import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -61,6 +61,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -81,8 +82,9 @@ class AutoScalingGroupCfnProvisionerTest {
     private static final String TERMINATE = "autoscaling:EC2_INSTANCE_TERMINATE";
 
     private final AutoScalingService autoScaling = mock(AutoScalingService.class);
+    private final AutoScalingNotifications notifications = mock(AutoScalingNotifications.class);
     private final AutoScalingGroupCfnProvisioner provisioner =
-            new AutoScalingGroupCfnProvisioner(autoScaling);
+            new AutoScalingGroupCfnProvisioner(autoScaling, notifications);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -1316,17 +1318,12 @@ class AutoScalingGroupCfnProvisionerTest {
         }
     }
 
-    private static NotificationConfiguration sends(String topicArn, String type) {
-        NotificationConfiguration configuration = new NotificationConfiguration();
-        configuration.setAutoScalingGroupName("my-asg");
-        configuration.setTopicArn(topicArn);
-        configuration.setNotificationType(type);
-        return configuration;
-    }
+    /** The group that the service holds. */
+    private final AutoScalingGroup stored = group("my-asg");
 
-    /** The update from {@code before} to {@code after} of the group the service holds. */
+    /** The update from {@code before} to {@code after} of the stored group. */
     private StackResource updateGroup(ObjectNode before, ObjectNode after) throws Exception {
-        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(group("my-asg")));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(stored));
         StackResource r = resource(GROUP, "Asg", "my-asg");
         provisioner.provision(r, after,
                 ProvisionContexts.update(REGION, "000000000000", "my-stack", "my-asg", before.toString()));
@@ -1344,9 +1341,9 @@ class AutoScalingGroupCfnProvisionerTest {
 
         provisioner.provision(resource(GROUP, "Asg", null), props, ctx());
 
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH, TERMINATE));
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_B, List.of(LAUNCH));
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(notifications).put(REGION, "my-asg", TOPIC_A, List.of(LAUNCH, TERMINATE));
+        verify(notifications).put(REGION, "my-asg", TOPIC_B, List.of(LAUNCH));
+        verify(notifications, never()).delete(anyString(), anyString(), anyString());
     }
 
     // Catches: a group without NotificationConfigurations that is made to send somewhere.
@@ -1356,7 +1353,7 @@ class AutoScalingGroupCfnProvisionerTest {
 
         provisioner.provision(resource(GROUP, "Asg", null), groupProps("EC2"), ctx());
 
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
     }
 
     @ParameterizedTest
@@ -1383,7 +1380,7 @@ class AutoScalingGroupCfnProvisionerTest {
     void groupCreateDeletesTheGroupWhenANotificationConfigurationIsRefused() {
         stubGroupCreate();
         doThrow(new AwsException("LimitExceeded", "You have already reached a limit", 400))
-                .when(autoScaling).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+                .when(notifications).put(anyString(), anyString(), anyString(), anyList());
         ObjectNode props = groupProps("EC2");
         notify(props, TOPIC_A, LAUNCH);
         StackResource r = resource(GROUP, "Asg", null);
@@ -1399,8 +1396,7 @@ class AutoScalingGroupCfnProvisionerTest {
     // that rewrites a topic whose event types did not change.
     @Test
     void groupUpdatePutsChangedAndAddedTopicsAndStopsDroppedOnes() throws Exception {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
-                sends(TOPIC_A, LAUNCH), sends(TOPIC_A, TERMINATE), sends(TOPIC_B, LAUNCH)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_A, List.of(LAUNCH, TERMINATE), TOPIC_B, List.of(LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH, TERMINATE);
         notify(before, TOPIC_B, LAUNCH);
@@ -1410,10 +1406,10 @@ class AutoScalingGroupCfnProvisionerTest {
 
         updateGroup(before, after);
 
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_C, List.of(TERMINATE));
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_B);
-        verify(autoScaling, never()).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
+        verify(notifications).put(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
+        verify(notifications).put(REGION, "my-asg", TOPIC_C, List.of(TERMINATE));
+        verify(notifications).delete(REGION, "my-asg", TOPIC_B);
+        verify(notifications, never()).delete(REGION, "my-asg", TOPIC_A);
     }
 
     // Catches: a topic put again, over what was changed outside the stack, though its event types are as they were.
@@ -1428,9 +1424,9 @@ class AutoScalingGroupCfnProvisionerTest {
 
         updateGroup(before, after);
 
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_B, List.of(LAUNCH, TERMINATE));
-        verify(autoScaling, never()).putNotificationConfiguration(eq(REGION), eq("my-asg"), eq(TOPIC_A), anyList());
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(notifications).put(REGION, "my-asg", TOPIC_B, List.of(LAUNCH, TERMINATE));
+        verify(notifications, never()).put(eq(REGION), eq("my-asg"), eq(TOPIC_A), anyList());
+        verify(notifications, never()).delete(anyString(), anyString(), anyString());
     }
 
     // Catches: an update of something else that sends the topics again, over what was changed outside the stack.
@@ -1445,46 +1441,44 @@ class AutoScalingGroupCfnProvisionerTest {
 
         verify(autoScaling).updateAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), anyList(), anyList(), eq("ELB"), any(), anyList(), any());
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
+        verify(notifications, never()).delete(anyString(), anyString(), anyString());
     }
 
     // Catches: an update that fails for a dropped topic whose configuration was deleted outside the stack.
     @Test
     void groupUpdatePassesOverADroppedTopicTheGroupNoLongerSendsTo() throws Exception {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_B, LAUNCH)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_B, List.of(LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
         notify(before, TOPIC_B, LAUNCH);
 
         updateGroup(before, groupProps("EC2"));
 
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_B);
-        verify(autoScaling, never()).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
+        verify(notifications).delete(REGION, "my-asg", TOPIC_B);
+        verify(notifications, never()).delete(REGION, "my-asg", TOPIC_A);
     }
 
     // Catches: a template that drops the property and leaves the group sending to every topic it named.
     @Test
     void groupUpdateThatDropsNotificationConfigurationsStopsSendingToEachTopic() throws Exception {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
-                sends(TOPIC_A, LAUNCH), sends(TOPIC_B, TERMINATE)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_A, List.of(LAUNCH), TOPIC_B, List.of(TERMINATE)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
         notify(before, TOPIC_B, TERMINATE);
 
         updateGroup(before, groupProps("EC2"));
 
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_B);
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+        verify(notifications).delete(REGION, "my-asg", TOPIC_A);
+        verify(notifications).delete(REGION, "my-asg", TOPIC_B);
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
     }
 
     // Catches: a rollback that leaves the topics the failed update changed, instead of what the group sent before, or
     // that asks for each topic again, which fails for one that is gone or was never added.
     @Test
     void rollbackUpdatePutsBackWhatTheGroupSentBeforeTheUpdate() throws Exception {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
-                sends(TOPIC_A, LAUNCH), sends(TOPIC_A, TERMINATE), sends(TOPIC_B, LAUNCH)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_A, List.of(LAUNCH, TERMINATE), TOPIC_B, List.of(LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH, TERMINATE);
         notify(before, TOPIC_B, LAUNCH);
@@ -1492,14 +1486,14 @@ class AutoScalingGroupCfnProvisionerTest {
         notify(after, TOPIC_A, LAUNCH);
         notify(after, TOPIC_C, TERMINATE);
         StackResource r = updateGroup(before, after);
-        clearInvocations(autoScaling);
+        clearInvocations(autoScaling, notifications);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling).putBackNotificationConfigurations(REGION, "my-asg",
+        verify(notifications).putBack(REGION, "my-asg",
                 Map.of(TOPIC_A, List.of(LAUNCH, TERMINATE), TOPIC_B, List.of(LAUNCH), TOPIC_C, List.of()));
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
+        verify(notifications, never()).delete(anyString(), anyString(), anyString());
     }
 
     // Catches: a rollback of an update that did not touch the notifications, which writes them from the snapshot.
@@ -1510,31 +1504,31 @@ class AutoScalingGroupCfnProvisionerTest {
         ObjectNode after = groupProps("ELB");
         notify(after, TOPIC_A, LAUNCH);
         StackResource r = updateGroup(before, after);
-        clearInvocations(autoScaling);
+        clearInvocations(autoScaling, notifications);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling, never()).putBackNotificationConfigurations(anyString(), anyString(), anyMap());
+        verify(notifications, never()).putBack(anyString(), anyString(), anyMap());
     }
 
     // Catches: a rollback that puts the size, the metrics or the tags back too, which others may have changed since.
     @Test
     void rollbackUpdateWritesOnlyWhatTheUpdateWrote() throws Exception {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_A, LAUNCH)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_A, List.of(LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
         ObjectNode after = groupProps("EC2");
         notify(after, TOPIC_A, TERMINATE);
         StackResource r = updateGroup(before, after);
-        clearInvocations(autoScaling);
+        clearInvocations(autoScaling, notifications);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling).putBackNotificationConfigurations(REGION, "my-asg", Map.of(TOPIC_A, List.of(LAUNCH)));
-        assertEquals(Set.of("putBackNotificationConfigurations"), mockingDetails(autoScaling).getInvocations().stream()
+        verify(notifications).putBack(REGION, "my-asg", Map.of(TOPIC_A, List.of(LAUNCH)));
+        verifyNoMoreInteractions(notifications);
+        assertEquals(Set.of(), mockingDetails(autoScaling).getInvocations().stream()
                 .map(invocation -> invocation.getMethod().getName())
-                .filter(name -> !name.startsWith("describe") && !name.equals("notificationsOf"))
-                .collect(Collectors.toSet()));
+                .filter(name -> !name.startsWith("describe")).collect(Collectors.toSet()));
     }
 
     private static String policyDenying(String action) {
@@ -1547,7 +1541,7 @@ class AutoScalingGroupCfnProvisionerTest {
     private StackResource dispatchGroup(CfnResourceAccess caller, String physicalId, ObjectNode before,
                                         ObjectNode after) {
         stubGroupCreate();
-        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(group("my-asg")));
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg"))).thenReturn(List.of(stored));
         return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
                 mock(CfnDynamicReferences.class), null, caller).provision("Asg", GROUP, after,
                 CloudFormationTemplateEngine.standalone("000000000000", REGION, "my-stack", mapper, value -> value),
@@ -1573,19 +1567,19 @@ class AutoScalingGroupCfnProvisionerTest {
         verify(autoScaling, never()).createAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(),
                 any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(),
                 anyList(), any(), anyInt(), anyList(), anyMap(), anyMap(), any());
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
 
         StackResource allowed = dispatchGroup(CfnResourceAccesses.unchecked(), null, null, props);
 
         assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
+        verify(notifications).put(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
     }
 
     // Catches: a dropped NotificationConfigurations that stops the group sending for a caller who may not delete
     // them, or that changes something else of the group first.
     @Test
     void droppedNotificationConfigurationsAreAskedAsDeleteNotificationConfigurationBeforeAnythingChanges() {
-        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_A, LAUNCH)));
+        stored.setNotificationTypesByTopic(Map.of(TOPIC_A, List.of(LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
 
@@ -1599,12 +1593,12 @@ class AutoScalingGroupCfnProvisionerTest {
                 refused.getStatusReason());
         verify(autoScaling, never()).updateAutoScalingGroup(anyString(), anyString(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), anyList(), anyList(), any(), any(), anyList(), any());
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(notifications, never()).delete(anyString(), anyString(), anyString());
 
         StackResource allowed = dispatchGroup(CfnResourceAccesses.unchecked(), "my-asg", before, groupProps("ELB"));
 
         assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
+        verify(notifications).delete(REGION, "my-asg", TOPIC_A);
     }
 
     // Catches: an update that leaves the NotificationConfigurations as they are, asked for their actions again.
@@ -1622,7 +1616,7 @@ class AutoScalingGroupCfnProvisionerTest {
         StackResource updated = dispatchGroup(CfnResourceAccesses.enforcing(policy), "my-asg", before, after);
 
         assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+        verify(notifications, never()).put(anyString(), anyString(), anyString(), anyList());
     }
 
     // Catches: a source that the group lost outside the stack attached again against a statement that names it.

@@ -9,7 +9,7 @@ import java.util.Map;
 
 @QuarkusTest
 @TestProfile(SsmSourceSyncUnknownRegionIamIntegrationTest.GovProfile.class)
-class SsmSourceSyncUnknownRegionIamIntegrationTest {
+class SsmSourceSyncUnknownRegionIamIntegrationTest extends SsmSourceSyncFixture {
     public static class GovProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
@@ -21,11 +21,11 @@ class SsmSourceSyncUnknownRegionIamIntegrationTest {
 
     @Test
     void allowedUnknownRegionUsesTheConfiguredPartitionForEveryNamedOperation() {
-        SsmSourceSyncIamIntegrationTest.verifyExactGrants("unknown-source-region-1", "aws-us-gov");
+        verifyExactGrants("unknown-source-region-1", "aws-us-gov");
     }
 
     @Test
     void aPublishedRegionRetainsItsOwnPartitionUnderTheNoncommercialDefault() {
-        SsmSourceSyncIamIntegrationTest.verifyExactGrants("us-east-1", "aws");
+        verifyExactGrants("us-east-1", "aws");
     }
 }

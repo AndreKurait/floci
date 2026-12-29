@@ -124,11 +124,12 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
     }
 
     /**
-     * These settings without the ones that {@code unsent} names, of the two that AWS's handler compares with the
-     * previous template: how the master user signs in and the local forwarding of writes.
+     * These settings without the ones that {@code unsent} names, of the three that AWS's handler compares with the
+     * previous template: the log types, how the master user signs in and the local forwarding of writes.
      */
     DbClusterApiSettings without(Set<String> unsent) {
-        return new DbClusterApiSettings(backupRetentionPeriod, copyTagsToSnapshot, logExports,
+        return new DbClusterApiSettings(backupRetentionPeriod, copyTagsToSnapshot,
+                unsent.contains("EnableCloudwatchLogsExports") ? null : logExports,
                 performanceInsightsEnabled, performanceInsightsRetentionPeriod, databaseInsightsMode,
                 unsent.contains("EnableLocalWriteForwarding") ? engineSettings.withLocalWriteForwarding(null)
                         : engineSettings,

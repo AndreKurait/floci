@@ -5,14 +5,13 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PolicyWorkloadTimeline;
 import io.floci.aws.testing.SdkWireCapture;
+import io.floci.aws.testing.TestAccounts;
 import jakarta.enterprise.inject.spi.BeanManager;
+import org.junit.jupiter.api.extension.AfterEachCallback;
+import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.function.Executable;
-import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
-import software.amazon.awssdk.core.exception.SdkClientException;
-import software.amazon.awssdk.core.retry.RetryPolicy;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.Alarm;
@@ -32,119 +31,66 @@ import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex;
-import software.amazon.awssdk.services.dynamodb.model.ListTablesResponse;
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
-import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 
-import java.io.IOException;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
-import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The owned scope a DynamoDB capacity or policy integration test works in: a fresh account, the
- * owned table (the policy tests' provisioned table with the {@link #INDEX} index, or one a test
- * describes) and any other tables it creates, at most one scalable target and one target-tracking
- * policy with the alarms it manages, and the SDK clients that reach them with bounded timeouts, no
- * retries and every exchange captured. {@link #independentlyRemoveOwnedResourcesThenSaveCapture}
- * removes each owned resource on its own, so one failed step never hides another, verifies the
- * account is empty again, saves the capture and then fails with every cleanup failure it met.
+ * What a DynamoDB capacity or policy test works in: an account of its own with a table (the policy tests' provisioned
+ * table with the {@link #INDEX} index, or one a test describes), at most one scalable target and one target-tracking
+ * policy, and the clients for them, whose exchanges {@link #wire} keeps.
  */
-final class DynamoDbOwnedScope {
+final class DynamoDbOwnedScope implements AfterEachCallback {
     static final String INDEX = "focused";
 
-    LongSupplier cleanupNanoTime = System::nanoTime;
     final String table;
     final String policyName;
-    final SdkWireCapture wire = new SdkWireCapture(524288).hosts("localhost", "127.0.0.1", "::1");
-    final Map<String, Object> observations = new LinkedHashMap<>();
-    private final Map<String, String> ownedAlarms = new LinkedHashMap<>();
-    private final Map<String, TableDescription> otherTables = new LinkedHashMap<>();
-    private final List<Runnable> ownedCleanup = new ArrayList<>();
-    private final String wireDirectory;
-    private PolicyWorkloadTimeline timeline;
-    DynamoDbClient dynamo;
-    CloudWatchClient metrics;
-    ApplicationAutoScalingClient scaling;
+    final String account = TestAccounts.randomId();
+    final SdkWireCapture wire = new SdkWireCapture();
+    final DynamoDbClient dynamo = client(DynamoDbClient.builder());
+    final CloudWatchClient metrics = client(CloudWatchClient.builder());
+    final ApplicationAutoScalingClient scaling = client(ApplicationAutoScalingClient.builder());
     TableDescription initialTable;
-    String account;
     String policyArn;
     String resource;
     String dimension;
     List<ScalableTarget> initialTargets;
-    private boolean createAttempted;
-    private boolean targetAttempted;
-    private boolean policyAttempted;
-    private boolean cleaning;
-    private int forwardCalls;
-    private int cleanupCalls;
 
-    /**
-     * A scope naming its table and policy {@code prefix} plus a random suffix, saving its capture
-     * under {@code target/<wireDirectory>}. With {@code boundedExchanges} the forward test and the
-     * cleanup may each send at most 150 requests.
-     */
-    DynamoDbOwnedScope(String prefix, String wireDirectory, boolean boundedExchanges) {
-        this.table = prefix + UUID.randomUUID();
-        this.policyName = prefix + UUID.randomUUID();
-        this.wireDirectory = wireDirectory;
-        if (boundedExchanges) {
-            wire.budget(() -> assertTrue((cleaning ? cleanupCalls++ : forwardCalls++) < 150,
-                    "Independent bounded forward and cleanup exchanges"));
-        }
+    /** A scope naming its table and policy {@code prefix} plus a random suffix. */
+    DynamoDbOwnedScope(String prefix) {
+        table = prefix + UUID.randomUUID();
+        policyName = prefix + UUID.randomUUID();
     }
 
-    /**
-     * Opens the clients in a fresh account, with Application Auto Scaling when {@code withScaling},
-     * and checks the account starts with no table, target, policy, scaling activity or alarm. A
-     * {@code clock}, when given, stamps each captured exchange with its controlled instant.
-     */
-    void open(PolicyWorkloadTimeline clock, boolean withScaling) {
-        timeline = clock;
-        if (timeline != null) {
-            wire.instant(() -> timeline.clock().instant());
-        }
-        account = Long.toString(ThreadLocalRandom.current().nextLong(740000000000L, 749999999999L));
-        dynamo = client(DynamoDbClient.builder(), account, Region.US_EAST_1);
-        metrics = client(CloudWatchClient.builder(), account, Region.US_EAST_1);
-        if (withScaling) {
-            scaling = client(ApplicationAutoScalingClient.builder(), account, Region.US_EAST_1);
-        }
-        observations.put("account", account);
-        observations.put("reservedTable", table);
-        ListTablesResponse tables = dynamo.listTables();
-        assertNull(tables.lastEvaluatedTableName());
-        assertEquals(List.of(), tables.tableNames());
-        if (scaling != null) {
-            observations.put("reservedPolicy", policyName);
-            assertEquals(List.of(), targets());
-            assertEquals(List.of(), policies());
-            assertEquals(List.of(), activities());
-        }
-        assertAlarmInventoryEmpty();
+    private <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C client(B builder) {
+        return AwsTestClients.create(builder.overrideConfiguration(config -> config.addExecutionInterceptor(wire)),
+                account, Region.US_EAST_1);
+    }
+
+    @Override
+    public void afterEach(ExtensionContext context) {
+        dynamo.close();
+        metrics.close();
+        scaling.close();
     }
 
     /** Moves the controlled clock forward to the start of the next five-minute window. */
-    void advanceToNextFiveMinuteWindow() {
+    static void advanceToNextFiveMinuteWindow(PolicyWorkloadTimeline timeline) {
         long seconds = timeline.clock().instant().getEpochSecond();
         timeline.advance(Duration.between(timeline.clock().instant(), Instant.ofEpochSecond((seconds / 300 + 1) * 300)));
     }
@@ -153,7 +99,7 @@ final class DynamoDbOwnedScope {
      * Creates the table, its index provisioned alike with {@code capacity} read and write units, waits
      * for it to become active, and checks the controlled clock drives exactly one of each clocked bean.
      */
-    void createTable(long capacity, BeanManager beans) {
+    void createTable(long capacity, PolicyWorkloadTimeline timeline, BeanManager beans) {
         createTable(CreateTableRequest.builder().tableName(table)
                 .attributeDefinitions(attribute -> attribute.attributeName("pk").attributeType("S"),
                         attribute -> attribute.attributeName("gk").attributeType("S"))
@@ -173,33 +119,17 @@ final class DynamoDbOwnedScope {
         }
     }
 
-    /** Creates the owned table as {@code request} describes, waits for it to become active and records its identity. */
+    /** Creates the scope's table as {@code request} describes. */
     void createTable(CreateTableRequest request) {
         assertEquals(table, request.tableName());
-        createAttempted = true;
         initialTable = createActive(request);
-        observations.put("tableId", initialTable.tableId());
     }
 
-    /** Creates another owned table as {@code request} describes, removed in the cleanup before the scope's own table. */
-    void createOtherTable(CreateTableRequest request) {
-        String name = request.tableName();
-        alsoRemove(() -> removeTable(name, otherTables.get(name)));
-        otherTables.put(name, createActive(request));
-    }
-
-    /** The other owned tables as they were when they became active, by name. */
-    Map<String, TableDescription> otherTables() {
-        return otherTables;
-    }
-
-    private TableDescription createActive(CreateTableRequest request) {
+    /** Creates a table and waits for it to become active. */
+    TableDescription createActive(CreateTableRequest request) {
         dynamo.createTable(request);
-        await().pollInSameThread().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(50)).untilAsserted(() ->
-                assertEquals("ACTIVE", describe(request.tableName()).tableStatusAsString()));
-        TableDescription active = describe(request.tableName());
-        assertNotNull(active.tableId());
-        return active;
+        return await().pollInSameThread().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(50))
+                .until(() -> describe(request.tableName()), current -> "ACTIVE".equals(current.tableStatusAsString()));
     }
 
     /** {@code table} without the item counts and sizes DynamoDB updates asynchronously, on the table and every index. */
@@ -216,9 +146,6 @@ final class DynamoDbOwnedScope {
     void registerTarget(String resourceId, String scalableDimension, int maxCapacity) {
         resource = resourceId;
         dimension = scalableDimension;
-        observations.put("resourceId", resource);
-        observations.put("scalableDimension", dimension);
-        targetAttempted = true;
         scaling.registerScalableTarget(request -> request.serviceNamespace("dynamodb").resourceId(resource)
                 .scalableDimension(dimension).minCapacity(1).maxCapacity(maxCapacity));
         initialTargets = targets();
@@ -226,32 +153,6 @@ final class DynamoDbOwnedScope {
         assertEquals(resource, initialTargets.getFirst().resourceId());
         assertEquals(dimension, initialTargets.getFirst().scalableDimensionAsString());
         assertTrue(initialTargets.getFirst().scalableTargetARN().contains(":" + account + ":"));
-    }
-
-    /** Marks the owned policy as attempted, so the cleanup looks for it and the alarms it manages. */
-    void markPolicyAttempted() {
-        policyAttempted = true;
-    }
-
-    /** Runs {@code removal} first in the cleanup, for a resource the test owns beyond the shared scope. */
-    void alsoRemove(Runnable removal) {
-        ownedCleanup.add(removal);
-    }
-
-    /** Records the alarms {@code policy} manages, failing when a known alarm changed its ARN. */
-    void rememberAlarms(ScalingPolicy policy) {
-        for (Alarm alarm : policy.alarms()) {
-            assertNotNull(alarm.alarmName());
-            assertNotNull(alarm.alarmARN());
-            String previous = ownedAlarms.putIfAbsent(alarm.alarmName(), alarm.alarmARN());
-            if (previous != null) {
-                assertEquals(previous, alarm.alarmARN());
-            }
-        }
-    }
-
-    Map<String, String> ownedAlarms() {
-        return ownedAlarms;
     }
 
     List<Dimension> dimensions(boolean index) {
@@ -279,21 +180,21 @@ final class DynamoDbOwnedScope {
     List<ScalableTarget> targets() {
         DescribeScalableTargetsResponse response = scaling.describeScalableTargets(request -> request
                 .serviceNamespace("dynamodb").maxResults(50));
-        assertNull(response.nextToken(), "Fresh owned scope contains at most one target");
+        assertNull(response.nextToken());
         return response.scalableTargets();
     }
 
     List<ScalingPolicy> policies() {
         DescribeScalingPoliciesResponse response = scaling.describeScalingPolicies(request -> request
                 .serviceNamespace("dynamodb").maxResults(10));
-        assertNull(response.nextToken(), "Fresh owned scope contains at most one policy");
+        assertNull(response.nextToken());
         return response.scalingPolicies();
     }
 
     List<ScalingActivity> activities() {
         DescribeScalingActivitiesResponse response = scaling.describeScalingActivities(request -> request
                 .serviceNamespace("dynamodb").maxResults(50));
-        assertNull(response.nextToken(), "Two expected changes fit one bounded page");
+        assertNull(response.nextToken());
         return response.scalingActivities();
     }
 
@@ -303,13 +204,6 @@ final class DynamoDbOwnedScope {
 
     TableDescription describe(String name) {
         return dynamo.describeTable(request -> request.tableName(name)).table();
-    }
-
-    void assertAlarmInventoryEmpty() {
-        DescribeAlarmsResponse response = metrics.describeAlarms(request -> request.alarmTypesWithStrings("MetricAlarm", "CompositeAlarm"));
-        assertNull(response.nextToken());
-        assertEquals(List.of(), response.metricAlarms());
-        assertEquals(List.of(), response.compositeAlarms());
     }
 
     /** The policy request for the owned target, of {@code type} and target {@code value} when given. */
@@ -353,8 +247,6 @@ final class DynamoDbOwnedScope {
     void assertAdmission(String caseName, PutScalingPolicyRequest seed, PutScalingPolicyRequest attempted,
                          String error, String message, double expected, boolean unchanged,
                          BiFunction<Snapshot, Snapshot, List<Executable>> successAssertions) {
-        observations.put("case", caseName);
-        policyAttempted = true;
         if (seed != null) {
             PutScalingPolicyResponse initial = scaling.putScalingPolicy(seed);
             assertEquals(200, initial.sdkHttpResponse().statusCode());
@@ -362,20 +254,14 @@ final class DynamoDbOwnedScope {
             assertTrue(policyArn.contains(":" + account + ":scalingPolicy:"));
             List<ScalingPolicy> current = policies();
             assertEquals(1, current.size());
-            rememberAlarms(current.getFirst());
         }
-        Snapshot before = snapshot("before");
-        int attemptIndex = wire.calls().size();
+        Snapshot before = snapshot();
         Attempt attempt = put(attempted);
-        observations.put("attemptIndex", attemptIndex);
-        observations.put("attemptStatus", attempt.status());
-        observations.put("attemptCode", attempt.code() == null ? "" : attempt.code());
-        Snapshot after = snapshot("after");
+        Snapshot after = snapshot();
         for (ScalingPolicy policy : after.policies()) {
             assertEquals(policyName, policy.policyName());
             assertEquals(resource, policy.resourceId());
             assertEquals(dimension, policy.scalableDimensionAsString());
-            rememberAlarms(policy);
         }
         List<Executable> assertions = new ArrayList<>();
         assertions.add(() -> assertEquals(before.table(), after.table(), "Complete SDK table metadata is unchanged"));
@@ -407,8 +293,8 @@ final class DynamoDbOwnedScope {
                         .noneMatch(alarmIdentities(after)::containsKey), "Changed configuration replaces prior alarm names"));
             }
         }
-        assertions.add(() -> assertTrue(wire.calls().stream().noneMatch(row -> Set.of("PutItem", "UpdateItem",
-                "PutMetricData", "SetAlarmState", "UpdateTable").contains(row.get("operation")))));
+        assertions.add(() -> assertTrue(Collections.disjoint(wire.operations(), Set.of("PutItem", "UpdateItem",
+                "PutMetricData", "SetAlarmState", "UpdateTable"))));
         assertAll("Qualified bounded policy admission contract: " + caseName, assertions);
     }
 
@@ -425,16 +311,8 @@ final class DynamoDbOwnedScope {
         }
     }
 
-    private Snapshot snapshot(String label) {
-        int start = wire.calls().size();
-        TableDescription tableState = describe();
-        List<ScalableTarget> targetState = targets();
-        List<ScalingPolicy> policyState = policies();
-        List<ScalingActivity> activityState = activities();
-        List<MetricAlarm> alarmState = alarms();
-        observations.put(label + "Start", start);
-        observations.put(label + "End", wire.calls().size());
-        return new Snapshot(tableState, targetState, policyState, activityState, alarmState);
+    private Snapshot snapshot() {
+        return new Snapshot(describe(), targets(), policies(), activities(), alarms());
     }
 
     private void assertPolicy(Snapshot state, double value) {
@@ -497,180 +375,4 @@ final class DynamoDbOwnedScope {
 
     record Snapshot(TableDescription table, List<ScalableTarget> targets, List<ScalingPolicy> policies,
                     List<ScalingActivity> activities, List<MetricAlarm> alarms) {}
-
-    void independentlyRemoveOwnedResourcesThenSaveCapture() throws IOException {
-        cleaning = true;
-        List<Throwable> failures = new ArrayList<>();
-        try {
-            for (Runnable removal : ownedCleanup) {
-                cleanup(failures, removal);
-            }
-            if (scaling != null && policyAttempted) {
-                cleanup(failures, () -> {
-                    List<ScalingPolicy> current = policies();
-                    for (ScalingPolicy policy : current) {
-                        assertEquals(policyName, policy.policyName());
-                        assertEquals(resource, policy.resourceId());
-                        assertEquals(dimension, policy.scalableDimensionAsString());
-                        if (policyArn != null) {
-                            assertEquals(policyArn, policy.policyARN());
-                        }
-                        for (Alarm alarm : policy.alarms()) {
-                            String existing = ownedAlarms.putIfAbsent(alarm.alarmName(), alarm.alarmARN());
-                            if (existing != null) {
-                                assertEquals(existing, alarm.alarmARN());
-                            }
-                        }
-                        scaling.deleteScalingPolicy(request -> request.serviceNamespace("dynamodb")
-                                .resourceId(resource).scalableDimension(dimension).policyName(policyName));
-                    }
-                });
-            }
-            if (scaling != null && targetAttempted) {
-                cleanup(failures, () -> {
-                    List<ScalableTarget> current = targets();
-                    for (ScalableTarget target : current) {
-                        assertEquals(resource, target.resourceId());
-                        assertEquals(dimension, target.scalableDimensionAsString());
-                        if (initialTargets != null && !initialTargets.isEmpty()) {
-                            assertEquals(initialTargets.getFirst().scalableTargetARN(), target.scalableTargetARN());
-                        }
-                        scaling.deregisterScalableTarget(request -> request.serviceNamespace("dynamodb")
-                                .resourceId(resource).scalableDimension(dimension));
-                    }
-                });
-            }
-            if (metrics != null) {
-                if (policyAttempted) {
-                    cleanup(failures, () -> {
-                        for (MetricAlarm alarm : alarms()) {
-                            cleanup(failures, () -> {
-                                assertTrue(alarm.alarmArn().contains(":" + account + ":alarm:"));
-                                assertTrue(alarm.alarmName().startsWith("TargetTracking-" + resource + "-"));
-                                assertEquals(1, alarm.alarmActions().size());
-                                String action = alarm.alarmActions().getFirst();
-                                assertTrue(action.contains(":" + account + ":scalingPolicy:"));
-                                assertTrue(action.endsWith(":resource/dynamodb/" + resource + ":policyName/" + policyName));
-                                if (policyArn != null) {
-                                    assertEquals(policyArn, action);
-                                }
-                                String existing = ownedAlarms.putIfAbsent(alarm.alarmName(), alarm.alarmArn());
-                                if (existing != null) {
-                                    assertEquals(existing, alarm.alarmArn());
-                                }
-                            });
-                        }
-                    });
-                }
-                for (Map.Entry<String, String> owned : ownedAlarms.entrySet()) {
-                    cleanup(failures, () -> {
-                        DescribeAlarmsResponse current = metrics.describeAlarms(request -> request.alarmNames(owned.getKey()));
-                        assertNull(current.nextToken());
-                        assertEquals(List.of(), current.compositeAlarms());
-                        for (MetricAlarm alarm : current.metricAlarms()) {
-                            assertEquals(owned.getKey(), alarm.alarmName());
-                            assertEquals(owned.getValue(), alarm.alarmArn());
-                            assertEquals(1, alarm.alarmActions().size());
-                            String action = alarm.alarmActions().getFirst();
-                            assertTrue(action.contains(":" + account + ":scalingPolicy:"));
-                            assertTrue(action.endsWith(":resource/dynamodb/" + resource + ":policyName/" + policyName));
-                            if (policyArn != null) {
-                                assertEquals(policyArn, action);
-                            }
-                            metrics.deleteAlarms(request -> request.alarmNames(owned.getKey()));
-                        }
-                    });
-                }
-                cleanup(failures, this::assertAlarmInventoryEmpty);
-            }
-            if (scaling != null) {
-                cleanup(failures, () -> assertEquals(List.of(), policies()));
-                cleanup(failures, () -> assertEquals(List.of(), targets()));
-                cleanup(failures, () -> observations.put("retainedActivityIds",
-                        activities().stream().map(ScalingActivity::activityId).toList()));
-            }
-            if (dynamo != null && createAttempted) {
-                cleanup(failures, () -> removeTable(table, initialTable));
-            }
-            if (dynamo != null) {
-                cleanup(failures, () -> {
-                    ListTablesResponse response = dynamo.listTables();
-                    assertNull(response.lastEvaluatedTableName());
-                    assertEquals(List.of(), response.tableNames());
-                });
-            }
-            observations.put("cleanupFailures", failures.stream().map(Throwable::toString).toList());
-        } finally {
-            try {
-                wire.save(Path.of("target", wireDirectory, table + ".json"),
-                        Map.of("table", table, "observations", observations));
-            } catch (Throwable failure) {
-                failures.add(failure);
-            } finally {
-                if (dynamo != null) {
-                    dynamo.close();
-                }
-                if (metrics != null) {
-                    metrics.close();
-                }
-                if (scaling != null) {
-                    scaling.close();
-                }
-            }
-        }
-        if (!failures.isEmpty()) {
-            AssertionError failure = new AssertionError("Owned DynamoDB scope cleanup failed");
-            failures.forEach(failure::addSuppressed);
-            throw failure;
-        }
-    }
-
-    private static void cleanup(List<Throwable> failures, Runnable action) {
-        try {
-            action.run();
-        } catch (Throwable failure) {
-            failures.add(failure);
-        }
-    }
-
-    /**
-     * Deletes the owned table {@code name} within the cleanup deadline and waits until it is gone,
-     * failing when the table found is not the one created ({@code initial}). A table already
-     * deleting, or whose deletion was acknowledged, is only polled for absence.
-     */
-    private void removeTable(String name, TableDescription initial) {
-        AtomicBoolean deletionAcknowledged = new AtomicBoolean();
-        DynamoDbCleanupDeadline deadline = new DynamoDbCleanupDeadline(cleanupNanoTime);
-        await().pollInSameThread().atMost(Duration.ofSeconds(3))
-                .pollInterval(Duration.ofMillis(50)).ignoreExceptionsInstanceOf(SdkClientException.class)
-                .until(() -> {
-                    try {
-                        AwsRequestOverrideConfiguration describeTimeout = deadline.requestTimeout();
-                        TableDescription current = dynamo.describeTable(request -> request.tableName(name)
-                                .overrideConfiguration(describeTimeout)).table();
-                        if (initial != null && initial.tableId() != null) {
-                            assertEquals(initial.tableId(), current.tableId());
-                        }
-                        if (!deletionAcknowledged.get() && current.tableStatus() != TableStatus.DELETING) {
-                            AwsRequestOverrideConfiguration deleteTimeout = deadline.requestTimeout();
-                            dynamo.deleteTable(request -> request.tableName(name)
-                                    .overrideConfiguration(deleteTimeout));
-                            deletionAcknowledged.set(true);
-                        }
-                        return false;
-                    } catch (ResourceNotFoundException absent) {
-                        assertEquals(400, absent.statusCode());
-                        return true;
-                    }
-                });
-    }
-
-    /** A client for {@code owner} in {@code region}, with the scope's timeouts, no retries and its capture. */
-    <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C client(B builder, String owner, Region region) {
-        return AwsTestClients.create(builder.overrideConfiguration(config -> config
-                        .apiCallTimeout(Duration.ofSeconds(8)).apiCallAttemptTimeout(Duration.ofSeconds(6))
-                        .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)),
-                owner, region, UrlConnectionHttpClient.builder()
-                        .connectionTimeout(Duration.ofSeconds(2)).socketTimeout(Duration.ofSeconds(5)));
-    }
 }

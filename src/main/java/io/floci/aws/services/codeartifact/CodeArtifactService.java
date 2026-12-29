@@ -29,6 +29,7 @@ import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -289,6 +290,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
 
     private final AccountAwareStorageBackend<CodeArtifactDomain> domains;
     private final AccountAwareStorageBackend<CodeArtifactRepository> repositories;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
     private final AccountAwareStorageBackend<CodeArtifactPackageVersion> packageVersions;
     private final AccountAwareStorageBackend<PackageOriginConfig> packageOriginConfigs;
     private final Set<String> migratedOriginConfigAccounts = new HashSet<>();
@@ -549,6 +551,11 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
 
     // ---------------------------------------------------------------- domains
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     /** {@link #createDomain(String, String, String, Map, Caller)} for no caller IAM enforcement could tell. */
     DomainView createDomain(String region, String domain, String encryptionKey, Map<String, String> tags) {
         return createDomain(region, domain, encryptionKey, tags, null);
@@ -654,6 +661,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
                     + "until they are deleted.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
         domains.deleteForAccount(owner, key);
+        policyPrincipals.keep(d.getArn(), null);
         // Unlike packageOriginConfigs/packageVersions (repository-scoped, already cleaned up by
         // deleteRepository above this point in the call chain), package groups are domain-scoped
         // and outlive every repository in the domain being gone: without this, a domain deleted
@@ -671,13 +679,23 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
 
     /** The policy document of the domain of that name {@code account} holds in the Region; empty for none. */
     public Optional<String> domainPolicyDocument(String account, String region, String domain) {
-        return domains.getForAccount(account, domainKey(region, domain)).map(CodeArtifactDomain::getPolicyDocument);
+        return domains.getForAccount(account, domainKey(region, domain)).map(this::policyOf);
     }
 
     /** The policy document of the repository of that name {@code account} holds in the domain; empty for none. */
     public Optional<String> repositoryPolicyDocument(String account, String region, String domain, String repository) {
         return repositories.getForAccount(account, repositoryKey(region, domain, repository))
-                .map(CodeArtifactRepository::getPolicyDocument);
+                .map(this::policyOf);
+    }
+
+    /** The domain's policy as it is shown and evaluated, null for none. */
+    public String policyOf(CodeArtifactDomain domain) {
+        return policyPrincipals.shown(domain.getArn(), domain.getPolicyDocument());
+    }
+
+    /** The repository's policy as it is shown and evaluated, null for none. */
+    public String policyOf(CodeArtifactRepository repository) {
+        return policyPrincipals.shown(repository.getArn(), repository.getPolicyDocument());
     }
 
     public DomainView describeDomain(String region, String domain, String domainOwner) {
@@ -711,7 +729,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         d.setPolicyDocument(policyDocument);
         d.setPolicyRevision(newRevision());
         domains.putForAccount(owner, key, d);
-        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        policyPrincipals.keep(d.getArn(), policyDocument);
+        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), policyOf(d));
     }
 
     public ResourcePolicy getDomainPermissionsPolicy(String region, String domain, String domainOwner) {
@@ -720,7 +739,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         if (d.getPolicyDocument() == null) {
             throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
-        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), policyOf(d));
     }
 
     public synchronized ResourcePolicy deleteDomainPermissionsPolicy(String region, String domain, String domainOwner,
@@ -732,10 +751,11 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
             throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, CodeArtifactResourceType.DOMAIN.stem());
         }
         checkRevision(d.getPolicyRevision(), policyRevision, domain, CodeArtifactResourceType.DOMAIN.stem());
-        ResourcePolicy removed = new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        ResourcePolicy removed = new ResourcePolicy(d.getArn(), d.getPolicyRevision(), policyOf(d));
         d.setPolicyDocument(null);
         d.setPolicyRevision(null);
         domains.putForAccount(owner, key, d);
+        policyPrincipals.keep(d.getArn(), null);
         return removed;
     }
 
@@ -793,6 +813,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         String key = repositoryKey(region, domain, repository);
         CodeArtifactRepository r = requireRepository(owner, key, repository);
         repositories.deleteForAccount(owner, key);
+        policyPrincipals.keep(r.getArn(), null);
         // Best-effort: the metadata delete above already committed, matching real CodeArtifact's
         // own DeleteRepository (synchronous and always succeeds once the repository exists; actual
         // content cleanup is an internal detail never exposed to the caller). A sidecar that is
@@ -1023,7 +1044,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         r.setPolicyDocument(policyDocument);
         r.setPolicyRevision(newRevision());
         repositories.putForAccount(owner, key, r);
-        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        policyPrincipals.keep(r.getArn(), policyDocument);
+        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), policyOf(r));
     }
 
     public ResourcePolicy getRepositoryPermissionsPolicy(String region, String domain, String domainOwner,
@@ -1035,7 +1057,7 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
             throw notFound("No resource policy is associated with repository '" + repository + "'.",
                     repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
-        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), policyOf(r));
     }
 
     public synchronized ResourcePolicy deleteRepositoryPermissionsPolicy(String region, String domain,
@@ -1050,10 +1072,11 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
                     repository, CodeArtifactResourceType.REPOSITORY.stem());
         }
         checkRevision(r.getPolicyRevision(), policyRevision, repository, CodeArtifactResourceType.REPOSITORY.stem());
-        ResourcePolicy removed = new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        ResourcePolicy removed = new ResourcePolicy(r.getArn(), r.getPolicyRevision(), policyOf(r));
         r.setPolicyDocument(null);
         r.setPolicyRevision(null);
         repositories.putForAccount(owner, key, r);
+        policyPrincipals.keep(r.getArn(), null);
         return removed;
     }
 

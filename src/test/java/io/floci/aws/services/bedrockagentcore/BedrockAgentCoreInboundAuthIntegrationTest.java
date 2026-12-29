@@ -140,6 +140,36 @@ class BedrockAgentCoreInboundAuthIntegrationTest {
     }
 
     @Test
+    void aRuntimeTakingJwtBearerTokensRefusesASignedRequest() {
+        String signed = auth(ADMIN, "bedrock-agentcore");
+        String arn = createRuntime(null);
+        invokeRuntime(arn, null, signed).statusCode(200);
+        pinVersionOneAndUpdateTo(jwtAuthorizer, arn);
+
+        invokeRuntime(arn, "pinned", signed).statusCode(200);
+        for (String qualifier : new String[]{null, "DEFAULT"}) {
+            invokeRuntime(arn, qualifier, signed)
+                    .statusCode(403)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("message", equalTo("Authorization method mismatch"));
+        }
+    }
+
+    /** Its current version runs, so the name of another endpoint opens it no more than it does to a token. */
+    @Test
+    void aHarnessTakingJwtBearerTokensRefusesASignedRequest() {
+        String signed = auth(ADMIN, "bedrock-agentcore");
+        String jwtHarness = createHarness(jwtAuthorizer);
+
+        invokeHarness(createHarness(null), null, signed).statusCode(200);
+        for (String qualifier : new String[]{null, "DEFAULT", "other"}) {
+            invokeHarness(jwtHarness, qualifier, signed)
+                    .statusCode(403)
+                    .body(containsString("AccessDeniedException"), containsString("Authorization method mismatch"));
+        }
+    }
+
+    @Test
     void anUnsignedInvocationIsRefused() {
         String arn = createRuntime(jwtAuthorizer);
 

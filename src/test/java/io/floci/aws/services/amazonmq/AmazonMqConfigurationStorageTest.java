@@ -21,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -162,6 +163,20 @@ class AmazonMqConfigurationStorageTest {
             }
             assertEquals(damaged, accounts.getForAccount(ACCOUNT, "aws/us-east-1").orElseThrow());
         }
+    }
+
+    @Test
+    void aConfigurationIsReadPastTheMembersOfALaterVersion() {
+        StorageBackend<String, JsonNode> backend = open("persistent", TYPE);
+        String id = create(service(backend, "us-east-1"), "stored").id();
+        MqConfiguration expected = service(backend, "us-east-1").describe(id);
+        AccountAwareStorageBackend<JsonNode> accounts = new AccountAwareStorageBackend<>(backend, null, ACCOUNT);
+        String key = AmazonMqConfigurationStore.key("us-east-1", id);
+        ObjectNode later = ((ObjectNode) accounts.get(key).orElseThrow()).put("since", "later");
+        ((ObjectNode) later.path("revisions").get(0)).putObject("author").put("name", "x");
+        accounts.put(key, later);
+
+        assertEquals(expected, service(backend, "us-east-1").describe(id));
     }
 
     private static JsonNode record(Scope scope, String id, Instant created) {

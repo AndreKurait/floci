@@ -4151,7 +4151,9 @@ class RdsCfnProvisionerTest {
         when(drifted.getVpcSecurityGroupIds()).thenReturn(List.of("sg-outside"));
         when(drifted.getServerlessV2MinCapacity()).thenReturn(4.0);
         when(drifted.getServerlessV2MaxCapacity()).thenReturn(8.0);
+        when(drifted.getEnabledCloudwatchLogsExports()).thenReturn(List.of("postgresql", "upgrade"));
         String kept = "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\",\"ManageMasterUserPassword\":false,"
+                + "\"EnableCloudwatchLogsExports\":[\"postgresql\"],"
                 + "\"EnableIAMDatabaseAuthentication\":false,\"PreferredBackupWindow\":\"03:00-04:00\","
                 + "\"PreferredMaintenanceWindow\":\"mon:05:00-mon:06:00\",\"VpcSecurityGroupIds\":[\"sg-declared\"],"
                 + "\"ServerlessV2ScalingConfiguration\":{\"MinCapacity\":1,\"MaxCapacity\":2},"
@@ -4174,7 +4176,7 @@ class RdsCfnProvisionerTest {
         verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
     }
 
-    /** The security groups and the Data API may be changed outside the stack between the update and its rollback. */
+    /** All its settings may be changed outside the stack between the update and its rollback. */
     @Test
     void aRollbackOfAnUpdateOfAClustersTagsPutsBackTheTagsAlone() {
         DbCluster onFile = mock(DbCluster.class);
@@ -4182,18 +4184,26 @@ class RdsCfnProvisionerTest {
         when(onFile.getVpcSecurityGroupIds()).thenReturn(List.of("sg-declared"));
         holdTags(CLUSTER_ARN, DEV);
         String tagged = "{" + CLUSTER_BASE + ",\"VpcSecurityGroupIds\":[\"sg-declared\"],\"EnableHttpEndpoint\":false,"
+                + "\"DeletionProtection\":false,\"BackupRetentionPeriod\":7,\"DBClusterParameterGroupName\":\"declared\","
+                + "\"ManageMasterUserPassword\":true,\"MasterUserSecret\":{\"KmsKeyId\":\"alias/declared\"},"
                 + "\"Tags\":[{\"Key\":\"env\",\"Value\":\"%s\"},{\"Key\":\"team\",\"Value\":\"a\"}]}";
         StackResource r = updateClusterInPlace(onFile, tagged.formatted("dev"), tagged.formatted("prod"));
         assertEquals("prod", stored.get("env"));
         DbCluster changedOutside = new DbCluster();
         changedOutside.setVpcSecurityGroupIds(List.of("sg-outside"));
         changedOutside.setHttpEndpointEnabled(true);
+        changedOutside.setDeletionProtection(true);
+        changedOutside.setParameterGroupName("outside");
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(changedOutside);
         Mockito.clearInvocations(rdsService);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         assertEquals(DEV, stored);
+        verify(rdsService, never()).setDeletionProtection(any(), any(), anyBoolean());
+        verify(rdsService, never()).setBackupRetentionPeriod(any(), any(), anyInt());
+        verify(rdsService).modifyDbCluster("mycluster", null, null, null, null, null, null, null, null, false, false,
+                "us-east-1", null);
         verify(rdsService, never()).setHttpEndpoint(any(), any(), anyBoolean());
         assertEquals(List.of(), calls("setDbClusterRequestSettings")
                 .filter(call -> call.getArgument(2) != null).toList(), "the groups stay as they are");

@@ -5,10 +5,12 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.securityhub.SecurityHubAutomationRulesService;
-import io.floci.aws.services.securityhub.SecurityHubCustomActionsService;
-import io.floci.aws.services.securityhub.SecurityHubInsightsService;
-import io.floci.aws.services.securityhub.SecurityHubService;
+import io.floci.aws.services.securityhub.ActionTargetService;
+import io.floci.aws.services.securityhub.AutomationRuleService;
+import io.floci.aws.services.securityhub.InsightService;
+import io.floci.aws.services.securityhub.model.SecurityHubActionTarget;
+import io.floci.aws.services.securityhub.model.SecurityHubAutomationRule;
+import io.floci.aws.services.securityhub.model.SecurityHubInsight;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -27,19 +29,16 @@ public class SecurityHubResourceCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String ACTION = "AWS::SecurityHub::ActionTarget";
     private static final String RULE = "AWS::SecurityHub::AutomationRule";
 
-    private final SecurityHubService securityHub;
-    private final SecurityHubInsightsService insights;
-    private final SecurityHubCustomActionsService actions;
-    private final SecurityHubAutomationRulesService rules;
+    private final InsightService insights;
+    private final ActionTargetService actions;
+    private final AutomationRuleService rules;
     private final RegionResolver regionResolver;
     private final CfnOperationCaller operationCaller;
 
     @Inject
-    public SecurityHubResourceCfnProvisioner(SecurityHubService securityHub, SecurityHubInsightsService insights,
-                                             SecurityHubCustomActionsService actions,
-                                             SecurityHubAutomationRulesService rules, RegionResolver regionResolver,
+    public SecurityHubResourceCfnProvisioner(InsightService insights, ActionTargetService actions,
+                                             AutomationRuleService rules, RegionResolver regionResolver,
                                              CfnOperationCaller operationCaller) {
-        this.securityHub = securityHub;
         this.insights = insights;
         this.actions = actions;
         this.rules = rules;
@@ -118,33 +117,33 @@ public class SecurityHubResourceCfnProvisioner extends InPlaceCfnLifecycle {
                 }
             });
         }
-        JsonNode rule = rule(r.getPhysicalId(), region);
+        SecurityHubAutomationRule rule = rule(r.getPhysicalId(), region);
         r.getAttributes().put("RuleArn", r.getPhysicalId());
-        r.getAttributes().put("CreatedAt", text(rule, "CreatedAt"));
-        r.getAttributes().put("CreatedBy", text(rule, "CreatedBy"));
-        r.getAttributes().put("UpdatedAt", text(rule, "UpdatedAt"));
+        r.getAttributes().put("CreatedAt", rule.createdAt());
+        r.getAttributes().put("CreatedBy", rule.createdBy());
+        r.getAttributes().put("UpdatedAt", rule.updatedAt());
     }
 
     private void updateRule(String arn, ObjectNode settings, String region) {
         ObjectNode request = MAPPER.createObjectNode();
         request.putArray("UpdateAutomationRulesRequestItems").add(settings.deepCopy().put("RuleArn", arn));
-        requireFound(rules.update(region, request), arn);
+        only(RULE, arn, rules.update(region, request).rules());
     }
 
-    private ObjectNode rule(String arn, String region) {
-        return requireFound(rules.get(region, naming(arn)), arn);
+    private SecurityHubAutomationRule rule(String arn, String region) {
+        return only(RULE, arn, rules.get(region, naming("AutomationRulesArns", arn)).rules());
     }
 
-    private static ObjectNode naming(String arn) {
+    private static ObjectNode naming(String member, String arn) {
         ObjectNode request = MAPPER.createObjectNode();
-        request.putArray("AutomationRulesArns").add(arn);
+        request.putArray(member).add(arn);
         return request;
     }
 
-    /** What the request did with the one rule it names. */
-    private static <T> T requireFound(SecurityHubAutomationRulesService.Outcome<T> outcome, String arn) {
-        return outcome.processed().stream().findFirst().orElseThrow(() -> new AwsException("NotFound",
-                "Resource of type '" + RULE + "' with identifier '" + arn + "' was not found.", 404));
+    /** The one a request that names {@code arn} alone found or changed. */
+    private static <T> T only(String type, String arn, List<T> found) {
+        return found.stream().findFirst().orElseThrow(() -> new AwsException("NotFound",
+                "Resource of type '" + type + "' with identifier '" + arn + "' was not found.", 404));
     }
 
     @Override
@@ -153,18 +152,32 @@ public class SecurityHubResourceCfnProvisioner extends InPlaceCfnLifecycle {
             switch (resourceType) {
                 case INSIGHT -> insights.delete(region, physicalId);
                 case ACTION -> actions.delete(region, physicalId);
-                default -> rules.delete(region, naming(physicalId));
+                default -> rules.delete(region, naming("AutomationRulesArns", physicalId));
             }
         }, "ResourceNotFoundException");
     }
 
     @Override
     Object held(String resourceType, String physicalId, String region) {
+        ObjectNode held = MAPPER.createObjectNode();
         return switch (resourceType) {
-            case INSIGHT -> take(insights.insight(region, physicalId), "Name", "Filters", "GroupByAttribute");
-            case ACTION -> take(actions.action(region, physicalId), "Name", "Description");
-            default -> take(rule(physicalId, region), "RuleName", "RuleOrder", "RuleStatus", "Description",
-                    "IsTerminal", "Criteria", "Actions");
+            case INSIGHT -> {
+                SecurityHubInsight insight = only(INSIGHT, physicalId,
+                        insights.insights(region, naming("InsightArns", physicalId)).items());
+                yield held.put("Name", insight.name()).put("GroupByAttribute", insight.groupByAttribute())
+                        .set("Filters", insight.filters());
+            }
+            case ACTION -> {
+                SecurityHubActionTarget action = only(ACTION, physicalId,
+                        actions.describe(region, naming("ActionTargetArns", physicalId)).items());
+                yield held.put("Name", action.name()).put("Description", action.description());
+            }
+            default -> {
+                SecurityHubAutomationRule rule = rule(physicalId, region);
+                yield held.put("RuleName", rule.name()).put("RuleOrder", rule.order()).put("RuleStatus", rule.status())
+                        .put("Description", rule.description()).put("IsTerminal", rule.terminal())
+                        .<ObjectNode>set("Criteria", rule.criteria()).set("Actions", rule.actions());
+            }
         };
     }
 
@@ -179,17 +192,17 @@ public class SecurityHubResourceCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
-        return securityHub.storedTags(arn);
+        return rules.storedTags(arn);
     }
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        securityHub.tagResource(region, arn, tags);
+        rules.tag(region, arn, tags);
     }
 
     @Override
     void untag(String arn, List<String> keys, String region) {
-        securityHub.untagResource(region, arn, keys);
+        rules.untag(region, arn, keys);
     }
 
     @Override

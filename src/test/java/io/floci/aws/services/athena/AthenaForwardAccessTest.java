@@ -103,7 +103,8 @@ class AthenaForwardAccessTest {
         icebergStatements = mock(AthenaIcebergStatements.class);
         conditions = mock(IamConditionContextResolver.class);
         service = new AthenaService(storageFactory, duck, glue, s3, config, vertx, ddlBuilder,
-                new RegionResolver(REGION, ACCOUNT), icebergStatements, enforcement, conditions);
+                new RegionResolver(REGION, ACCOUNT), icebergStatements, enforcement,
+                mock(AthenaPreparedStatements.class), conditions);
     }
 
     @AfterEach

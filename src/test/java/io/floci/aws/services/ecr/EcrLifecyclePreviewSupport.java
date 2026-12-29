@@ -10,22 +10,18 @@ import io.floci.aws.services.ecr.model.Image;
 import io.floci.aws.services.ecr.model.ImageMetadata;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
-import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.core.storage.StorageBatch;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.GZIPOutputStream;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 final class EcrLifecyclePreviewSupport implements AutoCloseable {
 
@@ -45,19 +41,7 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
                               StorageBackend<String, ImageMetadata> rawMetadata) throws Exception {
         registry = new EcrLifecyclePreviewRegistry();
         manager = mock(EcrRegistryManager.class);
-        when(manager.tryEnsureStarted()).thenReturn(true);
-        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(registry.endpoint()));
-        when(manager.internalRepoName(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
-        when(manager.getRepositoryUri(anyString(), anyString(), anyString()))
-                .thenAnswer(call -> registry.endpoint() + "/" + call.getArgument(0)
-                        + "/" + call.getArgument(1) + "/" + call.getArgument(2));
-        doAnswer(call -> {
-            registry.delete(call.getArgument(0));
-            return null;
-        }).when(manager).deleteRepositoryStorageByInternalName(anyString());
-        when(manager.heldManifestDigests(anyString()))
-                .thenAnswer(call -> registry.imageBodies(call.getArgument(0)).keySet());
+        registry.runFor(manager);
         repositories = new AccountAwareStorageBackend<>(rawRepositories, null, ACCOUNT);
         metadata = new AccountAwareStorageBackend<>(rawMetadata, null, ACCOUNT);
         service = new EcrService(repositories, metadata, new InMemoryStorage<>(), manager,
@@ -77,22 +61,10 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
     }
 
     String manifest(String label) throws Exception {
-        byte[] tar = new byte[1024];
-        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
-        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
-            gzip.write(tar);
-        }
-        byte[] layer = compressed.toByteArray();
-        byte[] config = JSON.writeValueAsBytes(Map.of("architecture", "amd64", "os", "linux",
-                "config", Map.of("Labels", Map.of("fixture", label)),
-                "rootfs", Map.of("type", "layers", "diff_ids", List.of(EcrLifecyclePreviewRegistry.digest(tar)))));
-        registry.seedBlob(PHYSICAL, config);
-        registry.seedBlob(PHYSICAL, layer);
-        return JSON.writeValueAsString(Map.of("schemaVersion", 2, "mediaType", EcrLifecyclePreviewRegistry.OCI,
-                "config", Map.of("mediaType", "application/vnd.oci.image.config.v1+json", "size", config.length,
-                        "digest", EcrLifecyclePreviewRegistry.digest(config)),
-                "layers", List.of(Map.of("mediaType", "application/vnd.oci.image.layer.v1.tar+gzip", "size", layer.length,
-                        "digest", EcrLifecyclePreviewRegistry.digest(layer)))));
+        EcrLifecyclePreviewRegistry.Contents image = EcrLifecyclePreviewRegistry.contents(label);
+        registry.seedBlob(PHYSICAL, image.config());
+        registry.seedBlob(PHYSICAL, image.layer());
+        return image.manifest();
     }
 
     Image push(String label, String tag) throws Exception {
@@ -119,7 +91,6 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
     @Override
     public void close() {
         registry.close();
-        assertTrue(registry.failures.isEmpty(), registry.failures.toString());
     }
 
     static final class FaultStore<T> extends InMemoryStorage<String, T> {

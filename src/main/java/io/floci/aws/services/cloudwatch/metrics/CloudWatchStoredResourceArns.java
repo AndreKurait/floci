@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -24,12 +23,11 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     private final CloudWatchMetricsService metrics;
     private final CloudWatchDashboardsService dashboards;
     private final CloudWatchMetricStreamsService streams;
-    private final CloudWatchInsightRulesService insightRules;
+    private final InsightRuleService insightRules;
 
     @Inject
     public CloudWatchStoredResourceArns(CloudWatchMetricsService metrics, CloudWatchDashboardsService dashboards,
-                                        CloudWatchMetricStreamsService streams,
-                                        CloudWatchInsightRulesService insightRules) {
+                                        CloudWatchMetricStreamsService streams, InsightRuleService insightRules) {
         this.metrics = metrics;
         this.dashboards = dashboards;
         this.streams = streams;

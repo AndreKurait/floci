@@ -72,7 +72,7 @@ public final class PolicyPrincipalIds {
         if (document.isEmpty()) {
             return kept;
         }
-        for (Named named : awsPrincipals(document.get())) {
+        for (Named named : awsPrincipals(statements(document.get()))) {
             String arn = named.arn();
             idOf.apply(arn).ifPresent(id -> kept.put(arn, id));
         }
@@ -104,13 +104,35 @@ public final class PolicyPrincipalIds {
         if (document.isEmpty()) {
             return policy;
         }
-        for (Named named : awsPrincipals(document.get())) {
+        for (Named named : awsPrincipals(statements(document.get()))) {
             String shownAs = rewritten.get(named.arn());
             if (shownAs != null) {
                 named.rewrite().accept(shownAs);
             }
         }
         return StoredPolicyForm.compact(MAPPER, document.get());
+    }
+
+    /**
+     * Whether {@code stored} is the statement {@code written}, which names each principal by its ARN; {@code stored}
+     * may name one by its unique id, as a policy does that was stored again as it was shown.
+     */
+    public static boolean isStatement(JsonNode written, JsonNode stored) {
+        JsonNode named = stored.deepCopy();
+        List<Named> before = awsPrincipals(List.of(written));
+        List<Named> now = awsPrincipals(List.of(named));
+        for (int index = 0; index < Math.min(before.size(), now.size()); index++) {
+            if (isUniqueId(now.get(index).arn())) {
+                now.get(index).rewrite().accept(before.get(index).arn());
+            }
+        }
+        return named.equals(written);
+    }
+
+    /** Whether {@code principal} is the unique id of a role or user, or of a role session. */
+    private static boolean isUniqueId(String principal) {
+        int session = principal.indexOf(':');
+        return TrustPolicyPrincipalIds.isIdentityId(session < 0 ? principal : principal.substring(0, session));
     }
 
     private static Optional<JsonNode> read(String policy) {
@@ -139,10 +161,10 @@ public final class PolicyPrincipalIds {
     private record Named(String arn, Consumer<String> rewrite) {
     }
 
-    /** Each principal of the {@code AWS} type the {@code Principal} elements of {@code document} name, in order. */
-    private static List<Named> awsPrincipals(JsonNode document) {
+    /** Each principal of the {@code AWS} type the {@code Principal} elements of {@code statements} name, in order. */
+    private static List<Named> awsPrincipals(List<JsonNode> statements) {
         List<Named> named = new ArrayList<>();
-        for (JsonNode statement : statements(document)) {
+        for (JsonNode statement : statements) {
             if (!(statement.get("Principal") instanceof ObjectNode principal)) {
                 continue;
             }

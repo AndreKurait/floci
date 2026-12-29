@@ -49,7 +49,7 @@ class AthenaSidecarQueryRunner {
         this.s3 = s3;
         this.athena = new AthenaService(storageFactory, duck, glue, s3, AthenaTestConfigs.realQueries(), vertx,
                 ddlBuilder, regionResolver, icebergStatements, mock(IamEnforcementFilter.class),
-                mock(IamConditionContextResolver.class));
+                mock(AthenaPreparedStatements.class), mock(IamConditionContextResolver.class));
     }
 
     /** Creates a bucket named {@code prefix} and a unique suffix, where queries write their results. */
@@ -108,7 +108,7 @@ class AthenaSidecarQueryRunner {
     }
 
     void deleteWorkGroup(String name) {
-        RequestScopes.runAs(ACCOUNT, REGION, () -> athena.deleteWorkGroup(name, REGION, true));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> athena.removeWorkGroup(name, REGION, true));
     }
 
     private QueryExecution execute(String region, String workGroup, String sql, QueryExecutionContext context,

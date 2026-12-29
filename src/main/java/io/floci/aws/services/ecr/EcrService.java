@@ -35,6 +35,8 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrStorageNames;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -130,6 +132,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     private final EcrRegistryManager registryManager;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
+    private IamService iamService;
     private final EcrLayerUploads layerUploads = new EcrLayerUploads(this::discardUpload);
     private final Set<String> inFlightImmutableTags = ConcurrentHashMap.newKeySet();
     private final KeyedWriteLocks<String> repositoryWriteLocks = new KeyedWriteLocks<>();
@@ -798,9 +801,8 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             }
             return new PaginatedResult<>(describeRepositories(repositoryNames, registryId, region), null);
         }
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000.", 400);
-        }
+        Pagination.validatePageSize(maxResults, 100, 1000, "InvalidParameterException",
+                "maxResults must be between 1 and 1000.");
         if (nextToken != null && nextToken.isEmpty()) {
             throw invalidNextToken();
         }
@@ -1913,13 +1915,14 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     public String restoreRegistryPolicy(String policyText, String region) {
         updateRegistrySettings(region, settings -> {
             settings.setPolicyText(policyText);
+            settings.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, policyText));
             return null;
         });
         return policyText;
     }
 
     public String getRegistryPolicy(String region) {
-        String policy = registrySettings(region).getPolicyText();
+        String policy = shownPolicy(registrySettings(region));
         if (policy == null) {
             throw registryPolicyNotFound();
         }
@@ -1929,11 +1932,12 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     /** Removes the registry policy and returns what it was. */
     public String deleteRegistryPolicy(String region) {
         return updateRegistrySettings(region, settings -> {
-            String policy = settings.getPolicyText();
+            String policy = shownPolicy(settings);
             if (policy == null) {
                 throw registryPolicyNotFound();
             }
             settings.setPolicyText(null);
+            settings.setPolicyPrincipalIds(null);
             return policy;
         });
     }
@@ -2075,6 +2079,15 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             throw new AwsException("ValidationException", "Unsupported account setting name.", 400);
         }
         return ACCOUNT_SETTING_DEFAULTS.get(name);
+    }
+
+    /**
+     * The registry's policy as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). The ids are read before
+     * the policy and set after it, so no policy is read with the ids of a later one.
+     */
+    private String shownPolicy(RegistrySettings settings) {
+        Map<String, String> ids = settings.getPolicyPrincipalIds();
+        return PolicyPrincipalIds.shownBy(iamService, settings.getPolicyText(), ids);
     }
 
     private RegistrySettings registrySettings(String region) {
@@ -2394,7 +2407,23 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
      * hold, or one with no policy.
      */
     public Optional<String> storedRepositoryPolicy(String arn) {
-        return storedRepository(arn).map(Repository::getRepositoryPolicyText);
+        return storedRepository(arn).map(this::shownRepositoryPolicy);
+    }
+
+    /** The policy set on {@code repository} as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    public String shownRepositoryPolicy(Repository repository) {
+        return PolicyPrincipalIds.shownBy(iamService, repository.getRepositoryPolicyText(),
+                repository.getPolicyPrincipalIds());
+    }
+
+    private void givePolicy(Repository repository, String policyText) {
+        repository.setRepositoryPolicyText(policyText);
+        repository.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, policyText));
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
     }
 
     /** Whether a repository is stored under {@code arn} in the account and Region it names. */
@@ -2423,7 +2452,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     public Optional<String> storedRegistryPolicy(String accountId, String region) {
         return AccountAwareStorageBackend.readInAccount(registrySettingsStore, accountId,
                         registrySettingsKey(region, accountId))
-                .map(RegistrySettings::getPolicyText);
+                .map(this::shownPolicy);
     }
 
     public Repository putLifecyclePolicy(String repoName, String registryId, String policyText, String region) {
@@ -2794,13 +2823,13 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         policies.requireOfRepository(policyText);
-        return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
+        return modifyRepository(repo, region, next -> givePolicy(next, policyText));
     }
 
     /** Puts back a policy the repository had, which SetRepositoryPolicy may no longer take. */
     public Repository restoreRepositoryPolicy(String repoName, String policyText, String region) {
         Repository repo = requireRepo(repoName, null, region);
-        return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(policyText));
+        return modifyRepository(repo, region, next -> givePolicy(next, policyText));
     }
 
     public Repository getRepositoryPolicy(String repoName, String registryId, String region) {
@@ -2814,7 +2843,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
 
     public Repository deleteRepositoryPolicy(String repoName, String registryId, String region) {
         Repository repo = getRepositoryPolicy(repoName, registryId, region);
-        return modifyRepository(repo, region, next -> next.setRepositoryPolicyText(null));
+        return modifyRepository(repo, region, next -> givePolicy(next, null));
     }
 
     @Override

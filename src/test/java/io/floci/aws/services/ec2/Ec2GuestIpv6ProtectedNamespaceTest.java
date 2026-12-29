@@ -13,8 +13,10 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectImageCmd;
 import com.github.dockerjava.api.command.PingCmd;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.NetworkSettings;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -24,6 +26,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
@@ -45,12 +48,15 @@ import org.mockito.InOrder;
 import org.mockito.invocation.Invocation;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +68,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -149,6 +156,36 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
                 "no launch waits until every other namespace knows its address");
     }
 
+    /** StartInstances and a new Floci both restore the firewall of a guest whose namespace is there already. */
+    @Test
+    void aGuestThatStartsAgainHasItsWayToADualstackNodeAlsoAfterARestartOfFloci() throws Exception {
+        for (boolean isolated : new boolean[]{false, true}) {
+            List<Boolean> ways = new ArrayList<>();
+            List<Integer> joins = new ArrayList<>();
+            launch(isolated, true, false, running -> {
+                doAnswer(invocation -> ways.add(
+                        invocation.<SecurityGroupNftCompiler.Endpoint>getArgument(0).ipv6InVpc()))
+                        .when(running.firewall()).register(any(), eq(HELPER), any());
+                Runnable restore = () -> {
+                    running.manager().restoreSecurityGroups(running.instance(), "us-west-2", List.of(), Map.of());
+                    joins.add((int) running.execs().stream().filter(exec -> exec.tagged("ipv6-router")).count());
+                };
+                restore.run();
+                running.manager().stop();
+                restore.run();
+                running.attached().clear();
+                running.manager().stop();
+                restore.run();
+            });
+            assertEquals(List.of(true, true, false), ways,
+                    "started again; after a restart of Floci; after one whose router cannot join");
+            assertEquals(List.of(1, 2, 2), joins, "a new Floci's router joins the VPC again");
+        }
+    }
+
+    private record Running(Ec2ContainerManager manager, Instance instance, SecurityGroupFirewallManager firewall,
+                           List<Exec> execs, Map<String, ContainerNetwork> attached) {}
+
     private record Exec(String containerId, List<String> command) {
         boolean tagged(String tag) {
             return command.size() > 3 && tag.equals(command.get(3));
@@ -164,6 +201,11 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
     }
 
     private static Launch launch(boolean isolated, boolean dualStack, boolean publicAddress) throws Exception {
+        return launch(isolated, dualStack, publicAddress, running -> {});
+    }
+
+    private static Launch launch(boolean isolated, boolean dualStack, boolean publicAddress,
+                                 Consumer<Running> onceStarted) throws Exception {
         EmulatorConfig mapped = new SmallRyeConfigBuilder()
                 .withSources(new EnvConfigSource(Map.of("FLOCI_SERVICES_EC2_GUEST_IPV6", "true"), 300))
                 .withDefaultValue("floci.services.ec2.metadata-helper-image", "example/network-helper:test")
@@ -224,8 +266,9 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
                 : Map.of("bridge", new ContainerNetwork().withIpv4Address("172.18.0.12"),
                         VPC_NETWORK, new ContainerNetwork().withIpv4Address(PRIVATE_IP)));
         stubInspect(dockerClient, WORKLOAD, Map.of("bridge", new ContainerNetwork().withIpv4Address("172.18.0.12")));
-        stubInspect(dockerClient, ROUTER, Map.of(VPC_NETWORK, new ContainerNetwork()
+        Map<String, ContainerNetwork> routerNetworks = new HashMap<>(Map.of(VPC_NETWORK, new ContainerNetwork()
                 .withIpv4Address(ROUTER_TRANSPORT).withMacAddress(ROUTER_MAC)));
+        stubInspect(dockerClient, ROUTER, routerNetworks);
         ConnectToNetworkCmd connect = mock(ConnectToNetworkCmd.class, withSettings().defaultAnswer(Answers.RETURNS_SELF));
         when(dockerClient.connectToNetworkCmd()).thenReturn(connect);
         when(dockerClient.disconnectFromNetworkCmd()).thenReturn(
@@ -236,7 +279,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
                 switch (invocation.getMethod().getName()) {
                     case "enabled" -> true;
                     case "isolatesAddressSpaces" -> isolated;
-                    case "attach" -> Optional.of(VPC_NETWORK);
+                    case "attach", "networkNameFor" -> Optional.of(VPC_NETWORK);
                     case "ipv6RouterAddress" -> Optional.of(ROUTER_ADDRESS);
                     case "requireNativePrivateAddress" -> invocation.getArgument(5);
                     default -> Answers.RETURNS_DEFAULTS.answer(invocation);
@@ -289,6 +332,10 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
             manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
             await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(5)).until(() -> started.get()
                     || instance.getState() != null && "terminated".equals(instance.getState().getName()));
+            if (started.get()) {
+                ownNamespace(dockerClient, config, instance);
+                onceStarted.accept(new Running(manager, instance, firewall, execs, routerNetworks));
+            }
         } finally {
             manager.stop();
         }
@@ -297,6 +344,20 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
                 + ", reason " + instance.getStateReasonMessage() + ", execs " + summary(execs));
         verify(lifecycle).resolveImageForLaunch("ubuntu:24.04", ImagePullPolicy.PREFER_CACHED, null);
         return new Launch(firewall, networks, lifecycle, connect, execs, beforeStart);
+    }
+
+    /** What Docker says of the helper that Floci started for the instance, and of the workload in it. */
+    private static void ownNamespace(DockerClient dockerClient, EmulatorConfig config, Instance instance) {
+        instance.setDockerContainerId(WORKLOAD);
+        instance.setSecurityGroups(List.of());
+        when(dockerClient.inspectContainerCmd(WORKLOAD).exec().getHostConfig())
+                .thenReturn(HostConfig.newHostConfig().withNetworkMode("container:" + HELPER));
+        ContainerConfig helper = new ContainerConfig().withLabels(
+                Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true",
+                        ContainerStorageHelper.SERVICE_LABEL, "ec2",
+                        ContainerStorageHelper.RESOURCE_ID_LABEL, instance.getInstanceId(),
+                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)));
+        when(dockerClient.inspectContainerCmd(HELPER).exec().getConfig()).thenReturn(helper);
     }
 
     private static void stubExecs(DockerClient dockerClient, String containerId, List<Exec> execs) {

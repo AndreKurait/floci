@@ -1,21 +1,18 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
-import io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.Configuration;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.Metric;
 import io.floci.aws.services.cloudwatch.metrics.model.AnomalyDetector.TimeRange;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -45,7 +42,7 @@ public class CloudWatchDetectorsAndRulesHandler {
     private static final List<String> METRIC_ATTRIBUTES = List.of("Namespace", "MetricName", "Dimensions", "Stat");
 
     private final AnomalyDetectorService detectors;
-    private final CloudWatchInsightRulesService insightRules;
+    private final InsightRuleService insightRules;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
 
@@ -53,8 +50,7 @@ public class CloudWatchDetectorsAndRulesHandler {
     private record Watched(Metric metric, List<AlarmMetricDataQuery> queries) {}
 
     @Inject
-    public CloudWatchDetectorsAndRulesHandler(AnomalyDetectorService detectors,
-                                              CloudWatchInsightRulesService insightRules,
+    public CloudWatchDetectorsAndRulesHandler(AnomalyDetectorService detectors, InsightRuleService insightRules,
                                               RegionResolver regionResolver, ObjectMapper mapper) {
         this.detectors = detectors;
         this.insightRules = insightRules;
@@ -263,7 +259,7 @@ public class CloudWatchDetectorsAndRulesHandler {
                 throw CloudWatchMetricsException.invalidParameterValue("Tags require unique keys.");
             }
         }
-        insightRules.put(text(request, "RuleName"), text(request, "RuleDefinition"), text(request, "RuleState"),
+        insightRules.put(text(request, "RuleName"), text(request, "RuleState"), text(request, "RuleDefinition"),
                 JsonNodes.asBoolean(request.path("ApplyOnTransformedLogs"), false), tags, region);
         return mapper.createObjectNode();
     }
@@ -272,7 +268,7 @@ public class CloudWatchDetectorsAndRulesHandler {
         PaginatedResult<InsightRule> page = insightRules.describe(maxResults(request), nextToken(request), region);
         List<ObjectNode> rules = page.items().stream().map(rule -> mapper.createObjectNode()
                 .put("Name", rule.name())
-                .put("State", rule.state())
+                .put("State", rule.enabled() ? "ENABLED" : "DISABLED")
                 .put("Schema", InsightRuleEvaluation.schemaOf(rule.definition()))
                 .put("Definition", rule.definition())
                 .put("ManagedRule", false)
@@ -295,11 +291,11 @@ public class CloudWatchDetectorsAndRulesHandler {
         return JsonNodes.asTexts(names);
     }
 
-    private ObjectNode failures(List<CloudWatchInsightRulesService.Failure> failures) {
+    private ObjectNode failures(List<InsightRuleService.Failure> failures) {
         ObjectNode answer = mapper.createObjectNode();
         ArrayNode list = answer.putArray("Failures");
-        for (CloudWatchInsightRulesService.Failure failure : failures) {
-            list.addObject().put("FailureResource", failure.resource())
+        for (InsightRuleService.Failure failure : failures) {
+            list.addObject().put("FailureResource", failure.ruleName())
                     .put("ExceptionType", failure.exceptionType())
                     .put("FailureCode", failure.code())
                     .put("FailureDescription", failure.description());

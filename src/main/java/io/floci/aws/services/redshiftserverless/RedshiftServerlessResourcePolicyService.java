@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot;
 import io.floci.aws.services.redshiftserverless.model.ResourcePolicy;
 import io.floci.core.lifecycle.Resettable;
@@ -32,6 +33,7 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
     private final AccountAwareStorageBackend<ResourcePolicy> policies;
     private final RedshiftServerlessService serverless;
     private final ObjectReader strictPolicyReader;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public RedshiftServerlessResourcePolicyService(StorageFactory storageFactory,
@@ -41,6 +43,11 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
                 new TypeReference<Map<String, ResourcePolicy>>() {});
         this.serverless = serverless;
         this.strictPolicyReader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     /** Replaces the policy on the snapshot {@code resourceArn} names. */
@@ -54,17 +61,19 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
         ResourcePolicy stored = new ResourcePolicy(resourceArn, policy);
         stored.setSnapshotCreateTime(snapshot.getSnapshotCreateTime());
         policies.put(storageKey(region, resourceArn), stored);
+        policyPrincipals.keep(resourceArn, policy);
         return new ResourcePolicy(resourceArn, policy);
     }
 
     public synchronized ResourcePolicy getResourcePolicy(String resourceArn, String region) {
         ResourcePolicy stored = require(resourceArn, region);
-        return new ResourcePolicy(stored.getResourceArn(), stored.getPolicy());
+        return new ResourcePolicy(stored.getResourceArn(), policyPrincipals.shown(resourceArn, stored.getPolicy()));
     }
 
     public synchronized void deleteResourcePolicy(String resourceArn, String region) {
         require(resourceArn, region);
         policies.delete(storageKey(region, resourceArn));
+        policyPrincipals.keep(resourceArn, null);
     }
 
     /**
@@ -75,7 +84,7 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
                                                           String region) {
         return policies.getForAccount(ownerAccount, storageKey(region, snapshot.getSnapshotArn()))
                 .filter(stored -> Objects.equals(stored.getSnapshotCreateTime(), snapshot.getSnapshotCreateTime()))
-                .map(ResourcePolicy::getPolicy);
+                .map(stored -> policyPrincipals.shown(snapshot.getSnapshotArn(), stored.getPolicy()));
     }
 
     synchronized void deleteExpiredSnapshotPolicy(
@@ -86,7 +95,10 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
         policies.getForAccountMigratingLegacy(entry.accountId(), key,
                         legacy -> policies.getLegacyForAccount(entry.accountId(), key).isPresent())
                 .filter(policy -> Objects.equals(policy.getSnapshotCreateTime(), snapshot.getSnapshotCreateTime()))
-                .ifPresent(policy -> policies.deleteAllAtomicallyForAccounts(Map.of(entry.accountId(), Set.of(key))));
+                .ifPresent(policy -> {
+                    policies.deleteAllAtomicallyForAccounts(Map.of(entry.accountId(), Set.of(key)));
+                    policyPrincipals.keep(snapshot.getSnapshotArn(), null);
+                });
     }
 
     @Override
@@ -99,6 +111,7 @@ public class RedshiftServerlessResourcePolicyService implements Resettable {
         ResourcePolicy stored = policies.get(storageKey(region, resourceArn)).orElse(null);
         if (stored != null && !isOnSameSnapshot(stored, region)) {
             policies.delete(storageKey(region, resourceArn));
+            policyPrincipals.keep(resourceArn, null);
             stored = null;
         }
         if (stored == null) {

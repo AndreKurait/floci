@@ -28,6 +28,7 @@ import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -480,6 +481,7 @@ public class Ec2ContainerManager {
         }
         String helperId = namespace.helperId();
         String address = namespace.transportAddress();
+        boolean ipv6 = restoreGuestIpv6(instance, region, namespace);
         InstanceNetworkInterface eni = instance.getNetworkInterfaces().getFirst();
         String logical = instance.getLogicalPrivateIpAddress() != null
                 ? instance.getLogicalPrivateIpAddress() : eni.getPrivateIpAddress();
@@ -490,7 +492,8 @@ public class Ec2ContainerManager {
                                 .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), held,
                         nativePeerDependencies.connections(), true,
                         address.equals(namespace.privateAddress()) ? Set.of() : Set.of(namespace.privateAddress()),
-                        CallerRelay.listeners(address), nativePeerDependencies.dependencies()), helperId, lists));
+                        CallerRelay.listeners(address), nativePeerDependencies.dependencies(), false, ipv6),
+                        helperId, lists));
     }
 
     /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
@@ -1586,7 +1589,8 @@ public class Ec2ContainerManager {
                                             .collect(Collectors.toSet()), held, nativePeerDependencies.connections(),
                                     true, vpcAddress == null ? Set.of() : Set.of(vpcAddress),
                                     CallerRelay.listeners(guarded.transportAddress()),
-                                    nativePeerDependencies.dependencies()), guarded.helperId(), lists, false));
+                                    nativePeerDependencies.dependencies(), false, ipv6 && vpcAddress != null),
+                                    guarded.helperId(), lists, false));
                 }
                 if (vpcAddress != null) {
                     configureGuestIpv6(helperId, instance, region, vpcNetwork.get(), vpcAddress);
@@ -3443,10 +3447,15 @@ public class Ec2ContainerManager {
             }
             if (isolatedHotAttach()) {
                 String primary = primaryInterfaceId(instance);
+                Optional<String> device = Optional.empty();
                 if (primary != null) {
+                    device = firewallManager.attachedDevice(primary, eni.getNetworkInterfaceId());
                     firewallManager.detachDevice(primary, eni.getNetworkInterfaceId());
                 }
                 removeProtectedDevice(instance, eni, helper, primary);
+                if (device.isPresent()) {
+                    unloadGuestIptables(helper, device.get());
+                }
             } else {
                 vpcNetworkManager.detachInterface(interfaceAccount(instance, eni), instance.getRegion(), eni.getVpcId(), networkContainerOf(instance),
                         eni.getPrivateIpAddress(), eni.getMacAddress());
@@ -3477,6 +3486,7 @@ public class Ec2ContainerManager {
                     eni.getMacAddress(), interfaceAccount(instance, eni));
             if (device.isPresent()) {
                 String name = device.get();
+                loadGuestIptables(instance, eni, helper, name);
                 enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
                         attachedIdentity(instance, eni, held), name, lists));
                 return null;
@@ -3488,6 +3498,7 @@ public class Ec2ContainerManager {
             try {
                 if (device.isPresent()) {
                     removeProtectedDevice(instance, eni, helper, primary);
+                    unloadGuestIptables(helper, device.get());
                 } else {
                     firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
                 }
@@ -3498,6 +3509,48 @@ public class Ec2ContainerManager {
         }
         firewallManager.settleDevices(primary, eni.getNetworkInterfaceId());
         return "its address is not on a native VPC network Floci created";
+    }
+
+    /**
+     * Gives {@code device}, the one of the attached interface {@code eni}, the rules that the guest's own service would
+     * load for it. The device is still closed then, and does not open when they cannot be loaded. A guest that does not
+     * enable the service gets none, as on EC2, and loses those that an earlier device of this name left.
+     */
+    private void loadGuestIptables(Instance instance, InstanceNetworkInterface eni, String helper, String device) {
+        String guest = instance.getDockerContainerId();
+        if (!config.services().ec2().vpcNetworks().guestIptablesForAttached()) {
+            return;
+        }
+        if (GuestIptables.ENABLED.stream().noneMatch(link -> ContainerFiles.exists(dockerClient, guest, link))) {
+            LOG.infov("EC2 instance {0} does not enable its iptables service, so interface {1} has its security groups only",
+                    instance.getInstanceId(), eni.getNetworkInterfaceId());
+            unloadGuestIptables(helper, device);
+            return;
+        }
+        Optional<byte[]> file = ContainerFiles.read(dockerClient, guest, GuestIptables.FILE, GuestIptables.MAX_BYTES + 1);
+        if (file.isEmpty()) {
+            throw new IllegalStateException("The guest enables iptables, but its " + GuestIptables.FILE + " is no file");
+        }
+        if (file.get().length > GuestIptables.MAX_BYTES) {
+            throw new IllegalStateException("The guest's " + GuestIptables.FILE + " is too large");
+        }
+        runGuestIptables(helper, GuestIptables.load(new String(file.get(), StandardCharsets.UTF_8), eni.getDeviceIndex(),
+                device), "loaded");
+    }
+
+    /** Takes the rules of a device that is gone away, because Docker can give its name to another one. */
+    private void unloadGuestIptables(String helper, String device) {
+        if (config.services().ec2().vpcNetworks().guestIptablesForAttached()) {
+            runGuestIptables(helper, GuestIptables.unload(device), "removed");
+        }
+    }
+
+    private void runGuestIptables(String helper, String script, String done) {
+        ContainerExec.Result result = firewallManager.runInNamespace(helper, script, 60);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("The guest's " + GuestIptables.FILE + " could not be " + done + ": "
+                    + (result.stdout() + result.stderr()).strip());
+        }
     }
 
     /**
@@ -3530,6 +3583,7 @@ public class Ec2ContainerManager {
                 || instance.getDockerContainerId() == null) {
             return;
         }
+        Optional<String> device = Optional.empty();
         try {
             String helper = networkContainerOf(instance);
             String primary = primaryInterfaceId(instance);
@@ -3539,20 +3593,25 @@ public class Ec2ContainerManager {
                 removeProtectedDevice(instance, eni, helper, primary);
                 return;
             }
-            Optional<String> device = vpcNetworkManager.restoreInterfaceAcrossAddressSpaces(instance.getRegion(),
+            device = vpcNetworkManager.restoreInterfaceAcrossAddressSpaces(instance.getRegion(),
                     eni.getVpcId(), eni.getSubnetId(), helper, eni.getPrivateIpAddress(), eni.getMacAddress(),
                     interfaceAccount(instance, eni));
             if (device.isEmpty()) {
                 plugNetworkInterface(instance, eni, groups, prefixLists);
                 return;
             }
+            String name = device.get();
+            loadGuestIptables(instance, eni, helper, name);
             enforceHeld(instance, eni, groups, prefixLists, (held, lists) -> firewallManager.attachDevice(primary,
-                    attachedIdentity(instance, eni, held), device.get(), lists));
+                    attachedIdentity(instance, eni, held), name, lists));
         } catch (RuntimeException failure) {
             LOG.warnv("Could not restore interface {0} attached to EC2 instance {1}: {2}",
                     eni.getNetworkInterfaceId(), instance.getInstanceId(), failure.getMessage());
             try {
                 removeProtectedDevice(instance, eni, networkContainerOf(instance), primaryInterfaceId(instance));
+                if (device.isPresent()) {
+                    unloadGuestIptables(networkContainerOf(instance), device.get());
+                }
             } catch (RuntimeException cleanup) {
                 LOG.warnv("Could not remove the device of interface {0}: {1}", eni.getNetworkInterfaceId(),
                         cleanup.getMessage());
@@ -6345,6 +6404,35 @@ public class Ec2ContainerManager {
         LOG.infov("Configured IPv6 {0} for EC2 instance {1}", eni.getIpv6Addresses().get(0), instance.getInstanceId());
     }
 
+    /** Lets guests with IPv6 reach a load balancer's node; see {@link Ec2Ipv6VpcRouter#serve}. */
+    boolean serveIpv6Frontend(String region, String subnetId, String network, String helper, String privateAddress,
+                              String ipv6Address) {
+        return ipv6Router.serve(region, subnetId, network, helper, privateAddress, ipv6Address);
+    }
+
+    void withdrawIpv6Frontend(String helper) {
+        ipv6Router.withdraw(helper);
+    }
+
+    /**
+     * Gives a guest that starts again its IPv6 and its router back: a new Floci starts a router of its own, and a
+     * helper that was stopped has lost the address. False when it has none then, as for one launched without IPv6.
+     */
+    private boolean restoreGuestIpv6(Instance instance, String region, ProtectedNamespace namespace) {
+        if (guestIpv6(instance) == null) {
+            return false;
+        }
+        try {
+            String network = vpcNetworkManager.networkNameFor(instanceAccount(instance), region, instance.getVpcId())
+                    .orElseThrow(() -> new IllegalStateException("No network of " + instance.getVpcId()));
+            configureGuestIpv6(namespace.helperId(), instance, region, network, namespace.privateAddress());
+            return true;
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "EC2 instance {0} goes on without IPv6", instance.getInstanceId());
+            return false;
+        }
+    }
+
     static String[] guestIpv6Command(String vpcAddress, String ipv6Address, String vpcIpv6Block) {
         String script = String.join("\n",
                 "set -eu",
@@ -6352,6 +6440,9 @@ public class Ec2ContainerManager {
                 "[ -n \"$vpc\" ] || { echo \"no interface holds $1\" >&2; exit 3; }",
                 "[ \"$(sysctl -n \"net.ipv6.conf.$vpc.disable_ipv6\")\" = 0 ]"
                         + " || { echo \"IPv6 is not enabled on attached interface $vpc\" >&2; exit 4; }",
+                // Set up already: nothing to do, and interfaces attached since then keep their addresses.
+                "if [ -n \"$(ip -6 -o addr show dev \"$vpc\" to \"$2/128\")\" ]"
+                        + " && ip -6 route show default dev \"$vpc\" | grep -q 'via fe80:ec2::1 '; then exit 0; fi",
                 "for dev in $(ls /sys/class/net); do",
                 "  [ \"$dev\" = lo ] && continue",
                 "  [ \"$dev\" = \"$vpc\" ] && continue",

@@ -214,12 +214,14 @@ describe('API Gateway v2', () => {
     });
 
     it('should update a route preserving unmodified fields', async () => {
+      const integration = await gw.send(new CreateIntegrationCommand({ ApiId: apiId, IntegrationType: 'MOCK' }));
+      const target = `integrations/${integration.IntegrationId}`;
       const res = await gw.send(new UpdateRouteCommand({
         ApiId: apiId,
         RouteId: routeId,
-        Target: 'integrations/fake-id',
+        Target: target,
       }));
-      expect(res.Target).toBe('integrations/fake-id');
+      expect(res.Target).toBe(target);
       expect(res.RouteKey).toBe('$default');
       expect(res.RouteResponseSelectionExpression).toBe('$default');
     });

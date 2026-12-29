@@ -12,6 +12,7 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -89,6 +90,7 @@ public class WafV2Service {
     private final StorageBackend<String, String> policyStore;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public WafV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -109,6 +111,11 @@ public class WafV2Service {
                 new TypeReference<Map<String, String>>() {});
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     /**
@@ -619,6 +626,7 @@ public class WafV2Service {
             throw nonexistentItem();
         }
         policyStore.put(resourceArn, policy);
+        policyPrincipals.keep(resourceArn, policy);
     }
 
     /**
@@ -629,17 +637,21 @@ public class WafV2Service {
         if (!AwsArnUtils.isArnFor(arn, "wafv2")) {
             return Optional.empty();
         }
-        return AccountAwareStorageBackend.readInAccount(policyStore, AwsArnUtils.parse(arn).accountId(), arn);
+        return AccountAwareStorageBackend.readInAccount(policyStore, AwsArnUtils.parse(arn).accountId(), arn)
+                .map(policy -> policyPrincipals.shown(arn, policy));
     }
 
     public String getPermissionPolicy(String resourceArn) {
-        return policyStore.get(resourceArn).filter(stored -> reachable(resourceArn)).orElseThrow(() -> new AwsException(
-                "WAFNonexistentItemException", "No policy for: " + resourceArn, 400));
+        return policyStore.get(resourceArn).filter(stored -> reachable(resourceArn))
+                .map(policy -> policyPrincipals.shown(resourceArn, policy))
+                .orElseThrow(() -> new AwsException("WAFNonexistentItemException", "No policy for: " + resourceArn,
+                        400));
     }
 
     public void deletePermissionPolicy(String resourceArn) {
         if (reachable(resourceArn)) {
             policyStore.delete(resourceArn);
+            policyPrincipals.keep(resourceArn, null);
         }
     }
 

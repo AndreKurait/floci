@@ -54,7 +54,7 @@ class AutoScalingSuccessTransitionTest {
             doThrow(new AwsException("Throttling", "registration rejected", 503))
                     .when(balancers).registerTargets(anyString(), anyString(), anyList());
         }
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, ec2, balancers);
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(scaling, ec2, balancers);
         try {
             reconciler.reconcile(group);
             reconciler.reconcile(group);
@@ -88,7 +88,7 @@ class AutoScalingSuccessTransitionTest {
                 .thenReturn(List.of(configuration));
         when(scaling.recordActivity(anyString(), anyString(), anyString(), anyString(), eq("Failed")))
                 .thenReturn(new ScalingActivity());
-        AutoScalingReconciler reconciler = new AutoScalingReconciler(scaling, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(scaling, ec2, mock(ElbV2Service.class));
         try {
             reconciler.reconcile(group);
             assertTrue(mockingDetails(ec2).getInvocations().stream()

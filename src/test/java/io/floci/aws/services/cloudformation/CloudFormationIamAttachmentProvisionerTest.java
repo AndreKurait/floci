@@ -30,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -57,7 +56,7 @@ class CloudFormationIamAttachmentProvisionerTest {
     void setUp() {
         iamService = mock(IamService.class);
         IamInlinePolicyMock.configure(iamService);
-        IamInlinePolicyMock.runVerifiedRoleChanges(iamService);
+        IamInlinePolicyMock.runRoleChanges(iamService);
         when(iamService.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
         CfnIam iam = CfnResourceAccesses.uncheckedIam(iamService);
         provisioner = CfnProvisionerFixture.builder()
@@ -92,7 +91,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("missing policy", result.getStatusReason());
         InOrder cleanup = inOrder(iamService);
         cleanup.verify(iamService).detachRolePolicy("new-role", NEW_POLICY);
-        cleanup.verify(iamService).deleteRole("new-role", role.getRoleId());
+        cleanup.verify(iamService).deleteRole("new-role");
     }
 
     @Test
@@ -113,7 +112,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("CREATE_FAILED", result.getStatus());
         verify(iamService).detachRolePolicy("existing-role", NEW_POLICY);
         verify(iamService, never()).detachRolePolicy("existing-role", EXISTING_POLICY);
-        verify(iamService, never()).deleteRole(eq("existing-role"), any());
+        verify(iamService, never()).deleteRole("existing-role");
     }
 
     @Test
@@ -136,7 +135,7 @@ class CloudFormationIamAttachmentProvisionerTest {
 
         assertEquals("CREATE_COMPLETE", result.getStatus());
         ArgumentCaptor<String> docCaptor = ArgumentCaptor.forClass(String.class);
-        verify(iamService).updateAssumeRolePolicy(eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
+        verify(iamService).updateAssumeRolePolicy(eq("existing-role"), docCaptor.capture());
         assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getValue()));
     }
 
@@ -158,7 +157,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         doAnswer(call -> {
             role.setAssumeRolePolicyDocument(call.getArgument(1));
             return call.getArgument(1);
-        }).when(iamService).updateAssumeRolePolicy(eq("existing-role"), anyString(), eq(role.getRoleId()));
+        }).when(iamService).updateAssumeRolePolicy(eq("existing-role"), anyString());
         doThrow(new AwsException("NoSuchEntity", "missing policy", 404))
                 .when(iamService).attachRolePolicy("existing-role", MISSING_POLICY);
 
@@ -167,24 +166,20 @@ class CloudFormationIamAttachmentProvisionerTest {
                 """.formatted(newTrustPolicyJson, MISSING_POLICY), "existing-role", Map.of("RoleId", role.getRoleId()));
 
         assertEquals("CREATE_FAILED", result.getStatus());
-        // Both the primary write and the failure-triggered restore use the ID-verified overload,
-        // guarding against a role replaced under the same name mid-attempt in either direction.
         // The restore goes through the seam that does not hold the document to being a policy:
         // putting back what the store already held is not a new write.
         ArgumentCaptor<String> docCaptor = ArgumentCaptor.forClass(String.class);
         InOrder trustWrites = inOrder(iamService);
         trustWrites.verify(iamService).updateAssumeRolePolicy(
-                eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
+                eq("existing-role"), docCaptor.capture());
         trustWrites.verify(iamService).restoreAssumeRolePolicy(
-                eq("existing-role"), docCaptor.capture(), eq(role.getRoleId()));
+                eq("existing-role"), docCaptor.capture());
         assertEquals(mapper.readTree(newTrustPolicyJson), mapper.readTree(docCaptor.getAllValues().getFirst()),
                 "the write applies the template's new trust policy");
         ArgumentCaptor<String> restoreCaptor = ArgumentCaptor.forClass(String.class);
-        verify(iamService).restoreAssumeRolePolicy(
-                eq("existing-role"), restoreCaptor.capture(), eq(role.getRoleId()));
+        verify(iamService).restoreAssumeRolePolicy(eq("existing-role"), restoreCaptor.capture());
         assertEquals(priorTrustPolicy, restoreCaptor.getValue(),
                 "the restore puts the role's pre-update trust policy back after the failure");
-        verify(iamService, never()).updateAssumeRolePolicy(anyString(), anyString());
     }
 
     @Test
@@ -196,7 +191,6 @@ class CloudFormationIamAttachmentProvisionerTest {
         provisionRole("new-role", List.of());
 
         verify(iamService, never()).updateAssumeRolePolicy(anyString(), anyString());
-        verify(iamService, never()).updateAssumeRolePolicy(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -210,7 +204,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertNull(result.getPhysicalId());
         verify(iamService, never()).getRole("external-role");
         verify(iamService, never()).attachRolePolicy("external-role", NEW_POLICY);
-        verify(iamService, never()).deleteRole(eq("external-role"), any());
+        verify(iamService, never()).deleteRole("external-role");
     }
 
     @Test
@@ -228,8 +222,9 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("generated-role", result.getPhysicalId());
     }
 
+    /** The stack acts on the role its RoleName names, the schema's primaryIdentifier: a recorded RoleId has no say. */
     @Test
-    void sameNameRoleWithDifferentIdIsNotAdopted() {
+    void sameNameRoleIsAdoptedWhateverRoleIdWasRecorded() {
         IamRole replacement = role("same-name");
         when(iamService.createRole("same-name", "/", emptyTrustPolicy(), null, 3600, null, Map.of(), null))
                 .thenThrow(new AwsException("EntityAlreadyExists", "already exists", 409));
@@ -241,11 +236,9 @@ class CloudFormationIamAttachmentProvisionerTest {
                         """.formatted(NEW_POLICY), "same-name",
                 Map.of("RoleId", "AROAOLD", CfnRollback.ROLLBACK_OWNED_ATTR, "true"));
 
-        assertEquals("CREATE_FAILED", result.getStatus());
-        assertEquals("already exists", result.getStatusReason());
-        assertNull(result.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
-        verify(iamService, never()).attachRolePolicy("same-name", NEW_POLICY);
-        verify(iamService, never()).deleteRole(eq("same-name"), any());
+        assertEquals("CREATE_COMPLETE", result.getStatus(), result.getStatusReason());
+        verify(iamService).attachRolePolicy("same-name", NEW_POLICY);
+        verify(iamService, never()).deleteRole("same-name");
     }
 
     @Test
@@ -299,7 +292,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         InOrder cleanup = inOrder(iamService);
         cleanup.verify(iamService).detachRolePolicy("existing-role", policyArn);
         cleanup.verify(iamService).deletePolicy(policyArn);
-        verify(iamService, never()).deleteRole(eq("existing-role"), any());
+        verify(iamService, never()).deleteRole("existing-role");
     }
 
     @Test
@@ -341,7 +334,7 @@ class CloudFormationIamAttachmentProvisionerTest {
         assertEquals("CREATE_FAILED", result.getStatus());
         assertEquals("primary failure", result.getStatusReason());
         verify(iamService).detachRolePolicy("cleanup-role", NEW_POLICY);
-        verify(iamService).deleteRole("cleanup-role", role.getRoleId());
+        verify(iamService).deleteRole("cleanup-role");
     }
 
     @Test

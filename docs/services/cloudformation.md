@@ -367,6 +367,12 @@ previous document as a new default version and restores the attachments the upda
 failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
 update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
 
+The stack acts on the policy its ARN names, the schema's `primaryIdentifier`, and on the roles, users and
+groups by the names the template gives them ("The name (friendly name, not ARN)"). A policy deleted and
+created again under the ARN is the one an update, its rollback or a delete goes to, whatever its `PolicyId`,
+and a principal of a name the update attached to or detached from is the one the rollback detaches or attaches
+again: one renamed since keeps what it has, and one created again under the name gets the policy back.
+
 ## IAM groups
 
 [`AWS::IAM::Group`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-group.html)
@@ -520,34 +526,39 @@ of the touched keys back.
 When a later resource fails an update of an `AWS::IAM::Role`, the rollback also puts back
 `ManagedPolicyArns`, `Policies`, `AssumeRolePolicyDocument` and `PermissionsBoundary`. A managed
 policy the update attached is detached, and one it detached is attached again. A policy that was
-attached outside the stack before the update stays, also when the update declared it. If a policy
-to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when a policy
-the update attached was recreated under the same ARN and attached again, or when an inline policy, the
-trust policy or the boundary that the update changed was changed again afterwards: the later change
-stays. An edit to anything the update did not change also stays, and does not fail the rollback.
+attached outside the stack before the update stays, also when the update declared it. A managed policy
+and a boundary go by their ARN, as `ManagedPolicyArns` and `PermissionsBoundary` name them, so one
+deleted and recreated under the ARN in the meantime is the one the rollback detaches or puts back. When
+an inline policy, the trust policy or the boundary that the update changed was changed again afterwards,
+the later change stays and the stack ends in `UPDATE_ROLLBACK_FAILED`. An edit to anything the update did
+not change also stays, and does not fail the rollback.
 
-What the update added comes off first. While a managed policy the update attached, or one recreated
-under its ARN, is still attached, the boundary the update set stays and nothing the role had returns.
-Then the boundary, the trust policy, the tags and the policies the role had return, in this order and
-each only if the step before worked, so no old policy returns to a role whose boundary is missing.
-After an `UPDATE_ROLLBACK_FAILED`, `ContinueUpdateRollback` does what is left once the cause is gone.
+What the update added comes off first. While a managed policy the update attached is still attached, the
+boundary the update set stays and nothing the role had returns. Then the boundary, the trust policy, the
+tags and the policies the role had return, in this order and each only if the step before worked, so no
+old policy returns to a role whose boundary is missing. After an `UPDATE_ROLLBACK_FAILED`,
+`ContinueUpdateRollback` does what is left once the cause is gone.
 
-An update that fails on the role itself is undone in the same way. A role that was deleted and
-recreated under the same name is left alone.
+An update that fails on the role itself is undone in the same way. The stack acts on the role its
+`RoleName` names, the schema's `primaryIdentifier` and all a handler is given, so a role deleted and
+created again under the name is the one an update, its rollback or a delete goes to; the `RoleId` the
+stack recorded has no say. The same holds for an `AWS::IAM::ServiceLinkedRole`.
 
-Deleting the stack, rolling back its creation or dropping the role from the template also leaves such a
-recreated role alone, with its policies, and reports the resource `DELETE_COMPLETE`. A stored stack
-without the role's ID deletes the role by name, and so does Cloud Control's `DeleteResource`.
+Deleting the stack, rolling back its creation or dropping the role from the template detaches the managed
+policies of the role of that name, deletes its inline ones and deletes it, and so does Cloud Control's
+`DeleteResource`.
 
 ## IAM user update rollback
 
 An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
-`PermissionsBoundary`, `Groups`, `Path`, `Tags` and `LoginProfile`. The rollback finds a group by its
-ID: it follows one that was renamed after the update, and does not add the user to one that was
-recreated under the same name. A tag or path that was changed again after the update stays and fails
-the rollback, like an inline policy. `ContinueUpdateRollback` tries again what could not be restored,
-such as an inline policy or tag that had no room under the IAM quota.
+`PermissionsBoundary`, `Groups`, `Path`, `Tags` and `LoginProfile`, on the user its `UserName` names, as
+the schema gives a user no ID at all. A group goes by its name, as `Groups` lists "group names": the
+rollback adds the user back to the group that holds the name, also one recreated under it. A group the
+update took the user out of and that was renamed since is not found under its old name, which fails the
+rollback, and one the update added the user to and that was renamed since keeps the user. A tag or path
+that was changed again after the update stays and fails the rollback, like an inline policy.
+`ContinueUpdateRollback` tries again what could not be restored, such as an inline policy or tag that
+had no room under the IAM quota.
 
 What the update added comes off first, a rewritten inline policy too. Then the boundary returns, then
 the tags, then the groups and policies, each only if the step before worked: an old policy or group
@@ -1478,7 +1489,7 @@ cross-resource references.
 | Service | Resource types |
 |---|---|
 | AppConfig | `Application`, `Environment` (`DeletionProtectionCheck` is accepted and not stored), `ConfigurationProfile` (`DeletionProtectionCheck` is accepted and not stored), `DeploymentStrategy` (`ReplicateTo: SSM_DOCUMENT` writes no SSM document), `Deployment` (`Ref` and public physical IDs return the deployment number as a string; waits through rollout and bake; deletion reverts when eligible; KMS, dynamic extensions and tags are rejected; respects `floci.services.appconfig.enabled`), `HostedConfigurationVersion` (`Ref` returns the version number as a string; `LatestVersionNumber` and `VersionLabel` are replacement properties). `Ref` returns the AppConfig ID, or the hosted version number. See [AppConfig](appconfig.md#cloudformation) for updates and replacement. |
-| S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; S3 does not evaluate it) |
+| S3 | `Bucket`, `BucketPolicy` (document stored on the bucket; it decides its requests with IAM enforcement on) |
 | S3 Tables | `TableBucket`, `Namespace`, `Table` (`Ref` returns the table's name; a changed `TableName` or `Namespace` renames the table, which keeps its ARN and its data, and dropped maintenance settings stay), `TableBucketPolicy` (`Ref` returns the ARN of the table bucket; it fails when the table bucket has a policy already), `TablePolicy` (`Ref` returns the ARN of the table; it fails when the table has a policy already) |
 | S3 Vectors | `VectorBucket`, `Index`, `VectorBucketPolicy` |
 | SQS | `Queue`, `QueuePolicy` (applies policies to queues; reconciles targets on update, restores policies on rollback, and detaches on delete), `QueueInlinePolicy` |
@@ -1966,14 +1977,14 @@ removed comes back. Resources of most other types [get the three as well](#tags-
 ## Notification configurations of Auto Scaling groups
 
 An `AWS::AutoScaling::AutoScalingGroup` puts each of its `NotificationConfigurations` with
-[`PutNotificationConfiguration`](autoscaling.md#notification-configurations), so
+[`PutNotificationConfiguration`](autoscaling.md#notifications), so
 `DescribeNotificationConfigurations` returns them. An entry names a `TopicARN` and at least one of
 `NotificationTypes`; one without either is refused with `ValidationError` before anything changes. A
 topic named twice keeps its last entry. An update acts only when the property changed: it deletes the
 topics the previous template declared and this one does not, and puts the ones whose event types
 differ, so a topic set up outside the stack stays. A failed update puts the topics it touched back.
 Each put sends the topic the `autoscaling:TEST_NOTIFICATION` message, and the group then sends its
-scaling events there, as [`autoscaling.md`](autoscaling.md#notification-configurations) describes.
+scaling events there, as [`autoscaling.md`](autoscaling.md#notifications) describes.
 
 ## Auto Scaling Launch Template Resolution
 

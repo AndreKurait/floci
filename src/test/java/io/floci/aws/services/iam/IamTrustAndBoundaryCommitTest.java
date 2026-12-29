@@ -71,9 +71,9 @@ class IamTrustAndBoundaryCommitTest {
 
         assertThrows(IllegalStateException.class, () -> iam.updateAssumeRolePolicy("worker", OTHER_TRUST));
         assertThrows(IllegalStateException.class,
-                () -> iam.updateAssumeRolePolicy("worker", OTHER_TRUST, iam.getRole("worker").getRoleId()));
+                () -> iam.updateAssumeRolePolicy("worker", OTHER_TRUST));
         assertThrows(IllegalStateException.class,
-                () -> iam.restoreAssumeRolePolicy("worker", OTHER_TRUST, iam.getRole("worker").getRoleId()));
+                () -> iam.restoreAssumeRolePolicy("worker", OTHER_TRUST));
 
         assertEquals(originalTrust, iam.getRole("worker").getAssumeRolePolicyDocument());
     }

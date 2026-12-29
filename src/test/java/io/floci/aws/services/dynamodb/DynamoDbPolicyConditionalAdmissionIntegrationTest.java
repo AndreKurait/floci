@@ -6,16 +6,15 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.services.applicationautoscaling.model.PutScalingPolicyRequest;
 import software.amazon.awssdk.services.applicationautoscaling.model.TargetTrackingScalingPolicyConfiguration;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(PolicyWorkloadClockProfile.class)
 @Timeout(120)
 class DynamoDbPolicyConditionalAdmissionIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("policy-admission-", "dynamodb-policy-conditional-admission-wire", true);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("policy-admission-");
     @Inject
     PolicyWorkloadTimeline timeline;
     @Inject
@@ -36,8 +35,7 @@ class DynamoDbPolicyConditionalAdmissionIntegrationTest {
 
     @BeforeEach
     void reserveOwnedFixedCapacityTableAndTarget() {
-        scope.open(timeline, true);
-        scope.createTable(1L, beans);
+        scope.createTable(1L, timeline, beans);
         scope.registerTarget("table/" + scope.table, "dynamodb:table:WriteCapacityUnits", 1);
     }
 
@@ -167,10 +165,5 @@ class DynamoDbPolicyConditionalAdmissionIntegrationTest {
                 default -> throw new IllegalStateException("No expected refusal for " + this);
             };
         }
-    }
-
-    @AfterEach
-    void independentlyRemoveOwnedAdmissionResourcesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

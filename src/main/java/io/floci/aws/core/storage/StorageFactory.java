@@ -386,7 +386,7 @@ public class StorageFactory {
             return Map.of();
         }
         try {
-            return Objects.requireNonNull(JacksonConfig.jsonMapper().readValue(Files.readString(path), type),
+            return Objects.requireNonNull(StoredRecords.json(path, type.getType()).readValue(Files.readString(path)),
                     "Regional migration input must be an object");
         } catch (IOException | RuntimeException e) {
             throw new IllegalStateException("Cannot read regional migration input " + path, e);

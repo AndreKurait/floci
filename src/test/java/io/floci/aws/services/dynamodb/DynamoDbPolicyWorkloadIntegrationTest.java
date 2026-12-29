@@ -6,9 +6,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,10 +24,10 @@ import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,8 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(PolicyWorkloadClockProfile.class)
 @Timeout(120)
 class DynamoDbPolicyWorkloadIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("policy-workload-", "dynamodb-policy-workload-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("policy-workload-");
     @Inject
     PolicyWorkloadTimeline timeline;
     @Inject
@@ -56,19 +56,18 @@ class DynamoDbPolicyWorkloadIntegrationTest {
     private boolean selectedIndex;
     private boolean selectedRead;
     private ScalingPolicy initialPolicy;
+    private final Map<String, String> policyAlarms = new LinkedHashMap<>();
     private ObjectNode initialConfiguration;
 
     @BeforeEach
     void reserveOwnedScopeAndDiscoverTheRealTable() {
-        scope.open(timeline, true);
-        scope.advanceToNextFiveMinuteWindow();
-        scope.createTable(3L, beans);
+        DynamoDbOwnedScope.advanceToNextFiveMinuteWindow(timeline);
+        scope.createTable(3L, timeline, beans);
         timeline.run("publisher");
         scope.dynamo.putItem(request -> request.tableName(scope.table).item(item()));
         timeline.advance(Duration.ofMinutes(5));
         timeline.run("publisher");
         minute = timeline.clock().instant();
-        scope.observations.put("measuredMinute", minute.toString());
     }
 
     @ParameterizedTest
@@ -79,15 +78,11 @@ class DynamoDbPolicyWorkloadIntegrationTest {
         String metric = selectedRead ? "ConsumedReadCapacityUnits" : "ConsumedWriteCapacityUnits";
         double measuredSum = selectedRead ? 128.0 : 9000.0;
         long scaledCapacity = selectedRead ? 4 : 215;
-        scope.observations.put("path", path);
-        scope.observations.put("expectedHighSum", measuredSum);
-        scope.observations.put("expectedScaledCapacity", scaledCapacity);
         scope.registerTarget("table/" + scope.table + (selectedIndex ? "/index/" + INDEX : ""),
                 "dynamodb:" + (selectedIndex ? "index:" : "table:")
                         + (selectedRead ? "ReadCapacityUnits" : "WriteCapacityUnits"), 300);
         String resource = scope.resource;
         String dimension = scope.dimension;
-        scope.markPolicyAttempted();
         PutScalingPolicyResponse created = scope.scaling.putScalingPolicy(request -> request.serviceNamespace("dynamodb")
                 .resourceId(resource).scalableDimension(dimension).policyName(scope.policyName)
                 .policyType("TargetTrackingScaling").targetTrackingScalingPolicyConfiguration(config -> config
@@ -103,7 +98,7 @@ class DynamoDbPolicyWorkloadIntegrationTest {
         initialPolicy.alarms().forEach(alarm -> {
             assertNotNull(alarm.alarmName());
             assertNotNull(alarm.alarmARN());
-            assertNull(scope.ownedAlarms().putIfAbsent(alarm.alarmName(), alarm.alarmARN()));
+            assertNull(policyAlarms.put(alarm.alarmName(), alarm.alarmARN()));
         });
         List<MetricAlarm> initialAlarms = scope.alarms();
         TableDescription before = scope.describe();
@@ -113,8 +108,6 @@ class DynamoDbPolicyWorkloadIntegrationTest {
         assertions.add(() -> assertManagedAlarms(initialAlarms, 3));
         assertions.add(() -> assertNull(initialPolicy.targetTrackingScalingPolicyConfiguration().scaleInCooldown()));
         assertions.add(() -> assertNull(initialPolicy.targetTrackingScalingPolicyConfiguration().scaleOutCooldown()));
-        List<Map<String, Object>> periods = new ArrayList<>();
-        scope.observations.put("periods", periods);
         for (int high = 0; high < 2; high++) {
             Instant start = timeline.clock().instant();
             timeline.advance(Duration.ofSeconds(10));
@@ -125,7 +118,7 @@ class DynamoDbPolicyWorkloadIntegrationTest {
             timeline.run("publisher");
             timeline.run("evaluator");
             long expected = high == 0 ? 3 : scaledCapacity;
-            collectPeriod(periods, assertions, "high", high + 1, start, expected, false);
+            collectPeriod(assertions, "high", high + 1, expected, false);
         }
         for (int low = 1; low <= 15; low++) {
             Instant start = timeline.clock().instant();
@@ -135,18 +128,17 @@ class DynamoDbPolicyWorkloadIntegrationTest {
             assertions.add(() -> assertMetric(measured, start, 0));
             timeline.run("evaluator");
             long expected = low == 15 ? 1 : scaledCapacity;
-            collectPeriod(periods, assertions, "idle", low, start, expected, low == 15);
+            collectPeriod(assertions, "idle", low, expected, low == 15);
         }
         List<ScalingActivity> completed = scope.activities();
-        scope.observations.put("finalActivityIds", completed.stream().map(ScalingActivity::activityId).toList());
         assertions.add(() -> assertEquals(2, completed.size(), "One actual scale-out and one actual scale-in"));
         assertions.add(() -> assertTrue(completed.stream().allMatch(activity ->
                 "Successful".equals(activity.statusCodeAsString()) && resource.equals(activity.resourceId())
                         && dimension.equals(activity.scalableDimensionAsString()))));
         assertions.add(() -> assertEquals(List.of(initialPolicy), scope.policies()));
         assertions.add(() -> assertEquals(scope.initialTargets, scope.targets()));
-        assertions.add(() -> assertTrue(scope.wire.calls().stream().noneMatch(row ->
-                Set.of("PutMetricData", "SetAlarmState", "UpdateTable").contains(row.get("operation")))));
+        assertions.add(() -> assertTrue(Collections.disjoint(scope.wire.operations(),
+                Set.of("PutMetricData", "SetAlarmState", "UpdateTable"))));
         assertAll("Real request consumption must drive the owned DynamoDB target-tracking policy", assertions);
     }
 
@@ -176,21 +168,13 @@ class DynamoDbPolicyWorkloadIntegrationTest {
         }
     }
 
-    private void collectPeriod(List<Map<String, Object>> periods, List<Executable> assertions, String phase,
-                               int ordinal, Instant start, long expectedCapacity, boolean lowComplete) {
+    private void collectPeriod(List<Executable> assertions, String phase, int ordinal, long expectedCapacity,
+                               boolean lowComplete) {
         TableDescription current = scope.describe();
         ObjectNode configuration = stableConfiguration(scope.wire.lastResponse());
         Map<String, Long> capacities = capacities(current);
         List<MetricAlarm> currentAlarms = scope.alarms();
         List<ScalingActivity> currentActivities = scope.activities();
-        Map<String, Object> observation = new LinkedHashMap<>();
-        observation.put("phase", phase);
-        observation.put("ordinal", ordinal);
-        observation.put("start", start.toString());
-        observation.put("completeAt", timeline.clock().instant().toString());
-        observation.put("capacities", capacities);
-        observation.put("activityIds", currentActivities.stream().map(ScalingActivity::activityId).toList());
-        periods.add(observation);
         assertions.add(() -> assertEquals(expectedCapacity, capacities.get(scope.dimension)));
         assertions.add(() -> assertTrue(capacities.entrySet().stream()
                 .filter(entry -> !scope.dimension.equals(entry.getKey())).allMatch(entry -> entry.getValue() == 3)));
@@ -221,7 +205,7 @@ class DynamoDbPolicyWorkloadIntegrationTest {
 
     private void assertManagedAlarms(List<MetricAlarm> current, long capacity) {
         assertEquals(4, current.size());
-        assertEquals(scope.ownedAlarms(), current.stream()
+        assertEquals(policyAlarms, current.stream()
                 .collect(Collectors.toMap(MetricAlarm::alarmName, MetricAlarm::alarmArn)));
         String consumed = selectedRead ? "ConsumedReadCapacityUnits" : "ConsumedWriteCapacityUnits";
         String provisioned = selectedRead ? "ProvisionedReadCapacityUnits" : "ProvisionedWriteCapacityUnits";
@@ -278,10 +262,5 @@ class DynamoDbPolicyWorkloadIntegrationTest {
 
     private static AttributeValue value(String value) {
         return AttributeValue.builder().s(value).build();
-    }
-
-    @AfterEach
-    void independentlyRemoveOwnedPolicyTargetAlarmsAndTableThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

@@ -715,6 +715,9 @@ public class S3Controller {
             }
             String region = bucketRegionForCreate(locationConstraint, regionResolver.resolveRegion(httpHeaders));
             authorizeBucketCreationSettings(httpHeaders, uriInfo, bucket, region);
+            if (!s3Service.ownsBucket(bucket)) {
+                S3Service.requireUnreservedBucketName(bucket);
+            }
             s3Service.createBucket(bucket, region,
                     httpHeaders.getHeaderString("x-amz-object-ownership"),
                     httpHeaders.getHeaderString("x-amz-acl"),

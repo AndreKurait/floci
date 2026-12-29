@@ -778,6 +778,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Lets guests with IPv6 in any VPC reach the load balancer node in {@code helper}, which has {@code privateAddress}
+     * on the VPC network {@code network}, at {@code ipv6Address}, its address on Floci's Docker network. False when that
+     * cannot be done: these guests then reach it over IPv4 only, as every other client in a VPC.
+     */
+    public boolean serveIpv6Frontend(String region, String subnetId, String network, String helper,
+                                     String privateAddress, String ipv6Address) {
+        return containerManager != null && containerManager.serveIpv6Frontend(region, subnetId, network, helper,
+                privateAddress, ipv6Address);
+    }
+
+    /** Takes back what {@link #serveIpv6Frontend} did for the node in {@code helper}, if anything. */
+    public void withdrawIpv6Frontend(String helper) {
+        if (containerManager != null) {
+            containerManager.withdrawIpv6Frontend(helper);
+        }
+    }
+
+    /**
      * Writes {@code content} to {@code path} in the guest of {@code instance}, unless it has a file with content there
      * already. Does nothing for an instance without a container or in a guest VM.
      */

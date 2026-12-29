@@ -46,9 +46,11 @@ class CloudWatchPercentileAlarmTest {
     private final CloudWatchMetricsService service = new CloudWatchMetricsService(
             new InMemoryStorage<>(), alarms, new RegionResolver(REGION, "123456789012"));
     private final CloudWatchMetricsJsonHandler json = new CloudWatchMetricsJsonHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER);
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class), MAPPER,
+                    null, null, null, null, null);
     private final CloudWatchMetricsQueryHandler query = new CloudWatchMetricsQueryHandler(
-            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class));
+            service, mock(CloudWatchDashboardsService.class), mock(CloudWatchMetricStreamsService.class),
+                    null, null, null, null, null);
 
     private static MetricDatum scalar(double value, long timestamp) {
         return MetricDatum.of("Latency", "Milliseconds", value, List.of(), timestamp);

@@ -8,13 +8,8 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.function.BiConsumer;
-import java.util.function.Function;
-import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * Delete helpers shared by the two IAM policy provisioners: {@code IamManagedPolicyCfnProvisioner}
@@ -32,51 +27,29 @@ final class IamManagedPolicyDeletes {
     /**
      * The roles a stack-owned managed policy is attached to: the targets recorded at provision
      * time, or, for a resource persisted before that metadata existed, the roles that currently
-     * reference the policy ARN.
+     * reference the policy ARN. A target goes by the name it was given, as the type's schema names
+     * its roles, users and groups: one recreated under that name is the one detached.
      */
     static List<String> roleTargets(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
         String targets = resource.getAttributes().get("ManagedPolicyRoleTargets");
         if (targets != null) {
-            return principalTargets(resource, "ManagedPolicyRoleTargets", "ManagedPolicyRoleTargetIds",
-                    () -> iam.listRoles("/"), IamRole::getRoleId, IamRole::getRoleName);
+            return splitTargets(targets);
         }
-        String ids = resource.getAttributes().get("ManagedPolicyRoleTargetIds");
         // Stacks persisted before target metadata was introduced still need to be deletable.
         // The policy is stack-owned, so discover only roles that currently reference this ARN.
-        List<IamRole> attachedRoles = iam.listRoles("/");
-        targets = attachedRoles.stream()
+        return iam.listRoles("/").stream()
                 .filter(role -> role.getAttachedPolicyArns().contains(policyArn))
                 .map(IamRole::getRoleName)
-                .collect(Collectors.joining("\n"));
-        if (targets.isBlank()) {
-            return List.of();
-        }
-        return recordedTargets(targets, ids, attachedRoles,
-                IamRole::getRoleId, IamRole::getRoleName);
+                .toList();
     }
 
-    static List<String> userTargets(CfnIam iam, StackResource resource) {
-        return principalTargets(resource, "ManagedPolicyUserTargets", "ManagedPolicyUserTargetIds",
-                () -> iam.listUsers("/"), IamUser::getUserId, IamUser::getUserName);
+    static List<String> userTargets(StackResource resource) {
+        return splitTargets(resource.getAttributes().get("ManagedPolicyUserTargets"));
     }
 
-    static List<String> groupTargets(CfnIam iam, StackResource resource) {
-        return principalTargets(resource, "ManagedPolicyGroupTargets", "ManagedPolicyGroupTargetIds",
-                () -> iam.listGroups("/"), IamGroup::getGroupId, IamGroup::getGroupName);
-    }
-
-    private static <T> List<String> principalTargets(StackResource resource, String namesKey, String idsKey,
-                                                     Supplier<List<T>> listPrincipals,
-                                                     Function<T, String> idGetter,
-                                                     Function<T, String> nameGetter) {
-        String names = resource.getAttributes().get(namesKey);
-        String ids = resource.getAttributes().get(idsKey);
-        if (splitTargets(names).isEmpty()) {
-            return List.of();
-        }
-        return recordedTargets(names, ids, ids == null || ids.isBlank() ? List.of() : listPrincipals.get(),
-                idGetter, nameGetter);
+    static List<String> groupTargets(StackResource resource) {
+        return splitTargets(resource.getAttributes().get("ManagedPolicyGroupTargets"));
     }
 
     /**
@@ -89,8 +62,8 @@ final class IamManagedPolicyDeletes {
     static void detachAndDeletePolicy(CfnIam iam, StackResource resource) {
         String policyArn = resource.getPhysicalId();
         detachTargets(policyArn, roleTargets(iam, resource), iam::detachRolePolicy);
-        detachTargets(policyArn, userTargets(iam, resource), iam::detachUserPolicy);
-        detachTargets(policyArn, groupTargets(iam, resource), iam::detachGroupPolicy);
+        detachTargets(policyArn, userTargets(resource), iam::detachUserPolicy);
+        detachTargets(policyArn, groupTargets(resource), iam::detachGroupPolicy);
         deletePolicyTolerating(iam, policyArn);
     }
 
@@ -117,32 +90,8 @@ final class IamManagedPolicyDeletes {
         deletePolicyTolerating(iam, policyArn);
     }
 
-    static <T> List<String> recordedTargets(String targets, String ids, List<T> attached,
-                                            Function<T, String> idGetter,
-                                            Function<T, String> nameGetter) {
-        List<String> targetNames = splitTargets(targets);
-        if (targetNames.isEmpty()) {
-            return List.of();
-        }
-        if (ids == null || ids.isBlank()) {
-            return targetNames;
-        }
-        Map<String, String> currentNames = attached.stream().collect(Collectors.toMap(
-                idGetter, nameGetter, (first, ignored) -> first));
-        List<String> targetIds = splitTargets(ids);
-        List<String> resolved = new ArrayList<>();
-        for (int i = 0; i < targetNames.size(); i++) {
-            String id = i < targetIds.size() ? targetIds.get(i) : null;
-            if (id == null || id.isBlank()) {
-                resolved.add(targetNames.get(i));
-            } else if (currentNames.containsKey(id)) {
-                resolved.add(currentNames.get(id));
-            }
-        }
-        return resolved;
-    }
-
-    private static List<String> splitTargets(String targets) {
+    /** The names a target attribute holds, one per line. */
+    static List<String> splitTargets(String targets) {
         return targets == null ? List.of() : targets.lines().filter(target -> !target.isBlank()).toList();
     }
 

@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -19,7 +19,6 @@ import software.amazon.awssdk.services.dynamodb.model.PutRequest;
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest;
 import tools.jackson.databind.JsonNode;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -39,13 +38,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(45)
 class DynamoDbRequestCapacityMetricsIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("request-capacity-", "dynamodb-request-capacity-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("request-capacity-");
     private Instant start;
 
     @BeforeEach
     void createOwnedProvisionedTableAndIndex() {
-        scope.open(null, false);
         start = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
         scope.createTable(CreateTableRequest.builder().tableName(scope.table)
                 .attributeDefinitions(attribute -> attribute.attributeName("pk").attributeType("S"),
@@ -71,10 +69,7 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("ordinaryRequests")
-    void realRequestsPublishTheIndependentlyCalculatedTableAndIndexConsumption(String operation, String mode)
-            throws IOException {
-        scope.observations.put("operation", operation);
-        scope.observations.put("returnConsumedCapacity", mode);
+    void realRequestsPublishTheIndependentlyCalculatedTableAndIndexConsumption(String operation, String mode) {
         String returned = "OMITTED".equals(mode) ? null : mode;
         Totals expected = switch (operation) {
             case "PutItem" -> {
@@ -140,8 +135,6 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
             default -> throw new IllegalArgumentException(operation);
         };
         JsonNode requestResponse = scope.wire.lastResponse();
-        scope.observations.put("measuredResponse", requestResponse);
-        scope.observations.put("expected", expected);
         assertEquals(!"OMITTED".equals(mode) && !"NONE".equals(mode), requestResponse.has("ConsumedCapacity"));
         assertConsumption(expected);
         assertEquals(configuration(scope.initialTable), configuration(scope.describe()),
@@ -150,9 +143,7 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"PutItem", "UpdateItem", "DeleteItem"})
-    void failedConditionalWritesAreMeteredFromTheStoredItemWithoutChangingItsPayload(String operation)
-            throws IOException {
-        scope.observations.put("operation", operation + "-conditional-refusal");
+    void failedConditionalWritesAreMeteredFromTheStoredItemWithoutChangingItsPayload(String operation) {
         Map<String, AttributeValue> stored = item("one", 2500, true);
         seed("one", 2500, true);
         ConditionalCheckFailedException refusal = assertThrows(ConditionalCheckFailedException.class, () -> {
@@ -168,14 +159,12 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
             }
         });
         JsonNode errorBody = scope.wire.lastResponse();
-        scope.observations.put("refusal", errorBody);
         assertAll(() -> assertEquals(400, refusal.statusCode()),
                 () -> assertEquals("ConditionalCheckFailedException", refusal.awsErrorDetails().errorCode()),
                 () -> assertFalse(errorBody.has("ConsumedCapacity")),
                 () -> assertFalse(errorBody.has("Item")));
         assertEquals(stored, scope.dynamo.getItem(request -> request.tableName(scope.table).key(key("one"))).item());
         Totals expected = new Totals(0.5, 6, 0, 3);
-        scope.observations.put("expected", expected);
         assertConsumption(expected);
         assertEquals(configuration(scope.initialTable), configuration(scope.describe()));
     }
@@ -185,7 +174,6 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
             Totals actual = new Totals(sum("ConsumedReadCapacityUnits", false),
                     sum("ConsumedWriteCapacityUnits", false), sum("ConsumedReadCapacityUnits", true),
                     sum("ConsumedWriteCapacityUnits", true));
-            scope.observations.put("observed", actual);
             assertEquals(expected, actual, "Each positive total must come from real SDK item requests");
         });
         assertTrue(scope.metrics.getMetricStatistics(request -> request.namespace("AWS/DynamoDB")
@@ -224,9 +212,4 @@ class DynamoDbRequestCapacityMetricsIntegrationTest {
     }
 
     private record Totals(double tableRead, double tableWrite, double indexRead, double indexWrite) {}
-
-    @AfterEach
-    void removeOwnedTablesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
-    }
 }

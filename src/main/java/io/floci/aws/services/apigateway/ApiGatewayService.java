@@ -58,6 +58,7 @@ import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker.ClientIdentity;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.swagger.parser.OpenAPIParser;
@@ -195,6 +196,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private final RegionResolver regionResolver;
     /** The v2 APIs an API mapping can point at; a custom domain is shared by both APIs. */
     private final ApiGatewayV2Service apiGatewayV2Service;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     // Constants
     private static final String EPC_KEY = "endpointConfiguration";
@@ -202,6 +204,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private static final String EPC_VPC_IDS_KEY = "vpcEndpointIds";
     private static final String EPC_TYPES_PATH = "/endpointConfiguration/types/";
     private static final String EPC_EXTENSION = "x-amazon-apigateway-endpoint-configuration";
+    private static final String POLICY_EXTENSION = "x-amazon-apigateway-policy";
     private static final String EPC_VPC_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
     private static final String DISABLE_EXECUTE_API_PATH = "/disableExecuteApiEndpoint";
@@ -342,6 +345,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         // Every metered call writes a count, so under persistent mode the store is journaled.
         this.usageStore = storageFactory.create("apigateway", "apigateway-usage.json",
                 new TypeReference<Map<String, Long>>() {}, WriteProfile.APPEND_HEAVY);
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     // ──────────────────────────── Account ────────────────────────────
@@ -492,6 +500,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         api.setRootResourceId(root.getId());
 
         apiStore.put(apiKey(region, api.getId()), api);
+        keepPolicyPrincipals(region, api);
         resourceStore.put(resourceKey(region, api.getId(), root.getId()), root);
 
         LOG.infov("Created REST API: {0} ({1}) in {2}", name, api.getId(), region);
@@ -595,14 +604,28 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 .orElseThrow(() -> ApiGatewayErrors.restApiNotFound(regionResolver.getAccountId(), apiId));
     }
 
+    /** Keeps whom the policy just stored with the API names by their unique IDs. */
+    private void keepPolicyPrincipals(String region, RestApi api) {
+        policyPrincipals.keep(null, policyKey(region, api.getId()), api.getPolicy());
+    }
+
+    /** The resource policy of an API of the request's account as it is shown and evaluated, null for none. */
+    public String policyOf(String region, RestApi api) {
+        return policyPrincipals.shown(null, policyKey(region, api.getId()), api.getPolicy());
+    }
+
+    private static String policyKey(String region, String apiId) {
+        return "apigateway:" + region + ":" + apiId;
+    }
+
     /**
-     * The resource policy of the REST API {@code accountId} owns in {@code region}, as it is stored; empty for an API
+     * The resource policy of the REST API {@code accountId} owns in {@code region}, as it is shown; empty for an API
      * with none, or no such API. Read in the owner's account whoever the request's caller is, since the policy is
      * what decides on a caller of another account.
      */
     public Optional<String> findRestApiPolicy(String accountId, String region, String apiId) {
         return apiStore.getForAccount(accountId, apiKey(region, apiId))
-                .map(RestApi::getPolicy)
+                .map(api -> policyPrincipals.shown(accountId, policyKey(region, apiId), api.getPolicy()))
                 .filter(policy -> !policy.isBlank());
     }
 
@@ -669,6 +692,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         synchronized (domainNameLock) {
             requireUnmapped(region, apiId, null);
             apiStore.delete(apiKey(region, apiId));
+            policyPrincipals.keep(null, policyKey(region, apiId), null);
         }
         // Simple cascade: delete resources for this API
         String prefix = region + "::" + apiId + "::";
@@ -1495,6 +1519,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
         try {
             DeploymentExportSnapshot snapshot = JSON.readValue(deployment.exportSnapshot(), DeploymentExportSnapshot.class);
+            snapshot.api().setPolicy(policyOf(region, snapshot.api()));
             boolean all = selected.contains("apigateway");
             ObjectNode document = RestApiOpenApiExporter.export(snapshot, "swagger".equals(exportType),
                     all || selected.contains("integrations"), all || selected.contains("authorizers"), all);
@@ -5765,6 +5790,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             api.setBinaryMediaTypes(binaryMediaTypes);
         }
         apiStore.put(apiKey(region, apiId), api);
+        if (patchOperations != null && patchOperations.stream().anyMatch(op -> "/policy".equals(op.get("path")))) {
+            keepPolicyPrincipals(region, api);
+        }
         return api;
     }
 
@@ -6750,6 +6778,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             importDocumentation(region, api.getId(), "merge", openAPI, parameters);
             api.setWarnings(parsed.warnings());
             apiStore.put(apiKey(region, api.getId()), api);
+            keepImportedPolicyPrincipals(region, api, openAPI);
         } catch (RuntimeException e) {
             // AWS creates nothing when an import fails, and the error carries no id to clean up with.
             restoreRestApi(region, api.getId(), RestApiSnapshot.empty());
@@ -6783,11 +6812,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             importDocumentation(region, apiId, mode == null ? "merge" : mode, parsed.openAPI(), parameters);
             api.setWarnings(parsed.warnings());
             apiStore.put(apiKey(region, apiId), api);
+            keepImportedPolicyPrincipals(region, api, parsed.openAPI());
             return api;
         } catch (RuntimeException e) {
             // A failed PutRestApi leaves the API as it was, including changes made during import.
             restoreRestApi(region, apiId, snapshot);
             throw e;
+        }
+    }
+
+    /**
+     * Keeps whom the policy names that the import gave the API. Called last, so that an import that fails leaves them
+     * as they were.
+     */
+    private void keepImportedPolicyPrincipals(String region, RestApi api, OpenAPI openAPI) {
+        if (openAPI.getExtensions() != null && openAPI.getExtensions().get(POLICY_EXTENSION) != null) {
+            keepPolicyPrincipals(region, api);
         }
     }
 
@@ -7437,7 +7477,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             if (binaryTypes instanceof List<?> types) {
                 api.setBinaryMediaTypes(types.stream().filter(String.class::isInstance).map(String.class::cast).toList());
             }
-            Object policy = topExtensions.get("x-amazon-apigateway-policy");
+            Object policy = topExtensions.get(POLICY_EXTENSION);
             if (policy != null) {
                 api.setPolicy(resourcePolicy(JSON.valueToTree(policy).toString()));
             }

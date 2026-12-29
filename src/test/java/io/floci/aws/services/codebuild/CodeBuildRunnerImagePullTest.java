@@ -244,6 +244,7 @@ class CodeBuildRunnerImagePullTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         EcrService ecr = mock(EcrService.class);
         when(ecr.registryRepository("b", "000000000000", "us-east-1")).thenReturn(repository);
+        when(ecr.shownRepositoryPolicy(any())).thenCallRealMethod();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
         EcrRegistryAuthorization authorization = new EcrRegistryAuthorization(
                 new InMemoryStorageFactory("000000000000"), mock(IamService.class), evaluator,

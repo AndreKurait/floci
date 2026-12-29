@@ -10,6 +10,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.paymentcryptography.crypto.Certificates;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
@@ -103,6 +104,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private final PaymentCryptographyRequestContext requestContext;
     /** The service's notion of time, the one every moment it records is taken from. */
     private final Clock clock;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public PaymentCryptographyService(StorageFactory storageFactory, RegionResolver regionResolver,
@@ -121,6 +123,11 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                 requestContext,
                 certificates,
                 Clock.systemUTC());
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     PaymentCryptographyService(StorageBackend<String, PaymentCryptographyKey> keyStore,
@@ -860,7 +867,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         requireNotReplica(current, "a policy may only be attached to the primary");
         current.setResourcePolicy(policy);
         storeKey(current);
-        return new ResourcePolicy(current.getArn(), current.getResourcePolicy());
+        policyPrincipals.keep(current.getArn(), policy);
+        return new ResourcePolicy(current.getArn(), policyOf(current));
     }
 
     /**
@@ -871,7 +879,12 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     public synchronized ResourcePolicy resourcePolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = keyWithPolicy(key);
-        return new ResourcePolicy(current.getArn(), current.getResourcePolicy());
+        return new ResourcePolicy(current.getArn(), policyOf(current));
+    }
+
+    /** The resource-based policy of the key as it is shown and evaluated, null for none. */
+    public String policyOf(PaymentCryptographyKey key) {
+        return policyPrincipals.shown(key.getArn(), key.getResourcePolicy());
     }
 
     /**
@@ -883,6 +896,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         PaymentCryptographyKey current = keyWithPolicy(key);
         current.setResourcePolicy(null);
         storeKey(current);
+        policyPrincipals.keep(current.getArn(), null);
     }
 
     /**
@@ -1494,7 +1508,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedKey(arn).map(PaymentCryptographyKey::getResourcePolicy);
+        return storedKey(arn).map(this::policyOf);
     }
 
     /**

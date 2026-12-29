@@ -71,6 +71,12 @@ request from another account whatever the policy says. Floci does not refuse the
 that allows another account any action lets that account call it. See
 [Resource-based policies](iam.md#resource-based-policies) for the rules.
 
+The policy keeps each role, user or role session its `Principal` elements name by the principal's unique ID, as
+[a queue's policy does](sqs.md#queue-policies-under-iam-enforcement): `GetBackupVaultAccessPolicy` shows the ID once
+IAM holds the principal no more, and a role or user made again under the same name is neither granted nor denied by
+what the policy said of the one before. A policy put by an earlier Floci version names its principals by their ARNs
+until it is put again.
+
 ### Backup Vault Notifications
 
 | Action | Method | Path | Description |
@@ -366,7 +372,7 @@ selection's `IamRoleArn`, passed to `restore-testing.backup.amazonaws.com`.
   is a different case and is rejected with `InvalidParameterValueException` (400).
 - **`Policy` must be a JSON object.** A document that does not parse, or parses to
   something other than an object, is rejected with `InvalidParameterValueException` (400)
-  rather than stored. Syntax only: Floci does not evaluate what the document grants.
+  rather than stored. Floci checks nothing else of the document when it is put.
 - **`SNSTopicArn` must be a JSON string.** A number or boolean is rejected with
   `InvalidParameterValueException` (400) rather than coerced, so a request carrying
   `"SNSTopicArn": 123` fails instead of storing the topic `"123"`.

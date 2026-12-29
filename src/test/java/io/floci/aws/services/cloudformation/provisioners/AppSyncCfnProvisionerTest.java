@@ -38,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -98,6 +99,14 @@ class AppSyncCfnProvisionerTest {
         ProvisionContext create = ctx();
         return new ProvisionContext(create.engine(), create.region(), create.accountId(),
                 create.stackName(), priorPhysicalId, event -> { }, mapper.readTree(priorProperties));
+    }
+
+    private StackResource resource(String type, String logicalId) {
+        StackResource r = new StackResource();
+        r.setLogicalId(logicalId);
+        r.setResourceType(type);
+        r.setAttributes(new HashMap<>());
+        return r;
     }
 
     private GraphqlApi api() {
@@ -379,6 +388,18 @@ class AppSyncCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
 
         assertTrue(e.getMessage().contains("Unknown type Widget"), e.getMessage());
+    }
+
+    @Test
+    void schemaFromS3IsRefusedRatherThanSilentlyEmpty() {
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID);
+        props.putObject("DefinitionS3Location").put("Bucket", "b").put("Key", "schema.graphql");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertTrue(e.getMessage().contains("DefinitionS3Location"), e.getMessage());
+        verify(appSync, never()).startSchemaCreation(anyString(), anyString());
     }
 
     private void inS3(String key, String text) {

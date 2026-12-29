@@ -44,6 +44,7 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2ResourceType;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
@@ -172,6 +173,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     /** One lock per connection, taken by every writer of a stored connection and of its secret. */
     private final StripedLocks connectionLocks = new StripedLocks(256);
     private final ServiceRoleAuthorizer serviceRoles;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     public EventBridgeService(StorageFactory storageFactory,
                               EmulatorConfig config,
@@ -356,6 +358,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.connectionSecrets = connectionSecrets;
     }
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     /**
      * A resource saved before accounts kept their own, under a key with no account prefix, belongs to the account its
      * ARN names, and moves there before the first request, so a read by name in another account finds none of them
@@ -508,6 +515,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 throw EventBridgeErrors.busHasRules();
             }
             busStore.delete(key);
+            policyPrincipals.keep(bus.getArn(), null);
         }
         resourceGroupsTaggingService.deleteResources(List.of(bus.getArn()), region);
         LOG.infov("Deleted event bus: {0}", name);
@@ -1617,14 +1625,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (conditionJson != null && !conditionJson.isBlank()) {
                 statement.set("Condition", parseClientJson(conditionJson, "Condition"));
             }
-            return withStatement(bus.getPolicy(), statementId, statement);
+            return withStatement(policyOf(bus), statementId, statement);
         });
     }
 
     /** Puts {@code statement} into the bus's policy as {@code statementId}, and keeps the policy's other statements. */
     public void putPolicyStatement(String busName, String statementId, ObjectNode statement, String region) {
         ObjectNode named = statement.deepCopy().put("Sid", statementId);
-        changePolicy(busName, statementId, region, bus -> withStatement(bus.getPolicy(), statementId, named));
+        changePolicy(busName, statementId, region, bus -> withStatement(policyOf(bus), statementId, named));
     }
 
     /** Whether the bus's policy has a statement of that ID. */
@@ -1687,7 +1695,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     /**
      * Stores the bus with {@code newPolicy}, giving it the policy it had back if the store refuses the write, so the
-     * policy IAM reads is the one the store accepted. The caller holds the bus's lock.
+     * policy IAM reads is the one the store accepted, and keeps whom it names by their unique IDs. The caller holds the
+     * bus's lock.
      */
     private void storePolicy(String key, EventBus bus, String newPolicy) {
         String previous = bus.getPolicy();
@@ -1698,6 +1707,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             bus.setPolicy(previous);
             throw failure;
         }
+        policyPrincipals.keep(bus.getArn(), newPolicy);
+    }
+
+    /** The bus's resource policy as it is shown and evaluated, null for none. */
+    public String policyOf(EventBus bus) {
+        return policyPrincipals.shown(bus.getArn(), bus.getPolicy());
     }
 
     /**
@@ -1748,7 +1763,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 newPolicy = null;
             } else {
                 try {
-                    String currentPolicy = bus.getPolicy();
+                    String currentPolicy = policyOf(bus);
                     if (currentPolicy == null || currentPolicy.isBlank()) {
                         throw statementNotFound();
                     }
@@ -2437,22 +2452,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 return actual != null && isValidNumericFilter(comparisons)
                         && PipesFilterMatcher.matchesNumeric(comparisons, actual);
             }
+            // As above, Anything-but matching: it matches anything except what the rule names, so a null, a boolean
+            // or a number matches where only strings are named.
             if (element.has("anything-but")) {
-                JsonNode anythingBut = element.get("anything-but");
-                if (anythingBut.isValueNode()) {
-                    return actual != null && !actual.isNull() && !matchesExactValue(anythingBut, actual);
-                }
-                if (anythingBut.isArray()) {
-                    for (JsonNode v : anythingBut) {
-                        if (matchesExactValue(v, actual)) {
-                            return false;
-                        }
-                    }
-                    return actual != null && !actual.isNull();
-                }
-                if (anythingBut.isObject() && ANYTHING_BUT_OPERATORS.stream().anyMatch(anythingBut::has)) {
-                    return value != null && !matchesAnythingButOperator(anythingBut, value);
-                }
+                return actual != null && actual.isValueNode() && !isExcluded(element.get("anything-but"), actual);
             }
             if (element.has("exists")) {
                 boolean shouldExist = JsonNodes.asBoolean(element.get("exists"), false);
@@ -2463,6 +2466,23 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         // Exact literal match (string, null, boolean, number)
         return matchesExactValue(element, actual);
+    }
+
+    /** Whether {@code actual} is one of the values {@code anythingBut} names; an unknown operator names all of them. */
+    private boolean isExcluded(JsonNode anythingBut, JsonNode actual) {
+        if (anythingBut.isObject()) {
+            return ANYTHING_BUT_OPERATORS.stream().noneMatch(anythingBut::has)
+                    || actual.isString() && matchesAnythingButOperator(anythingBut, JsonNodes.asText(actual));
+        }
+        if (anythingBut.isArray()) {
+            for (JsonNode excluded : anythingBut) {
+                if (matchesExactValue(excluded, actual)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return matchesExactValue(anythingBut, actual);
     }
 
     /**
@@ -2651,7 +2671,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
         String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
-                .map(EventBus::getPolicy)
+                .map(this::policyOf)
                 .filter(policy -> !policy.isBlank());
     }
 

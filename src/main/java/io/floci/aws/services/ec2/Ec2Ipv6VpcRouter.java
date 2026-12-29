@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
+import java.net.InetAddress;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -22,14 +23,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * that forwards IPv6 and joins each VPC network a dual-stack guest attaches to. On each it holds the VPC router's
  * link-local {@code fe80:ec2::1}, the guests' default IPv6 gateway, and routes that VPC's IPv6 block. It carries no
  * IPv4 (its VPC addresses are flushed and it leaves the network Floci starts helpers on) and has no default route,
- * so IPv6 reaches another VPC and nothing else. The host gets no IPv6 address or route and its forwarding settings
- * are unchanged.
+ * so IPv6 reaches another VPC, a node of an internet-facing load balancer by its VPC interface, and nothing else.
+ * The host gets no IPv6 address or route and its forwarding settings are unchanged.
  */
 final class Ec2Ipv6VpcRouter {
 
     private static final Logger LOG = Logger.getLogger(Ec2Ipv6VpcRouter.class);
     static final String SERVICE = "ec2-ipv6-router";
     static final String LABEL = "floci.ec2.ipv6-router";
+    private static final String NODE_MARK = "0xf10d0";
+    private static final int NODE_TABLE = 7102;
 
     private final DockerClient docker;
     private final ContainerBuilder containers;
@@ -37,6 +40,8 @@ final class Ec2Ipv6VpcRouter {
     private final EmulatorConfig config;
     private final VpcNetworkManager networks;
     private final Set<String> joined = ConcurrentHashMap.newKeySet();
+    /** The helper of the load balancer node served at each IPv6 address. */
+    private final Map<String, String> served = new ConcurrentHashMap<>();
     private volatile String containerId;
     private volatile String startNetwork;
 
@@ -54,6 +59,69 @@ final class Ec2Ipv6VpcRouter {
         if (joined.contains(network + "|" + vpcIpv6Block)) {
             return;
         }
+        route(region, subnetId, network, vpcIpv6Block, null);
+        joined.add(network + "|" + vpcIpv6Block);
+        LOG.infov("IPv6 VPC router joined {0} for {1}", network, vpcIpv6Block);
+    }
+
+    /**
+     * Routes {@code ipv6Address}, which the load balancer node in {@code helper} has on Floci's Docker network and DNS
+     * gives to clients, to the node's VPC interface, the one with {@code privateAddress}. The router stays off the
+     * Docker network, so nothing else there becomes reachable. False when it cannot be done, and then nothing is left.
+     */
+    boolean serve(String region, String subnetId, String network, String helper, String privateAddress,
+               String ipv6Address) {
+        String nodeLinkLocal = nodeLinkLocal(privateAddress);
+        served.put(ipv6Address, helper);
+        try {
+            runIn(helper, nodeCommand(privateAddress, nodeLinkLocal, ipv6Address));
+            synchronized (this) {
+                route(region, subnetId, network, ipv6Address + "/128", nodeLinkLocal);
+            }
+            return true;
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Guests with IPv6 reach the load balancer node at {0} over IPv4 only", ipv6Address);
+            withdraw(helper);
+            return false;
+        }
+    }
+
+    /**
+     * Takes the route to the node in {@code helper} away, and in the node what answers by the router. Called before the
+     * helper goes, since Docker may then give its address to another container. A node that has that address already
+     * keeps its route.
+     */
+    void withdraw(String helper) {
+        served.forEach((ipv6Address, node) -> {
+            if (!helper.equals(node)) {
+                return;
+            }
+            try {
+                synchronized (this) {
+                    if (served.remove(ipv6Address, helper) && containerId != null) {
+                        runIn(containerId, "sh", "-c", "[ -z \"$(ip -6 route show \"$1\")\" ] || ip -6 route del \"$1\"",
+                                "ipv6-router-withdraw", ipv6Address + "/128");
+                    }
+                }
+                if (lifecycle.isContainerRunning(helper)) {
+                    runIn(helper, nodeWithdrawal());
+                }
+            } catch (RuntimeException failure) {
+                // No guest's own rules let it send there any more, and behind the route there is no node.
+                LOG.warnv(failure, "Could not take back the IPv6 route to the load balancer node at {0}", ipv6Address);
+            }
+        });
+    }
+
+    private void runIn(String container, String... command) {
+        ContainerExec.Result result = ContainerExec.run(docker, container, command, 30).throwIfTimedOut(container);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("IPv6 routing command failed: " + result.summary());
+        }
+    }
+
+    /** Routes {@code destination} on {@code network}, {@code via} a neighbor there or directly when that is null. */
+    private void route(String region, String subnetId, String network, String destination, String via) {
         // Docker's IPAM holds no VPC range in an isolated address space: there the router takes a transport address.
         boolean isolated = networks.isolatesAddressSpaces();
         String address = isolated ? null : networks.ipv6RouterAddress(region, subnetId)
@@ -73,9 +141,9 @@ final class Ec2Ipv6VpcRouter {
             }
         }
         String macAddress = endpointMacAddress(id, network);
-        ContainerExec.Result result = ContainerExec.run(docker, id, joinCommand(macAddress, vpcIpv6Block), 30);
+        ContainerExec.Result result = ContainerExec.run(docker, id, joinCommand(macAddress, destination, via), 30);
         if (result.exitCode() != 0) {
-            throw new IllegalStateException("Cannot route " + vpcIpv6Block + " on " + network + ": " + result.summary());
+            throw new IllegalStateException("Cannot route " + destination + " on " + network + ": " + result.summary());
         }
         String leave = startNetwork;
         if (leave != null) {
@@ -83,8 +151,6 @@ final class Ec2Ipv6VpcRouter {
             docker.disconnectFromNetworkCmd().withContainerId(id).withNetworkId(leave).withForce(true).exec();
             startNetwork = null;
         }
-        joined.add(network + "|" + vpcIpv6Block);
-        LOG.infov("IPv6 VPC router joined {0} for {1}", network, vpcIpv6Block);
     }
 
     /**
@@ -100,6 +166,7 @@ final class Ec2Ipv6VpcRouter {
         containerId = null;
         startNetwork = null;
         joined.clear();
+        served.clear();
         networks.setIpv6RouterContainer(null);
     }
 
@@ -111,8 +178,11 @@ final class Ec2Ipv6VpcRouter {
         String image = config.services().ec2().metadataHelperImage();
         LocallyBuiltHelperImage.ensureBuilt(docker, containers, image, Ec2MetadataNamespace.DEFAULT_IMAGE,
                 "/docker/network-helper.Dockerfile");
+        String name = ContainerStorageHelper.resourceName(config, SERVICE, null, "deployment");
+        // A Floci that was killed could not retire its router.
+        ContainerStorageHelper.removeStaleExactNameStrict(config, lifecycle, name, true);
         ContainerSpec spec = containers.newContainer(image)
-                .withName(ContainerStorageHelper.resourceName(config, SERVICE, null, "deployment"))
+                .withName(name)
                 .withDockerNetwork(Optional.empty())
                 .withCapAdd("NET_ADMIN")
                 .withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
@@ -125,6 +195,20 @@ final class Ec2Ipv6VpcRouter {
                         ContainerStorageHelper.SERVICE_LABEL, SERVICE))
                 .build();
         id = lifecycle.createAndStart(spec).containerId();
+        try {
+            // A sender must be where the route back to it leads: the groups at the other end judge by its address.
+            runIn(id, "sh", "-c", """
+                    nft -f - <<'FLOCI_RULES'
+                    add table inet floci_ipv6_router
+                    add chain inet floci_ipv6_router forward { type filter hook forward priority filter; }
+                    flush chain inet floci_ipv6_router forward
+                    add rule inet floci_ipv6_router forward fib saddr . iif oif missing counter drop
+                    FLOCI_RULES
+                    """, "ipv6-router-senders");
+        } catch (RuntimeException failure) {
+            lifecycle.stopAndRemove(id, null, 0);
+            throw failure;
+        }
         startNetwork = networkToLeave(spec.networkMode()).orElse(null);
         containerId = id;
         networks.setIpv6RouterContainer(id);
@@ -156,6 +240,11 @@ final class Ec2Ipv6VpcRouter {
      * or a second IPv6 block can configure the same interface.
      */
     static String[] joinCommand(String macAddress, String vpcIpv6Block) {
+        return joinCommand(macAddress, vpcIpv6Block, null);
+    }
+
+    /** As above, for a {@code destination} behind the neighbor {@code via}, unless that is null. */
+    static String[] joinCommand(String macAddress, String destination, String via) {
         String script = String.join("\n",
                 "set -eu",
                 "dev=$(ip -o link show | awk -v a=\"$1\" '{for (i = 1; i < NF; i++)"
@@ -166,7 +255,63 @@ final class Ec2Ipv6VpcRouter {
                         + " || { echo \"IPv6 is not enabled on attached interface $dev\" >&2; exit 4; }",
                 "ip -4 addr flush dev \"$dev\"",
                 "ip -6 addr replace fe80:ec2::1/64 dev \"$dev\" nodad",
-                "ip -6 route replace \"$2\" dev \"$dev\"");
-        return new String[] {"sh", "-c", script, "ipv6-router", macAddress, vpcIpv6Block};
+                "ip -6 route replace \"$2\"" + (via == null ? "" : " via \"$3\"") + " dev \"$dev\"");
+        return via == null ? new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination}
+                : new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination, via};
+    }
+
+    /** The link-local address of a node's VPC interface, made of its IPv4 address there and so its own in the VPC. */
+    static String nodeLinkLocal(String privateAddress) {
+        byte[] address = InetAddress.ofLiteral(privateAddress).getAddress();
+        return "fe80:ec2::1:%02x%02x:%02x%02x".formatted(address[0], address[1], address[2], address[3]);
+    }
+
+    /**
+     * On the node's interface with {@code privateAddress}: hold {@code linkLocal} for the router to send to, and answer
+     * by the router what came from it. The node's other routes lead to Docker's gateway, so what arrives for
+     * {@code ipv6Address} gets a mark, the kernel gives that to the connection ({@link CallerRelay#ACCEPT_MARK}), and a
+     * rule routes by it. Clients on the Docker network are answered there as before, and none of their addresses is
+     * taken from a VPC. The node forwards no IPv6.
+     */
+    static String[] nodeCommand(String privateAddress, String linkLocal, String ipv6Address) {
+        String script = String.join("\n",
+                "set -eu",
+                "dev=$(ip -o -4 addr show | awk -v a=\"$1\" '{split($4, p, \"/\"); sub(/@.*/, \"\", $2);"
+                        + " if (p[1] == a) print $2}' | head -n1)",
+                "[ -n \"$dev\" ] || { echo \"no interface holds $1\" >&2; exit 3; }",
+                "[ \"$(sysctl -n \"net.ipv6.conf.$dev.disable_ipv6\")\" = 0 ]"
+                        + " || { echo \"IPv6 is not enabled on attached interface $dev\" >&2; exit 4; }",
+                "docker=$(ip -o -6 addr show | awk -v a=\"$3\" '{split($4, p, \"/\"); if (p[1] == a) print $4}' | head -n1)",
+                "[ -n \"$docker\" ] || { echo \"no interface holds $3\" >&2; exit 5; }",
+                "ip -6 addr replace \"$2/64\" dev \"$dev\" nodad",
+                "ip -6 route replace default via fe80:ec2::1 dev \"$dev\" table " + NODE_TABLE,
+                "ip -6 rule show | grep -q 'fwmark " + NODE_MARK + " '"
+                        + " || ip -6 rule add fwmark " + NODE_MARK + " lookup " + NODE_TABLE + " pref " + NODE_TABLE,
+                "nft -f - <<FLOCI_RULES",
+                "add table inet floci_ipv6_frontend",
+                "add chain inet floci_ipv6_frontend arriving { type filter hook prerouting priority mangle; }",
+                "flush chain inet floci_ipv6_frontend arriving",
+                "add rule inet floci_ipv6_frontend arriving iifname \"$dev\" ip6 saddr $docker counter drop",
+                "add rule inet floci_ipv6_frontend arriving iifname \"$dev\" ip6 daddr $3 meta mark set " + NODE_MARK,
+                "add chain inet floci_ipv6_frontend passing { type filter hook forward priority filter; }",
+                "flush chain inet floci_ipv6_frontend passing",
+                "add rule inet floci_ipv6_frontend passing meta nfproto ipv6 counter drop",
+                "FLOCI_RULES");
+        return new String[] {"sh", "-c", script, "ipv6-frontend", privateAddress, linkLocal, ipv6Address};
+    }
+
+    /** Leaves nothing of {@link #nodeCommand} but the ban on forwarding. */
+    static String[] nodeWithdrawal() {
+        String script = String.join("\n",
+                "set -eu",
+                "nft add table inet floci_ipv6_frontend",
+                "nft add chain inet floci_ipv6_frontend arriving",
+                "nft flush chain inet floci_ipv6_frontend arriving",
+                "ip -6 rule del fwmark " + NODE_MARK + " lookup " + NODE_TABLE + " 2>/dev/null || true",
+                "ip -6 route flush table " + NODE_TABLE + " 2>/dev/null || true",
+                "ip -o -6 addr show | awk '$4 ~ /^fe80:ec2::1:/ {print $2, $4}' | while read -r dev address; do",
+                "  ip -6 addr del \"$address\" dev \"$dev\"",
+                "done");
+        return new String[] {"sh", "-c", script, "ipv6-frontend-withdraw"};
     }
 }

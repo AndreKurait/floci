@@ -15,6 +15,7 @@ services.amazonmq.AmazonMqConfigurationService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
 services.amplifygen3.AmplifyGen3Service	storage only
+services.amplifygen3.Gen3AuthSidecar	no account state: one stateless container that every account shares
 services.amplifygen3.Gen3Deployments	storage only
 services.amplifygen3.Gen3SourceUploads	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
@@ -33,8 +34,8 @@ services.budgets.BudgetsService	storage only
 services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
 services.ce.CostCategoryService	storage only
-services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
+services.cloudwatch.metrics.InsightRuleService	storage only
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
 services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only
 services.codeartifact.BagetterSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account
@@ -115,8 +116,10 @@ services.rolesanywhere.RolesAnywhereService	storage only
 services.s3.S3AccessLogs	to do: access log records waiting for delivery
 services.s3vectors.S3VectorsAccessLogs	to do: access log records waiting for delivery
 services.sagemaker.SageMakerAsyncInference	to do: inferences waiting in a queue
+services.securityhub.ActionTargetService	storage only
+services.securityhub.AutomationRuleService	storage only
+services.securityhub.InsightService	storage only
 services.securityhub.SecurityHubFindingsService	storage only
-services.securityhub.SecurityHubResources	storage only
 services.securityhub.SecurityHubService	storage only
 services.servicequotas.QuotaMonitoringService	storage only
 services.servicequotas.ServiceQuotaTemplates	storage only

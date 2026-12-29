@@ -3,9 +3,14 @@ package io.floci.aws.services.elbv2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.ec2.AmiImageResolver;
+import io.floci.aws.services.ec2.Ec2ContainerManager;
+import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -14,10 +19,14 @@ import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerTeardown;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -42,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +65,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -565,6 +576,158 @@ class ElbV2VpcNetworkManagerTest {
         }
     }
 
+    @Test
+    void guestsWithIpv6GetAWayToTheNodesOfInternetFacingDualstackLoadBalancersAlone() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(ec2.createNetworkInterface(anyString(), anyString(), anyString(), any(), anyList(), anyList(), anyList()))
+                .thenAnswer(invocation -> nodeInterface("eni-node", "10.0.1.10"));
+        NetworkInterface withIpv6 = nodeInterface("eni-node", "10.0.1.10");
+        withIpv6.setIpv6Addresses(List.of("2001:db8::1"));
+        when(ec2.describeNetworkInterfaces("us-east-1", List.of("eni-node"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(withIpv6), null));
+        SecurityGroupFirewallManager.Namespace plain = new SecurityGroupFirewallManager.Namespace("plain",
+                "127.0.0.1", "fd00::3");
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap()))
+                .thenReturn(plain);
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap(),
+                any(), any(), eq(true)))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1", "fd00::2"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), eq("plain"), anyString()))
+                .thenReturn(Optional.of("vpc-network"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), eq("helper"), anyString(), eq(true)))
+                .thenReturn(Optional.of("vpc-network"));
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> batch = ArgumentCaptor.captor();
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(batch.capture());
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        when(config.tls().httpsPort()).thenReturn(4567);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks,
+                frontends);
+
+        int served = 0;
+        for (String[] given : new String[][]{{"internet-facing", "dualstack", "true", "made"},
+                {"internet-facing", "dualstack", "true", "failed"}, {"internet-facing", "dualstack", "true", "no address"},
+                {"internet-facing", "ipv4", "true", "made"},
+                {"internal", "dualstack", "true", "made"}, {"internet-facing", "dualstack", "false", "made"}}) {
+            boolean made = "made".equals(given[3]);
+            when(ec2.serveIpv6Frontend(any(), any(), any(), any(), any(), any())).thenReturn(made);
+            boolean addressed = !"no address".equals(given[3]);
+            if (addressed) {
+                doReturn(List.of("2001:db8::1")).when(ec2).assignIpv6Addresses("us-east-1", "eni-node", List.of(), 1);
+            } else {
+                doThrow(new AwsException("InvalidParameterValue", "The subnet has no IPv6 block", 400)).when(ec2)
+                        .assignIpv6Addresses("us-east-1", "eni-node", List.of(), 1);
+            }
+            when(config.services().ec2().guestIpv6()).thenReturn(Boolean.valueOf(given[2]));
+            LoadBalancer balancer = networkLoadBalancer("reached");
+            balancer.setSecurityGroups(new ArrayList<>());
+            balancer.setAvailabilityZones(List.of(zone("subnet-a")));
+            balancer.setScheme(given[0]);
+            balancer.setIpAddressType(given[1]);
+            assertEquals("the test ends here", assertThrows(IllegalStateException.class,
+                    () -> owner.reconcile(balancer, () -> {})).getMessage());
+            boolean asked = "internet-facing dualstack true".equals(String.join(" ", given[0], given[1], given[2]))
+                    && addressed;
+            served += asked ? 1 : 0;
+            assertEquals(asked && made, batch.getValue().getFirst().endpoint().ipv6InVpc(), String.join(" ", given));
+            verify(ec2, times(served)).serveIpv6Frontend("us-east-1", "subnet-a", "vpc-network", "helper",
+                    "10.0.1.10", "fd00::2");
+        }
+        verify(ec2, never()).serveIpv6Frontend(any(), any(), any(), eq("plain"), any(), any());
+        // Each start ends with an error here, so its helper goes, after its route.
+        InOrder order = inOrder(ec2, lifecycle);
+        order.verify(ec2).withdrawIpv6Frontend("helper");
+        order.verify(lifecycle).removeIfExistsStrict("helper");
+    }
+
+    /** The firewall removes the helper of an interface that is unregistered, before this manager looks for it. */
+    @Test
+    void theWayToANodeGoesBeforeTheFirewallRemovesItsHelper() {
+        ArgumentCaptor<Consumer<String>> beforeRemoval = ArgumentCaptor.captor();
+        verify(firewall).beforeHelperRemoval(beforeRemoval.capture());
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        beforeRemoval.getValue().accept("helper");
+        verify(ec2).withdrawIpv6Frontend("helper");
+    }
+
+    /** With the EC2 service itself: the node's address is one of the subnet's like any other interface's. */
+    @Test
+    void aNodesIpv6AddressIsTakenInTheSubnetAlsoAfterARestartAndFreeOnceTheLoadBalancerIsDeleted() {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        when(firewall.createNamespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap(), anyMap(),
+                any(), any(), eq(true)))
+                .thenReturn(new SecurityGroupFirewallManager.Namespace("helper", "127.0.0.1", "fd00::2"));
+        when(networks.attach(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), eq(true)))
+                .thenReturn(Optional.of("vpc-network"));
+        doThrow(new IllegalStateException("the test ends here")).when(firewall).registerAll(anyList());
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        when(config.storage().mode()).thenReturn("persistent");
+        when(config.storage().services().ec2().mode()).thenReturn(Optional.empty());
+        when(config.tls().httpsPort()).thenReturn(4567);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().mock()).thenReturn(true);
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        InMemoryStorageFactory stored = new InMemoryStorageFactory("000000000000");
+        Ec2Service before = ec2With(stored);
+        Vpc vpc = before.createVpc("us-east-1", "10.111.0.0/16", false, true);
+        String block = vpc.getIpv6CidrBlockAssociationSet().getFirst().getIpv6CidrBlock();
+        Subnet subnet = before.createSubnet("us-east-1", vpc.getVpcId(), "10.111.1.0/24", "us-east-1a", null,
+                block.replace("/56", "/64"));
+        Subnet ipv4Only = before.createSubnet("us-east-1", vpc.getVpcId(), "10.111.2.0/24", "us-east-1b");
+        LoadBalancer balancer = networkLoadBalancer("addressed");
+        balancer.setLoadBalancerArn("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/net/addressed/1");
+        balancer.setVpcId(vpc.getVpcId());
+        balancer.setSecurityGroups(new ArrayList<>());
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>());
+        balancer.setAvailabilityZones(List.of(zone(subnet.getSubnetId()), zone(ipv4Only.getSubnetId())));
+        balancer.setScheme("internet-facing");
+        balancer.setIpAddressType("dualstack");
+
+        ElbV2VpcNetworkManager first = frontendsWith(before);
+        assertEquals("the test ends here", assertThrows(IllegalStateException.class,
+                () -> first.reconcile(balancer, () -> {})).getMessage(), "a subnet without IPv6 starts its node, too");
+
+        List<String> given = nodeIpv6(before, balancer, subnet);
+        assertEquals(1, given.size());
+        assertEquals(List.of(), nodeIpv6(before, balancer, ipv4Only));
+        assertEquals("InvalidIPAddress.InUse", refusal(before, subnet, given));
+
+        Ec2Service after = ec2With(stored);
+        ElbV2VpcNetworkManager second = frontendsWith(after);
+        assertThrows(IllegalStateException.class, () -> second.reconcile(balancer, () -> {}));
+        assertEquals(given, nodeIpv6(after, balancer, subnet), "a restart changes no address");
+        assertEquals("InvalidIPAddress.InUse", refusal(after, subnet, given));
+
+        second.release(balancer, () -> {});
+        assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
+        assertEquals(given, after.createNetworkInterface("us-east-1", subnet.getSubnetId(), "later", null, List.of(),
+                given, null, List.of(), List.of()).getIpv6Addresses(), "it is free again");
+    }
+
+    private Ec2Service ec2With(InMemoryStorageFactory stored) {
+        return new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), stored);
+    }
+
+    private ElbV2VpcNetworkManager frontendsWith(Ec2Service service) {
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        return new ElbV2VpcNetworkManager(config, service, firewall, lifecycle, networks, frontends);
+    }
+
+    private static List<String> nodeIpv6(Ec2Service service, LoadBalancer balancer, Subnet subnet) {
+        return service.describeNetworkInterfaces("us-east-1", balancer.getBackendNetworkInterfaceIds(), Map.of())
+                .networkInterfaces().stream().filter(eni -> subnet.getSubnetId().equals(eni.getSubnetId()))
+                .findFirst().orElseThrow().getIpv6Addresses();
+    }
+
+    private static String refusal(Ec2Service service, Subnet subnet, List<String> addresses) {
+        return assertThrows(AwsException.class, () -> service.createNetworkInterface("us-east-1", subnet.getSubnetId(),
+                "other", null, List.of(), addresses, null, List.of(), List.of())).getErrorCode();
+    }
+
     /** A static address is that of the node's interface, and an interface cannot take another one. */
     @Test
     void aZoneGivenAnotherPrivateAddressGetsAnotherInterfaceAndKeepsTheOneThatHasIt() {
@@ -620,19 +783,68 @@ class ElbV2VpcNetworkManagerTest {
         assertEquals(List.of("eni-node"), balancer.getBackendNetworkInterfaceIds());
         verify(ec2, never()).unassignIpv6Addresses(anyString(), anyString(), anyList());
 
-        runs(balancer, new ElbV2VpcNetworkManager.Attachment("eni-node", "helper", "172.18.0.9", "172.18.0.2"));
+        runs(manager, balancer, new ElbV2VpcNetworkManager.Attachment("eni-node", "helper", "172.18.0.9", "172.18.0.2"));
         manager.reconcile(balancer, () -> {});
         assertEquals(List.of("eni-node"), balancer.getBackendNetworkInterfaceIds());
         verify(ec2).assignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::2"), null);
         verify(ec2).unassignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::1"));
     }
 
+    @Test
+    void aChangeOfTheAddressTypeTakesTheWayToARunningNodeAwayAndMakesItAgain() throws Exception {
+        DockerClient docker = nativeDocker();
+        when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
+        NetworkInterface node = nodeInterface("eni-node", "10.0.1.10");
+        node.setIpv6Addresses(List.of("2001:db8::1"));
+        when(ec2.describeNetworkInterfaces("us-east-1", List.of("eni-node"), Map.of()))
+                .thenAnswer(invocation -> new NetworkInterfaceListResult(List.of(node), null));
+        when(ec2.unassignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::1"))).thenAnswer(invocation -> {
+            node.setIpv6Addresses(List.of());
+            return List.of("2001:db8::1");
+        });
+        when(ec2.assignIpv6Addresses("us-east-1", "eni-node", List.of(), 1)).thenAnswer(invocation -> {
+            node.setIpv6Addresses(List.of("2001:db8::2"));
+            return List.of("2001:db8::2");
+        });
+        when(ec2.serveIpv6Frontend("us-east-1", "subnet-a", "vpc-network", "helper", "10.0.1.10", "fd00::2"))
+                .thenReturn(true);
+        when(config.tls().httpsPort()).thenReturn(4567);
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        ElbV2FrontendManager frontends = mock(ElbV2FrontendManager.class);
+        when(frontends.enabled()).thenReturn(true);
+        ElbV2VpcNetworkManager owner = new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks, frontends);
+        LoadBalancer balancer = networkLoadBalancer("changed");
+        balancer.setScheme("internet-facing");
+        balancer.setSecurityGroups(List.of());
+        balancer.setBackendNetworkInterfaceIds(new ArrayList<>(List.of("eni-node")));
+        balancer.setAvailabilityZones(List.of(zone("subnet-a", "10.0.1.10")));
+        runs(owner, balancer, new ElbV2VpcNetworkManager.Attachment("eni-node", "helper", "172.18.0.9", "172.18.0.2",
+                "fd00::2", "vpc-network", true));
+
+        List<Boolean> registered = new ArrayList<>();
+        doAnswer(invocation -> registered.add(
+                invocation.<SecurityGroupNftCompiler.Endpoint>getArgument(0).ipv6InVpc()))
+                .when(firewall).register(any(), eq("helper"), anyMap());
+        for (String type : List.of("dualstack", "ipv4", "dualstack")) {
+            balancer.setIpAddressType(type);
+            owner.reconcile(balancer, () -> {});
+        }
+        assertEquals(List.of(true, false, true), registered);
+        verify(ec2).unassignIpv6Addresses("us-east-1", "eni-node", List.of("2001:db8::1"));
+        verify(ec2).assignIpv6Addresses("us-east-1", "eni-node", List.of(), 1);
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).withdrawIpv6Frontend("helper");
+        order.verify(ec2).serveIpv6Frontend("us-east-1", "subnet-a", "vpc-network", "helper", "10.0.1.10", "fd00::2");
+        verify(ec2, times(1)).serveIpv6Frontend(any(), any(), any(), any(), any(), any());
+    }
+
     /** As after a start of the node's processes, which need Docker. */
     @SuppressWarnings("unchecked")
-    private void runs(LoadBalancer balancer, ElbV2VpcNetworkManager.Attachment node) throws Exception {
+    private static void runs(ElbV2VpcNetworkManager owner, LoadBalancer balancer, ElbV2VpcNetworkManager.Attachment node)
+            throws Exception {
         Field attachments = ElbV2VpcNetworkManager.class.getDeclaredField("attachments");
         attachments.setAccessible(true);
-        ((Map<String, List<ElbV2VpcNetworkManager.Attachment>>) attachments.get(manager))
+        ((Map<String, List<ElbV2VpcNetworkManager.Attachment>>) attachments.get(owner))
                 .put(balancer.getLoadBalancerArn(), List.of(node));
     }
 
@@ -775,6 +987,8 @@ class ElbV2VpcNetworkManagerTest {
         when(config.docker().resourceNamespace()).thenReturn(Optional.of("this-run"));
         // Asked from several threads, which cannot have the mock make up an answer at the same time.
         when(config.storage().persistentPath()).thenReturn(null);
+        when(config.services().ec2().guestIpv6()).thenReturn(false);
+        when(config.services().elbv2().mock()).thenReturn(false);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(lifecycle.getDockerClient()).thenReturn(docker);
         return docker;

@@ -234,6 +234,16 @@ class VerificationCodeServiceTest {
         assertEquals(VerificationCodeException.Kind.NOT_FOUND, failure.getKind());
     }
 
+    @Test
+    void issue_after30s_succeeds() {
+        service.issue("pool", "alice",
+            VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24));
+        clock.advance(Duration.ofSeconds(31));
+        assertDoesNotThrow(() ->
+            service.issue("pool", "alice",
+                VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));
+    }
+
     @ParameterizedTest
     @EnumSource(value = VerificationCode.Purpose.class, names = {"EMAIL_OTP", "SMS_OTP", "EMAIL_MFA", "SMS_MFA"})
     void issue_signInCodeTwiceWithin30s_throwsRateLimit(VerificationCode.Purpose purpose) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications.Type;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
@@ -204,9 +205,7 @@ class AutoScalingPlacementTest {
         fixture.grow(2);
         fixture.grow(2);
 
-        String activityId = fixture.activities().getFirst().getActivityId();
-        verify(fixture.groups, times(1)).scalingFailed(fixture.group, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
-                activityId, List.of());
+        verify(fixture.notifications).send(eq(fixture.group), eq(Type.LAUNCH_ERROR), any(), eq(List.of()));
     }
 
     @Test
@@ -308,6 +307,7 @@ class AutoScalingPlacementTest {
         final AutoScalingService groups = mock(AutoScalingService.class);
         final AutoScalingService activityStore = new AutoScalingService();
         final Ec2Service ec2 = mock(Ec2Service.class);
+        final AutoScalingNotifications notifications = mock(AutoScalingNotifications.class);
         final List<List<String>> savedMembers = new ArrayList<>();
         boolean groupPresent = true;
         boolean deleteOnFailure;
@@ -318,7 +318,7 @@ class AutoScalingPlacementTest {
                 new AwsException("InsufficientInstanceCapacity", "fixture allocation failure", 400);
 
         Fixture(Map<String, String> zones, List<String> declaredSubnets) {
-            reconciler = new AutoScalingReconciler(groups, ec2, mock(ElbV2Service.class));
+            reconciler = new AutoScalingReconciler(groups, ec2, mock(ElbV2Service.class), null, null, notifications);
             doAnswer(call -> {
                 call.<Runnable>getArgument(1).run();
                 return null;

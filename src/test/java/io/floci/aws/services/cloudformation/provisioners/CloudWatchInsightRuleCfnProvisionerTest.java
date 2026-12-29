@@ -4,8 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleService;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -26,7 +27,7 @@ class CloudWatchInsightRuleCfnProvisionerTest {
     private static final String NAME = "example-rule";
     private static final String ARN = "arn:aws:cloudwatch:us-east-1:111122223333:insight-rule/example-rule";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final CloudWatchInsightRulesService service = mock(CloudWatchInsightRulesService.class);
+    private final InsightRuleService service = mock(InsightRuleService.class);
     private final CloudWatchInsightRuleCfnProvisioner provisioner = new CloudWatchInsightRuleCfnProvisioner(service);
 
     @Test
@@ -36,7 +37,7 @@ class CloudWatchInsightRuleCfnProvisionerTest {
         when(service.putOwned(eq(NAME), eq("{}"), eq("DISABLED"), eq(false), eq(Map.of("team", "example")),
                 eq(Set.of()), anyString(), eq(false), any(), eq("us-east-1"))).thenAnswer(invocation ->
                     new InsightRule(NAME, ARN, "{}", "DISABLED", Map.of("team", "example"),
-                            invocation.getArgument(6)));
+                            invocation.getArgument(6), List.of(), false));
         ObjectNode props = properties();
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "example");
 
@@ -72,7 +73,8 @@ class CloudWatchInsightRuleCfnProvisionerTest {
         Map<String, String> before = Map.of("Arn", ARN, "RuleName", NAME,
                 "FlociInsightRuleOwner", "owner", "FlociInsightRuleTagKeys", "[\"old\"]");
         resource.getAttributes().putAll(before);
-        InsightRule previous = new InsightRule(NAME, ARN, "old-body", "DISABLED", Map.of("old", "value"), "owner");
+        InsightRule previous = new InsightRule(NAME, ARN, "old-body", "DISABLED", Map.of("old", "value"), "owner",
+                List.of(), false);
         when(service.arn(NAME, "us-east-1")).thenReturn(ARN);
         when(service.putOwned(eq(NAME), eq("{}"), eq("DISABLED"), eq(false), eq(Map.of()),
                 eq(Set.of("old")), eq("owner"), eq(true), any(), eq("us-east-1"))).thenAnswer(invocation -> {
@@ -94,7 +96,7 @@ class CloudWatchInsightRuleCfnProvisionerTest {
     @ParameterizedTest
     @ValueSource(strings = {NAME, "other-rule"})
     void theNextUpdateIsUndoneToWhatItFound(String name) {
-        InsightRule skipped = new InsightRule(NAME, ARN, "skipped", "ENABLED", Map.of(), "owner");
+        InsightRule skipped = new InsightRule(NAME, ARN, "skipped", "ENABLED", Map.of(), "owner", List.of(), false);
         StackResource resource = resource();
         resource.setPhysicalId(ARN);
         Map<String, String> before = Map.of("Arn", ARN, "RuleName", NAME, "FlociInsightRuleOwner", "owner",
@@ -105,11 +107,11 @@ class CloudWatchInsightRuleCfnProvisionerTest {
                  "attributes": {}}""");
         String arn = ARN.replace(NAME, name);
         when(service.arn(name, "us-east-1")).thenReturn(arn);
-        when(service.putOwned(eq(name), any(), any(), any(), any(), any(), eq("owner"), anyBoolean(), any(),
+        when(service.putOwned(eq(name), any(), any(), anyBoolean(), any(), any(), eq("owner"), anyBoolean(), any(),
                 eq("us-east-1"))).thenAnswer(invocation -> {
                     Consumer<InsightRule> beforeCommit = invocation.getArgument(8);
                     beforeCommit.accept(NAME.equals(name) ? skipped : null);
-                    return new InsightRule(name, arn, "{}", "DISABLED", Map.of(), "owner");
+                    return new InsightRule(name, arn, "{}", "DISABLED", Map.of(), "owner", List.of(), false);
                 });
 
         provisioner.provision(resource, properties().put("RuleName", name), context(ARN));

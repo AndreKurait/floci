@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.services.apigatewayv2.ApiGatewayV2DeleteApiCascadeTest.createIntegration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -197,18 +198,19 @@ class ApiGatewayV2WebSocketJson11Test {
     @Test
     @Order(8)
     void json11UpdateRouteViaPascalCaseKeys() {
+        String target = "integrations/" + createIntegration(wsApiId);
         given()
                 .contentType(AMZ_JSON)
                 .header("X-Amz-Target", TARGET_PREFIX + "UpdateRoute")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                        {"ApiId":"%s","RouteId":"%s","Target":"integrations/int456","RouteResponseSelectionExpression":"$default"}
-                        """.formatted(wsApiId, wsRouteId))
+                        {"ApiId":"%s","RouteId":"%s","Target":"%s","RouteResponseSelectionExpression":"$default"}
+                        """.formatted(wsApiId, wsRouteId, target))
                 .when().post("/")
                 .then()
                 .statusCode(200)
                 .body("RouteId", equalTo(wsRouteId))
-                .body("Target", equalTo("integrations/int456"))
+                .body("Target", equalTo(target))
                 .body("RouteResponseSelectionExpression", equalTo("$default"))
                 // Non-provided fields preserved
                 .body("RouteKey", equalTo("$default"))
@@ -420,18 +422,19 @@ class ApiGatewayV2WebSocketJson11Test {
                 .body("Name", equalTo("ws-pascal-verify"));
 
         // Update the route with PascalCase keys and verify normalization
+        String target = "integrations/" + createIntegration(verifyApiId);
         given()
                 .contentType(AMZ_JSON)
                 .header("X-Amz-Target", TARGET_PREFIX + "UpdateRoute")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                        {"ApiId":"%s","RouteId":"%s","RouteResponseSelectionExpression":"$custom","Target":"integrations/int789"}
-                        """.formatted(verifyApiId, verifyRouteId))
+                        {"ApiId":"%s","RouteId":"%s","RouteResponseSelectionExpression":"$custom","Target":"%s"}
+                        """.formatted(verifyApiId, verifyRouteId, target))
                 .when().post("/")
                 .then()
                 .statusCode(200)
                 .body("RouteResponseSelectionExpression", equalTo("$custom"))
-                .body("Target", equalTo("integrations/int789"))
+                .body("Target", equalTo(target))
                 // Preserved fields
                 .body("RouteKey", equalTo("$disconnect"))
                 .body("AuthorizationType", equalTo("NONE"));

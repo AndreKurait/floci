@@ -21,6 +21,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -125,6 +126,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
      * so a create no longer counted has made every write the storage shutdown must precede.
      */
     private int callerWaitedStarts;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
@@ -149,6 +151,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         this.keys = keys;
         this.endpointStrategy = config.services().opensearch().endpointStrategy();
         this.hostIds = hostIds(config.services().opensearch().domainIds().orElse(List.of()));
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
+    /** The domain's access policy as it is shown and evaluated, null for none. */
+    public String policyOf(Domain domain) {
+        return domain.getArn() == null ? domain.getAccessPolicies()
+                : policyPrincipals.shown(domain.getArn(), domain.getAccessPolicies());
+    }
+
+    /** Keeps whom the domain's access policy names; null once the domain has none. */
+    private void keepPrincipals(Domain domain, String accessPolicies) {
+        if (domain.getArn() != null) {
+            policyPrincipals.keep(domain.getArn(), accessPolicies);
+        }
     }
 
     private static Map<String, String> hostIds(List<String> entries) {
@@ -536,6 +556,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             restoringDomains.remove(restoring.lockKey());
             if (Boolean.TRUE.equals(storedDeleted(restoring))) {
                 domainStore.deleteForAccount(restoring.accountId(), restoring.key());
+                keepPrincipals(domain, null);
             }
         }
         LOG.infov("Deleted OpenSearch domain: {0}", domain.getDomainName());
@@ -685,6 +706,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 throw domainAlreadyExists(domainName);
             }
             requireUsableKey("CreateDomain", caller, null, options, domain.getArn());
+            keepPrincipals(domain, accessPolicies);
             if (config.services().opensearch().mock()) {
                 domain.setProcessing(false);
                 domain.setEndpoint(synthesizedEndpoint(domain));
@@ -876,6 +898,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             takeMasterUserPassword(stored);
 
             putDomain(stored);
+            if (accessPolicies != null) {
+                keepPrincipals(stored, accessPolicies);
+            }
             return stored;
         });
     }
@@ -916,6 +941,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                 stored.setSettings(options.settings());
             }
             putDomain(stored);
+            keepPrincipals(stored, accessPolicies);
             return stored;
         });
     }
@@ -1021,6 +1047,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         }
         synchronized (storedDomainLock(accountId, key)) {
             domainStore.deleteForAccount(accountId, key);
+            keepPrincipals(domain, null);
             packages.releaseDomain(accountId, region, domainName);
         }
         LOG.infov("Deleted OpenSearch domain: {0}", domainName);
@@ -1064,6 +1091,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             }
             domainManager.removeDomainStorage(current);
             domainStore.deleteForAccount(accountId, key);
+            keepPrincipals(current, null);
             LOG.infov("Deleted OpenSearch domain: {0}", current.getDomainName());
             return current;
         }

@@ -192,7 +192,7 @@ public class ApiGatewayV2Service {
         String routeKey = stringOrNull(request.get("routeKey"));
         Route route = createRoute(region, apiId, Map.of(
                 "routeKey", routeKey == null || routeKey.isBlank() ? DEFAULT_KEY : routeKey,
-                "target", "integrations/" + integration.getIntegrationId()));
+                "target", ROUTE_TARGET_PREFIX + integration.getIntegrationId()));
         route.setApiGatewayManaged(true);
         routeStore.put(routeKey(region, apiId, route.getRouteId()), route);
 
@@ -572,7 +572,7 @@ public class ApiGatewayV2Service {
         return authorizerStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteAuthorizer(String region, String apiId, String authorizerId) {
+    public synchronized void deleteAuthorizer(String region, String apiId, String authorizerId) {
         Authorizer authorizer = getAuthorizer(region, apiId, authorizerId);
         String referencedBy = getRoutes(region, apiId).stream()
                 .filter(route -> authorizerId.equals(route.getAuthorizerId()))
@@ -723,7 +723,8 @@ public class ApiGatewayV2Service {
         return createRoute(region, apiId, request, true);
     }
 
-    private Route createRoute(String region, String apiId, Map<String, Object> request, boolean former) {
+    private synchronized Route createRoute(String region, String apiId, Map<String, Object> request,
+                                           boolean former) {
         Api api = getApi(region, apiId);
         String requestedRouteKey = (String) request.get("routeKey");
         ensureRouteKeyAvailable(region, apiId, requestedRouteKey, null);
@@ -741,6 +742,7 @@ public class ApiGatewayV2Service {
         Boolean apiKeyRequired = booleanValue(request, "apiKeyRequired");
         if (!former) {
             requireApiKeysOfProtocol(api, apiKeyRequired, null);
+            requireIntegrationOf(region, apiId, route.getTarget(), null);
         }
         setRequestSettings(route, request, apiKeyRequired);
         route.setRequestParameters(toRouteParameters(request.get("requestParameters")));
@@ -789,6 +791,9 @@ public class ApiGatewayV2Service {
     private static final Set<String> HTTP_ROUTE_AUTHORIZATION_TYPES = Set.of("NONE", "AWS_IAM", "CUSTOM", "JWT");
     private static final Set<String> WEBSOCKET_ROUTE_AUTHORIZATION_TYPES = Set.of("NONE", "AWS_IAM", "CUSTOM");
 
+    /** What the ID of its integration follows in a route's target. */
+    private static final String ROUTE_TARGET_PREFIX = "integrations/";
+
     /**
      * Whether a route of an API of {@code protocolType} may carry {@code authorizationType}, as AWS gives them: a route
      * without one is NONE. The values are exact, as AWS compares them.
@@ -825,6 +830,23 @@ public class ApiGatewayV2Service {
         if (Boolean.TRUE.equals(apiKeyRequired) && !"WEBSOCKET".equals(api.getProtocolType())) {
             throw new AwsException("BadRequestException", "ApiKeyRequired is not currently supported for HTTP APIs. "
                     + "Please set ApiKeyRequired to false for route " + routeId, 400);
+        }
+    }
+
+    /** Refuses a target other than an integration the API has: the route would answer no request. */
+    private void requireIntegrationOf(String region, String apiId, String target, String routeId) {
+        if (target == null || target.isBlank()) {
+            return;
+        }
+        String integrationId = target.startsWith(ROUTE_TARGET_PREFIX)
+                ? target.substring(ROUTE_TARGET_PREFIX.length()) : "";
+        if (integrationId.isEmpty() || integrationId.contains("/")) {
+            throw new AwsException("BadRequestException", "Unexpected or malformed target in route " + routeId
+                    + ". Correct format should be integrations/<integration_id>.", 400);
+        }
+        if (integrationStore.get(integrationKey(region, apiId, integrationId)).isEmpty()) {
+            throw new AwsException("BadRequestException",
+                    "Unable to find route target of type integrations with ID " + integrationId, 400);
         }
     }
 
@@ -920,8 +942,8 @@ public class ApiGatewayV2Service {
         return updateRoute(region, apiId, routeId, request, true);
     }
 
-    private Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request,
-                              boolean former) {
+    private synchronized Route updateRoute(String region, String apiId, String routeId, Map<String, Object> request,
+                                           boolean former) {
         Route route = getRoute(region, apiId, routeId);
         // Checked on the route the update leaves, before any of it is applied.
         String authorizationType = request.containsKey("authorizationType") && request.get("authorizationType") != null
@@ -944,6 +966,10 @@ public class ApiGatewayV2Service {
         if (!former && !route.isApiKeyRequired()) {
             requireApiKeysOfProtocol(getApi(region, apiId), apiKeyRequired, routeId);
         }
+        String target = (String) request.get("target");
+        if (!former && !Objects.equals(target, route.getTarget())) {
+            requireIntegrationOf(region, apiId, target, routeId);
+        }
 
         if (request.containsKey("routeKey") && request.get("routeKey") != null) {
             String requestedRouteKey = (String) request.get("routeKey");
@@ -959,8 +985,8 @@ public class ApiGatewayV2Service {
         if (request.containsKey("authorizationScopes") && request.get("authorizationScopes") != null) {
             route.setAuthorizationScopes(authorizationScopes);
         }
-        if (request.containsKey("target") && request.get("target") != null) {
-            route.setTarget((String) request.get("target"));
+        if (target != null) {
+            route.setTarget(target);
         }
         if (request.containsKey("routeResponseSelectionExpression") && request.get("routeResponseSelectionExpression") != null) {
             route.setRouteResponseSelectionExpression((String) request.get("routeResponseSelectionExpression"));
@@ -1237,8 +1263,16 @@ public class ApiGatewayV2Service {
         return integrationStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteIntegration(String region, String apiId, String integrationId) {
+    /** An integration that a route targets stays, as on AWS: without it the route would answer no request. */
+    public synchronized void deleteIntegration(String region, String apiId, String integrationId) {
         getIntegration(region, apiId, integrationId);
+        List<String> routeIds = getRoutes(region, apiId).stream()
+                .filter(route -> (ROUTE_TARGET_PREFIX + integrationId).equals(route.getTarget()))
+                .map(Route::getRouteId).sorted().toList();
+        if (!routeIds.isEmpty()) {
+            throw new AwsException("ConflictException", "Cannot delete Integration because it is referenced by the "
+                    + "following Routes with Ids: " + routeIds, 409);
+        }
         integrationStore.delete(integrationKey(region, apiId, integrationId));
     }
 
@@ -1613,7 +1647,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Stage CRUD ────────────────────────────
 
-    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
         String stageName = (String) request.getOrDefault("stageName", "$default");
         if (stageStore.get(stageKey(region, apiId, stageName)).isPresent()) {
@@ -1722,8 +1756,8 @@ public class ApiGatewayV2Service {
         return new StageScope(regionResolver.getAccountId(), region, apiId, stageName);
     }
 
-    public Stage updateStage(String region, String apiId, String stageName,
-                             Map<String, Object> request) {
+    public synchronized Stage updateStage(String region, String apiId, String stageName,
+                                          Map<String, Object> request) {
         Stage stage = getStage(region, apiId, stageName);
 
         if (request.containsKey("deploymentId") && request.get("deploymentId") != null) {
@@ -1766,7 +1800,7 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Deployment CRUD ────────────────────────────
 
-    public Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
+    public synchronized Deployment createDeployment(String region, String apiId, Map<String, Object> request) {
         getApi(region, apiId);
 
         // Validate stage exists before creating deployment to avoid orphans
@@ -1806,7 +1840,21 @@ public class ApiGatewayV2Service {
         return deploymentStore.scan(k -> k.startsWith(prefix));
     }
 
-    public void deleteDeployment(String region, String apiId, String deploymentId) {
+    /** A deployment that a stage serves stays, as on AWS. */
+    public synchronized void deleteDeployment(String region, String apiId, String deploymentId) {
+        getDeployment(region, apiId, deploymentId);
+        if (getStages(region, apiId).stream().anyMatch(stage -> deploymentId.equals(stage.getDeploymentId()))) {
+            throw new AwsException("BadRequestException",
+                    "Active stages pointing to this deployment must be moved or deleted", 400);
+        }
+        removeDeployment(region, apiId, deploymentId);
+    }
+
+    /**
+     * Deletes the deployment of a stack, also one that a stage still serves: one with a StageName depends on its
+     * stage, so the stack deletes it first.
+     */
+    public void removeDeployment(String region, String apiId, String deploymentId) {
         getDeployment(region, apiId, deploymentId);
         deploymentStore.delete(deploymentKey(region, apiId, deploymentId));
     }

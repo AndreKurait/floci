@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,6 +17,7 @@ import java.util.Optional;
 public class BedrockAgentCoreResourcePolicyService {
 
     private final StorageBackend<String, String> storage;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public BedrockAgentCoreResourcePolicyService(StorageFactory storageFactory) {
@@ -27,9 +29,15 @@ public class BedrockAgentCoreResourcePolicyService {
         this.storage = storage;
     }
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     public String get(String resourceArn) {
         validateResourceArn(resourceArn);
         return storage.get(resourceArn)
+                .map(policy -> policyPrincipals.shown(null, principalsKey(resourceArn), policy))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Resource policy not found for: " + resourceArn, 404));
     }
@@ -42,7 +50,9 @@ public class BedrockAgentCoreResourcePolicyService {
         if (!AwsArnUtils.isArnFor(arn, "bedrock-agentcore")) {
             return Optional.empty();
         }
-        return AccountAwareStorageBackend.readInAccount(storage, AwsArnUtils.parse(arn).accountId(), arn);
+        String account = AwsArnUtils.parse(arn).accountId();
+        return AccountAwareStorageBackend.readInAccount(storage, account, arn)
+                .map(policy -> policyPrincipals.shown(account, principalsKey(arn), policy));
     }
 
     public String put(String resourceArn, String policy) {
@@ -52,12 +62,19 @@ public class BedrockAgentCoreResourcePolicyService {
                     "policy must be between 1 and 20480 characters", 400);
         }
         storage.put(resourceArn, policy);
+        policyPrincipals.keep(null, principalsKey(resourceArn), policy);
         return policy;
     }
 
     public void delete(String resourceArn) {
         get(resourceArn);
         storage.delete(resourceArn);
+        policyPrincipals.keep(null, principalsKey(resourceArn), null);
+    }
+
+    /** Of the name a policy is stored under, which need not be an ARN. */
+    private static String principalsKey(String resourceArn) {
+        return "bedrock-agentcore:" + resourceArn;
     }
 
     private static void validateResourceArn(String resourceArn) {

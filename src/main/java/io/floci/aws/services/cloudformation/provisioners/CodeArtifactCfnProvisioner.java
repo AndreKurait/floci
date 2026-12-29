@@ -298,12 +298,12 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
         ObjectNode held = MAPPER.createObjectNode();
         switch (resourceType) {
             case DOMAIN -> held.put("PermissionsPolicyDocument",
-                    domainOf(nameOf(physicalId, 1), region).getPolicyDocument());
+                    codeArtifact.policyOf(domainOf(nameOf(physicalId, 1), region)));
             case REPOSITORY -> {
                 CodeArtifactRepository repository = repositoryOf(physicalId, region);
                 // An empty description takes away the one an update gave.
                 held.put("Description", repository.getDescription() == null ? "" : repository.getDescription());
-                held.put("PermissionsPolicyDocument", repository.getPolicyDocument());
+                held.put("PermissionsPolicyDocument", codeArtifact.policyOf(repository));
                 held.set("Upstreams", MAPPER.valueToTree(repository.getUpstreams()));
                 held.set("ExternalConnections", MAPPER.valueToTree(connections(repository)));
             }

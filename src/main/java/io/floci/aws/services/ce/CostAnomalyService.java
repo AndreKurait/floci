@@ -6,7 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.lifecycle.Resettable;
@@ -27,13 +27,15 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Stores Cost Anomaly Detection configuration without generating anomalies or notifications. */
 @ApplicationScoped
-public class CostAnomalyService implements Resettable {
+public class CostAnomalyService implements Resettable, StoredResourceArns {
 
     private static final BigDecimal MAX_THRESHOLD = new BigDecimal("10000000000");
     private static final Pattern EMAIL = Pattern.compile(
@@ -43,21 +45,24 @@ public class CostAnomalyService implements Resettable {
 
     private final AccountAwareStorageBackend<ObjectNode> monitors;
     private final AccountAwareStorageBackend<ObjectNode> subscriptions;
+    private final CostCategoryService categories;
     private final ObjectMapper mapper;
     private final RegionResolver regionResolver;
 
     @Inject
-    public CostAnomalyService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver) {
+    public CostAnomalyService(StorageFactory storageFactory, CostCategoryService categories, ObjectMapper mapper,
+                              RegionResolver regionResolver) {
         this(storageFactory.create("ce", "anomaly-monitors.json", new TypeReference<Map<String, ObjectNode>>() {}),
                 storageFactory.create("ce", "anomaly-subscriptions.json", new TypeReference<Map<String, ObjectNode>>() {}),
-                mapper, regionResolver);
+                categories, mapper, regionResolver);
     }
 
     CostAnomalyService(AccountAwareStorageBackend<ObjectNode> monitors,
-                       AccountAwareStorageBackend<ObjectNode> subscriptions, ObjectMapper mapper,
-                       RegionResolver regionResolver) {
+                       AccountAwareStorageBackend<ObjectNode> subscriptions, CostCategoryService categories,
+                       ObjectMapper mapper, RegionResolver regionResolver) {
         this.monitors = monitors;
         this.subscriptions = subscriptions;
+        this.categories = categories;
         this.mapper = mapper;
         this.regionResolver = regionResolver;
     }
@@ -65,7 +70,7 @@ public class CostAnomalyService implements Resettable {
     public synchronized ObjectNode createMonitor(JsonNode request) {
         ObjectNode input = object(request, "AnomalyMonitor");
         validateMonitor(input);
-        ObjectNode tags = tags(request, false);
+        ObjectNode tags = asNode(ResourceTags.read(request, false));
         String account = monitors.accountId();
         String type = input.path("MonitorType").stringValue(null);
         String dimension = JsonNodes.asText(input.path("MonitorDimension"));
@@ -119,7 +124,7 @@ public class CostAnomalyService implements Resettable {
         validateSubscribers(input);
         ObjectNode definition = fields(input, "SubscriptionName", "Frequency", "MonitorArnList", "Subscribers");
         definition.set("ThresholdExpression", threshold(input));
-        ObjectNode tags = tags(request, false);
+        ObjectNode tags = asNode(ResourceTags.read(request, false));
         if (subscriptions.scanForAccount(account, key -> true).size() >= 100) {
             throw new AwsException("LimitExceededException", "The account's subscription limit has been reached.", 400);
         }
@@ -175,53 +180,71 @@ public class CostAnomalyService implements Resettable {
 
     public synchronized ObjectNode listTags(JsonNode request) {
         String arn = text(request, "ResourceArn", 2048);
-        AccountAwareStorageBackend<ObjectNode> storage = taggedStorage(arn);
-        JsonNode resourceTags = existing(storage, monitors.accountId(), arn, "ResourceNotFoundException").path("tags");
         ObjectNode response = mapper.createObjectNode();
         ArrayNode output = response.putArray("ResourceTags");
-        resourceTags.properties().forEach(entry -> output.addObject()
-                .put("Key", entry.getKey()).put("Value", entry.getValue().stringValue(null)));
+        Map<String, String> tags = categories.tags(arn).orElseGet(() -> tagsOf(
+                existing(taggedStorage(arn), monitors.accountId(), arn, "ResourceNotFoundException")));
+        tags.forEach((key, value) -> output.addObject().put("Key", key).put("Value", value));
         return response;
     }
 
     public synchronized void tagResource(JsonNode request) {
-        String arn = text(request, "ResourceArn", 2048);
-        AccountAwareStorageBackend<ObjectNode> storage = taggedStorage(arn);
-        String account = monitors.accountId();
-        ObjectNode resource = existing(storage, account, arn, "ResourceNotFoundException").deepCopy();
-        ObjectNode updatedTags = (ObjectNode) resource.get("tags");
-        updatedTags.setAll(tags(request, true));
-        CostResourceTags.requireFits(SystemTags.counted(updatedTags));
-        storage.putForAccount(account, arn, resource);
+        changeTags(request, tags -> {
+            tags.putAll(ResourceTags.read(request, true));
+            ResourceTags.checkCount(tags);
+        });
     }
 
     public synchronized void untagResource(JsonNode request) {
+        changeTags(request, tags -> {
+            for (String key : strings(request, "ResourceTagKeys", 200, ResourceTags.MAX_KEY_LENGTH)) {
+                tags.remove(ResourceTags.key(key));
+            }
+        });
+    }
+
+    private void changeTags(JsonNode request, Consumer<Map<String, String>> change) {
         String arn = text(request, "ResourceArn", 2048);
+        if (categories.changeTags(arn, change)) {
+            return;
+        }
         AccountAwareStorageBackend<ObjectNode> storage = taggedStorage(arn);
         String account = monitors.accountId();
         ObjectNode resource = existing(storage, account, arn, "ResourceNotFoundException").deepCopy();
-        ObjectNode updatedTags = (ObjectNode) resource.get("tags");
-        CostResourceTags.keys(request).forEach(updatedTags::remove);
+        Map<String, String> tags = tagsOf(resource);
+        change.accept(tags);
+        resource.set("tags", asNode(tags));
         storage.putForAccount(account, arn, resource);
     }
 
+    @Override
+    public String namespace() {
+        return "ce";
+    }
+
+    /** A request names a monitor, a subscription or a cost category by its ARN: nothing to find. */
+    @Override
+    public Optional<String> find(String type, List<String> names, String region) {
+        return Optional.empty();
+    }
+
     /**
-     * The tags of the anomaly monitor or subscription whose ARN is {@code arn}, in the request's account, where the
-     * handlers read: an ARN of another account names none. Both are stored under their whole ARN, so the read is in
-     * place under that key, a record stored before storage was account-aware included. Every write puts a new record,
-     * under this service's lock, so the read is of one whole set.
+     * The tags of the anomaly monitor, subscription or cost category whose ARN is {@code arn}, in the request's
+     * account, where the handlers read: an ARN of another account names none. Each is stored under its whole ARN, so
+     * the read is in place under that key, a record stored before storage was account-aware included. Every write
+     * puts a new record, under its service's lock, so the read is of one whole set.
      */
+    @Override
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "ce") || !AwsArnUtils.parse(arn).accountId().equals(monitors.accountId())) {
             return Map.of();
         }
         String account = monitors.accountId();
-        Map<String, String> tags = new LinkedHashMap<>();
-        AccountAwareStorageBackend.readInAccount(monitors, account, arn)
+        return AccountAwareStorageBackend.readInAccount(monitors, account, arn)
                 .or(() -> AccountAwareStorageBackend.readInAccount(subscriptions, account, arn))
-                .ifPresent(resource -> resource.path("tags").properties()
-                        .forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), ""))));
-        return tags;
+                .map(CostAnomalyService::tagsOf)
+                .or(() -> categories.storedTags(arn))
+                .orElse(Map.of());
     }
 
     @Override
@@ -419,10 +442,16 @@ public class CostAnomalyService implements Resettable {
         }
     }
 
-    private ObjectNode tags(JsonNode request, boolean required) {
-        ObjectNode tags = mapper.createObjectNode();
-        CostResourceTags.of(request, required).forEach(tags::put);
+    private static Map<String, String> tagsOf(ObjectNode resource) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        resource.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue(), "")));
         return tags;
+    }
+
+    private ObjectNode asNode(Map<String, String> tags) {
+        ObjectNode node = mapper.createObjectNode();
+        tags.forEach(node::put);
+        return node;
     }
 
     private AccountAwareStorageBackend<ObjectNode> taggedStorage(String arn) {
@@ -479,7 +508,7 @@ public class CostAnomalyService implements Resettable {
         throw invalid(name + " must be an object.");
     }
 
-    private static String text(JsonNode parent, String name, int maximum) {
+    static String text(JsonNode parent, String name, int maximum) {
         JsonNode value = parent == null ? null : parent.get(name);
         if (value == null || !value.isString() || value.stringValue(null).length() > maximum) {
             throw invalid(name + " must be a string of at most " + maximum + " characters.");
@@ -487,7 +516,7 @@ public class CostAnomalyService implements Resettable {
         return value.stringValue(null);
     }
 
-    private static List<String> strings(JsonNode parent, String name, int maximum, int stringMaximum) {
+    static List<String> strings(JsonNode parent, String name, int maximum, int stringMaximum) {
         JsonNode value = parent.path(name);
         if (!value.isArray() || value.size() > maximum) {
             throw invalid(name + " must be an array of at most " + maximum + " strings.");
@@ -514,7 +543,7 @@ public class CostAnomalyService implements Resettable {
         return root;
     }
 
-    private static boolean present(JsonNode node, String field) {
+    static boolean present(JsonNode node, String field) {
         return node != null && node.hasNonNull(field);
     }
 

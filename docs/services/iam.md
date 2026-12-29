@@ -889,18 +889,19 @@ exactly as it was: what an earlier version accepted still decides what it decide
 When CloudFormation renames an inline policy, Floci releases its tracked old name on
 retained principals before writing the replacement. Failed updates restore the captured
 previous policies, including historical documents saved before these limits were enforced.
-Compensation checks the current principal, document and mutation ownership before restoration.
+Compensation goes to the principal of the name and checks the document and mutation ownership before restoration.
 A later write to the same policy prevents restoration even when it writes the same document;
 nested compensations can still unwind in reverse order. Mutation ownership lasts only within
 the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
 
-When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
-policy with the document the update left. A document written since is kept and reported as a rollback
-failure, after the other principals got their previous policies back. A policy the update did not
-change is left as it is. `ContinueUpdateRollback` retries what is still owed, so a document that had
-no room because another policy used the quota returns once that room is free again.
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each policy
+with the document the update left, on the role, user or group of the name the template gives. A document
+written since is kept and reported as a rollback failure, after the other principals got their previous
+policies back. A policy the update did not change is left as it is. `ContinueUpdateRollback` retries
+what is still owed, so a document that had no room because another policy used the quota returns once
+that room is free again.
 
 ### Instance Profiles
 
@@ -1021,7 +1022,7 @@ detach, then the versions, then the policy.
 | Action | Description |
 |--------|-------------|
 | CreateAccessKey | Creates access-key credentials for a user. |
-| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. |
+| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. A key the calling account does not hold is refused with `AccessDenied`. |
 | ListAccessKeys | Lists access keys for a user. |
 | UpdateAccessKey | Updates an access key's status. |
 | DeleteAccessKey | Deletes an access key from a user. |
@@ -3419,6 +3420,10 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.".
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. A list of everything an account has is checked on every resource of the type its action
 requires in the Service Authorization Reference: Budgets' `DescribeBudgets` on `budget/*`, CodePipeline's
@@ -4731,6 +4736,24 @@ when the caller may not pass the role.
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.
 
+A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can only use
+the PassRole permission to pass an IAM role to a service that shares the same AWS account". Some services refuse such
+a role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
+AWS's evaluation suite records "Cross-account pass role is not allowed." from EKS, SNS's delivery feedback roles,
+Cognito Identity, DLM, Transfer Family and others, some refusing a value that is no ARN too. The table of them,
+`src/main/resources/aws/cross-account-pass-role.json`, is fetched from those recordings by
+`tools/aws/fetch_cross_account_pass_role.py`, each operation keyed as the passed roles table keys it, with the
+recorded error code, HTTP status and message and the kinds of value refused. Under IAM enforcement such a role is
+answered by its service, not by the `iam:PassRole` check. Where AWS gives the refusal after checks of the service's
+own, the service raises it at that point, whichever way the call reaches it, a request, a stack or a state machine's
+task: Scheduler after the request's model constraints, Bedrock's invocation logging configuration before its
+constraint violations, Lambda Web Functions after the shape checks and the function name. A service role that is
+checked again when the service uses it, as Firehose's delivery roles are, has to be of the account of the resource it
+is for. A Lambda network connector of another account is refused the same way: Lambda Web Functions answer
+"Cross-account pass lambda-network-connector is not allowed." after the cross-account role and the connector ARN's
+checks, as measured on AWS ([#6647](https://github.com/floci-io/floci/pull/6647)), and the same table holds that
+answer under `networkConnectors`, for the operations the passed network connectors table below reads.
+
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
 connector whenever a `create-web-function` or `create-web-function-revision` call sets
@@ -4749,7 +4772,8 @@ perform: lambda:PassNetworkConnector on resource: <connector> <reason>"}`. The r
 policy type that refuses, in the order service control policies, identity policies, permissions
 boundary, session policy, by its explicit deny or by the allow it lacks, and an explicit deny in a
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
-Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
+Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. A connector of another
+account that Lambda refuses is not checked: Lambda's refusal, above, comes first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
 connector, so they are not read, for the reason the generator derives from the model. A stack and a
 service that makes such a request for a role, such as Step Functions, need the action on the same connectors.
@@ -5128,6 +5152,32 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - In cross-account scenarios or resource-controlled access, an explicit **Allow** in a resource policy grants access to the principal.
 - A request on a resource whose ARN names another account is cross-account whether or not its service holds a policy on it, so the owner's resource-based policy has to allow it beside the caller's own policies, as the IAM User Guide's cross-account policy evaluation logic requires: "AWS allows the request only if both account policy evaluations allow the request". That holds for an account's root as well, which only its own account allows everything a policy doesn't explicitly deny. A resource of another account with no policy refuses it, whatever its tags. An ARN that names no account, as an S3 bucket's does, is judged within the caller's account, and so is one that no resource-based policy can give the action on, which its service acts on in the account the ARN names (a RAM invitation sent to the caller or a share another account owns, an SSM document another account shares, an EC2 resource another account shares through AWS RAM, a Redshift snapshot another account authorizes, an organization member's account as the management account or a delegated administrator names it for its Region settings, an Organizations handshake sent to the caller, accepted or declined): that account has no policy to judge it by, its service sharing the resource by its own means, and whether the caller may use it is the handler's to answer. What the caller's own account owns under another account's ARN is judged within the caller's account too: its subscription to another account's SNS topic, the topic's owner reading it as well, and a delegation request it creates for the account `OwnerAccountId` names, which starts out "not yet associated with a customer account" ([Building your integration](https://docs.aws.amazon.com/IAM/latest/UserGuide/temporary-delegation-building-integration.html)). Which policies give nothing is vendored in `resource-policy-requirements.json` from the AWS pages saying so: a service whose resources take no resource-based policy (Systems Manager's and Amazon Redshift's IAM pages, "Systems Manager doesn't support resource-based policies", and the IAM User Guide's table of services that work with IAM, whose "Resource-based policies" column gives "No" for Amazon EC2, for AWS RAM and for AWS Account Management), and one whose policy gives only the actions its page lists, as an Organizations delegation policy gives those the Organizations User Guide lists ("The following actions are supported for delegation policy:"), describing a handshake among them and accepting or declining one not. So an invitee accepts or declines the handshake inviting it on its own policies, while describing it is judged across accounts, the delegation policy deciding beside the invitee's own. Every other service's resource of another account is judged across accounts, its policy or none deciding: a repository the ECR registry a request names does not hold has no policy, so the request is refused as one on a repository holding none.
 - Beside the services below, these give IAM the policy they hold on a resource, read in the account its ARN names: AWS Backup vault access policies, Bedrock guardrail and guardrail profile policies, Bedrock AgentCore resource policies, CloudHSM backup policies, CloudWatch Logs destination policies, CodeBuild project and report group policies, DynamoDB table policies (for the table and its indexes), ECR repository policies and the registry policy, EFS file system policies (for API calls and for [mounts](ecs.md#efs-mounts-under-iam-enforcement)), the Glue Data Catalog policy (for the Data Catalog's resources alone, never a job or crawler), Lambda web function policies (for the function and its revisions and endpoints), AWS Marketplace entity policies, MSK cluster policies (for the cluster and its topics, consumer groups and transactional IDs), OAM sink policies, OpenSearch Service domain access policies (for the domain's subresources, never its configuration API; see [OpenSearch](opensearch.md#access-policies-under-iam-enforcement)), the Organizations resource policy, Payment Cryptography key policies, Redshift Serverless snapshot policies, S3 Tables table bucket and table policies, S3 Vectors bucket policies (for the bucket and its indexes), Secrets Manager secret policies, SES identity policies, SSM parameter policies and WAF rule group permission policies. A policy AWS applies only to callers or features Floci does not check is not supplied: the resource policies CloudWatch Logs' `PutResourcePolicy` sets, which AWS enforces only for AWS service principals; and a Redshift cluster's or Serverless namespace's resource policy, which authorizes zero-ETL integrations.
+- The policies below keep each role, user or role session their `Principal` elements name by the principal's unique ID, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement): the operation that reads the policy shows the ID once IAM holds the principal no more, and a role or user made again under the same name is neither granted nor denied by what the policy said of the one before. A policy put by an earlier Floci version names its principals by their ARNs until it is put again.
+    - AMP workspace policies
+    - API Gateway REST API policies
+    - Aurora DSQL cluster policies
+    - AWS Marketplace entity policies
+    - AWS Signer signing profile permissions
+    - Bedrock AgentCore resource policies
+    - CloudHSM backup policies
+    - CloudWatch Logs destination policies
+    - CodeArtifact domain and repository policies
+    - CodeBuild project and report group policies
+    - EventBridge event bus policies, of classic and V2 buses
+    - the Glue Data Catalog policy
+    - Lambda web function policies
+    - MSK cluster policies
+    - OAM sink policies
+    - OpenSearch Service domain access policies
+    - the Organizations resource policy
+    - Payment Cryptography key policies
+    - Redshift Serverless snapshot policies
+    - S3 Tables table bucket and table policies
+    - S3 Vectors bucket policies
+    - SageMaker model package group policies
+    - SES identity policies
+    - SSM parameter policies
+    - WAF rule group permission policies
 - A statement that names the caller only through its account, by its id, its root ARN or its S3 canonical user ID, delegates to the account, as the IAM User Guide's "AWS account principals" describes: across accounts it is the resource owner's half of the grant, and within the account it grants nothing on its own, so the caller's identity policies have to allow the request. A statement naming the user, role or role session itself, or `"*"`, grants on its own within the account.
 - For detailed S3 bucket policy behavior and configuration, see [S3 Bucket Policy Enforcement](s3.md#bucket-policy-enforcement).
 - Lambda function policies, the statements `AddPermission` adds, take part the same way. An invoke of another account's function by ARN runs it in that account, so its function policy has to allow the caller as well; see [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
@@ -5984,11 +6034,13 @@ floci populates:
   field of a structure it holds, by the field's name: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
   `Placement.AvailabilityZone` and `Placement.Tenancy`. A key one of the shape's own members ends as, or one two
   structures hold, names none. A key whose Service Authorization Reference row says what it holds of the type is the one
-  member botocore documents as that, and one whose row gives a few values is the one member whose enum holds them all,
-  from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's `ec2:VolumeSize` ("the size of the volume, in
-  GiB") is its `Size` ("The size of the volume, in GiBs"), its `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a
-  security group's `ec2:SecurityGroupID` its `GroupId`, a placement group's `ec2:PlacementGroupStrategy` ("cluster,
-  spread, or partition") its `Strategy`, and a VPC's `ec2:Tenancy` its `InstanceTenancy`. Floci makes no interruptible
+  member botocore documents as that, and one whose row gives a few values is the one member, or field of a structure the
+  type's shape holds, whose enum holds them all, from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's
+  `ec2:VolumeSize` ("the size of the volume, in GiB") is its `Size` ("The size of the volume, in GiBs"), its
+  `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a security group's `ec2:SecurityGroupID` its `GroupId`, a
+  placement group's `ec2:PlacementGroupStrategy` ("cluster, spread, or partition") its `Strategy`, a VPC's `ec2:Tenancy`
+  its `InstanceTenancy`, and an instance's `ec2:MetadataHttpTokens` ("optional or required") its
+  `MetadataOptions.HttpTokens`. Floci makes no interruptible
   Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A
   batch is evaluated once per resource, each with its own keys. An EC2 request a service makes as a role has these keys
   of the resource it names as well. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
@@ -8149,6 +8201,29 @@ so the guard the ten share stands at eleven call sites.
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard
 standing on the duration.
+
+## IAM Identity Center roles
+
+The roles IAM Identity Center makes in an account for a permission set are protected as well. Its
+user guide gives them by their path and name prefix, "on roles on the path
+"/aws-reserved/sso.amazonaws.com/" and with the name prefix "AWSReservedSSO_"", and says a change to
+one "will result in the following error": `Cannot perform the operation on the protected role
+'<roleName>' - this role is only modifiable by AWS`. AWS's evaluation suite records that message
+under `UnmodifiableEntity`, and the operations refusing such a role are the twelve botocore's IAM
+model answers `UnmodifiableEntity` from on a `RoleName`: `AttachRolePolicy`, `DetachRolePolicy`,
+`PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `UpdateRole`, `UpdateRoleDescription`,
+`AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` and `DeleteRole`. Unlike a
+service-linked role's, the description is not carved out, as the guide carves out nothing.
+The guide's error is for "the roles which the IAM Identity Center service has created in the
+account", so only a role Identity Center made is refused: a role the account creates on that path
+with that prefix itself takes every change, and its `DeleteRole`, as any other role does.
+`src/main/resources/aws/identity-center-guide.json` holds the path, the prefix, the message, its
+code and the operations, vendored by `tools/aws/fetch_identity_center_guide.py` from every page of
+the guide with every paragraph of it naming an action, an action being one the Service Reference
+lists or an AWS managed policy names. Identity Center makes its roles on that path with that prefix,
+and changes and deletes them, which its service-linked role is allowed on them, through a path no
+IAM action reaches.
 
 ## Partitions
 

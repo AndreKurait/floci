@@ -1,6 +1,7 @@
 package io.floci.aws.services.ecr.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -42,7 +43,9 @@ public class RegistrySettings {
     public record PullTimeUpdateExclusion(String principalArn, Instant createdAt) {}
 
     private List<PullTimeUpdateExclusion> pullTimeUpdateExclusions;
-    private String policyText;
+    private volatile String policyText;
+    /** The unique id of each role, user and role session the registry's policy names, by the ARN it names it by. */
+    private volatile Map<String, String> policyPrincipalIds;
     private List<ReplicationRule> replicationRules;
     private String scanType;
     private List<ScanningRule> scanningRules;
@@ -55,6 +58,12 @@ public class RegistrySettings {
 
     public String getPolicyText() { return policyText; }
     public void setPolicyText(String policyText) { this.policyText = policyText; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public List<ReplicationRule> getReplicationRules() { return replicationRules; }
     public void setReplicationRules(List<ReplicationRule> replicationRules) { this.replicationRules = replicationRules; }

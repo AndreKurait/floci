@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.floci.aws.testing.CfnStackWaits.FAILING_RESOURCE_REASON;
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
@@ -126,11 +127,12 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
                 , "EnableIAMDatabaseAuthentication": false, "PreferredBackupWindow": "03:00-04:00",
                   "PreferredMaintenanceWindow": "mon:05:00-mon:06:00", "CopyTagsToSnapshot": true,
                   "ServerlessV2ScalingConfiguration": {"MinCapacity": 1, "MaxCapacity": 2},
-                  "BackupRetentionPeriod": """;
+                  "EnableCloudwatchLogsExports": ["postgresql"], "BackupRetentionPeriod": """;
         String clusterId = output(stack.create(template(declared + 3, false)), "ClusterId");
         stack.client(RdsClient.builder()).modifyDBCluster(request -> request.dbClusterIdentifier(clusterId)
                 .enableIAMDatabaseAuthentication(true).masterUserPassword("outside-Pw-1").copyTagsToSnapshot(false)
                 .preferredBackupWindow("07:00-08:00").preferredMaintenanceWindow("tue:09:00-tue:10:00")
+                .cloudwatchLogsExportConfiguration(logs -> logs.enableLogTypes("upgrade"))
                 .serverlessV2ScalingConfiguration(scaling -> scaling.minCapacity(2.0).maxCapacity(4.0)));
 
         stack.update(template(declared + 5, true), "UPDATE_ROLLBACK_COMPLETE");
@@ -158,7 +160,29 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
         assertEquals("tue:09:00-tue:10:00", cluster.preferredMaintenanceWindow());
         assertEquals(2.0, cluster.serverlessV2ScalingConfiguration().minCapacity());
         assertEquals(4.0, cluster.serverlessV2ScalingConfiguration().maxCapacity());
+        assertEquals(Set.of("postgresql", "upgrade"), Set.copyOf(cluster.enabledCloudwatchLogsExports()));
         assertEquals("outside-Pw-1", rdsService.getDbCluster(clusterId).getMasterPassword());
+    }
+
+    /** An update of the tags sends no setting, so its rollback has none to put back. */
+    @Test
+    void aRollbackOfAnUpdateOfTheTagsLeavesWhatWasSetOutsideTheStackSince() {
+        String tagged = """
+                , "DeletionProtection": false, "BackupRetentionPeriod": 3, "Tags": [{"Key": "team", "Value": "%s"}]""";
+        String clusterId = output(stack.create(template(tagged.formatted("blue"), false)), "ClusterId");
+        stack.updateWithoutRollback(template(tagged.formatted("green"), true), "UPDATE_FAILED");
+        RdsClient rds = stack.client(RdsClient.builder());
+        rds.modifyDBCluster(request -> request.dbClusterIdentifier(clusterId).deletionProtection(true)
+                .backupRetentionPeriod(9));
+
+        stack.rollBack();
+
+        DBCluster cluster = describe(clusterId);
+        rds.modifyDBCluster(request -> request.dbClusterIdentifier(clusterId).deletionProtection(false));
+        assertEquals("blue", cluster.tagList().stream().filter(tag -> tag.key().equals("team")).findFirst()
+                .orElseThrow().value());
+        assertTrue(cluster.deletionProtection());
+        assertEquals(9, cluster.backupRetentionPeriod());
     }
 
     @Test

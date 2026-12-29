@@ -377,7 +377,7 @@ public class IamQueryHandler {
             case "DeleteAccessKey" -> handleDeleteAccessKey(params, authorization);
             case "ListAccessKeys" -> handleListAccessKeys(params, authorization);
             case "UpdateAccessKey" -> handleUpdateAccessKey(params, authorization);
-            case "GetAccessKeyLastUsed" -> handleGetAccessKeyLastUsed(params);
+            case "GetAccessKeyLastUsed" -> handleGetAccessKeyLastUsed(params, authorization);
 
             case "ListOrganizationsFeatures" -> handleListOrganizationsFeatures(params);
             case "EnableOrganizationsRootCredentialsManagement" -> handleEnableOrganizationsRootCredentialsManagement(params);
@@ -1623,7 +1623,7 @@ public class IamQueryHandler {
                 getParam(params, "Description"),
                 getIntParam(params, "MaxSessionDuration", 0),
                 getOptionalIntParam(params, "MaxSigninSessionDuration"),
-                getBooleanParam(params, "ResetMaxSigninSessionDuration", false), null);
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeEmptyResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 
@@ -2285,16 +2285,22 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateAccessKey", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleGetAccessKeyLastUsed(MultivaluedMap<String, String> params) {
+    /**
+     * A key the calling account does not hold, whether deleted, another account's or never issued, is refused as a
+     * request the caller may not make, whatever its policies allow, as AWS answers it.
+     */
+    private Response handleGetAccessKeyLastUsed(MultivaluedMap<String, String> params, String authorization) {
+        String accessKeyId = requireParam(params, "AccessKeyId");
+        AccessKey key = iamService.findAccessKeyInThisAccount(accessKeyId)
+                .orElseThrow(() -> new AwsException("AccessDenied", "User: " + callerPrincipalArn(authorization)
+                        + " is not authorized to perform iam:GetAccessKeyLastUsed on resource: access key "
+                        + accessKeyId, 403));
         // A key never used is the IAM API's documented "never used" shape: ServiceName and
         // Region "N/A" and no LastUsedDate, "null" in AccessKeyLastUsed's words. UserName names
         // the key's owner; Terraform's aws_iam_access_key import reads it and fails on "empty
-        // response" without it. Its type is non-empty (length 1-128), so for a key the emulator
-        // does not hold the element is omitted rather than emitted empty.
-        XmlBuilder xml = new XmlBuilder();
-        Optional<AccessKey> key = iamService.findAccessKeyInThisAccount(getParam(params, "AccessKeyId"));
-        key.ifPresent(found -> xml.elem("UserName", found.getUserName()));
-        AccessKeyLastUsed used = key.map(AccessKey::getLastUsed).orElse(null);
+        // response" without it.
+        XmlBuilder xml = new XmlBuilder().elem("UserName", key.getUserName());
+        AccessKeyLastUsed used = key.getLastUsed();
         xml.start("AccessKeyLastUsed");
         if (used == null) {
             xml.elem("ServiceName", "N/A").elem("Region", "N/A");

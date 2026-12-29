@@ -96,6 +96,28 @@ class ConfigCfnProvisionerTest {
     }
 
     @Test
+    void renameTracksNewRuleEvenWhenOldRuleDeleteFails() {
+        ObjectNode props = mapper.createObjectNode().put("ConfigRuleName", "renamed-rule");
+        props.set("Source", mapper.createObjectNode().put("Owner", "AWS")
+                .put("SourceIdentifier", "S3_BUCKET_VERSIONING_ENABLED"));
+        ConfigRule stored = new ConfigRule("renamed-rule", "arn:renamed", "config-rule-456",
+                null, null, null, null, null, "ACTIVE", null, List.of());
+        when(config.putConfigRule(eq("us-east-1"), any())).thenReturn(stored);
+        when(config.describeConfigRules("us-east-1", List.of()))
+                .thenReturn(List.of(new ConfigRule("old-rule", "arn:old", "config-rule-123",
+                        null, null, null, null, null, "ACTIVE", null, List.of())));
+        Mockito.doThrow(new RuntimeException("rule in use"))
+                .when(config).deleteConfigRule("us-east-1", "old-rule");
+        StackResource resource = resource();
+        resource.setPhysicalId("old-rule");
+
+        provisioner.provision(resource, props, context());
+
+        assertEquals("renamed-rule", resource.getPhysicalId());
+        assertEquals("arn:renamed", resource.getAttributes().get("Arn"));
+    }
+
+    @Test
     void renameTracksNewRuleAndKeepsOwingAnOldRuleWhoseDeleteFails() {
         when(config.describeConfigRules("us-east-1", List.of())).thenReturn(List.of(rule("old-rule")));
         Mockito.doThrow(new RuntimeException("rule in use"))

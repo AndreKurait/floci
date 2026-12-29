@@ -84,6 +84,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadLocalRandom;
@@ -132,6 +133,7 @@ public class SecurityGroupFirewallManager
     private final Map<String, Set<String>> pendingHelperCleanup = new HashMap<>();
     private final Set<String> requestedHelperCleanup = new HashSet<>();
     private final Map<String, CompletableFuture<Void>> helperRemovalsInProgress = new HashMap<>();
+    private final List<Consumer<String>> beforeHelperRemoval = new CopyOnWriteArrayList<>();
     private final ConcurrentMap<String, DnsOrigin> dnsOrigins = new ConcurrentHashMap<>();
     /** Every address of each admitted endpoint, for {@link #emulatorRoute}; read without the monitor. */
     private final ConcurrentMap<String, Set<DnsOrigin>> routeOrigins = new ConcurrentHashMap<>();
@@ -552,6 +554,14 @@ public class SecurityGroupFirewallManager
                 "Could not remove every retired security-group helper");
     }
 
+    /**
+     * Has {@code action} take away, before a helper is removed, what leads to it from elsewhere: Docker may give its
+     * addresses to another container then.
+     */
+    public void beforeHelperRemoval(Consumer<String> action) {
+        beforeHelperRemoval.add(action);
+    }
+
     /** Removes a requested helper outside the monitor; a concurrent caller joins the removal in progress. */
     private void removeRequestedHelper(String helper) {
         CompletableFuture<Void> removal;
@@ -579,6 +589,13 @@ public class SecurityGroupFirewallManager
             return;
         }
         try {
+            for (Consumer<String> action : beforeHelperRemoval) {
+                try {
+                    action.accept(helper);
+                } catch (RuntimeException failure) {
+                    LOG.warnv(failure, "Something may still lead to retired security-group helper {0}", helper);
+                }
+            }
             boolean withdrawn = vpcRouting == null || vpcRouting.isUnsatisfied()
                     || vpcRouting.get().prepareNamespaceRemoval(helper);
             if (withdrawn || shuttingDown) {
@@ -2796,13 +2813,14 @@ public class SecurityGroupFirewallManager
     /** The parts of an endpoint's identity that its peers' compiled policies depend on. */
     private record PeerView(String helperId, String accountId, String region, String vpcId,
                             String transportAddress, List<String> transportAddresses,
-                            List<String> logicalIpv6Addresses, boolean ipv6InDns, SecurityGroupPolicy.Peer peer,
+                            List<String> logicalIpv6Addresses, boolean ipv6InDns, boolean ipv6InVpc,
+                            SecurityGroupPolicy.Peer peer,
                             List<AttachedView> attached) {
         static PeerView of(ProtectedEndpoint endpoint, List<AttachedPolicy> attached) {
             SecurityGroupNftCompiler.Endpoint identity = endpoint.endpoint();
             return new PeerView(endpoint.helperId(), identity.accountId(), identity.region(), identity.vpcId(),
                     identity.transportAddress(), identity.transports(), identity.logicalIpv6Addresses(),
-                    identity.ipv6InDns(), identity.peer(), attached.stream().map(AttachedView::of).toList());
+                    identity.ipv6InDns(), identity.ipv6InVpc(), identity.peer(), attached.stream().map(AttachedView::of).toList());
         }
     }
 

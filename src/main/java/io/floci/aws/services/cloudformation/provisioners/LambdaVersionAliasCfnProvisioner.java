@@ -472,7 +472,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                 deployments.shift(r, ctx.region(), current, functionVersion, policy, ctx.progress());
                 LambdaAlias updated = updateAlias(ctx.region(), functionName, aliasName,
                         functionVersion, description,
-                        routingConfig != null ? routingConfig : Map.of());
+                        routingConfig != null ? routingConfig : Map.of(), ctx.takesFormerValues());
                 if (description == null && ctx.droppedProperties(props).contains("Description")) {
                     updated = clearDescription(ctx.region(), functionName, aliasName);
                 }
@@ -486,8 +486,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         ctx.requireCreate(r, props);
         // An alias that has the name and is not this resource's stays as it is: Lambda refuses the create.
         LambdaAlias alias = functions.call("CreateAlias", ctx.region(), functionName, Map.of("Name", aliasName),
-                () -> lambdaService.createAlias(ctx.region(), functionName, aliasName,
-                        functionVersion, description, routingConfig));
+                () -> ctx.takesFormerValues()
+                        ? lambdaService.recreateAlias(ctx.region(), functionName, aliasName,
+                                functionVersion, description, routingConfig)
+                        : lambdaService.createAlias(ctx.region(), functionName, aliasName,
+                                functionVersion, description, routingConfig));
         r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
@@ -631,7 +634,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         if (restored) {
             boolean clears = prior.getDescription() == null && current.getDescription() != null;
             updateAlias(region, functionName, prior.getName(), prior.getFunctionVersion(), prior.getDescription(),
-                    prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of());
+                    prior.getRoutingConfig() != null ? prior.getRoutingConfig() : Map.of(), true);
             if (clears) {
                 clearDescription(region, functionName, prior.getName());
             }
@@ -772,10 +775,13 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     private LambdaAlias updateAlias(String region, String functionName, String aliasName, String functionVersion,
-                                    String description, Map<String, Double> routingConfig) {
+                                    String description, Map<String, Double> routingConfig, boolean goesBack) {
         return functions.call("UpdateAlias", region, functionName, Map.of("Name", aliasName),
-                () -> lambdaService.updateAlias(region, functionName, aliasName, functionVersion, description,
-                        routingConfig));
+                () -> goesBack
+                        ? lambdaService.restoreAlias(region, functionName, aliasName, functionVersion, description,
+                                routingConfig)
+                        : lambdaService.updateAlias(region, functionName, aliasName, functionVersion, description,
+                                routingConfig));
     }
 
     private LambdaAlias clearDescription(String region, String functionName, String aliasName) {

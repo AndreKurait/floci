@@ -1158,6 +1158,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The PostgREST image that answers the Data API of an app's backend. */
         @WithDefault("postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf")
         String dataApiImage();
+
+        /** The image that runs the sign-in of the backends; it needs Node.js and npm. */
+        @WithDefault("node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f")
+        String authImage();
+
+        /** When set, Floci uses this URL for the sign-in of the backends and starts no container for it. */
+        Optional<String> authUrl();
     }
 
     interface AmplifyUiBuilderServiceConfig {
@@ -6192,6 +6199,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("false")
         boolean hotAttachAcrossAddressSpaces();
+
+        /**
+         * With {@link #hotAttachAcrossAddressSpaces}, loads the IPv4 rules that the guest's own
+         * {@code /etc/sysconfig/iptables} has for an attached interface, before traffic passes by its device. On EC2
+         * the guest's {@code iptables} service loads them; a guest under security-group enforcement may not. The
+         * file's {@code ethN} means the interface with device index N. Rules for the primary interface are not
+         * loaded, and none is where the guest does not enable that service. An interface whose rules cannot be loaded
+         * gets no device: AttachNetworkInterface's attachment ends then, and one of a launch or a start is record-only.
+         * Env: {@code FLOCI_SERVICES_EC2_VPC_NETWORKS_GUEST_IPTABLES_FOR_ATTACHED}.
+         */
+        @WithDefault("false")
+        boolean guestIptablesForAttached();
 
         /**
          * On Docker Desktop, publish the SSH host port of an instance placed on its own VPC network. Docker Desktop

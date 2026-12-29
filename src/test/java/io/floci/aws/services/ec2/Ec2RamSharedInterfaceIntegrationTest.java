@@ -1,14 +1,7 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.OrganizationsFixture;
-import io.floci.aws.testing.PartitionCleanup;
-import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.Instance;
@@ -19,7 +12,6 @@ import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
 import software.amazon.awssdk.services.ecs.model.LaunchType;
 import software.amazon.awssdk.services.ecs.model.NetworkMode;
 import software.amazon.awssdk.services.ecs.model.Task;
-import software.amazon.awssdk.services.ram.RamClient;
 
 import java.util.List;
 import java.util.UUID;
@@ -35,53 +27,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * account's interface holds, and the owner can delete neither the subnet nor the VPC while it exists.
  */
 @QuarkusTest
-class Ec2RamSharedInterfaceIntegrationTest {
+class Ec2RamSharedInterfaceIntegrationTest extends RamSharedSubnetFixture {
 
-    /** Its own management account, so no other class meets this organization. */
-    private static final String OWNER = "535353535353";
     private static final String OUTSIDER = "545454545454";
-    private final OrganizationsFixture organizations = new OrganizationsFixture();
-    private String member;
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private Ec2Client ownerEc2;
-    private Ec2Client memberEc2;
-    private Ec2Client outsiderEc2;
-    private RamClient ownerRam;
-    private EcsClient memberEcs;
-
-    /** An organization of its own, and the clients that outlive the test body; the organization is deleted last. */
-    @BeforeEach
-    void anOrganizationWithAMember() {
-        RestAssuredJsonUtils.configureAwsContentTypes();
-        organizations.request(OWNER, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
-                .statusCode(200);
-        cleanup.register(organizations::cleanup);
-        member = organizations.createAccount(OWNER, "member@example.com", "member");
-        try (RamClient management = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1)) {
-            management.enableSharingWithAwsOrganization();
-        }
-        ownerEc2 = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.US_EAST_1);
-        memberEc2 = AwsTestClients.create(Ec2Client.builder(), member, Region.US_EAST_1);
-        outsiderEc2 = AwsTestClients.create(Ec2Client.builder(), OUTSIDER, Region.US_EAST_1);
-        ownerRam = AwsTestClients.create(RamClient.builder(), OWNER, Region.US_EAST_1);
-        memberEcs = AwsTestClients.create(EcsClient.builder(), member, Region.US_EAST_1);
-        cleanup.register(() -> {
-            ownerEc2.close();
-            memberEc2.close();
-            outsiderEc2.close();
-            ownerRam.close();
-            memberEcs.close();
-        });
-    }
 
     @Test
     void aMemberMakesAnInterfaceInASharedSubnetAndTheOwnerCannotDeleteItWhileItExists() {
         Network network = network("10.98");
-        share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "mine");
+        share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
         NetworkInterface owners = ownerEc2.createNetworkInterface(request -> request.subnetId(network.shared()))
                 .networkInterface();
         cleanup.register(() -> ownerEc2.deleteNetworkInterface(request -> request
@@ -98,8 +52,7 @@ class Ec2RamSharedInterfaceIntegrationTest {
         assertEquals(List.of(mine.networkInterfaceId()), memberEc2.describeNetworkInterfaces(request -> request
                 .networkInterfaceIds(mine.networkInterfaceId())).networkInterfaces().stream()
                 .map(NetworkInterface::networkInterfaceId).toList());
-        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteSubnet(request -> request
-                .subnetId(network.shared())));
+        assertKept(network.shared());
         assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteVpc(request -> request
                 .vpcId(network.vpc())));
     }
@@ -107,8 +60,8 @@ class Ec2RamSharedInterfaceIntegrationTest {
     @Test
     void anAddressAnotherAccountsInterfaceHoldsIsNotGivenOutAgain() {
         Network network = network("10.99");
-        share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "mine");
+        share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
         NetworkInterface owners = ownerEc2.createNetworkInterface(request -> request.subnetId(network.shared()))
                 .networkInterface();
         cleanup.register(() -> ownerEc2.deleteNetworkInterface(request -> request
@@ -123,8 +76,8 @@ class Ec2RamSharedInterfaceIntegrationTest {
     @Test
     void aMemberAddsAddressesToItsInterfaceAndLaunchesOnIt() {
         Network network = network("10.100");
-        share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "mine");
+        share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
         NetworkInterface mine = anInterface(network.shared(), group);
 
         List<String> added = memberEc2.assignPrivateIpAddresses(request -> request
@@ -144,11 +97,9 @@ class Ec2RamSharedInterfaceIntegrationTest {
     @Test
     void anInterfaceNeedsAGroupOfTheMembersOwnAndGetsNoIpv6Address() {
         Network network = network("10.101");
-        share(network.sharedArn());
-        String owners = ownerEc2.createSecurityGroup(request -> request.groupName("owners-" + UUID.randomUUID())
-                .description("owner").vpcId(network.vpc())).groupId();
-        cleanup.register(() -> ownerEc2.deleteSecurityGroup(request -> request.groupId(owners)));
-        String group = memberGroup(network.vpc(), "mine");
+        share(member, false, network.sharedArn());
+        String owners = group(ownerEc2, network.vpc());
+        String group = group(memberEc2, network.vpc());
 
         assertAwsError("InvalidGroup.NotFound", 400, () -> memberEc2.createNetworkInterface(request -> request
                 .subnetId(network.shared())));
@@ -162,22 +113,23 @@ class Ec2RamSharedInterfaceIntegrationTest {
     @Test
     void anAccountWithNoShareMakesNoInterfaceInTheSubnet() {
         Network network = network("10.102");
-        share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "mine");
+        share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
 
+        Ec2Client outsiderEc2 = client(Ec2Client.builder(), OUTSIDER);
         assertAwsError("InvalidSubnetID.NotFound", 400, () -> outsiderEc2.createNetworkInterface(request -> request
                 .subnetId(network.shared())));
         assertAwsError("InvalidSubnetID.NotFound", 400, () -> memberEc2.createNetworkInterface(request -> request
-                .subnetId(network.kept()).groups(group)));
+                .subnetId(network.unshared()).groups(group)));
     }
 
     @Test
     void aMembersInterfaceKeepsWorkingAfterTheShareOfItsSubnetEnded() {
         Network network = network("10.103");
-        String share = share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "mine");
+        String share = share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
         NetworkInterface mine = anInterface(network.shared(), group);
-        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+        unshare(share);
 
         assertAwsError("InvalidSubnetID.NotFound", 400, () -> memberEc2.createNetworkInterface(request -> request
                 .subnetId(network.shared()).groups(group)));
@@ -194,9 +146,10 @@ class Ec2RamSharedInterfaceIntegrationTest {
 
     @Test
     void anEcsTaskOfAMemberGetsItsInterfaceInASharedSubnetWithGroupsOfTheMember() {
+        EcsClient memberEcs = client(EcsClient.builder(), member);
         Network network = network("10.104");
-        share(network.sharedArn());
-        String group = memberGroup(network.vpc(), "task");
+        share(member, false, network.sharedArn());
+        String group = group(memberEc2, network.vpc());
         String family = "shared-" + UUID.randomUUID();
         String cluster = memberEcs.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
         cleanup.register(() -> memberEcs.deleteCluster(request -> request.cluster(cluster)));
@@ -224,8 +177,7 @@ class Ec2RamSharedInterfaceIntegrationTest {
         assertEquals(network.shared(), made.subnetId());
         assertEquals(List.of(group), made.groups().stream().map(GroupIdentifier::groupId).toList());
         assertTrue(made.privateIpAddress().startsWith("10.104.1."), made.privateIpAddress());
-        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteSubnet(request -> request
-                .subnetId(network.shared())));
+        assertKept(network.shared());
     }
 
     private NetworkInterface anInterface(String subnet, String group) {
@@ -234,39 +186,5 @@ class Ec2RamSharedInterfaceIntegrationTest {
         cleanup.register(() -> memberEc2.deleteNetworkInterface(request -> request
                 .networkInterfaceId(made.networkInterfaceId())));
         return made;
-    }
-
-    private String memberGroup(String vpc, String name) {
-        String group = memberEc2.createSecurityGroup(request -> request.groupName(name + "-" + UUID.randomUUID())
-                .description("member").vpcId(vpc)).groupId();
-        cleanup.register(() -> memberEc2.deleteSecurityGroup(request -> request.groupId(group)));
-        return group;
-    }
-
-    /** A VPC of the owner's with a subnet it shares, and one it keeps; all of it deleted after the test. */
-    private Network network(String prefix) {
-        String vpc = ownerEc2.createVpc(request -> request.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
-        cleanup.register(() -> ownerEc2.deleteVpc(request -> request.vpcId(vpc)));
-        String shared = subnet(vpc, prefix + ".1.0/24");
-        String kept = subnet(vpc, prefix + ".2.0/24");
-        return new Network(vpc, shared, kept, "arn:aws:ec2:us-east-1:" + OWNER + ":subnet/" + shared);
-    }
-
-    private String subnet(String vpc, String cidr) {
-        String subnet = ownerEc2.createSubnet(request -> request.vpcId(vpc).cidrBlock(cidr)
-                .availabilityZone("us-east-1a")).subnet().subnetId();
-        cleanup.register(() -> ownerEc2.deleteSubnet(request -> request.subnetId(subnet)));
-        return subnet;
-    }
-
-    private String share(String arn) {
-        String share = ownerRam.createResourceShare(request -> request.name("subnet-" + UUID.randomUUID())
-                .principals(member).resourceArns(arn).allowExternalPrincipals(false))
-                .resourceShare().resourceShareArn();
-        cleanup.register(() -> ownerRam.deleteResourceShare(request -> request.resourceShareArn(share)));
-        return share;
-    }
-
-    private record Network(String vpc, String shared, String kept, String sharedArn) {
     }
 }

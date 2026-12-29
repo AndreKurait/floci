@@ -514,7 +514,7 @@ Some services keep their data in a backing container that accepts every connecti
 | Service | Network | Key that places the backend elsewhere |
 |---|---|---|
 | Aurora DSQL | `floci-aws-backend-dsql` | `floci.services.dsql.docker-network` |
-| AWS Amplify Gen 3 (the databases of a backend) | `floci-aws-backend-amplifygen3` | None |
+| AWS Amplify Gen 3 (the databases of a backend, its Data API and the sign-in container) | `floci-aws-backend-amplifygen3` | None |
 | ElastiCache (Valkey and Redis) | `floci-aws-backend-elasticache` | `floci.services.elasticache.docker-network` |
 | CodeArtifact (Reposilite, Verdaccio, pypiserver, BaGetter, Kellnr) | `floci-aws-backend-codeartifact` | `floci.services.codeartifact.docker-network` |
 | AppSync (the GraphQL sidecar) | `floci-aws-backend-appsync` | `floci.services.appsync.graphql-docker-network` |
@@ -531,6 +531,8 @@ Some services keep their data in a backing container that accepts every connecti
 `floci.docker.backends-on-docker-network` (`FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK`, default `false`) puts the backends of the services above that have no `docker-network` key set on `floci.docker.network` instead, with no backend network made or joined. With this set, the backing containers of ECR, DSQL, Amplify Gen 3, ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP, Verified Permissions and CodeArtifact sit on that shared network, where any container on it can connect to them directly. Those backends accept a connection without Floci's checks, so a direct connection bypasses IAM, ElastiCache and MemoryDB authentication, ACL users and restricted commands, Neptune's IAM database authentication and AMP's tenant isolation, and reaches an MSK cluster from outside its VPC. Use it only on a network where every container is trusted. Floci logs a warning naming the network the first time it places each service's backend there.
 
 Kafka clients connect to an MSK broker itself, so its relays join its backend network too: each holds a broker's address in the cluster's VPC, or publishes the broker's host listener. An internal network carries no published port, so with Floci in a container the relay that publishes a host listener is also on `floci-aws-backend-msk-publish`, a routed network that no other container joins, with traffic between its containers turned off. Each relay forwards the ports it serves and nothing else; see [MSK](../services/msk.md#how-it-works).
+
+The [sign-in container](../services/amplifygen3.md#sign-in) of Amplify Gen 3 installs its packages from the npm registry, which an internal network does not lead to. With Floci in a container it is therefore also on `floci-aws-backend-amplifygen3-publish`, a routed network of the same kind, where it publishes no port.
 
 Floci uses an existing network of the name only when it made it for that service, and fails the service's first backend with an error otherwise. It removes a backend network on `/state/reset` and at shutdown once no backend is on it. Each network takes one of the Docker daemon's address ranges, of which a default daemon has about thirty: when they run out, Floci's error names the ways out (remove unused networks, widen the daemon's `default-address-pools`, or set the service's `docker-network` key).
 

@@ -3966,6 +3966,7 @@ instances have to be right.
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_ISOLATE_ADDRESS_SPACES` | `false` | Preserve overlapping native IPv4 ranges on separate, account-scoped bridges; requires protected namespaces, faithful private addresses and Docker Engine 28 or newer |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ENABLED` | `false` | With shared VPC address spaces, let `AttachNetworkInterface` add a device to a running guest; otherwise attachments stay record-only |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_HOT_ATTACH_ACROSS_ADDRESS_SPACES` | `false` | With isolated address spaces, plug an interface of another VPC that `AttachNetworkInterface` attaches to a running instance into its protected namespace as its own device, with its own security groups and return route |
+| `FLOCI_SERVICES_EC2_VPC_NETWORKS_GUEST_IPTABLES_FOR_ATTACHED` | `false` | Load the rules that the guest's own `/etc/sysconfig/iptables` has for such an interface, before anything passes by its device |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_FALLBACK_POOL` | `10.240.0.0/12` | RFC 1918 pool that substituted CIDRs are drawn from. With isolated address spaces, the bridge of a VPC takes a `/20` of it when Docker's own choice cannot serve |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_FALLBACK_PREFIX_LENGTH` | `16` | Prefix length of each block handed out of that pool |
 | `FLOCI_SERVICES_EC2_VPC_NETWORKS_RECONCILE_ON_STARTUP` | `true` | Remove VPC networks left behind by a previous run of this same emulator. Whatever its value, the network a previous run created for a VPC that still exists is kept, and goes when that VPC is deleted |
@@ -4123,6 +4124,25 @@ the interface's network, for example because a request timed out, the namespace 
 device it gains until the interface is detached and Docker has answered that request; Floci logs why the
 interface is record-only.
 
+A guest under security-group enforcement has no `CAP_NET_ADMIN`, so its own `iptables` service cannot load the
+rules an image brings in `/etc/sysconfig/iptables`. With
+`FLOCI_SERVICES_EC2_VPC_NETWORKS_GUEST_IPTABLES_FOR_ATTACHED=true` Floci loads them for each attached interface, from
+outside the guest, if the guest enables that service. `ethN` in the file means the interface with device index N,
+whatever name its device has. A rule for all interfaces and the policies of `INPUT` and `OUTPUT` count for the attached
+interfaces only; the primary interface gets no rule. They are loaded while the device is still closed, each time an
+interface is attached or restored after a start of the instance or a restart of the emulator, and they apply in addition
+to the security groups. A reboot keeps the rules that are loaded, where on EC2 it reads the file again. A guest that does
+not enable the service gets none, which the log says.
+
+A rule can match on protocol, numeric address, port, ICMP type, connection state and TCP flags, and can `ACCEPT`, `DROP`
+or `REJECT`. The rules cannot be loaded if the service is enabled without such a file, if the file is a link or not one
+whole `filter` table, or if a rule that could concern the interface has anything else, such as a jump to a chain of its
+own, an interface that is negated or not called `ethN`, or a quoted text before the interface. The interface then gets
+no device, and the log says why: an attachment that `AttachNetworkInterface` made ends and the interface is
+`available` again, and an interface that the instance got at its launch, or had before a start or an emulator restart,
+is record-only. IPv6 rules are not loaded, and rules and the policy of `FORWARD` have no effect. Rules that are loaded
+stay until the interface is detached, also when the setting is turned off.
+
 Set `FLOCI_SERVICES_EC2_VPC_NETWORKS_INTERNAL=true` to create internal Docker VPC
 bridges. This deployment setting does not change EC2 request or response fields.
 A retained VPC network with a different internal setting refuses attachment and
@@ -4234,12 +4254,17 @@ address spaces. With it, Floci:
 - removes IPv6 from the namespace's other interfaces;
 - runs one IPv6 VPC router per deployment. It joins each VPC network a dual-stack instance attaches to at the
   subnet's reserved base + 3 address (in an isolated address space, at a Docker transport address), drops its IPv4 there, holds `fe80:ec2::1`, the link-local address the VPC User Guide lists as reserved for the VPC router ("The link-local IPv6 address FE80:ec2::1", "Subnet CIDR blocks"), and routes that VPC's IPv6 block.
-  IPv6 therefore reaches instances in other dual-stack VPCs and nothing else: the router has no default route,
-  and the host gets no IPv6 address or route.
+  With VPC networks it also joins the VPC of each internet-facing `dualstack` load balancer and routes the one address of each
+  node there, see [Elastic Load Balancing](elb.md).
+  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router has no
+  default route, and the host gets no IPv6 address or route.
+  It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
+  kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
 
 Docker networks stay IPv4-only, and the Docker daemon needs no IPv6 setting. With security-group enforcement, the
 instance's groups filter its IPv6 traffic by their IPv6 ranges, and IPv6 neighbor discovery is exempt, as DHCP is.
-Not modelled: the router joins a VPC without checking for an internet gateway or a `::/0` route, and a rule that
+Not modelled: instances in two VPCs reach each other without an internet gateway or a `::/0` route, or not at
+all when `floci.network.vpc-routing.enabled` is on, and a rule that
 references a security group admits only its members' IPv4 addresses.
 With the setting off (the default), addresses are assigned and reported, and no namespace changes.
 

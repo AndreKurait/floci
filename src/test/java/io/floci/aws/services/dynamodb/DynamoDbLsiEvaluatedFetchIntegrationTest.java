@@ -2,9 +2,9 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -20,7 +20,6 @@ import software.amazon.awssdk.services.dynamodb.model.TableDescription;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -38,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(45)
 class DynamoDbLsiEvaluatedFetchIntegrationTest {
-    final DynamoDbOwnedScope scope =
-            new DynamoDbOwnedScope("lsi-evaluated-fetch-", "dynamodb-lsi-evaluated-fetch-wire", false);
+    @RegisterExtension
+    final DynamoDbOwnedScope scope = new DynamoDbOwnedScope("lsi-evaluated-fetch-");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final List<Map<String, AttributeValue>> originalItems =
             List.of(item("first", "keep"), item("second", "drop"));
@@ -53,7 +52,6 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
 
     @BeforeEach
     void createOwnedTableWithTwoLargeItemsAndAnIncludeIndex() {
-        scope.open(null, false);
         start = Instant.ofEpochSecond(Instant.now().getEpochSecond() / 60 * 60 - 60);
         scope.createTable(CreateTableRequest.builder().tableName(scope.table).billingMode("PROVISIONED")
                 .attributeDefinitions(attribute -> attribute.attributeName("pk").attributeType("S"),
@@ -71,11 +69,7 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("cases")
-    void everyEvaluatedBaseItemIsChargedBeforeFiltering(String operation, boolean consistent, String mode)
-            throws IOException {
-        scope.observations.put("operation", operation);
-        scope.observations.put("consistent", consistent);
-        scope.observations.put("mode", mode);
+    void everyEvaluatedBaseItemIsChargedBeforeFiltering(String operation, boolean consistent, String mode) {
         boolean legacy = mode.startsWith("legacy");
         boolean filtered = mode.contains("filter");
         boolean projected = mode.startsWith("projection");
@@ -128,7 +122,6 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
             assertTrue(response.lastEvaluatedKey().isEmpty());
         }
         JsonNode measured = scope.wire.lastResponse();
-        scope.observations.put("measuredResponse", measured);
         // Independent strong GetItem readbacks each cost 2 RCU for a known 5 KB item.
         List<Map<String, AttributeValue>> readback = originalItems.stream().map(item -> scope.dynamo.getItem(request ->
                 request.tableName(scope.table).consistentRead(true).key(key(item.get("sk").s()))).item()).toList();
@@ -147,8 +140,6 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
         JsonNode expectedCapacity = MAPPER.valueToTree(Map.of("TableName", scope.table, "CapacityUnits", measuredUnits,
                 "Table", Map.of("CapacityUnits", fetchedUnits),
                 "LocalSecondaryIndexes", Map.of("included", Map.of("CapacityUnits", indexUnits))));
-        scope.observations.put("expectedMeasuredCapacity", expectedCapacity);
-        scope.observations.put("expectedReadSumIncludingReadback", expectedReadSum);
         assertAll("Full evaluated fetch charge, actual items, native request metrics and unchanged configuration",
                 () -> assertEquals(expectedCapacity, measured.path("ConsumedCapacity")),
                 () -> assertEquals(2, scanned),
@@ -165,7 +156,6 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
                                             .startTime(start).endTime(Instant.now().plusSeconds(60))
                                             .period(60).statisticsWithStrings("Sum"))
                                     .datapoints().stream().mapToDouble(point -> point.sum()).sum();
-                            scope.observations.put("observedReadSumIncludingReadback", actual);
                             assertEquals(expectedReadSum, actual);
                         }),
                 () -> assertTrue(scope.metrics.getMetricStatistics(request -> request.namespace("AWS/DynamoDB")
@@ -195,10 +185,5 @@ class DynamoDbLsiEvaluatedFetchIntegrationTest {
 
     private static AttributeValue value(String text) {
         return AttributeValue.builder().s(text).build();
-    }
-
-    @AfterEach
-    void removeOwnedTablesThenSaveCapture() throws IOException {
-        scope.independentlyRemoveOwnedResourcesThenSaveCapture();
     }
 }

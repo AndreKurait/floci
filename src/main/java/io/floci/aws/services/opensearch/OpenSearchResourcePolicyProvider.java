@@ -67,7 +67,7 @@ public class OpenSearchResourcePolicyProvider implements ResourcePolicyProvider 
      * can't be read is thrown: it could deny the request.
      */
     private String policyOf(Domain domain) {
-        String document = domain.getAccessPolicies();
+        String document = domains.policyOf(domain);
         if (document == null || document.isBlank()) {
             return null;
         }

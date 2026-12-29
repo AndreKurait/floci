@@ -530,6 +530,8 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     /**
      * Whether the resource gets values it had before: from a rollback's own provision, or because the stack goes back
      * to its last stable state. They are taken as they were, also where a new request with them is refused today.
+     * For checks of a value's form alone: going back to a stable state can bring values of now, such as a nested
+     * stack's template or a secret, so only {@link #restoresPrevious} may spare the caller a right.
      */
     boolean takesFormerValues() {
         return restoresPrevious() || (changes != null && changes.goesBack());

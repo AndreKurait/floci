@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -1335,15 +1336,14 @@ public class GuardDutyService implements StoredResourceArns {
         if (value == null) {
             return DEFAULT_MAX_RESULTS;
         }
+        Integer parsed;
         try {
-            int parsed = Integer.parseInt(value);
-            if (parsed < 1 || parsed > MAX_RESULTS) {
-                throw badRequest("maxResults must be between 1 and " + MAX_RESULTS + ".");
-            }
-            return parsed;
+            parsed = Integer.parseInt(value);
         } catch (NumberFormatException e) {
             throw badRequest("maxResults must be an integer between 1 and " + MAX_RESULTS + ".");
         }
+        return Pagination.validatePageSize(parsed, DEFAULT_MAX_RESULTS, MAX_RESULTS, "BadRequestException",
+                "maxResults must be between 1 and " + MAX_RESULTS + ".");
     }
 
     static int decodeOffset(String token, int resultSize) {

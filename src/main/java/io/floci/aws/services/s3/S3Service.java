@@ -9421,6 +9421,30 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return size;
     }
 
+    /** The lifecycle configuration the bucket has, or empty for a bucket without one and for one that is gone. */
+    public Optional<String> findBucketLifecycle(String bucketName) {
+        return bucketStore.get(bucketName).map(Bucket::getLifecycleConfiguration);
+    }
+
+    /**
+     * Replaces the lifecycle configuration of a bucket that still has {@code current}, and says whether it did. The
+     * bucket keeps its default minimum object size for transitions.
+     */
+    public boolean replaceBucketLifecycle(String bucketName, String current, String lifecycle) {
+        Bucket bucket = bucketStore.get(bucketName).orElse(null);
+        if (bucket == null) {
+            return false;
+        }
+        synchronized (bucket) {
+            if (!current.equals(bucket.getLifecycleConfiguration())) {
+                return false;
+            }
+            bucket.setLifecycleConfiguration(lifecycle);
+            bucketStore.put(bucketName, bucket);
+        }
+        return true;
+    }
+
     public void deleteBucketLifecycle(String bucketName) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
@@ -12730,6 +12754,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private static final String VERSION_STORAGE_ROOT = ".versions";
     private static final Set<String> RESERVED_BUCKET_NAMES = Set.of(
             ACCOUNT_STORAGE_ROOT, VERSION_STORAGE_ROOT, ANNOTATION_STORAGE_ROOT);
+    private static final List<String> RESERVED_BUCKET_PREFIXES = List.of("sthree-", "amzn-s3-demo-");
+    private static final List<String> RESERVED_BUCKET_SUFFIXES = List.of(
+            S3AccessPointService.ALIAS_SUFFIX, "--ol-s3", ".mrap", TABLE_WAREHOUSE_BUCKET_SUFFIX);
 
     /**
      * Floci does not hold bucket names to AWS's DNS rules, but a name must still be one directory:
@@ -12747,6 +12774,22 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 && !RESERVED_BUCKET_NAMES.contains(bucketName);
         if (!pathSafe) {
             throw new AwsException("InvalidBucketName", "The specified bucket is not valid.", 400);
+        }
+    }
+
+    /**
+     * Refuses to make a bucket under a name S3 reserves
+     * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html">user guide</a>). Asked
+     * for a CreateBucket and for a stack's bucket: S3 Tables names its warehouses so itself, and a bucket that has
+     * such a name already is used as any other.
+     */
+    public static void requireUnreservedBucketName(String bucketName) {
+        String name = bucketName.toLowerCase(Locale.ROOT);
+        if (RESERVED_BUCKET_PREFIXES.stream().anyMatch(name::startsWith)) {
+            throw new AwsException("AccessDenied", "The requested bucket name starts with a reserved prefix", 403);
+        }
+        if (RESERVED_BUCKET_SUFFIXES.stream().anyMatch(name::endsWith)) {
+            throw new AwsException("AccessDenied", "The requested bucket name ends with a reserved suffix", 403);
         }
     }
 

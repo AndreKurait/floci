@@ -44,6 +44,7 @@ class OpenSearchResourcePolicyProviderTest {
         domain.setArn(DOMAIN);
         when(domains.findDomainForAccount(any(), any())).thenReturn(Optional.empty());
         when(domains.findDomainForAccount(ACCOUNT, DOMAIN)).thenReturn(Optional.of(domain));
+        when(domains.policyOf(domain)).thenAnswer(call -> domain.getAccessPolicies());
     }
 
     @Test

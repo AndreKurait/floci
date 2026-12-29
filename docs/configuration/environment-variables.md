@@ -852,6 +852,8 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ADDITIONAL_SCALING_PROCESSES` | (unset) | Comma-separated names that `SuspendProcesses` and `ResumeProcesses` take beside the nine scaling processes, for a client that sends names of its own. Floci records and describes such a process and does nothing else with it |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable the AWS Amplify service |
 | `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63` | Docker image the builds of AWS Amplify's `StartJob` run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE` | `node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` | Image that runs the sign-in of AWS Amplify Gen 3 backends; it needs Node.js and npm |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL` | _(none)_ | `http://` URL of a sign-in server of AWS Amplify Gen 3 backends that runs already. When set, Floci starts no container for it |
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` | Docker image the builds and servers of AWS Amplify Gen 3 run in |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf` | PostgREST image of the Data API of AWS Amplify Gen 3 backends |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325` | Docker image of the databases of AWS Amplify Gen 3 backends |

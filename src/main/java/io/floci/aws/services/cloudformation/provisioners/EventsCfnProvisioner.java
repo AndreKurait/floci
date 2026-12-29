@@ -30,6 +30,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -1039,9 +1040,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
 
     /** Gives the bus {@code policy}; without one takes the stack's off and leaves what an EventBusPolicy put there. */
     private void writeEventBusPolicy(EventBus bus, JsonNode managed, JsonNode policy, String region) {
-        JsonNode written = policy.isNull()
-                ? withoutStatementsOf(managed, parseEventBusPolicy(bus.getPolicy(), "the existing event bus"))
-                : policy;
+        JsonNode written = policy.isNull() ? withoutStatementsOf(managed, bus) : policy;
         if (written.isNull()) {
             eventBridgeService.removePermission(bus.getName(), null, true, region);
         } else {
@@ -1049,14 +1048,22 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static JsonNode withoutStatementsOf(JsonNode managed, JsonNode policy) {
+    /** The bus's policy as it is shown, without the statements of {@code managed}. */
+    private JsonNode withoutStatementsOf(JsonNode managed, EventBus bus) {
         List<JsonNode> own = policyStatements(managed);
-        List<JsonNode> others = policyStatements(policy).stream()
-                .filter(statement -> !own.contains(statement)).toList();
+        List<JsonNode> stored = policyStatements(parseEventBusPolicy(bus.getPolicy(), "the existing event bus"));
+        JsonNode shown = parseEventBusPolicy(eventBridgeService.policyOf(bus), "the existing event bus");
+        List<JsonNode> others = new ArrayList<>(policyStatements(shown));
+        for (int i = stored.size() - 1; i >= 0; i--) {
+            JsonNode statement = stored.get(i);
+            if (own.stream().anyMatch(written -> PolicyPrincipalIds.isStatement(written, statement))) {
+                others.remove(i);
+            }
+        }
         if (others.isEmpty()) {
             return JsonNodeFactory.instance.nullNode();
         }
-        ObjectNode rest = (ObjectNode) policy.deepCopy();
+        ObjectNode rest = (ObjectNode) shown.deepCopy();
         rest.putArray("Statement").addAll(others);
         return rest;
     }
@@ -1150,7 +1157,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("description", bus.getDescription());
         }
         if (writesPolicy) {
-            snapshot.put("policy", bus.getPolicy());
+            snapshot.put("policy", eventBridgeService.policyOf(bus));
             snapshot.put("managedPolicy", r.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR));
         }
         CfnRollback.noteTagsAlone(snapshot, r, ctx);

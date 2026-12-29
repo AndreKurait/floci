@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /** Forces a reconciler update into the middle of a public Query response. */
 @Timeout(20)
@@ -65,7 +66,7 @@ class AutoScalingDescribeConcurrencyTest {
         second.setHealthStatus("Healthy");
         AtomicReference<Response> response = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service);
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
         MultivaluedHashMap<String, String> parameters = new MultivaluedHashMap<>();
         parameters.add("AutoScalingGroupNames.member.1", "concurrent-description");
         Thread reader = Thread.ofPlatform().name("asg-description-reader").unstarted(() -> {

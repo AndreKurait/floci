@@ -441,8 +441,7 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
     private static void changeEntry(ArrayNode into, InlinePolicyUndo undo, boolean refused) {
         InlinePolicyChange change = undo.change();
         snapshotEntry(into, undo.access(), undo.principal()).set("change", MAPPER.valueToTree(
-                new StoredInlinePolicyChange(change.principalId(), change.previousDocument(), undo.after(),
-                        change.previousSize(), refused)));
+                new StoredInlinePolicyChange(change.previousDocument(), undo.after(), change.previousSize(), refused)));
     }
 
     private static ObjectNode snapshotEntry(ArrayNode into, InlinePolicyAccess access, String principal) {

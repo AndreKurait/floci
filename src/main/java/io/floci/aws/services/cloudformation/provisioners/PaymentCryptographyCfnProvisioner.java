@@ -128,7 +128,7 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
         if (dropsPolicy) {
             ctx.requireUpdateCall(r, DELETE_POLICY, named);
             ctx.undoneBy(r, "payment-cryptography:PutResourcePolicy",
-                    named.deepCopy().put("Policy", found.getResourcePolicy()));
+                    named.deepCopy().put("Policy", keys.policyOf(found)));
         } else if (policy != null && found.getResourcePolicy() == null) {
             ctx.undoneBy(r, DELETE_POLICY, named);
         }
@@ -203,7 +203,7 @@ public class PaymentCryptographyCfnProvisioner extends InPlaceCfnLifecycle {
             return held.put("key", alias == null ? null : alias.getKeyArn());
         }
         PaymentCryptographyKey key = key(physicalId, region);
-        held.put("policy", key.getResourcePolicy()).put("enabled", key.isEnabled())
+        held.put("policy", keys.policyOf(key)).put("enabled", key.isEnabled())
                 .put("defaults", key.isUsingDefaultReplicationRegions());
         key.getReplicationRegions().forEach(held.putArray("regions")::add);
         return held;

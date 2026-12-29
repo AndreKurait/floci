@@ -1,5 +1,7 @@
 package io.floci.aws.services.ssoadmin;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -22,6 +24,7 @@ import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
+import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
@@ -35,6 +38,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -79,6 +83,9 @@ class SsoPermissionSetRoleIntegrationTest {
 
     @Inject
     SsoOidcService oidc;
+
+    @Inject
+    IamService iamService;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -282,8 +289,8 @@ class SsoPermissionSetRoleIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void deletingSsoRecordsPreservesAnExternallyRecreatedRole(boolean deletePermissionSet) {
-        String name = "ForeignRole" + suffix();
+    void theAccountCannotChangeAnAssignmentsRoleAndDeletingTheSsoRecordsRemovesIt(boolean deletePermissionSet) {
+        String name = "ProtectedRole" + suffix();
         String permissionSet = permissionSet(name);
         IamClient target = iam(TARGET);
         trackRoles(target, name);
@@ -291,13 +298,17 @@ class SsoPermissionSetRoleIntegrationTest {
         sso("CreateAccountAssignment", assignment).then().statusCode(200)
                 .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
         Role original = provisionedRole(target, name);
-        target.deleteRole(r -> r.roleName(original.roleName()));
-        Role replacement = target.createRole(r -> r.roleName(original.roleName()).path(original.path())
-                .assumeRolePolicyDocument(URLDecoder.decode(original.assumeRolePolicyDocument(), StandardCharsets.UTF_8)))
-                .role();
-        target.attachRolePolicy(r -> r.roleName(replacement.roleName()).policyArn(AWS_POLICY));
-        assertEquals(original.arn(), replacement.arn());
-        assertNotEquals(original.roleId(), replacement.roleId());
+        String protectedRole = "Cannot perform the operation on the protected role '" + original.roleName()
+                + "' - this role is only modifiable by AWS";
+        IamException delete = assertThrows(IamException.class,
+                () -> target.deleteRole(r -> r.roleName(original.roleName())));
+        assertEquals("UnmodifiableEntity", delete.awsErrorDetails().errorCode());
+        assertEquals(protectedRole, delete.awsErrorDetails().errorMessage());
+        IamException attach = assertThrows(IamException.class,
+                () -> target.attachRolePolicy(r -> r.roleName(original.roleName()).policyArn(AWS_POLICY)));
+        assertEquals("UnmodifiableEntity", attach.awsErrorDetails().errorCode());
+        assertEquals(protectedRole, attach.awsErrorDetails().errorMessage());
+        assertEquals(original.roleId(), provisionedRole(target, name).roleId());
 
         if (deletePermissionSet) {
             successful("DeletePermissionSet", request(permissionSet));
@@ -310,11 +321,7 @@ class SsoPermissionSetRoleIntegrationTest {
                     .body("AccountAssignments.size()", equalTo(0));
         }
 
-        Role retained = target.getRole(r -> r.roleName(replacement.roleName())).role();
-        assertEquals(replacement.roleId(), retained.roleId());
-        assertEquals(replacement.arn(), retained.arn());
-        assertEquals(replacement.path(), retained.path());
-        assertEquals(Set.of(AWS_POLICY), attachedPolicies(target, retained));
+        assertTrue(roles(target, name).isEmpty());
     }
 
     @Test
@@ -509,19 +516,40 @@ class SsoPermissionSetRoleIntegrationTest {
                 .map(AttachedPolicy::policyArn).collect(Collectors.toSet());
     }
 
+    /** A role stored before IAM marked the ones Identity Center makes stays its permission set's, and is marked. */
+    @Test
+    void aRoleStoredWithoutTheMarkStaysItsPermissionSets() {
+        String name = "StoredRole" + suffix();
+        String permissionSet = permissionSet(name);
+        IamClient target = iam(TARGET);
+        trackRoles(target, name);
+        sso("CreateAccountAssignment", assignment(permissionSet, UUID.randomUUID().toString())).then().statusCode(200)
+                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
+        Role stored = provisionedRole(target, name);
+        iamService.findRole(TARGET, stored.roleName()).orElseThrow().setIdentityCenterRole(false);
+        assertFalse(iamService.findRole(TARGET, stored.roleName()).orElseThrow().isIdentityCenterRole());
+
+        managedPolicy("AttachManagedPolicyToPermissionSet", permissionSet, AWS_POLICY);
+        provision(permissionSet, TARGET);
+
+        assertEquals(stored.roleId(), provisionedRole(target, name).roleId());
+        assertEquals(Set.of(AWS_POLICY), attachedPolicies(target, stored));
+        IamException refused = assertThrows(IamException.class,
+                () -> target.detachRolePolicy(r -> r.roleName(stored.roleName()).policyArn(AWS_POLICY)));
+        assertEquals("UnmodifiableEntity", refused.awsErrorDetails().errorCode());
+    }
+
+    /**
+     * Removes the roles a test's permission set left in the target account as Identity Center removes them: IAM refuses
+     * the account's own calls on such a role.
+     */
     private void trackRoles(IamClient client, String name) {
         cleanup.register(() -> {
             for (Role role : roles(client, name)) {
-                for (AttachedPolicy policy : client.listAttachedRolePolicies(r -> r.roleName(role.roleName())).attachedPolicies()) {
-                    client.detachRolePolicy(r -> r.roleName(role.roleName()).policyArn(policy.policyArn()));
-                }
-                for (String policy : client.listRolePolicies(r -> r.roleName(role.roleName())).policyNames()) {
-                    client.deleteRolePolicy(r -> r.roleName(role.roleName()).policyName(policy));
-                }
-                if (client.getRole(r -> r.roleName(role.roleName())).role().permissionsBoundary() != null) {
-                    client.deleteRolePermissionsBoundary(r -> r.roleName(role.roleName()));
-                }
-                client.deleteRole(r -> r.roleName(role.roleName()));
+                RequestScopes.runAs(TARGET, Region.US_EAST_1.id(), () -> {
+                    iamService.replaceRolePolicies(role.roleName(), List.of(), Map.of(), null, 0);
+                    iamService.deleteIdentityCenterRole(role.roleName());
+                });
             }
         });
     }

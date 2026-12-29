@@ -56,12 +56,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(66, len(calls))
+        self.assertEqual(68, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(66, len(calls))
+        self.assertEqual(68, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -455,10 +455,13 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            # The Lambda event source refusals and the S3 policy refusals are read with this fetcher's functions.
+            # The Lambda event source refusals and the S3 policy refusals are read with this fetcher's functions, and
+            # the Identity Center guide's fetcher takes the code of the guide's error from these refusals.
             self.assertCountEqual(["slr-refusals-verify"]
                                   + (["lambda-source-refusals-verify", "s3-policy-refusals-verify"]
-                                     if path.endswith("/fetch_iam_slr_refusals.py") else []), calls, path)
+                                     if path.endswith("/fetch_iam_slr_refusals.py") else [])
+                                  + (["identity-center-guide-verify"]
+                                     if path.endswith("/service-linked-role-refusals.json") else []), calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
         # The pin names the botocore whose IAM model gives each code its status, and is the source of the other
         # generators reading a model of it too.
@@ -612,6 +615,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/iam-delegation-owner-permissions.json",
                            "tools/aws/fetch_iam_delegation_owner_permissions.py",
                            "tools/aws/test_fetch_iam_delegation_owner_permissions.py")
+
+    def test_the_identity_center_guide_check_covers_its_fetcher(self):
+        self.assert_covers("identity-center-guide-verify",
+                           "src/main/resources/aws/identity-center-guide.json",
+                           "tools/aws/fetch_identity_center_guide.py",
+                           "tools/aws/test_fetch_identity_center_guide.py")
 
     def test_the_sam_policies_check_covers_its_fetcher(self):
         self.assert_covers("sam-policies-verify",
@@ -817,7 +826,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(66, len(expected))
+        self.assertEqual(68, len(expected))
         self.assertIn("scheduler-templated-targets-verify", expected)
         self.assertIn("aps-quotas-verify", expected)
         self.assertIn("aps-prometheus-apis-verify", expected)
@@ -853,7 +862,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(66, len(calls))
+        self.assertEqual(68, len(calls))
         self.assertIn("aps-quotas-verify", calls)
         self.assertIn("aps-prometheus-apis-verify", calls)
         self.assertIn("slr-verify", calls)

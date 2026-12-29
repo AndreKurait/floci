@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Arrays;
@@ -85,7 +86,7 @@ class AthenaServiceTest {
     private AthenaService service;
     private RegionResolver regionResolver;
     private IamEnforcementFilter iamEnforcementFilter;
-    private AthenaPreparedStatementService preparedStatements;
+    private AthenaPreparedStatements preparedStatements;
 
     @BeforeEach
     void setUp() {
@@ -111,10 +112,10 @@ class AthenaServiceTest {
 
         regionResolver = spy(new RegionResolver("us-east-1", "000000000000"));
         iamEnforcementFilter = mock(IamEnforcementFilter.class);
+        preparedStatements = new AthenaPreparedStatements(storageFactory, regionResolver, Clock.systemUTC());
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service,
                 config, vertx, ddlBuilder, regionResolver, icebergStatements, iamEnforcementFilter,
-                mock(IamConditionContextResolver.class));
-        preparedStatements = new AthenaPreparedStatementService(service);
+                preparedStatements, mock(IamConditionContextResolver.class));
     }
 
     @AfterEach
@@ -852,7 +853,8 @@ class AthenaServiceTest {
         when(config.services()).thenReturn(services);
         when(services.athena()).thenReturn(mock(EmulatorConfig.AthenaServiceConfig.class));
         service = new AthenaService(storageFactory, duckClient, glueService, s3Service, config, vertx, ddlBuilder,
-                regionResolver, icebergStatements, enforcement, mock(IamConditionContextResolver.class));
+                regionResolver, icebergStatements, enforcement, preparedStatements,
+                mock(IamConditionContextResolver.class));
 
         String id = service.startQueryExecution("SELECT 1", "primary", null,
                 new ResultConfiguration("s3://athena-results/"));

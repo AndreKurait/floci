@@ -165,6 +165,12 @@ public final class VpcRouteSelection {
                                 && "available".equals(attachment.getState())));
     }
 
+    /** An egress-only internet gateway, which carries IPv6 that the VPC itself opens. */
+    static boolean egressOnly(Route route) {
+        return usable(route) && route.getEgressOnlyInternetGatewayId() != null
+                && !route.getEgressOnlyInternetGatewayId().isBlank();
+    }
+
     public static Optional<NatGateway> nat(Route route, String vpc, List<NatGateway> gateways) {
         if (!usable(route) || route.getNatGatewayId() == null) {
             return Optional.empty();

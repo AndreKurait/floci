@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,6 +24,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.zip.GZIPOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.when;
 
 /**
  * A local registry protocol fixture, not a Docker registry substitute claim. Manifests are accepted
@@ -48,9 +56,42 @@ final class EcrLifecyclePreviewRegistry implements AutoCloseable {
         server.start();
     }
 
-    String endpoint() {
-        return "http://127.0.0.1:" + server.getAddress().getPort();
+    /** Has {@code manager} answer as the one whose registry runs, with this as its registry. */
+    void runFor(EcrRegistryManager manager) {
+        String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
+        when(manager.tryEnsureStarted()).thenReturn(true);
+        when(manager.httpClient()).thenReturn(RegistryHttpClient.withoutCredential(endpoint));
+        when(manager.internalRepoName(anyString(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
+        when(manager.getRepositoryUri(anyString(), anyString(), anyString())).thenAnswer(call -> endpoint + "/"
+                + call.getArgument(0) + "/" + call.getArgument(1) + "/" + call.getArgument(2));
+        doAnswer(call -> {
+            delete(call.getArgument(0));
+            return null;
+        }).when(manager).deleteRepositoryStorageByInternalName(anyString());
+        when(manager.heldManifestDigests(anyString()))
+                .thenAnswer(call -> imageBodies(call.getArgument(0)).keySet());
     }
+
+    /** An image of one empty layer whose label is {@code label}. */
+    static Contents contents(String label) throws IOException {
+        byte[] tar = new byte[1024];
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
+            gzip.write(tar);
+        }
+        byte[] layer = compressed.toByteArray();
+        byte[] config = JSON.writeValueAsBytes(Map.of("architecture", "amd64", "os", "linux",
+                "config", Map.of("Labels", Map.of("fixture", label)),
+                "rootfs", Map.of("type", "layers", "diff_ids", List.of(digest(tar)))));
+        return new Contents(config, layer, JSON.writeValueAsString(Map.of("schemaVersion", 2, "mediaType", OCI,
+                "config", Map.of("mediaType", "application/vnd.oci.image.config.v1+json", "size", config.length,
+                        "digest", digest(config)),
+                "layers", List.of(Map.of("mediaType", "application/vnd.oci.image.layer.v1.tar+gzip",
+                        "size", layer.length, "digest", digest(layer))))));
+    }
+
+    record Contents(byte[] config, byte[] layer, String manifest) {}
 
     void delete(String repository) {
         blobs.remove(repository);
@@ -238,6 +279,7 @@ final class EcrLifecyclePreviewRegistry implements AutoCloseable {
     public void close() {
         server.stop(0);
         executor.shutdownNow();
+        assertEquals(List.of(), failures);
     }
 
     private record Upload(String repository, ByteArrayOutputStream bytes) {}

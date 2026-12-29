@@ -68,6 +68,8 @@ Account preferences are always `LONG_ID`: `PutAccountPreferences` refuses `SHORT
 
 With IAM enforcement on, a file system policy takes part in the decision on every EFS API call on its file system, beside the caller's own policies. A policy that denies what is not sent over TLS (`aws:SecureTransport` `false`) therefore refuses calls to Floci's plain HTTP endpoint too. With `BypassPolicyLockoutSafetyCheck`, a policy can lock every caller out of the file system, the account's root user too.
 
+A file system's policy keeps each role, user or role session its `Principal` elements name by the principal's unique ID, as [a queue's policy does](sqs.md#queue-policies-under-iam-enforcement): `DescribeFileSystemPolicy` shows the ID once IAM holds the principal no more, and a role or user made again under the same name is neither granted nor denied by what the policy said of the one before. A policy put by an earlier Floci version names its principals by their ARNs until it is put again.
+
 It also decides which ECS tasks, AWS Batch jobs and Lambda functions may mount the file system and write to it. See [EFS mounts under IAM enforcement](ecs.md#efs-mounts-under-iam-enforcement).
 
 ### Policy lockout

@@ -56,6 +56,7 @@ class EventBusProvisionOwnershipTest {
     @BeforeEach
     void setUp() {
         eventBridgeService = mock(EventBridgeService.class);
+        when(eventBridgeService.policyOf(any())).thenAnswer(call -> call.<EventBus>getArgument(0).getPolicy());
         provisioner = CfnProvisionerFixture.builder()
                 .eventBridge(eventBridgeService)
                 .objectMapper(MAPPER)
@@ -166,6 +167,31 @@ class EventBusProvisionOwnershipTest {
         assertEquals("{\"Version\":\"2008-10-17\"}", r.getAttributes().get(MANAGED_POLICY_ATTR));
     }
 
+    /**
+     * Another statement put on the bus after the first principal had been deleted stores the stack's own with that
+     * principal's unique ID. The one that is left still names its two.
+     */
+    @Test
+    void aDroppedPolicyLeavesTheBusThoughOneOfItsPrincipalsIsStoredByItsUniqueId() {
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        String statements = """
+                {"Statement":[{"Sid":"stack","Effect":"Allow","Action":"events:PutEvents",
+                 "Principal":{"AWS":["%s","arn:aws:iam::111122223333:user/b"]}}%s]}""";
+        String other = """
+                {"Sid":"other","Effect":"Allow","Principal":"*","Action":"events:PutRule"}""";
+        EventBus existingBus = bus(Instant.parse("2026-01-01T00:00:00Z"));
+        existingBus.setPolicy(statements.formatted("AIDAIOSFODNN7EXAMPLE", "," + other));
+        when(eventBridgeService.describeEventBus(BUS, REGION)).thenReturn(existingBus);
+
+        StackResource r = provisionExisting(Map.of(MANAGED_POLICY_ATTR,
+                statements.formatted("arn:aws:iam::111122223333:user/a", "")), props(false));
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        verify(eventBridgeService).putPermission(BUS, null, null, null, null, "{\"Statement\":[" + other + "]}",
+                REGION);
+    }
+
     /** The update that then drops the policy takes the statement of the skipped rollback off by this record. */
     @Test
     void theStatementOfASkippedRollbackStaysOnRecordWhereTheUpdateLeavesThePolicy() {
@@ -260,6 +286,27 @@ class EventBusProvisionOwnershipTest {
         assertEquals("CREATE_FAILED", r.getStatus());
         assertNull(r.getAttributes().get(ROLLBACK_OWNED_ATTR),
                 "a bus this stack no longer owns must not be deleted by rollback");
+    }
+
+    /**
+     * rollbackCreatedResources skips any resource whose physicalId is still null, so identity has to
+     * be recorded before the policy call — otherwise a malformed Policy leaves a live bus that
+     * rollback cannot find, and it leaks permanently.
+     */
+    @Test
+    void busIsRollbackDeletableWhenThePolicyCallFails() {
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), eq(REGION)))
+                .thenReturn(bus(Instant.parse("2026-01-01T00:00:00Z")));
+        doThrow(new AwsException("MalformedPolicyDocumentException", "bad policy", 400))
+                .when(eventBridgeService)
+                .putPermission(anyString(), any(), any(), any(), any(), anyString(), anyString());
+
+        StackResource r = provisioner.provision("OrdersBus", "AWS::Events::EventBus", props(true),
+                engine(), REGION, "000000000000", "my-stack", null, Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals(BUS, r.getPhysicalId(), "physicalId must be recorded before the policy call");
+        assertEquals("true", r.getAttributes().get(ROLLBACK_OWNED_ATTR));
     }
 
     @Test

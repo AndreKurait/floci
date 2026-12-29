@@ -2,11 +2,9 @@ package io.floci.aws.services.securityhub;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -30,17 +28,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 @ApplicationScoped
 public class SecurityHubFindingsService implements Resettable {
     private static final int MAX_FINDING_BYTES = 240 * 1024;
-    private static final int MAX_FILTERS = 10;
     private static final List<String> INVESTIGATION_FIELDS = List.of(
             "Note", "UserDefinedFields", "VerificationState", "Workflow");
     private static final List<String> PROVIDER_FIELDS = List.of(
@@ -57,29 +51,28 @@ public class SecurityHubFindingsService implements Resettable {
 
     private final AccountAwareStorageBackend<Map<String, ObjectNode>> findings;
     private final SecurityHubService securityHubService;
+    private final AutomationRuleService automationRuleService;
     private final RegionResolver regionResolver;
     private final SecurityHubEventPublisher events;
-    private final SecurityHubAutomationRulesService automationRules;
     private final Clock clock;
 
     @Inject
     public SecurityHubFindingsService(StorageFactory storageFactory, SecurityHubService securityHubService,
-                                      RegionResolver regionResolver, SecurityHubEventPublisher events,
-                                      SecurityHubAutomationRulesService automationRules, Clock clock) {
+                                      AutomationRuleService automationRuleService, RegionResolver regionResolver,
+                                      SecurityHubEventPublisher events, Clock clock) {
         this(storageFactory.createPartitioned("securityhub", "securityhub-findings.json",
                         new TypeReference<Map<String, Map<String, ObjectNode>>>() {}, ObjectNode.class, 32),
-                securityHubService, regionResolver, events, automationRules, clock);
+                securityHubService, automationRuleService, regionResolver, events, clock);
     }
 
     SecurityHubFindingsService(AccountAwareStorageBackend<Map<String, ObjectNode>> findings,
-                               SecurityHubService securityHubService, RegionResolver regionResolver,
-                               SecurityHubEventPublisher events, SecurityHubAutomationRulesService automationRules,
-                               Clock clock) {
+                               SecurityHubService securityHubService, AutomationRuleService automationRuleService,
+                               RegionResolver regionResolver, SecurityHubEventPublisher events, Clock clock) {
         this.findings = findings;
         this.securityHubService = securityHubService;
+        this.automationRuleService = automationRuleService;
         this.regionResolver = regionResolver;
         this.events = events;
-        this.automationRules = automationRules;
         this.clock = clock;
     }
 
@@ -96,7 +89,7 @@ public class SecurityHubFindingsService implements Resettable {
         List<String> changed = new ArrayList<>();
         int successCount = 0;
         boolean enabled = securityHubService.state(region).isEnabled();
-        List<ObjectNode> rules = automationRules.applying(region, accountId);
+        FindingRules rules = automationRuleService.findingRules(region);
         for (JsonNode candidate : requestedFindings) {
             String id = text(candidate, "Id");
             ImportError error = enabled ? validateFinding(candidate, region, accountId)
@@ -127,7 +120,10 @@ public class SecurityHubFindingsService implements Resettable {
                     continue;
                 }
                 addManagedFields(imported, previous, region);
-                stored.put(key, automated(imported, (ObjectNode) candidate, rules, region));
+                ObjectNode provided = rules.isEmpty() ? imported : asProvided(candidate, imported);
+                keepSetByCustomer(imported, previous);
+                rules.apply(provided, imported, clock.instant());
+                stored.put(key, imported);
                 seen.add(key);
                 changed.add(key);
             }
@@ -154,7 +150,7 @@ public class SecurityHubFindingsService implements Resettable {
         Map<String, Map<String, ObjectNode>> stored = new LinkedHashMap<>();
         visibleAccounts(region).forEach(account -> stored.put(account, stored(account, region)));
         boolean withinLimits = withinFindingLimits(request);
-        String now = clock.instant().truncatedTo(ChronoUnit.MILLIS).toString();
+        Instant now = clock.instant();
         List<JsonNode> processed = new ArrayList<>();
         List<UpdateFailure> failures = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -169,7 +165,7 @@ public class SecurityHubFindingsService implements Resettable {
                     : withinLimits ? null : UpdateError.INVALID;
             if (error == null) {
                 ObjectNode updated = updated(finding, request, now);
-                if (sizeOf(published(updated)) > MAX_FINDING_BYTES) {
+                if (updated == null) {
                     error = UpdateError.TOO_LARGE;
                 } else {
                     stored.get(account).put(key, updated);
@@ -186,44 +182,13 @@ public class SecurityHubFindingsService implements Resettable {
         return new UpdateResult(processed, failures);
     }
 
-    /**
-     * The finding with the updates of the automation rules that match it as its provider gives it, whatever was changed
-     * of it before, and with what Security Hub itself fills in.
-     */
-    private ObjectNode automated(ObjectNode finding, ObjectNode provided, List<ObjectNode> rules, String region) {
-        if (rules.isEmpty()) {
-            return finding;
-        }
-        ObjectNode original = provided.deepCopy();
-        original.set("ProductName", finding.get("ProductName")).set("CompanyName", finding.get("CompanyName"));
-        addManagedFields(original, null, region);
-        if (text(provided.get("Workflow"), "Status") != null) {
-            original.set("Workflow", provided.get("Workflow"));
-        }
-        Instant now = clock.instant();
-        ObjectNode automated = finding;
-        for (ObjectNode rule : rules) {
-            if (!SecurityHubFindingFilters.matching(rule.path("Criteria"), now, true).test(original)) {
-                continue;
-            }
-            for (JsonNode action : rule.path("Actions")) {
-                ObjectNode updated = updated(automated, action.path("FindingFieldsUpdate"),
-                        now.truncatedTo(ChronoUnit.MILLIS).toString());
-                automated = sizeOf(published(updated)) > MAX_FINDING_BYTES ? automated : updated;
-            }
-            if (rule.path("IsTerminal").booleanValue(false)) {
-                break;
-            }
-        }
-        return automated;
-    }
-
     /** Whether an update of findings, a request's or an automation rule's, gives any attribute a value. */
     static boolean updatesFindings(JsonNode update) {
         return UPDATED_FIELDS.stream().anyMatch(field -> gives(field, update.path(field)));
     }
 
-    private static ObjectNode updated(ObjectNode finding, JsonNode request, String now) {
+    /** The finding with what an update gives, null when that makes it larger than a finding can be. */
+    static ObjectNode updated(ObjectNode finding, JsonNode request, Instant now) {
         ObjectNode updated = finding.deepCopy();
         Set<String> set = setByCustomer(finding);
         for (String field : UPDATED_FIELDS) {
@@ -233,7 +198,8 @@ public class SecurityHubFindingsService implements Resettable {
             }
             switch (field) {
                 case "Note" -> updated.putObject(field).put("Text", text(value, "Text"))
-                        .put("UpdatedBy", text(value, "UpdatedBy")).put("UpdatedAt", now);
+                        .put("UpdatedBy", text(value, "UpdatedBy"))
+                        .put("UpdatedAt", now.truncatedTo(ChronoUnit.MILLIS).toString());
                 case "Severity" -> updated.set(field, updatedSeverity(finding.path(field), value));
                 case "Workflow" -> updated.putObject(field).set("Status", value.get("Status"));
                 default -> updated.set(field, value.deepCopy());
@@ -243,7 +209,7 @@ public class SecurityHubFindingsService implements Resettable {
             }
         }
         rememberSetByCustomer(updated, set);
-        return updated;
+        return sizeOf(published(updated)) > MAX_FINDING_BYTES ? null : updated;
     }
 
     /**
@@ -341,57 +307,26 @@ public class SecurityHubFindingsService implements Resettable {
             throw invalid("GetFindings request must be a JSON object.");
         }
         SecurityHubRequestShapes.check("GetFindings", request);
-        JsonNode filters = request.path("Filters");
-        Predicate<JsonNode> matching = matching(filters);
+        FindingFilters filters = FindingFilters.of(request.get("Filters"), FindingFilters.Use.GET_FINDINGS);
         JsonNode criteria = request.path("SortCriteria");
-        Comparator<JsonNode> order = SecurityHubFindingFilters.order(criteria)
-                .thenComparing(SecurityHubFindingsService::keyOf);
-        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
-        String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-        if (nextToken != null && nextToken.isEmpty()) {
-            throw invalid("NextToken is invalid.");
-        }
-        String accountId = regionResolver.getAccountId();
-        List<ObjectNode> matches = visibleFindings(region).filter(matching).sorted(order).toList();
-        int pageSize = maxResults == null ? 100 : maxResults;
-        String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters, criteria);
-        Function<String, AwsException> badToken = token -> invalid("NextToken is invalid.");
+        Comparator<JsonNode> order = FindingFilters.order(criteria).thenComparing(SecurityHubFindingsService::keyOf);
+        List<ObjectNode> matching = matching(region, filters).stream().sorted(order).toList();
+        String scope = "GetFindings:" + regionResolver.getAccountId() + ":" + region + filters.scope();
         if (criteria.isEmpty()) {
-            PaginatedResult<ObjectNode> page = Pagination.paginate(matches, SecurityHubFindingsService::keyOf, pageSize,
-                    nextToken, namespace, badToken);
-            return new PaginatedResult<>(page.items().stream().map(SecurityHubFindingsService::published).toList(),
-                    page.nextToken());
+            return SecurityHubPages.page(matching, SecurityHubFindingsService::keyOf, request, scope);
         }
         // Its key doesn't say where a finding stands in this order, so the next page starts at the place after the last.
-        PaginatedResult<Integer> page = Pagination.paginate(IntStream.range(0, matches.size()).boxed().toList(),
-                "%08d"::formatted, pageSize, nextToken, namespace, badToken);
-        return new PaginatedResult<>(page.items().stream().map(place -> published(matches.get(place))).toList(),
-                page.nextToken());
+        PaginatedResult<Integer> page = SecurityHubPages.page(IntStream.range(0, matching.size()).boxed().toList(),
+                "%08d"::formatted, request, scope + criteria);
+        return new PaginatedResult<>(page.items().stream().map(matching::get).toList(), page.nextToken());
     }
 
-    /** What chooses the findings that a request's or an insight's filters match, once they are known to be valid. */
-    Predicate<JsonNode> matching(JsonNode filters) {
-        if (filters.size() > MAX_FILTERS) {
-            throw invalid("Filters must contain at most " + MAX_FILTERS + " finding attributes.");
-        }
-        return SecurityHubFindingFilters.matching(filters, clock.instant(), false);
-    }
-
-    /**
-     * How many of the findings the caller sees that {@code filters} match have each value of {@code attribute}, a
-     * finding counting once for each of its different values.
-     */
-    synchronized Map<String, Integer> count(String region, JsonNode filters, String attribute) {
-        Map<String, Integer> counts = new TreeMap<>();
-        visibleFindings(region).filter(matching(filters))
-                .flatMap(finding -> SecurityHubFindingFilters.groups(finding, attribute).stream())
-                .forEach(value -> counts.merge(value, 1, Integer::sum));
-        return counts;
-    }
-
-    private Stream<ObjectNode> visibleFindings(String region) {
-        return visibleAccounts(region).stream().flatMap(account -> findings.getForAccount(account, region).stream())
-                .flatMap(stored -> stored.values().stream());
+    /** The findings the request's account sees in the Region that meet {@code filters}, as they are given out. */
+    synchronized List<ObjectNode> matching(String region, FindingFilters filters) {
+        Instant now = clock.instant();
+        return visibleAccounts(region).stream()
+                .flatMap(account -> findings.getForAccount(account, region).orElseGet(Map::of).values().stream())
+                .filter(finding -> filters.matches(finding, now)).map(SecurityHubFindingsService::published).toList();
     }
 
     private ImportError validateFinding(JsonNode finding, String region, String accountId) {
@@ -548,6 +483,9 @@ public class SecurityHubFindingsService implements Resettable {
         if (previous == null || needsReviewAgain(previous, imported)) {
             imported.putObject("Workflow").put("Status", "NEW");
         }
+    }
+
+    private static void keepSetByCustomer(ObjectNode imported, ObjectNode previous) {
         if (previous != null) {
             Set<String> set = setByCustomer(previous);
             set.forEach(field -> imported.set(field, previous.get(field).deepCopy()));
@@ -566,7 +504,24 @@ public class SecurityHubFindingsService implements Resettable {
                 .contains(previous.path("Workflow").path("Status").stringValue(""));
     }
 
-    private static void normalizeSeverity(ObjectNode severity) {
+    /**
+     * The finding automation rules look at: {@code imported} without what users or rules made of it before, and with
+     * the workflow status {@code NEW} when its provider gives none.
+     */
+    private static ObjectNode asProvided(JsonNode candidate, ObjectNode imported) {
+        ObjectNode provided = imported.deepCopy();
+        provided.putObject("Workflow").put("Status", "NEW");
+        for (String field : INVESTIGATION_FIELDS) {
+            if (candidate.hasNonNull(field)) {
+                provided.set(field, candidate.get(field));
+            } else if (!"Workflow".equals(field)) {
+                provided.remove(field);
+            }
+        }
+        return provided;
+    }
+
+    static void normalizeSeverity(ObjectNode severity) {
         if (!severity.has("Normalized")) {
             int normalized = switch (JsonNodes.asText(severity.path("Label"))) {
                 case "INFORMATIONAL" -> 0;
@@ -585,13 +540,6 @@ public class SecurityHubFindingsService implements Resettable {
                     : normalized < 70 ? "MEDIUM" : normalized < 90 ? "HIGH" : "CRITICAL";
             severity.put("Label", label);
         }
-    }
-
-    private static String scopeDigest(String accountId, String region, JsonNode filters, JsonNode criteria) {
-        Map<String, String> attributes = new TreeMap<>();
-        filters.properties().forEach(filter -> attributes.put(filter.getKey(), filter.getValue().toString()));
-        return Base64Url.encode(Digests.sha256((accountId + ':' + region + ':' + attributes + criteria)
-                .getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String keyOf(JsonNode finding) {

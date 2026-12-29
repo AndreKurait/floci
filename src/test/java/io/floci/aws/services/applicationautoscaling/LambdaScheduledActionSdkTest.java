@@ -1,265 +1,238 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import io.floci.aws.core.common.AwsArnUtils.Arn;
-import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.SdkWireCapture;
+import io.floci.aws.testing.AwsSdkErrors;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.aws.testing.TestAccount;
+import io.floci.aws.testing.ZipFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTarget;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalingActivity;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScheduledAction;
 import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.GetFunctionResponse;
 import software.amazon.awssdk.services.lambda.model.GetProvisionedConcurrencyConfigResponse;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
-import software.amazon.awssdk.services.lambda.model.LambdaException;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import static io.floci.aws.services.applicationautoscaling.ScheduledActionFixtures.schedule;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Public SDK calls drive the real background scheduler and Docker Lambda pool. */
 @QuarkusTest
 @Timeout(420)
 class LambdaScheduledActionSdkTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String ACCOUNT = "815670000061";
     private static final String DIMENSION = "lambda:function:ProvisionedConcurrency";
+    private static final String FUNCTION = "scheduled";
+    private static final String CODE = """
+            import os
+            def handler(event, context):
+                return {'initialization': os.environ.get('AWS_LAMBDA_INITIALIZATION_TYPE'),
+                        'version': context.function_version}
+            """;
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    @RegisterExtension
+    final TestAccount otherAccount = new TestAccount();
+    private final List<Scope> scopes = new ArrayList<>();
+
+    /** The containers of a function go with it. */
+    @AfterEach
+    void deleteFunctions() {
+        scopes.forEach(scope -> scope.lambda.deleteFunction(b -> b.functionName(FUNCTION)));
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void scheduledBoundsInitializeAndRemoveAliasOrVersionCapacity(boolean alias) {
-        try (Owned owned = new Owned("bounds-" + alias, ACCOUNT, Region.US_EAST_1, null)) {
-            owned.create(alias);
-            owned.register(false);
-            ScalableTarget target = owned.target();
-            ScheduledAction original = owned.put("out", 1, null);
-            owned.awaitActivity("out");
-            owned.assertReady();
-            owned.invoke();
-            owned.assertBounds(1, 1);
-            owned.assertActionIdentity(original);
+        Scope scope = scope(account, Region.US_EAST_1, alias);
+        scope.register(false);
+        ScalableTarget target = scope.target();
+        ScheduledAction original = scope.put("out", 1, null);
+        scope.awaitActivity("out");
+        scope.assertReady();
+        scope.invoke();
+        scope.assertBounds(1, 1);
+        scope.assertActionIdentity(original);
 
-            owned.put("minimum", 0, null);
-            owned.awaitActivity("minimum");
-            owned.assertBounds(0, 1);
-            owned.assertReady();
-            owned.put("in", null, 0);
-            owned.awaitActivity("in");
-            owned.awaitCapacityAbsent();
-            owned.assertBounds(0, 0);
-            assertEquals(target.scalableTargetARN(), owned.target().scalableTargetARN());
-            assertEquals(target.creationTime(), owned.target().creationTime());
-            owned.assertFunctionIdentity();
-        }
+        scope.put("minimum", 0, null);
+        scope.awaitActivity("minimum");
+        scope.assertBounds(0, 1);
+        scope.assertReady();
+        scope.put("in", null, 0);
+        scope.awaitActivity("in");
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(scope::assertCapacityAbsent);
+        scope.assertBounds(0, 0);
+        assertEquals(target.scalableTargetARN(), scope.target().scalableTargetARN());
+        assertEquals(target.creationTime(), scope.target().creationTime());
+        scope.assertFunctionUnchanged();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void suspendedOccurrenceRequiresExplicitReschedule(boolean alias) {
-        try (Owned owned = new Owned("suspended-" + alias, ACCOUNT, Region.US_EAST_1, null)) {
-            owned.create(alias);
-            owned.register(true);
-            ScheduledAction original = owned.put("suspended", 1, 1);
-            owned.waitPast(owned.deadline);
-            assertTrue(owned.activities().isEmpty());
-            owned.assertBounds(0, 1);
-            owned.assertCapacityAbsent();
-            owned.scaling.registerScalableTarget(b -> b.serviceNamespace("lambda").resourceId(owned.resource)
-                    .scalableDimension(DIMENSION).suspendedState(s -> s.scheduledScalingSuspended(false)
-                            .dynamicScalingInSuspended(true).dynamicScalingOutSuspended(true)));
-            owned.assertCapacityAbsent();
-            owned.deadline = Instant.now().plusSeconds(3);
-            owned.scaling.putScheduledAction(b -> b.serviceNamespace("lambda").resourceId(owned.resource)
-                    .scalableDimension(DIMENSION).scheduledActionName("suspended").schedule(schedule(owned.deadline)));
-            owned.awaitActivity("suspended");
-            owned.assertReady();
-            owned.assertBounds(1, 1);
-            owned.assertActionIdentity(original);
-            owned.invoke();
-        }
+        Scope scope = scope(account, Region.US_EAST_1, alias);
+        scope.register(true);
+        ScheduledAction original = scope.put("suspended", 1, 1);
+        scope.waitPastDeadline();
+        assertTrue(scope.activities().isEmpty());
+        scope.assertBounds(0, 1);
+        scope.assertCapacityAbsent();
+        scope.scaling.registerScalableTarget(b -> b.serviceNamespace("lambda").resourceId(scope.resource)
+                .scalableDimension(DIMENSION).suspendedState(s -> s.scheduledScalingSuspended(false)
+                        .dynamicScalingInSuspended(true).dynamicScalingOutSuspended(true)));
+        scope.assertCapacityAbsent();
+        scope.deadline = Instant.now().plusSeconds(3);
+        scope.scaling.putScheduledAction(b -> b.serviceNamespace("lambda").resourceId(scope.resource)
+                .scalableDimension(DIMENSION).scheduledActionName("suspended").schedule(schedule(scope.deadline)));
+        scope.awaitActivity("suspended");
+        scope.assertReady();
+        scope.assertBounds(1, 1);
+        scope.assertActionIdentity(original);
+        scope.invoke();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void cancellationAndDeregistrationPreserveNativeCapacity(boolean alias) {
-        try (Owned owned = new Owned("cancel-" + alias, ACCOUNT, Region.US_EAST_1, null)) {
-            owned.create(alias);
-            owned.lambda.putProvisionedConcurrencyConfig(b -> b.functionName(owned.function)
-                    .qualifier(owned.qualifier).provisionedConcurrentExecutions(1));
-            owned.assertReady();
-            owned.register(false);
-            owned.put("cancel", 0, 0);
-            owned.scaling.deleteScheduledAction(b -> b.serviceNamespace("lambda").resourceId(owned.resource)
-                    .scalableDimension(DIMENSION).scheduledActionName("cancel"));
-            owned.waitPast(owned.deadline);
-            assertTrue(owned.actions().isEmpty());
-            assertTrue(owned.activities().isEmpty());
-            owned.assertReady();
-            owned.put("deregister", 0, 0);
-            owned.deregister();
-            owned.waitPast(owned.deadline);
-            owned.assertTargetAbsent();
-            assertTrue(owned.actions().isEmpty());
-            owned.assertReady();
-            owned.invoke();
-        }
+        Scope scope = scope(account, Region.US_EAST_1, alias);
+        scope.lambda.putProvisionedConcurrencyConfig(b -> b.functionName(FUNCTION)
+                .qualifier(scope.qualifier).provisionedConcurrentExecutions(1));
+        scope.assertReady();
+        scope.register(false);
+        scope.put("cancel", 0, 0);
+        scope.scaling.deleteScheduledAction(b -> b.serviceNamespace("lambda").resourceId(scope.resource)
+                .scalableDimension(DIMENSION).scheduledActionName("cancel"));
+        scope.waitPastDeadline();
+        assertTrue(scope.actions().isEmpty());
+        assertTrue(scope.activities().isEmpty());
+        scope.assertReady();
+        scope.put("deregister", 0, 0);
+        scope.scaling.deregisterScalableTarget(b -> b.serviceNamespace("lambda").resourceId(scope.resource)
+                .scalableDimension(DIMENSION));
+        assertTrue(scope.actions().isEmpty());
+        scope.waitPastDeadline();
+        assertTrue(scope.targets().isEmpty());
+        assertTrue(scope.actions().isEmpty());
+        scope.assertReady();
+        scope.invoke();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void backgroundSchedulingUsesTheTargetAccountAndRegion(boolean alias) {
-        try (Owned owner = new Owned("isolation-owner-" + alias, ACCOUNT, Region.US_EAST_1, null);
-             Owned account = new Owned("isolation-account-" + alias, "815670000062", Region.US_EAST_1, owner.function);
-             Owned region = new Owned("isolation-region-" + alias, ACCOUNT, Region.US_WEST_2, owner.function)) {
-            for (Owned owned : List.of(owner, account, region)) {
-                owned.create(alias);
-                owned.register(false);
-                owned.assertCapacityAbsent();
-            }
-            assertEquals(owner.resource, account.resource);
-            assertEquals(owner.resource, region.resource);
-            owner.put("owner-only", 1, 1);
-            owner.awaitActivity("owner-only");
-            owner.assertReady();
-            owner.invoke();
-            for (Owned other : List.of(account, region)) {
-                assertTrue(other.actions().isEmpty());
-                assertTrue(other.activities().isEmpty());
-                other.assertBounds(0, 1);
-                other.assertCapacityAbsent();
-                other.assertFunctionIdentity();
-            }
+        Scope owner = scope(account, Region.US_EAST_1, alias);
+        List<Scope> others = List.of(scope(otherAccount, Region.US_EAST_1, alias),
+                scope(account, Region.US_WEST_2, alias));
+        for (Scope scope : scopes) {
+            scope.register(false);
+            scope.assertCapacityAbsent();
+            assertEquals(owner.resource, scope.resource);
+        }
+        owner.put("owner-only", 1, 1);
+        owner.awaitActivity("owner-only");
+        owner.assertReady();
+        owner.invoke();
+        for (Scope other : others) {
+            assertTrue(other.actions().isEmpty());
+            assertTrue(other.activities().isEmpty());
+            other.assertBounds(0, 1);
+            other.assertCapacityAbsent();
+            other.assertFunctionUnchanged();
         }
     }
 
-    private static final class Owned implements AutoCloseable {
-        private final String marker = "lambda-aas-" + UUID.randomUUID().toString().replace("-", "");
-        private final String role = marker + "-role";
-        private final SdkWireCapture wire = new SdkWireCapture(1_048_576).limit(10000);
-        private final String caseName;
-        private final String account;
-        private final Region region;
-        private final String function;
+    private Scope scope(TestAccount owner, Region region, boolean alias) {
+        Scope scope = new Scope(owner, region, alias);
+        scopes.add(scope);
+        return scope;
+    }
+
+    /** The function with a version, and an alias of it if wanted, in one Region of an account. */
+    private static final class Scope {
         private final ApplicationAutoScalingClient scaling;
         private final LambdaClient lambda;
-        private final IamClient iam;
-        private String version;
-        private String qualifier;
-        private String resource;
-        private String roleId;
-        private boolean roleAttempted;
-        private boolean functionAttempted;
-        private boolean targetAttempted;
+        private final String scopeOfArns;
+        private final String version;
+        private final String qualifier;
+        private final String resource;
+        private final List<Object> function;
         private Instant deadline;
 
-        private Owned(String caseName, String account, Region region, String function) {
-            this.caseName = caseName;
-            this.account = account;
-            this.region = region;
-            this.function = function == null ? marker : function;
-            scaling = AwsTestClients.create(ApplicationAutoScalingClient.builder().overrideConfiguration(c ->
-                    c.apiCallTimeout(Duration.ofSeconds(20)).apiCallAttemptTimeout(Duration.ofSeconds(15))
-                            .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)), account, region);
-            lambda = AwsTestClients.create(LambdaClient.builder().overrideConfiguration(c ->
-                    c.apiCallTimeout(Duration.ofSeconds(90)).apiCallAttemptTimeout(Duration.ofSeconds(80))
-                            .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)), account, region);
-            iam = AwsTestClients.create(IamClient.builder().overrideConfiguration(c ->
-                    c.apiCallTimeout(Duration.ofSeconds(20)).apiCallAttemptTimeout(Duration.ofSeconds(15))
-                            .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)), account, region);
-        }
-
-        private void create(boolean alias) {
-            missing(assertThrows(IamException.class, () -> iam.getRole(b -> b.roleName(role))), "NoSuchEntity");
-            roleAttempted = true;
-            roleId = iam.createRole(b -> b.roleName(role).path("/" + marker + "/")
-                    .tags(t -> t.key("fixture").value(marker)).assumeRolePolicyDocument("""
-                            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                            "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}
-                            """)).role().roleId();
-            missing(assertThrows(LambdaException.class, () -> lambda.getFunction(b -> b.functionName(function))),
-                    "ResourceNotFoundException");
-            functionAttempted = true;
-            lambda.createFunction(b -> b.functionName(function).runtime("python3.12").handler("index.handler")
-                    .role(roleArn()).memorySize(128).timeout(10).tags(Map.of("fixture", marker))
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(code()))));
-            version = lambda.publishVersion(b -> b.functionName(function)).version();
-            assertTrue(version.matches("[1-9][0-9]*"));
+        private Scope(TestAccount owner, Region region, boolean alias) {
+            scaling = owner.client(ApplicationAutoScalingClient.builder(), region);
+            lambda = owner.client(LambdaClient.builder(), region);
+            scopeOfArns = ":" + region.id() + ":" + owner.id() + ":";
+            String role = owner.client(IamClient.builder(), region).createRole(b -> b
+                    .roleName(FUNCTION + "-" + region.id())
+                    .assumeRolePolicyDocument(IamTestPolicies.LAMBDA_TRUST_POLICY)).role().arn();
+            lambda.createFunction(b -> b.functionName(FUNCTION).runtime("python3.12").handler("index.handler")
+                    .role(role).memorySize(128).timeout(10).tags(Map.of("fixture", "scheduled"))
+                    .code(code -> code.zipFile(SdkBytes.fromByteArray(ZipFixtures.zipOf("index.py", CODE)))));
+            version = lambda.publishVersion(b -> b.functionName(FUNCTION)).version();
             qualifier = alias ? "live" : version;
-            resource = "function:" + function + ":" + qualifier;
+            resource = "function:" + FUNCTION + ":" + qualifier;
             if (alias) {
-                lambda.createAlias(b -> b.functionName(function).name(qualifier).functionVersion(version));
+                lambda.createAlias(b -> b.functionName(FUNCTION).name(qualifier).functionVersion(version));
             }
-            assertFunctionIdentity();
+            function = function();
         }
 
-        private String roleArn() {
-            return Arn.global(AwsRegions.partitionFor(region.id()), "iam", account,
-                    "role/" + marker + "/" + role).toString();
+        /** What says which function, role and version it is. */
+        private List<Object> function() {
+            GetFunctionResponse latest = lambda.getFunction(b -> b.functionName(FUNCTION));
+            return List.of(latest.configuration().functionArn(), latest.configuration().role(), latest.tags(),
+                    lambda.getFunction(b -> b.functionName(FUNCTION).qualifier(qualifier)).configuration().version());
         }
 
-        private String functionArn() {
-            return Arn.of("lambda", region.id(), account, "function:" + function).toString();
-        }
-
-        private void assertFunctionIdentity() {
-            assertEquals(functionArn(), lambda.getFunction(b -> b.functionName(function)).configuration().functionArn());
-            assertEquals(marker, lambda.getFunction(b -> b.functionName(function)).tags().get("fixture"));
-            assertEquals(roleArn(), lambda.getFunction(b -> b.functionName(function)).configuration().role());
-            assertEquals(version, lambda.getFunction(b -> b.functionName(function).qualifier(version)).configuration().version());
-            if ("live".equals(qualifier)) {
-                assertEquals(version, lambda.getAlias(b -> b.functionName(function).name(qualifier)).functionVersion());
-            }
+        private void assertFunctionUnchanged() {
+            assertEquals(function, function());
         }
 
         private void register(boolean suspended) {
-            assertTargetAbsent();
-            targetAttempted = true;
             scaling.registerScalableTarget(b -> b.serviceNamespace("lambda").resourceId(resource)
                     .scalableDimension(DIMENSION).minCapacity(0).maxCapacity(1)
-                    .tags(Map.of("fixture", marker)).suspendedState(s -> s.scheduledScalingSuspended(suspended)));
-            assertEquals(marker, scaling.listTagsForResource(b -> b.resourceARN(target().scalableTargetARN())).tags().get("fixture"));
+                    .tags(Map.of("fixture", "target")).suspendedState(s -> s.scheduledScalingSuspended(suspended)));
+            assertEquals("target", scaling.listTagsForResource(b -> b.resourceARN(target().scalableTargetARN()))
+                    .tags().get("fixture"));
+        }
+
+        private List<ScalableTarget> targets() {
+            return scaling.describeScalableTargets(b -> b.serviceNamespace("lambda")
+                    .resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets();
         }
 
         private ScalableTarget target() {
-            List<ScalableTarget> targets = scaling.describeScalableTargets(b -> b.serviceNamespace("lambda")
-                    .resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets();
+            List<ScalableTarget> targets = targets();
             assertEquals(1, targets.size());
             ScalableTarget target = targets.getFirst();
             assertEquals(resource, target.resourceId());
             assertEquals(DIMENSION, target.scalableDimensionAsString());
             assertEquals("lambda", target.serviceNamespaceAsString());
-            assertTrue(target.scalableTargetARN().contains(":" + region.id() + ":" + account + ":"));
+            assertTrue(target.scalableTargetARN().contains(scopeOfArns));
             return target;
-        }
-
-        private void assertTargetAbsent() {
-            assertTrue(scaling.describeScalableTargets(b -> b.serviceNamespace("lambda")
-                    .resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets().isEmpty());
         }
 
         private void assertBounds(int min, int max) {
@@ -272,14 +245,14 @@ class LambdaScheduledActionSdkTest {
             scaling.putScheduledAction(b -> b.serviceNamespace("lambda").resourceId(resource)
                     .scalableDimension(DIMENSION).scheduledActionName(name).schedule(schedule(deadline)).timezone("UTC")
                     .scalableTargetAction(a -> a.minCapacity(min).maxCapacity(max)));
-            ScheduledAction action = actions().stream().filter(a -> name.equals(a.scheduledActionName())).findFirst().orElseThrow();
+            ScheduledAction action = action(name);
             assertEquals(schedule(deadline), action.schedule());
             assertEquals(min, action.scalableTargetAction().minCapacity());
             assertEquals(max, action.scalableTargetAction().maxCapacity());
             assertEquals(resource, action.resourceId());
             assertEquals(DIMENSION, action.scalableDimensionAsString());
             assertNotNull(action.creationTime());
-            assertTrue(action.scheduledActionARN().contains(":" + region.id() + ":" + account + ":"));
+            assertTrue(action.scheduledActionARN().contains(scopeOfArns));
             return action;
         }
 
@@ -288,9 +261,12 @@ class LambdaScheduledActionSdkTest {
                     .scalableDimension(DIMENSION)).scheduledActions();
         }
 
+        private ScheduledAction action(String name) {
+            return actions().stream().filter(a -> name.equals(a.scheduledActionName())).findFirst().orElseThrow();
+        }
+
         private void assertActionIdentity(ScheduledAction original) {
-            ScheduledAction current = actions().stream().filter(a -> original.scheduledActionName().equals(a.scheduledActionName()))
-                    .findFirst().orElseThrow();
+            ScheduledAction current = action(original.scheduledActionName());
             assertEquals(original.scheduledActionARN(), current.scheduledActionARN());
             assertEquals(original.creationTime(), current.creationTime());
             assertEquals(original.resourceId(), current.resourceId());
@@ -303,187 +279,48 @@ class LambdaScheduledActionSdkTest {
         }
 
         private void awaitActivity(String name) {
-            long until = System.nanoTime() + Duration.ofSeconds(40).toNanos();
-            while (System.nanoTime() < until) {
-                List<ScalingActivity> matching = activities().stream().filter(a -> ("scheduled action " + name).equals(a.cause())).toList();
-                if (!matching.isEmpty()) {
-                    assertEquals(1, matching.size());
-                    ScalingActivity activity = matching.getFirst();
-                    assertEquals("Successful", activity.statusCodeAsString(), activity.toString());
-                    assertEquals(resource, activity.resourceId());
-                    assertEquals(DIMENSION, activity.scalableDimensionAsString());
-                    assertNotNull(activity.startTime());
-                    assertNotNull(activity.endTime());
-                    return;
-                }
-                pause();
-            }
-            throw new AssertionError("No successful background activity for " + name);
+            List<ScalingActivity> matching = await().atMost(Duration.ofSeconds(40)).until(() -> activities().stream()
+                    .filter(a -> ("scheduled action " + name).equals(a.cause())).toList(), found -> !found.isEmpty());
+            assertEquals(1, matching.size());
+            ScalingActivity activity = matching.getFirst();
+            assertEquals("Successful", activity.statusCodeAsString(), activity.toString());
+            assertEquals(resource, activity.resourceId());
+            assertEquals(DIMENSION, activity.scalableDimensionAsString());
+            assertNotNull(activity.startTime());
+            assertNotNull(activity.endTime());
+        }
+
+        private GetProvisionedConcurrencyConfigResponse capacity() {
+            return lambda.getProvisionedConcurrencyConfig(b -> b.functionName(FUNCTION).qualifier(qualifier));
         }
 
         private void assertReady() {
-            long until = System.nanoTime() + Duration.ofSeconds(90).toNanos();
-            while (System.nanoTime() < until) {
-                GetProvisionedConcurrencyConfigResponse response = lambda.getProvisionedConcurrencyConfig(
-                        b -> b.functionName(function).qualifier(qualifier));
-                assertEquals(1, response.requestedProvisionedConcurrentExecutions());
-                assertNotEquals("FAILED", response.statusAsString(), response.toString());
-                if ("READY".equals(response.statusAsString())) {
-                    assertEquals(1, response.allocatedProvisionedConcurrentExecutions());
-                    return;
-                }
-                pause();
-            }
-            throw new AssertionError("Owned provisioned capacity did not become READY");
+            GetProvisionedConcurrencyConfigResponse ready = await().atMost(Duration.ofSeconds(90)).until(() -> {
+                GetProvisionedConcurrencyConfigResponse current = capacity();
+                assertEquals(1, current.requestedProvisionedConcurrentExecutions());
+                assertNotEquals("FAILED", current.statusAsString(), current.toString());
+                return current;
+            }, current -> "READY".equals(current.statusAsString()));
+            assertEquals(1, ready.allocatedProvisionedConcurrentExecutions());
         }
 
         private void assertCapacityAbsent() {
-            missing(assertThrows(LambdaException.class, () -> lambda.getProvisionedConcurrencyConfig(
-                    b -> b.functionName(function).qualifier(qualifier))), "ProvisionedConcurrencyConfigNotFoundException");
-        }
-
-        private void awaitCapacityAbsent() {
-            long until = System.nanoTime() + Duration.ofSeconds(90).toNanos();
-            while (System.nanoTime() < until) {
-                try {
-                    lambda.getProvisionedConcurrencyConfig(b -> b.functionName(function).qualifier(qualifier));
-                } catch (LambdaException absent) {
-                    missing(absent, "ProvisionedConcurrencyConfigNotFoundException");
-                    return;
-                }
-                pause();
-            }
-            throw new AssertionError("Owned allocation remained after zero-capacity schedule");
+            AwsSdkErrors.assertAwsError("ProvisionedConcurrencyConfigNotFoundException", 404, this::capacity);
         }
 
         private void invoke() {
-            InvokeResponse response = lambda.invoke(b -> b.functionName(function).qualifier(qualifier)
+            InvokeResponse response = lambda.invoke(b -> b.functionName(FUNCTION).qualifier(qualifier)
                     .payload(SdkBytes.fromUtf8String("{}")));
             assertEquals(200, response.statusCode());
             assertNull(response.functionError());
             assertEquals(version, response.executedVersion());
-            try {
-                JsonNode value = MAPPER.readTree(response.payload().asByteArray());
-                assertEquals("provisioned-concurrency", value.path("initialization").asText());
-                assertEquals(version, value.path("version").asText());
-            } catch (JacksonException failure) {
-                throw new UncheckedIOException(new IOException(failure));
-            }
+            JsonNode value = MAPPER.readTree(response.payload().asByteArray());
+            assertEquals("provisioned-concurrency", value.path("initialization").asString());
+            assertEquals(version, value.path("version").asString());
         }
 
-        private void waitPast(Instant at) {
-            long until = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-            while (Instant.now().isBefore(at.plusSeconds(2))) {
-                assertTrue(System.nanoTime() < until, "Local scheduler wait exceeded deadline");
-                pause();
-            }
-        }
-
-        private void deregister() {
-            scaling.deregisterScalableTarget(b -> b.serviceNamespace("lambda").resourceId(resource).scalableDimension(DIMENSION));
-            assertTargetAbsent();
-            assertTrue(actions().isEmpty());
-        }
-
-        @Override
-        public void close() {
-            IllegalStateException failures = new IllegalStateException("Owned scheduled Lambda cleanup failed: " + caseName);
-            if (targetAttempted) {
-                cleanup(() -> {
-                    List<ScalableTarget> targets = scaling.describeScalableTargets(b -> b.serviceNamespace("lambda")
-                            .resourceIds(resource).scalableDimension(DIMENSION)).scalableTargets();
-                    if (!targets.isEmpty()) {
-                        assertEquals(marker, scaling.listTagsForResource(b -> b.resourceARN(target().scalableTargetARN())).tags().get("fixture"));
-                        deregister();
-                    }
-                    assertTargetAbsent();
-                    assertTrue(actions().isEmpty());
-                }, failures);
-            }
-            if (functionAttempted) {
-                cleanup(() -> {
-                    try {
-                        assertEquals(marker, lambda.getFunction(b -> b.functionName(function)).tags().get("fixture"));
-                        assertEquals(functionArn(), lambda.getFunction(b -> b.functionName(function)).configuration().functionArn());
-                        assertEquals(roleArn(), lambda.getFunction(b -> b.functionName(function)).configuration().role());
-                        lambda.deleteFunction(b -> b.functionName(function));
-                    } catch (LambdaException absent) {
-                        missing(absent, "ResourceNotFoundException");
-                    }
-                    missing(assertThrows(LambdaException.class, () -> lambda.getFunction(b -> b.functionName(function))),
-                            "ResourceNotFoundException");
-                    if (qualifier != null) {
-                        missing(assertThrows(LambdaException.class, () -> lambda.getProvisionedConcurrencyConfig(
-                                b -> b.functionName(function).qualifier(qualifier))), "ResourceNotFoundException");
-                    }
-                }, failures);
-            }
-            if (roleAttempted) {
-                cleanup(() -> {
-                    try {
-                        assertEquals(roleArn(), iam.getRole(b -> b.roleName(role)).role().arn());
-                        assertEquals("/" + marker + "/", iam.getRole(b -> b.roleName(role)).role().path());
-                        if (roleId != null) {
-                            assertEquals(roleId, iam.getRole(b -> b.roleName(role)).role().roleId());
-                        }
-                        iam.deleteRole(b -> b.roleName(role));
-                    } catch (IamException absent) {
-                        missing(absent, "NoSuchEntity");
-                    }
-                    missing(assertThrows(IamException.class, () -> iam.getRole(b -> b.roleName(role))), "NoSuchEntity");
-                }, failures);
-            }
-            cleanup(scaling::close, failures);
-            cleanup(lambda::close, failures);
-            cleanup(iam::close, failures);
-            cleanup(() -> wire.save(Path.of(System.getProperty("audit.lambda.scheduled.directory",
-                    "target/lambda-scheduled-wire"), marker + ".json"),
-                    Map.of("case", caseName, "marker", marker,
-                            "cleanupComplete", failures.getSuppressed().length == 0)), failures);
-            if (failures.getSuppressed().length > 0) {
-                throw failures;
-            }
-        }
-    }
-
-    private static byte[] code() {
-        try (ByteArrayOutputStream bytes = new ByteArrayOutputStream(); ZipOutputStream zip = new ZipOutputStream(bytes)) {
-            zip.putNextEntry(new ZipEntry("index.py"));
-            zip.write("""
-                    import os
-                    def handler(event, context):
-                        return {'initialization': os.environ.get('AWS_LAMBDA_INITIALIZATION_TYPE'),
-                                'version': context.function_version}
-                    """.getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
-            zip.finish();
-            return bytes.toByteArray();
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
-        }
-    }
-
-    private static void missing(AwsServiceException failure, String code) {
-        assertEquals(404, failure.statusCode());
-        assertEquals(code, failure.awsErrorDetails().errorCode());
-    }
-
-    private static void cleanup(Runnable action, IllegalStateException failures) {
-        try {
-            action.run();
-        } catch (RuntimeException | Error failure) {
-            if (failure != failures) {
-                failures.addSuppressed(failure);
-            }
-        }
-    }
-
-    private static void pause() {
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(failure);
+        private void waitPastDeadline() {
+            await().atMost(Duration.ofSeconds(15)).until(() -> Instant.now().isAfter(deadline.plusSeconds(2)));
         }
     }
 }

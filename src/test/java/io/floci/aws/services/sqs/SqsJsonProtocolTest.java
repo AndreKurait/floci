@@ -1155,6 +1155,8 @@ class SqsJsonProtocolTest {
         .when().post("/").then().statusCode(200)
             .extract().jsonPath().getString("QueueUrl");
 
+        String delayError = "Value 5 for parameter DelaySeconds is invalid. Reason: "
+                + SqsFifoSendRefusals.WRONG_QUEUE_TYPE + ".";
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "AmazonSQS.SendMessage")
@@ -1162,7 +1164,9 @@ class SqsJsonProtocolTest {
                     + "\"DelaySeconds\":5}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
+            .header("x-amzn-query-error", "InvalidParameterValue;Sender")
+            .body("__type", equalTo(SqsFifoSendRefusals.INVALID_PARAMETER_TYPE))
+            .body("message", equalTo(delayError));
 
         given()
             .contentType(CONTENT_TYPE)
@@ -1173,9 +1177,8 @@ class SqsJsonProtocolTest {
                     + "{\"Id\":\"plain\",\"MessageBody\":\"c\",\"MessageGroupId\":\"g\"}]}")
         .when().post("/").then()
             .statusCode(400)
-            .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"))
-            .body("message", equalTo("Value 5 for parameter DelaySeconds is invalid. "
-                    + "Reason: The request include parameter that is not valid for this queue type."));
+            .body("__type", equalTo(SqsFifoSendRefusals.INVALID_PARAMETER_TYPE))
+            .body("message", equalTo(delayError));
 
         given()
             .contentType(CONTENT_TYPE)

@@ -1,20 +1,16 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancerNotFoundException;
 
-import java.util.UUID;
-
+import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -27,93 +23,70 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class CloudFormationElbV2SourceNatIntegrationTest {
 
-    private static final Region REGION = Region.of("us-east-1");
-
-    private final String stackName = "cfn-lb-nat-" + UUID.randomUUID().toString().substring(0, 12);
-    private final String balancerName = "nat-" + UUID.randomUUID().toString().substring(0, 12);
-    private CloudFormationClient cfn;
-    private ElasticLoadBalancingV2Client elb;
-
-    @BeforeEach
-    void clients() {
-        cfn = AwsTestClients.create(CloudFormationClient.builder(), "000000000000", REGION);
-        elb = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(), "000000000000", REGION);
-    }
-
-    @AfterEach
-    void cleanUp() {
-        try {
-            CfnStackWaits.deleteStack(cfn, stackName);
-        } finally {
-            elb.close();
-            cfn.close();
-        }
-    }
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-lb-nat");
 
     @Test
     void theSettingIsStoredChangedDroppedAndRestoredAfterAFailedUpdate() {
-        Stack created = CfnStackWaits.createStack(cfn, stackName, template("dualstack", "on", false),
-                "CREATE_COMPLETE");
-        String arn = CfnStackWaits.output(created, "Balancer");
+        Stack created = stack.create(template("dualstack", "on", false));
+        String arn = output(created, "Balancer");
         assertEquals("on", describe(arn).enablePrefixForIpv6SourceNatAsString());
 
-        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", "off", false), "UPDATE_COMPLETE");
+        stack.update(template("dualstack", "off", false), "UPDATE_COMPLETE");
         assertEquals("off", describe(arn).enablePrefixForIpv6SourceNatAsString());
 
-        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", "on", false), "UPDATE_COMPLETE");
+        stack.update(template("dualstack", "on", false), "UPDATE_COMPLETE");
         assertEquals("on", describe(arn).enablePrefixForIpv6SourceNatAsString());
 
-        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", null, false), "UPDATE_COMPLETE");
+        stack.update(template("dualstack", null, false), "UPDATE_COMPLETE");
         assertEquals("off", describe(arn).enablePrefixForIpv6SourceNatAsString());
 
-        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", "on", true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(template("dualstack", "on", true), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals("off", describe(arn).enablePrefixForIpv6SourceNatAsString());
     }
 
     /** The setting needs a dualstack load balancer, so the update that gives it both has to change the type first. */
     @Test
     void anUpdateChangesTheIpAddressTypeAndAFailedOneChangesItBack() {
-        String arn = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template("ipv4", null, false),
-                "CREATE_COMPLETE"), "Balancer");
+        String arn = output(stack.create(template("ipv4", null, false)), "Balancer");
 
-        Stack changed = CfnStackWaits.updateStack(cfn, stackName, template("dualstack", "on", false),
-                "UPDATE_COMPLETE");
-        assertEquals(arn, CfnStackWaits.output(changed, "Balancer"));
+        Stack changed = stack.update(template("dualstack", "on", false), "UPDATE_COMPLETE");
+        assertEquals(arn, output(changed, "Balancer"));
         assertHas(arn, "dualstack", "on");
 
-        CfnStackWaits.updateStack(cfn, stackName, template("ipv4", null, true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(template("ipv4", null, true), "UPDATE_ROLLBACK_COMPLETE");
         assertHas(arn, "dualstack", "on");
 
-        CfnStackWaits.updateStack(cfn, stackName, template("dualstack", null, false)
+        stack.update(template("dualstack", null, false)
                 .replace("\"IpAddressType\":\"dualstack\",", ""), "UPDATE_COMPLETE");
         assertHas(arn, "dualstack", "off");
 
-        CfnStackWaits.updateStack(cfn, stackName, template("ipv4", null, false), "UPDATE_COMPLETE");
+        stack.update(template("ipv4", null, false), "UPDATE_COMPLETE");
         assertHas(arn, "ipv4", "off");
     }
 
     @Test
     void aLoadBalancerThatDeclaresNoSettingReportsNone() {
-        Stack created = CfnStackWaits.createStack(cfn, stackName, template("ipv4", null, false), "CREATE_COMPLETE");
-        assertNull(describe(CfnStackWaits.output(created, "Balancer")).enablePrefixForIpv6SourceNatAsString());
+        Stack created = stack.create(template("ipv4", null, false));
+        assertNull(describe(output(created, "Balancer")).enablePrefixForIpv6SourceNatAsString());
     }
 
     @Test
     void onForALoadBalancerThatIsNotDualstackFailsTheStackAndLeavesNoLoadBalancer() {
-        CfnStackWaits.createStack(cfn, stackName, template("ipv4", "on", false), "ROLLBACK_COMPLETE");
+        stack.create(template("ipv4", "on", false), "ROLLBACK_COMPLETE");
         assertThrows(LoadBalancerNotFoundException.class,
-                () -> elb.describeLoadBalancers(request -> request.names(balancerName)));
+                () -> elb().describeLoadBalancers(request -> request.names(stack.name())));
     }
 
     // Catches: a load balancer whose create fails after its deletion protection is on, so that it can't be removed.
     @Test
     void aRefusedSettingLeavesNoLoadBalancerThatDeclaresDeletionProtection() {
-        CfnStackWaits.createStack(cfn, stackName, template("ipv4", "on", false).replace("\"Type\":\"network\",", """
+        stack.create(template("ipv4", "on", false).replace("\"Type\":\"network\",", """
                 "Type":"network",
                 "LoadBalancerAttributes":[{"Key":"deletion_protection.enabled","Value":"true"}],"""),
                 "ROLLBACK_COMPLETE");
         assertThrows(LoadBalancerNotFoundException.class,
-                () -> elb.describeLoadBalancers(request -> request.names(balancerName)));
+                () -> elb().describeLoadBalancers(request -> request.names(stack.name())));
     }
 
     private void assertHas(String arn, String ipAddressType, String prefix) {
@@ -122,16 +95,16 @@ class CloudFormationElbV2SourceNatIntegrationTest {
         assertEquals(prefix, balancer.enablePrefixForIpv6SourceNatAsString());
     }
 
+    private ElasticLoadBalancingV2Client elb() {
+        return stack.client(ElasticLoadBalancingV2Client.builder());
+    }
+
     private LoadBalancer describe(String arn) {
-        return elb.describeLoadBalancers(request -> request.loadBalancerArns(arn)).loadBalancers().getFirst();
+        return elb().describeLoadBalancers(request -> request.loadBalancerArns(arn)).loadBalancers().getFirst();
     }
 
     private String template(String ipAddressType, String prefix, boolean fail) {
         String setting = prefix == null ? "" : ",\"EnablePrefixForIpv6SourceNat\":\"" + prefix + "\"";
-        String failure = fail ? """
-                ,"Failure":{"Type":"AWS::ElasticLoadBalancingV2::TargetGroup","DependsOn":"Balancer",
-                "Properties":{"Protocol":"HTTP","Port":0,"TargetType":"ip","VpcId":{"Ref":"Vpc"}}}
-                """ : "";
         return """
                 {
                   "Resources":{
@@ -153,6 +126,7 @@ class CloudFormationElbV2SourceNatIntegrationTest {
                   },
                   "Outputs":{"Balancer":{"Value":{"Ref":"Balancer"}}}
                 }
-                """.formatted(balancerName, ipAddressType, setting, failure);
+                """.formatted(stack.name(), ipAddressType, setting,
+                fail ? CfnStackWaits.failingResourceAfter("Balancer") : "");
     }
 }

@@ -57,7 +57,7 @@ class CfnIamTest {
     private static final String DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     private static final String OTHER_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{}]}";
     private static final List<String> READS =
-            List.of("get", "list", "find", "canonical", "render", "requireNot", "withVerified");
+            List.of("get", "list", "find", "canonical", "render", "requireNot", "with");
 
     private IamService iam;
     private CfnResourceAccess access;
@@ -127,7 +127,7 @@ class CfnIamTest {
                     : types[i] == List.class ? List.of("team")
                     : types[i] == ContextProvider.class ? new ContextProvider()
                     : types[i] == StoredInlinePolicyChange.class
-                            ? new StoredInlinePolicyChange(ROLE_ID, DOCUMENT, OTHER_DOCUMENT, 0, false) : ROLE_ID;
+                            ? new StoredInlinePolicyChange(DOCUMENT, OTHER_DOCUMENT, 0, false) : ROLE_ID;
         }
         if ("createPolicy".equals(write.getName())) {
             // The ARN of a policy the stack has under the name already, which is then not created.
@@ -138,36 +138,36 @@ class CfnIamTest {
         return arguments;
     }
 
-    /** {@code withVerifiedRole} writes nothing itself, and what runs in it reaches IAM through the checks alone. */
+    /** {@code withRole} writes nothing itself, and what runs in it reaches IAM through the checks alone. */
     @Test
-    void aRefusedWriteInsideAVerifiedRoleNeverReachesIam() {
+    void aRefusedWriteInsideWithRoleNeverReachesIam() {
         when(iam.getRole("app")).thenReturn(role);
-        when(iam.withVerifiedRole(eq("app"), eq(ROLE_ID), any())).thenAnswer(
-                call -> call.<Function<IamRole, Object>>getArgument(2).apply(role));
+        when(iam.withRole(eq("app"), any())).thenAnswer(
+                call -> call.<Function<IamRole, Object>>getArgument(1).apply(role));
         AwsException refusal = new AwsException("AccessDenied", "no", 403);
         doThrow(refusal).when(access).requireIam(anyString(), anyMap());
 
-        assertSame(refusal, assertThrows(AwsException.class, () -> checked.withVerifiedRole("app", ROLE_ID, held -> {
-            checked.restoreAssumeRolePolicy("app", OTHER_DOCUMENT, ROLE_ID);
+        assertSame(refusal, assertThrows(AwsException.class, () -> checked.withRole("app", held -> {
+            checked.restoreAssumeRolePolicy("app", OTHER_DOCUMENT);
             return null;
         })));
 
-        verify(iam, never()).restoreAssumeRolePolicy(any(), any(), any());
+        verify(iam, never()).restoreAssumeRolePolicy(any(), any());
     }
 
-    /** {@code withVerifiedUser} as well. */
+    /** {@code withUser} as well. */
     @Test
-    void aRefusedWriteInsideAVerifiedUserNeverReachesIam() {
+    void aRefusedWriteInsideWithUserNeverReachesIam() {
         IamUser user = new IamUser();
         user.setTags(Map.of("team", "a"));
         when(iam.getUser("app")).thenReturn(user);
-        when(iam.withVerifiedUser(eq("app"), eq("AIDAEXAMPLE"), any())).thenAnswer(
-                call -> call.<Function<IamUser, Object>>getArgument(2).apply(user));
+        when(iam.withUser(eq("app"), any())).thenAnswer(
+                call -> call.<Function<IamUser, Object>>getArgument(1).apply(user));
         AwsException refusal = new AwsException("AccessDenied", "no", 403);
         doThrow(refusal).when(access).requireIam(anyString(), anyMap());
 
         assertSame(refusal, assertThrows(AwsException.class,
-                () -> checked.withVerifiedUser("app", "AIDAEXAMPLE", held -> {
+                () -> checked.withUser("app", held -> {
                     checked.untagUser("app", List.of("team"));
                     return null;
                 })));
@@ -186,9 +186,9 @@ class CfnIamTest {
         when(iam.getRole("app")).thenReturn(role);
         when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
 
-        assertSame(role, checked.updateRole("app", "app role", 3600, ROLE_ID));
-        checked.updateAssumeRolePolicy("app", DOCUMENT, ROLE_ID);
-        checked.restoreAssumeRolePolicy("app", DOCUMENT, ROLE_ID);
+        assertSame(role, checked.updateRole("app", "app role", 3600));
+        checked.updateAssumeRolePolicy("app", DOCUMENT);
+        checked.restoreAssumeRolePolicy("app", DOCUMENT);
         checked.tagRole("app", Map.of("team", "a"));
         checked.untagRole("app", List.of("gone"));
         checked.attachRolePolicy("app", POLICY_ARN);
@@ -201,24 +201,6 @@ class CfnIamTest {
                 .allMatch(name -> READS.stream().anyMatch(name::startsWith)));
     }
 
-    /** A role of the same name with another id is not the stack's, so nothing is taken for unchanged. */
-    @Test
-    void anotherRoleOfTheNameIsAskedForEvenWhereItLooksTheSame() {
-        role.setDescription("app role");
-        role.setMaxSessionDuration(3600);
-        role.setAssumeRolePolicyDocument(DOCUMENT);
-        when(iam.getRole("app")).thenReturn(role);
-        when(iam.renderAssumeRolePolicy(DOCUMENT)).thenReturn(DOCUMENT);
-
-        checked.updateRole("app", "app role", 3600, "AROAOTHER");
-        checked.updateAssumeRolePolicy("app", DOCUMENT, "AROAOTHER");
-
-        verify(access).requireIam(eq("iam:UpdateRole"), anyMap());
-        verify(access).requireIam(eq("iam:UpdateAssumeRolePolicy"), anyMap());
-        verify(iam).updateRole("app", "app role", 3600, null, false, "AROAOTHER");
-        verify(iam).updateAssumeRolePolicy("app", DOCUMENT, "AROAOTHER");
-    }
-
     @Test
     void aSigninLimitWriteIsAskedForWithTheLimitAndSkippedOnlyWhereTheRoleHasIt() {
         role.setDescription("app role");
@@ -226,19 +208,19 @@ class CfnIamTest {
         role.setMaxSigninSessionDuration(7200);
         when(iam.getRole("app")).thenReturn(role);
 
-        assertSame(role, checked.updateRole("app", null, 0, 7200, false, ROLE_ID));
+        assertSame(role, checked.updateRole("app", null, 0, 7200, false));
         verify(access, never()).requireIam(anyString(), anyMap());
-        verify(iam, never()).updateRole(anyString(), any(), anyInt(), any(), anyBoolean(), any());
+        verify(iam, never()).updateRole(anyString(), any(), anyInt(), any(), anyBoolean());
 
-        checked.updateRole("app", null, 0, 10800, false, ROLE_ID);
-        checked.updateRole("app", null, 0, null, true, ROLE_ID);
+        checked.updateRole("app", null, 0, 10800, false);
+        checked.updateRole("app", null, 0, null, true);
 
         verify(access).requireIam("iam:UpdateRole",
                 Map.of("RoleName", "app", "MaxSigninSessionDuration", "10800"));
         verify(access).requireIam("iam:UpdateRole",
                 Map.of("RoleName", "app", "ResetMaxSigninSessionDuration", "true"));
-        verify(iam).updateRole("app", null, 0, 10800, false, ROLE_ID);
-        verify(iam).updateRole("app", null, 0, null, true, ROLE_ID);
+        verify(iam).updateRole("app", null, 0, 10800, false);
+        verify(iam).updateRole("app", null, 0, null, true);
     }
 
     @Test
@@ -284,9 +266,9 @@ class CfnIamTest {
         when(iam.getRole("app")).thenReturn(role);
         Runnable undone = mock(Runnable.class);
         when(iam.putRolePolicyWithRollback("app", "inline", DOCUMENT))
-                .thenReturn(new InlinePolicyChange(OTHER_DOCUMENT, ROLE_ID, 0, undone));
+                .thenReturn(new InlinePolicyChange(OTHER_DOCUMENT, 0, undone));
         when(iam.putRolePolicyWithRollback("app", "added", DOCUMENT))
-                .thenReturn(new InlinePolicyChange(null, ROLE_ID, 0, undone));
+                .thenReturn(new InlinePolicyChange(null, 0, undone));
         InlinePolicyChange changed = checked.putRolePolicyWithRollback("app", "inline", DOCUMENT);
         InlinePolicyChange added = checked.putRolePolicyWithRollback("app", "added", DOCUMENT);
 
@@ -308,9 +290,9 @@ class CfnIamTest {
         when(iam.getRolePolicy("app", "added")).thenReturn(DOCUMENT);
         when(iam.getRolePolicy("app", "back")).thenReturn(OTHER_DOCUMENT);
         when(iam.getRolePolicy("app", "off")).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
-        StoredInlinePolicyChange changed = new StoredInlinePolicyChange(ROLE_ID, OTHER_DOCUMENT, DOCUMENT, 0, false);
-        StoredInlinePolicyChange added = new StoredInlinePolicyChange(ROLE_ID, null, DOCUMENT, 0, false);
-        StoredInlinePolicyChange same = new StoredInlinePolicyChange(ROLE_ID, DOCUMENT, DOCUMENT, 0, false);
+        StoredInlinePolicyChange changed = new StoredInlinePolicyChange(OTHER_DOCUMENT, DOCUMENT, 0, false);
+        StoredInlinePolicyChange added = new StoredInlinePolicyChange(null, DOCUMENT, 0, false);
+        StoredInlinePolicyChange same = new StoredInlinePolicyChange(DOCUMENT, DOCUMENT, 0, false);
 
         checked.undoInlinePolicyChange("Role", "app", "back", changed);
         checked.undoInlinePolicyChange("Role", "app", "off", added);

@@ -1411,6 +1411,23 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void droppingKeyNameWhileTheLaunchTemplateSuppliesTheSameKeyKeepsTheInstance() throws Exception {
+        templateVersion("lt-1", null).setKeyName("key-1");
+        Instance i1 = reusable("i-1");
+        i1.setKeyName("key-1");
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"KeyName\": \"key-1\", "
+                        + "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
+
+        assertEquals("i-1", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
     void droppingMetadataOptionsWhileTheLaunchTemplateSuppliesAMemberAppliesItsValueAndLaunchDefaultsToTheRest()
             throws Exception {
         LaunchTemplateData.MetadataOptions supplied = new LaunchTemplateData.MetadataOptions();

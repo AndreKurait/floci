@@ -148,6 +148,16 @@ class EmrDockerRunnerNightlyIntegrationTest {
         put("side/reducer.py", REDUCER);
     }
 
+    @Test
+    void aStreamingWordCountStepReadsItsInputAndWritesItsCountsInFlocisS3() {
+        startCluster("[]");
+
+        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
+                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
+        assertEquals(WORD_COUNTS, counts("out/"));
+    }
+
     /**
      * A streaming word count step reads its input from Floci's S3 and writes its counts there. The cluster's
      * {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the step's one

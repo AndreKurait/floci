@@ -1,294 +1,209 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.core.retry.RetryPolicy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.cloudformation.model.DescribeStackEventsResponse;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
 import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.FunctionConfiguration;
-import software.amazon.awssdk.services.lambda.model.LambdaException;
-import software.amazon.awssdk.services.lambda.model.ListVersionsByFunctionResponse;
-import software.amazon.awssdk.services.lambda.model.Runtime;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
-import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** CFN version deletion reaches native qualified deletion while preserving unrelated functions and versions. */
 @QuarkusTest
 @Timeout(120)
 class CloudFormationLambdaVersionDeletionSdkTest {
-    private static final String ACCOUNT = "815670000031";
+    private static final String STACK = "lambda-version";
+    private static final String FUNCTION = "versioned";
+    private static final String CHILD = "versioned-child";
+    private static final String VERSION = """
+            "Version":{"Type":"AWS::Lambda::Version",%s"Properties":{"FunctionName":"versioned"}}""";
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    @RegisterExtension
+    final TestAccount otherAccount = new TestAccount();
 
     @ParameterizedTest
     @ValueSource(strings = {"", "\"DeletionPolicy\":\"Delete\",\"UpdateReplacePolicy\":\"Retain\","})
     void deletionRemovesOnlyTheStackVersionFromAnExternalFunction(String policy) {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            String other = owned.seedVersion;
-            owned.alias(owned.function, "keep", other);
-            owned.create(owned.versionTemplate(policy, false), "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            assertNotEquals(other, version);
-            FunctionConfiguration latest = owned.configuration(owned.function, "$LATEST");
-            FunctionConfiguration kept = owned.configuration(owned.function, other);
+        Scope scope = scope();
+        String other = scope.seedVersion();
+        scope.alias("keep", other);
+        String version = scope.createVersion(policy);
+        assertNotEquals(other, version);
+        FunctionConfiguration latest = scope.configuration("$LATEST");
+        FunctionConfiguration kept = scope.configuration(other);
 
-            owned.delete("DELETE_COMPLETE");
+        scope.delete();
 
-            owned.assertVersionMissing(owned.function, version);
-            assertEquals(latest, owned.configuration(owned.function, "$LATEST"));
-            assertEquals(kept, owned.configuration(owned.function, other));
-            assertEquals(other, owned.lambda.getAlias(request -> request.functionName(owned.function)
-                    .name("keep")).functionVersion());
-        }
+        scope.assertVersionMissing(FUNCTION, version);
+        assertEquals(latest, scope.configuration("$LATEST"));
+        assertEquals(kept, scope.configuration(other));
+        assertEquals(other, scope.aliasedVersion("keep"));
     }
 
     @Test
     void retainedParentFunctionSurvivesWhileItsDefaultDeleteVersionIsRemoved() {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            String child = owned.marker + "-child";
-            owned.functions.add(child);
-            String template = """
-                    {
-                      "Resources": {
-                        "Function": {
-                          "Type": "AWS::Lambda::Function",
-                          "DeletionPolicy": "Retain",
-                          "Properties": {
-                            "FunctionName": "%s",
-                            "Runtime": "python3.12",
-                            "Handler": "index.handler",
-                            "Role": "%s",
-                            "Code": {"ZipFile": "def handler(event, context):\\n    return 'owned'\\n"}
-                          }
-                        },
-                        "Version": {
-                          "Type": "AWS::Lambda::Version",
-                          "Properties": {"FunctionName": {"Ref": "Function"}}
-                        }
-                      }
-                    }
-                    """.formatted(child, owned.roleArn);
-            owned.create(template, "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            FunctionConfiguration latest = owned.configuration(child, "$LATEST");
+        Scope scope = scope();
+        scope.create("""
+                {"Resources":{
+                  "Function":{"Type":"AWS::Lambda::Function","DeletionPolicy":"Retain","Properties":{
+                    "FunctionName":"%s","Runtime":"python3.12","Handler":"index.handler","Role":"%s",
+                    "Code":{"ZipFile":"def handler(event, context):\\n    return 'owned'\\n"}}},
+                  "Version":{"Type":"AWS::Lambda::Version","Properties":{"FunctionName":{"Ref":"Function"}}}}}
+                """.formatted(CHILD, scope.role()), "CREATE_COMPLETE");
+        String version = scope.version();
+        FunctionConfiguration latest = scope.configuration(CHILD, "$LATEST");
 
-            List<StackEvent> deleted = owned.delete("DELETE_COMPLETE");
+        assertEvent(scope.delete(), "Function", "DELETE_SKIPPED");
 
-            assertTrue(deleted.stream().anyMatch(event -> "Function".equals(event.logicalResourceId())
-                    && "DELETE_SKIPPED".equals(event.resourceStatusAsString())));
-            owned.assertVersionMissing(child, version);
-            assertEquals(latest, owned.configuration(child, "$LATEST"));
-        }
+        scope.assertVersionMissing(CHILD, version);
+        assertEquals(latest, scope.configuration(CHILD, "$LATEST"));
     }
 
     @Test
     void retainedVersionStaysPublishedAfterStackDeletion() {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            owned.create(owned.versionTemplate("\"DeletionPolicy\":\"Retain\",", false), "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            FunctionConfiguration before = owned.configuration(owned.function, version);
+        Scope scope = scope();
+        String version = scope.createVersion("\"DeletionPolicy\":\"Retain\",");
+        FunctionConfiguration before = scope.configuration(version);
 
-            List<StackEvent> deleted = owned.delete("DELETE_COMPLETE");
+        assertEvent(scope.delete(), "Version", "DELETE_SKIPPED");
 
-            assertEquals(before, owned.configuration(owned.function, version));
-            assertTrue(deleted.stream().anyMatch(event -> "Version".equals(event.logicalResourceId())
-                    && "DELETE_SKIPPED".equals(event.resourceStatusAsString())));
-        }
+        assertEquals(before, scope.configuration(version));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"", "\"DeletionPolicy\":\"Retain\","})
     void removingTheVersionFromTheTemplateHonorsItsDeletionPolicy(String policy) {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            owned.create(owned.versionTemplate(policy, true), "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            FunctionConfiguration before = owned.configuration(owned.function, version);
+        Scope scope = scope();
+        String anchor = """
+                "Anchor":{"Type":"AWS::Lambda::Alias","Properties":{
+                "FunctionName":"%s","Name":"anchor","FunctionVersion":"%s"}}""".formatted(FUNCTION, scope.seedVersion());
+        scope.create(template(VERSION.formatted(policy), anchor), "CREATE_COMPLETE");
+        String version = scope.version();
+        FunctionConfiguration before = scope.configuration(version);
 
-            List<StackEvent> updated = owned.update(owned.anchorTemplate());
+        String stackId = CfnStackWaits.updateStack(scope.cfn(), STACK, template(anchor), "UPDATE_COMPLETE").stackId();
 
-            if (policy.isEmpty()) {
-                owned.assertVersionMissing(owned.function, version);
-            } else {
-                assertEquals(before, owned.configuration(owned.function, version));
-            }
-            assertTrue(updated.stream().anyMatch(event -> "Version".equals(event.logicalResourceId())
-                    && (policy.isEmpty() ? "DELETE_COMPLETE" : "DELETE_SKIPPED")
-                            .equals(event.resourceStatusAsString())));
-            assertEquals(Set.of("Anchor"), owned.cfn.listStackResources(request -> request.stackName(owned.stackId))
-                    .stackResourceSummaries().stream().map(value -> value.logicalResourceId())
-                    .collect(Collectors.toSet()));
+        if (policy.isEmpty()) {
+            scope.assertVersionMissing(FUNCTION, version);
+        } else {
+            assertEquals(before, scope.configuration(version));
         }
+        assertEvent(scope.events(stackId), "Version", policy.isEmpty() ? "DELETE_COMPLETE" : "DELETE_SKIPPED");
+        assertEquals(List.of("Anchor"), scope.cfn().listStackResources(request -> request.stackName(stackId))
+                .stackResourceSummaries().stream().map(StackResourceSummary::logicalResourceId).toList());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"", "\"DeletionPolicy\":\"RetainExceptOnCreate\","})
     void failedCreateRollsBackThePublishedVersion(String policy) {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            Set<String> versions = owned.versions(owned.function);
-            String template = """
-                    {
-                      "Resources": {
-                        "Version": {
-                          "Type": "AWS::Lambda::Version",
-                          %s"Properties": {"FunctionName": "%s"}
-                        },
-                        "Failure": {
-                          "Type": "AWS::Logs::LogStream",
-                          "DependsOn": "Version",
-                          "Properties": {
-                            "LogGroupName": "/%s-missing",
-                            "LogStreamName": "missing"
-                          }
-                        }
-                      }
-                    }
-                    """.formatted(policy, owned.function, owned.marker);
+        Scope scope = scope();
+        Set<String> versions = scope.versions(FUNCTION);
 
-            List<StackEvent> events = owned.create(template, "ROLLBACK_COMPLETE");
+        List<StackEvent> events = scope.create(template(VERSION.formatted(policy), """
+                "Failure":{"Type":"AWS::Logs::LogStream","DependsOn":"Version","Properties":{
+                "LogGroupName":"/missing","LogStreamName":"missing"}}"""), "ROLLBACK_COMPLETE");
 
-            assertTrue(events.stream().anyMatch(event -> "Version".equals(event.logicalResourceId())
-                    && "CREATE_COMPLETE".equals(event.resourceStatusAsString())));
-            assertTrue(events.stream().anyMatch(event -> "Failure".equals(event.logicalResourceId())
-                    && "CREATE_FAILED".equals(event.resourceStatusAsString())));
-            assertTrue(events.stream().anyMatch(event -> "Version".equals(event.logicalResourceId())
-                    && "DELETE_COMPLETE".equals(event.resourceStatusAsString())));
-            assertEquals(versions, owned.versions(owned.function), "Rollback must remove its published version");
-        }
+        assertEvent(events, "Version", "CREATE_COMPLETE");
+        assertEvent(events, "Failure", "CREATE_FAILED");
+        assertEvent(events, "Version", "DELETE_COMPLETE");
+        assertEquals(versions, scope.versions(FUNCTION), "Rollback must remove its published version");
     }
 
     @Test
     void stackAliasIsDeletedBeforeTheVersionItReferences() {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            owned.aliases.add("stack-alias");
-            String template = """
-                    {
-                      "Resources": {
-                        "Version": {
-                          "Type": "AWS::Lambda::Version",
-                          "Properties": {"FunctionName": "%s"}
-                        },
-                        "Alias": {
-                          "Type": "AWS::Lambda::Alias",
-                          "Properties": {
-                            "FunctionName": "%s",
-                            "Name": "stack-alias",
-                            "FunctionVersion": {"Fn::GetAtt": ["Version", "Version"]}
-                          }
-                        }
-                      }
-                    }
-                    """.formatted(owned.function, owned.function);
-            owned.create(template, "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            assertEquals(version, owned.lambda.getAlias(request -> request.functionName(owned.function)
-                    .name("stack-alias")).functionVersion());
+        Scope scope = scope();
+        scope.create(template(VERSION.formatted(""), """
+                "Alias":{"Type":"AWS::Lambda::Alias","Properties":{"FunctionName":"%s","Name":"stack-alias",
+                "FunctionVersion":{"Fn::GetAtt":["Version","Version"]}}}""".formatted(FUNCTION)), "CREATE_COMPLETE");
+        String version = scope.version();
+        assertEquals(version, scope.aliasedVersion("stack-alias"));
 
-            List<StackEvent> deleted = new ArrayList<>(owned.delete("DELETE_COMPLETE").reversed());
+        List<StackEvent> deleted = scope.delete();
 
-            int aliasComplete = eventIndex(deleted, "Alias", "DELETE_COMPLETE");
-            int versionStarted = eventIndex(deleted, "Version", "DELETE_IN_PROGRESS");
-            assertTrue(aliasComplete < versionStarted, deleted.toString());
-            assertAwsError("ResourceNotFoundException", 404, () -> owned.lambda.getAlias(request ->
-                    request.functionName(owned.function).name("stack-alias")));
-            owned.assertVersionMissing(owned.function, version);
-            owned.configuration(owned.function, owned.seedVersion);
-        }
+        // The newest event is the first one.
+        assertTrue(assertEvent(deleted, "Alias", "DELETE_COMPLETE")
+                > assertEvent(deleted, "Version", "DELETE_IN_PROGRESS"), deleted.toString());
+        AwsSdkErrors.assertAwsError("ResourceNotFoundException", 404, () -> scope.aliasedVersion("stack-alias"));
+        scope.assertVersionMissing(FUNCTION, version);
+        scope.configuration(scope.seedVersion());
     }
 
     @Test
     void externalAliasBlocksNativeAndStackDeletionUntilTheAliasIsRemoved() {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            owned.create(owned.versionTemplate("", false), "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            owned.alias(owned.function, "external", version);
-            FunctionConfiguration before = owned.configuration(owned.function, version);
-            LambdaException conflict = assertThrows(LambdaException.class, () ->
-                    owned.lambda.deleteFunction(request -> request.functionName(owned.function).qualifier(version)));
-            assertEquals(409, conflict.statusCode());
-            assertEquals("ResourceConflictException", conflict.awsErrorDetails().errorCode());
+        Scope scope = scope();
+        String version = scope.createVersion("");
+        scope.alias("external", version);
+        FunctionConfiguration before = scope.configuration(version);
+        AwsSdkErrors.assertAwsError("ResourceConflictException", 409, () -> scope.deleteVersion(version));
 
-            List<StackEvent> failed = owned.delete("DELETE_FAILED");
+        scope.cfn().deleteStack(request -> request.stackName(STACK));
+        String stackId = CfnStackWaits.awaitStatus(scope.cfn(), STACK, "DELETE_FAILED").stackId();
 
-            assertTrue(failed.stream().anyMatch(event -> "Version".equals(event.logicalResourceId())
-                    && "DELETE_FAILED".equals(event.resourceStatusAsString())));
-            assertEquals(before, owned.configuration(owned.function, version));
-            assertEquals(version, owned.lambda.getAlias(request -> request.functionName(owned.function)
-                    .name("external")).functionVersion());
-            owned.lambda.deleteAlias(request -> request.functionName(owned.function).name("external"));
-            owned.delete("DELETE_COMPLETE");
-            owned.assertVersionMissing(owned.function, version);
-        }
+        assertEvent(scope.events(stackId), "Version", "DELETE_FAILED");
+        assertEquals(before, scope.configuration(version));
+        assertEquals(version, scope.aliasedVersion("external"));
+        scope.lambda().deleteAlias(request -> request.functionName(FUNCTION).name("external"));
+        scope.delete();
+        scope.assertVersionMissing(FUNCTION, version);
     }
 
     @Test
     void anAlreadyDeletedVersionAllowsIdempotentStackDeletion() {
-        try (Owned owned = new Owned(ACCOUNT, Region.US_EAST_1)) {
-            owned.create(owned.versionTemplate("", false), "CREATE_COMPLETE");
-            String version = owned.version("Version");
-            owned.lambda.deleteFunction(request -> request.functionName(owned.function).qualifier(version));
-            owned.assertVersionMissing(owned.function, version);
+        Scope scope = scope();
+        String version = scope.createVersion("");
+        scope.deleteVersion(version);
+        scope.assertVersionMissing(FUNCTION, version);
 
-            owned.delete("DELETE_COMPLETE");
+        scope.delete();
 
-            assertEquals(Set.of("$LATEST", owned.seedVersion), owned.versions(owned.function));
-        }
+        assertEquals(Set.of("$LATEST", scope.seedVersion()), scope.versions(FUNCTION));
     }
 
     @Test
     void sameNamedFunctionsAndVersionsInOtherAccountsAndRegionsRemainUnchanged() {
-        String shared = "cfn-version-scope-" + UUID.randomUUID().toString().replace("-", "");
-        try (Owned owner = new Owned(ACCOUNT, Region.US_EAST_1, shared);
-             Owned account = new Owned("815670000032", Region.US_EAST_1, shared);
-             Owned region = new Owned(ACCOUNT, Region.US_WEST_2, shared)) {
-            for (Owned owned : List.of(owner, account, region)) {
-                owned.create(owned.versionTemplate("", false), "CREATE_COMPLETE");
-            }
-            String version = owner.version("Version");
-            assertEquals(version, account.version("Version"));
-            assertEquals(version, region.version("Version"));
-            FunctionConfiguration accountVersion = account.configuration(shared, version);
-            FunctionConfiguration regionVersion = region.configuration(shared, version);
+        Scope owner = scope();
+        String version = owner.createVersion("");
+        List<Scope> others = List.of(scope(otherAccount, Region.US_EAST_1), scope(account, Region.US_WEST_2));
+        others.forEach(other -> assertEquals(version, other.createVersion("")));
+        List<FunctionConfiguration> before = others.stream().map(other -> other.configuration(version)).toList();
 
-            owner.delete("DELETE_COMPLETE");
+        owner.delete();
 
-            owner.assertVersionMissing(shared, version);
-            assertEquals(accountVersion, account.configuration(shared, version));
-            assertEquals(regionVersion, region.configuration(shared, version));
-        }
+        owner.assertVersionMissing(FUNCTION, version);
+        assertEquals(before, others.stream().map(other -> other.configuration(version)).toList());
     }
 
-    private static int eventIndex(List<StackEvent> events, String logical, String status) {
+    private static String template(String... resources) {
+        return "{\"Resources\":{" + String.join(",", resources) + "}}";
+    }
+
+    /** The place of the event in {@code events}. */
+    private static int assertEvent(List<StackEvent> events, String logical, String status) {
         for (int index = 0; index < events.size(); index++) {
             StackEvent event = events.get(index);
             if (logical.equals(event.logicalResourceId()) && status.equals(event.resourceStatusAsString())) {
@@ -298,319 +213,92 @@ class CloudFormationLambdaVersionDeletionSdkTest {
         throw new AssertionError("Missing " + logical + " " + status + ": " + events);
     }
 
-    private static Set<String> ids(List<StackEvent> events) {
-        return events.stream().map(StackEvent::eventId).collect(Collectors.toSet());
+    private Scope scope() {
+        return scope(account, Region.US_EAST_1);
     }
 
-    private static byte[] zip(String marker) {
-        try {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            try (ZipOutputStream zip = new ZipOutputStream(output)) {
-                zip.putNextEntry(new ZipEntry("handler.py"));
-                zip.write(("def handler(event, context):\n    return '" + marker + "'\n")
-                        .getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
-            }
-            return output.toByteArray();
-        } catch (IOException failure) {
-            throw new UncheckedIOException(failure);
-        }
+    /** An account's Region with the function, a version of its first code, and other code in $LATEST. */
+    private static Scope scope(TestAccount account, Region region) {
+        LambdaClient lambda = account.client(LambdaClient.builder(), region);
+        String role = account.client(IamClient.builder(), region).createRole(request -> request
+                .roleName(FUNCTION + "-" + region.id())
+                .assumeRolePolicyDocument(IamTestPolicies.LAMBDA_TRUST_POLICY)).role().arn();
+        LambdaFunctionFixtures.createNodeJsFunction(lambda, FUNCTION, role, "exports.handler = async () => 'seed';");
+        awaitReady(lambda);
+        String seed = lambda.publishVersion(request -> request.functionName(FUNCTION)).version();
+        lambda.updateFunctionCode(request -> request.functionName(FUNCTION).zipFile(SdkBytes.fromByteArray(
+                LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'stack';"))));
+        awaitReady(lambda);
+        return new Scope(account.client(CloudFormationClient.builder(), region), lambda, role, seed);
     }
 
-    private static final class Owned implements AutoCloseable {
-        private final String marker = "cfn-version-" + UUID.randomUUID().toString().replace("-", "");
-        private final Set<String> functions = new LinkedHashSet<>();
-        private final Set<String> aliases = new LinkedHashSet<>();
-        private final String function;
-        private CloudFormationClient cfn;
-        private LambdaClient lambda;
-        private IamClient iam;
-        private String roleArn;
-        private String seedVersion;
-        private String stackId;
-        private boolean roleAttempted;
-        private boolean stackAttempted;
-        private boolean stackDeleted;
+    private static void awaitReady(LambdaClient lambda) {
+        await().until(() -> lambda.getFunction(request -> request.functionName(FUNCTION)).configuration(),
+                current -> "Active".equals(current.stateAsString())
+                        && !"InProgress".equals(current.lastUpdateStatusAsString()));
+    }
 
-        private Owned(String account, Region region) {
-            this(account, region, null);
-        }
+    private record Scope(CloudFormationClient cfn, LambdaClient lambda, String role, String seedVersion) {
 
-        private Owned(String account, Region region, String sharedFunction) {
-            function = sharedFunction == null ? marker : sharedFunction;
-            try {
-                ClientOverrideConfiguration clientConfiguration = ClientOverrideConfiguration.builder()
-                        .apiCallTimeout(Duration.ofSeconds(15))
-                        .apiCallAttemptTimeout(Duration.ofSeconds(10))
-                        .retryPolicy(RetryPolicy.none())
-                        .build();
-                cfn = AwsTestClients.create(CloudFormationClient.builder()
-                        .overrideConfiguration(clientConfiguration), account, region);
-                lambda = AwsTestClients.create(LambdaClient.builder()
-                        .overrideConfiguration(clientConfiguration), account, region);
-                iam = AwsTestClients.create(IamClient.builder()
-                        .overrideConfiguration(clientConfiguration), account, region);
-                roleAttempted = true;
-                roleArn = iam.createRole(request -> request.roleName(marker).assumeRolePolicyDocument("""
-                        {
-                          "Version": "2012-10-17",
-                          "Statement": [{
-                            "Effect": "Allow",
-                            "Principal": {"Service": "lambda.amazonaws.com"},
-                            "Action": "sts:AssumeRole"
-                          }]
-                        }
-                        """)).role().arn();
-                functions.add(function);
-                lambda.createFunction(request -> request.functionName(function).runtime(Runtime.PYTHON3_12)
-                        .handler("handler.handler").role(roleArn)
-                        .code(code -> code.zipFile(SdkBytes.fromByteArray(zip("seed")))));
-                awaitFunctionReady();
-                seedVersion = lambda.publishVersion(request -> request.functionName(function)).version();
-                lambda.updateFunctionCode(request -> request.functionName(function)
-                        .zipFile(SdkBytes.fromByteArray(zip("stack"))));
-                awaitFunctionReady();
-            } catch (RuntimeException | Error failure) {
-                try {
-                    close();
-                } catch (RuntimeException | Error cleanupFailure) {
-                    if (cleanupFailure != failure) {
-                        failure.addSuppressed(cleanupFailure);
-                    }
-                }
-                throw failure;
-            }
-        }
-
-        private String versionTemplate(String policy, boolean anchor) {
-            return """
-                    {
-                      "Resources": {
-                        "Version": {
-                          "Type": "AWS::Lambda::Version",
-                          %s"Properties": {"FunctionName": "%s"}
-                        }%s
-                      }
-                    }
-                    """.formatted(policy, function, anchor ? "," + anchorResource() : "");
-        }
-
-        private String anchorResource() {
-            aliases.add("anchor");
-            return """
-                    "Anchor": {
-                      "Type": "AWS::Lambda::Alias",
-                      "Properties": {
-                        "FunctionName": "%s",
-                        "Name": "anchor",
-                        "FunctionVersion": "%s"
-                      }
-                    }
-                    """.formatted(function, seedVersion);
-        }
-
-        private String anchorTemplate() {
-            return "{\"Resources\":{" + anchorResource() + "}}";
-        }
-
-        private void alias(String functionName, String name, String version) {
-            assertEquals(function, functionName);
-            aliases.add(name);
-            lambda.createAlias(request -> request.functionName(functionName).name(name).functionVersion(version));
-        }
-
-        private FunctionConfiguration configuration(String name, String version) {
-            return lambda.getFunction(request -> request.functionName(name).qualifier(version)).configuration();
-        }
-
-        private void awaitFunctionReady() {
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (System.nanoTime() < deadline) {
-                FunctionConfiguration current = configuration(function, "$LATEST");
-                assertNotEquals("Failed", current.stateAsString(), current.toString());
-                assertNotEquals("Failed", current.lastUpdateStatusAsString(), current.toString());
-                if ("Active".equals(current.stateAsString())
-                        && (current.lastUpdateStatusAsString() == null
-                        || "Successful".equals(current.lastUpdateStatusAsString()))) {
-                    return;
-                }
-                pause();
-            }
-            throw new AssertionError("Owned function did not become ready before publishing");
-        }
-
-        private Set<String> versions(String name) {
-            Set<String> result = new HashSet<>();
-            Set<String> cursors = new HashSet<>();
-            String cursor = null;
-            for (int page = 0; page < 20; page++) {
-                String next = cursor;
-                ListVersionsByFunctionResponse response = lambda.listVersionsByFunction(request ->
-                        request.functionName(name).marker(next));
-                for (FunctionConfiguration version : response.versions()) {
-                    assertTrue(result.add(version.version()), "Duplicate version");
-                }
-                cursor = response.nextMarker();
-                if (cursor == null) {
-                    return result;
-                }
-                assertTrue(cursors.add(cursor), "Repeated version cursor");
-            }
-            throw new AssertionError("Owned version inventory exceeded twenty pages");
-        }
-
-        private void assertVersionMissing(String name, String version) {
-            assertAwsError("ResourceNotFoundException", 404, () -> configuration(name, version));
-            assertFalse(versions(name).contains(version));
-        }
-
-        private String version(String logical) {
-            String physical = cfn.describeStackResource(request -> request.stackName(stackId)
-                    .logicalResourceId(logical)).stackResourceDetail().physicalResourceId();
-            assertTrue(physical.startsWith("arn:") && physical.contains(":lambda:"));
-            String version = physical.substring(physical.lastIndexOf(':') + 1);
-            assertTrue(version.matches("[0-9]+"));
-            return version;
+        /** Creates the stack with the version alone and returns the version's number. */
+        private String createVersion(String policy) {
+            create(template(VERSION.formatted(policy)), "CREATE_COMPLETE");
+            return version();
         }
 
         private List<StackEvent> create(String template, String expected) {
-            stackAttempted = true;
-            stackId = CfnStackWaits.createStack(cfn, marker, template, expected).stackId();
-            return events();
+            return events(CfnStackWaits.createStack(cfn, STACK, template, expected).stackId());
         }
 
-        private List<StackEvent> update(String template) {
-            Set<String> before = ids(events());
-            CfnStackWaits.updateStack(cfn, stackId, template, "UPDATE_COMPLETE");
-            return eventsAfter(before);
+        private List<StackEvent> delete() {
+            String stackId = cfn.describeStacks(request -> request.stackName(STACK)).stacks().getFirst().stackId();
+            CfnStackWaits.deleteStack(cfn, STACK);
+            await().untilAsserted(() -> assertEquals("Stack with id " + STACK + " does not exist",
+                    AwsSdkErrors.assertAwsError("ValidationError", 400, () ->
+                            cfn.describeStacks(request -> request.stackName(STACK))).awsErrorDetails().errorMessage()));
+            return events(stackId);
         }
 
-        private List<StackEvent> delete(String expected) {
-            Set<String> before = ids(events());
-            cfn.deleteStack(request -> request.stackName(stackId));
-            CfnStackWaits.awaitStatus(cfn, stackId, expected);
-            if ("DELETE_COMPLETE".equals(expected)) {
-                assertEquals("Stack with id " + marker + " does not exist",
-                        assertAwsError("ValidationError", 400, () ->
-                                cfn.describeStacks(request -> request.stackName(marker)))
-                                .awsErrorDetails().errorMessage());
-                stackDeleted = true;
-            }
-            return eventsAfter(before);
+        private List<StackEvent> events(String stackId) {
+            return cfn.describeStackEventsPaginator(request -> request.stackName(stackId)).stackEvents().stream().toList();
         }
 
-        private List<StackEvent> events() {
-            List<StackEvent> result = new ArrayList<>();
-            Set<String> cursors = new HashSet<>();
-            String cursor = null;
-            for (int page = 0; page < 20; page++) {
-                String next = cursor;
-                DescribeStackEventsResponse response = cfn.describeStackEvents(request ->
-                        request.stackName(stackId).nextToken(next));
-                result.addAll(response.stackEvents());
-                cursor = response.nextToken();
-                if (cursor == null) {
-                    assertEquals(result.size(), ids(result).size(), "Duplicate event ids");
-                    return result;
-                }
-                assertTrue(cursors.add(cursor), "Repeated event cursor");
-            }
-            throw new AssertionError("Owned event history exceeded twenty pages");
+        /** The number of the version the stack published. */
+        private String version() {
+            String arn = cfn.describeStackResource(request -> request.stackName(STACK).logicalResourceId("Version"))
+                    .stackResourceDetail().physicalResourceId();
+            assertTrue(arn.matches("arn:.*:lambda:.*:[0-9]+"), arn);
+            return arn.substring(arn.lastIndexOf(':') + 1);
         }
 
-        private List<StackEvent> eventsAfter(Set<String> before) {
-            return events().stream().filter(event -> !before.contains(event.eventId())).toList();
+        private void alias(String name, String version) {
+            lambda.createAlias(request -> request.functionName(FUNCTION).name(name).functionVersion(version));
         }
 
-        private void cleanupStack() {
-            if (!stackAttempted || stackDeleted) {
-                return;
-            }
-            String lookup = stackId == null ? marker : stackId;
-            try {
-                CfnStackWaits.deleteStack(cfn, lookup);
-            } catch (CloudFormationException missing) {
-                assertAwsError("ValidationError", 400, missing);
-                assertEquals("Stack with id " + lookup + " does not exist", missing.awsErrorDetails().errorMessage());
-            }
-            assertEquals("Stack with id " + marker + " does not exist",
-                    assertAwsError("ValidationError", 400, () ->
-                            cfn.describeStacks(request -> request.stackName(marker))).awsErrorDetails().errorMessage());
-            stackDeleted = true;
+        private String aliasedVersion(String alias) {
+            return lambda.getAlias(request -> request.functionName(FUNCTION).name(alias)).functionVersion();
         }
 
-        @Override
-        public void close() {
-            IllegalStateException failures = new IllegalStateException("Owned Lambda version fixture cleanup failed");
-            if (lambda != null) {
-                for (String alias : aliases) {
-                    cleanup(() -> {
-                        try {
-                            lambda.deleteAlias(request -> request.functionName(function).name(alias));
-                        } catch (LambdaException missing) {
-                            assertAwsError("ResourceNotFoundException", 404, missing);
-                        }
-                    }, failures);
-                }
-            }
-            if (cfn != null) {
-                cleanup(this::cleanupStack, failures);
-            }
-            if (lambda != null) {
-                for (String name : functions) {
-                    cleanup(() -> {
-                        try {
-                            lambda.deleteFunction(request -> request.functionName(name));
-                        } catch (LambdaException missing) {
-                            assertAwsError("ResourceNotFoundException", 404, missing);
-                        }
-                        assertAwsError("ResourceNotFoundException", 404, () ->
-                                lambda.getFunction(request -> request.functionName(name)));
-                    }, failures);
-                }
-            }
-            if (iam != null && roleAttempted) {
-                cleanup(() -> {
-                    try {
-                        iam.deleteRole(request -> request.roleName(marker));
-                    } catch (IamException missing) {
-                        assertAwsError("NoSuchEntity", 404, missing);
-                    }
-                    assertAwsError("NoSuchEntity", 404, () -> iam.getRole(request -> request.roleName(marker)));
-                }, failures);
-            }
-            if (cfn != null) {
-                cleanup(cfn::close, failures);
-            }
-            if (lambda != null) {
-                cleanup(lambda::close, failures);
-            }
-            if (iam != null) {
-                cleanup(iam::close, failures);
-            }
-            if (failures.getSuppressed().length > 0) {
-                throw failures;
-            }
+        private void deleteVersion(String version) {
+            lambda.deleteFunction(request -> request.functionName(FUNCTION).qualifier(version));
+        }
+
+        private FunctionConfiguration configuration(String version) {
+            return configuration(FUNCTION, version);
+        }
+
+        private FunctionConfiguration configuration(String function, String version) {
+            return lambda.getFunction(request -> request.functionName(function).qualifier(version)).configuration();
+        }
+
+        private Set<String> versions(String function) {
+            return lambda.listVersionsByFunctionPaginator(request -> request.functionName(function)).versions()
+                    .stream().map(FunctionConfiguration::version).collect(Collectors.toSet());
+        }
+
+        private void assertVersionMissing(String function, String version) {
+            AwsSdkErrors.assertAwsError("ResourceNotFoundException", 404, () -> configuration(function, version));
+            assertFalse(versions(function).contains(version));
         }
     }
-
-    private static void cleanup(Runnable action, IllegalStateException failures) {
-        try {
-            action.run();
-        } catch (RuntimeException | Error failure) {
-            if (failure != failures) {
-                failures.addSuppressed(failure);
-            }
-        }
-    }
-
-    private static void pause() {
-        try {
-            Thread.sleep(25);
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(failure);
-        }
-    }
-
 }

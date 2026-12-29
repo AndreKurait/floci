@@ -13,7 +13,7 @@ import io.floci.aws.services.elbv2.ElbV2HealthChecker;
 import io.floci.aws.services.elbv2.ElbV2RuleTransforms;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
-import io.floci.aws.services.elbv2.RuleRegexValues;
+import io.floci.aws.services.elbv2.PathPatternRegexValues;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
@@ -1617,7 +1617,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             if (item.path("RegexValues").isArray()) {
-                RuleRegexValues.useShortForm(condition, toStringList(item.path("RegexValues")));
+                PathPatternRegexValues.useShortForm(condition, toStringList(item.path("RegexValues")));
             }
             JsonNode methodCfg = item.path("HttpRequestMethodConfig");
             if (methodCfg.path("Values").isArray()) {
@@ -1640,7 +1640,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             result.add(condition);
         }
-        RuleRegexValues.validateConditions(result);
+        PathPatternRegexValues.validateConditions(result);
         return result;
     }
 

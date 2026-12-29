@@ -27,8 +27,8 @@ import io.floci.aws.services.aps.ApsScraperService;
 import io.floci.aws.services.aps.ApsService;
 import io.floci.aws.services.aps.ApsWorkspaceKeys;
 import io.floci.aws.services.athena.AthenaJsonHandler;
-import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.athena.AthenaService;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.backup.BackupAuditService;
 import io.floci.aws.services.backup.BackupRestoreTestingService;
@@ -382,7 +382,6 @@ import io.floci.aws.services.cloudfront.CloudFrontVpcOriginService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsAnomalyDetectorService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
@@ -394,6 +393,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterSer
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
@@ -546,9 +546,9 @@ import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.secretsmanager.ResourcePolicyValidator;
 import io.floci.aws.services.secretsmanager.SecretKeyAuthorizer;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
-import io.floci.aws.services.securityhub.SecurityHubAutomationRulesService;
-import io.floci.aws.services.securityhub.SecurityHubCustomActionsService;
-import io.floci.aws.services.securityhub.SecurityHubInsightsService;
+import io.floci.aws.services.securityhub.ActionTargetService;
+import io.floci.aws.services.securityhub.AutomationRuleService;
+import io.floci.aws.services.securityhub.InsightService;
 import io.floci.aws.services.securityhub.SecurityHubService;
 import io.floci.aws.services.servicecatalog.ServiceCatalogService;
 import io.floci.aws.services.ses.SesAccountService;
@@ -696,7 +696,7 @@ final class CfnProvisionerFixture {
         private FlowLogService flowLogService;
         private Ec2PrivateLinkService privateLinkService;
         private CloudWatchDashboardsService cloudWatchDashboardsService;
-        private CloudWatchInsightRulesService cloudWatchInsightRulesService;
+        private InsightRuleService cloudWatchInsightRulesService;
         private OTelEnrichmentService otelEnrichmentService;
         private ResourceMetricsConfigurationService resourceMetricsConfigurationService;
         private ObservabilityAdminService observabilityAdminService;
@@ -906,8 +906,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new FirehoseCfnProvisioner(firehoseService, mock(FirehoseKeyAuthorizer.class),
                         mock(CfnOperationCaller.class)));
             }
-            discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
-                    mock(AthenaJsonHandler.class)));
+            discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaJsonHandler.class)));
             discovered.add(new DocDbCfnProvisioner(mock(DocDbService.class), mock(RdsFamilyIdentifiers.class),
                     mock(CfnOperationCaller.class)));
             discovered.add(new MskCfnProvisioner(mock(MskService.class), mock(MskScramSecretsService.class),
@@ -915,9 +914,8 @@ final class CfnProvisionerFixture {
             discovered.add(new DlmCfnProvisioner(mock(DlmService.class)));
             discovered.add(new SecurityHubCfnProvisioner(mock(SecurityHubService.class), mock(RegionResolver.class),
                     mock(CfnResourceAccess.class)));
-            discovered.add(new SecurityHubResourceCfnProvisioner(mock(SecurityHubService.class),
-                    mock(SecurityHubInsightsService.class), mock(SecurityHubCustomActionsService.class),
-                    mock(SecurityHubAutomationRulesService.class), mock(RegionResolver.class),
+            discovered.add(new SecurityHubResourceCfnProvisioner(mock(InsightService.class),
+                    mock(ActionTargetService.class), mock(AutomationRuleService.class), mock(RegionResolver.class),
                     mock(CfnOperationCaller.class)));
             discovered.add(new ApiGatewayVpcLinkCfnProvisioner(mock(ApiGatewayService.class)));
             discovered.add(new ApiGatewayV2ResponseCfnProvisioner(mock(ApiGatewayV2Service.class)));
@@ -976,7 +974,8 @@ final class CfnProvisionerFixture {
             discovered.add(new RamCfnProvisioner(mock(RamService.class),
                     new RegionResolver("us-east-1", "000000000000"), mock(CfnResourceAccess.class)));
             discovered.add(new CostAnomalyCfnProvisioner(mock(CostAnomalyService.class)));
-            discovered.add(new CostCategoryCfnProvisioner(mock(CostCategoryService.class)));
+            discovered.add(new CostCategoryCfnProvisioner(mock(CostCategoryService.class),
+                    mock(CostAnomalyService.class)));
             discovered.add(new XrayCfnProvisioner(mock(XrayService.class)));
             discovered.add(new AccessAnalyzerCfnProvisioner(mock(AccessAnalyzerService.class)));
             discovered.add(new AmazonMqCfnProvisioner(mock(AmazonMqService.class),
@@ -1132,7 +1131,8 @@ final class CfnProvisionerFixture {
                         CfnResourceAccesses.uncheckedDocuments(s3Service), objectMapper));
             }
             if (autoScalingService != null) {
-                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService));
+                discovered.add(new AutoScalingGroupCfnProvisioner(autoScalingService,
+                        mock(AutoScalingNotifications.class)));
                 discovered.add(new AutoScalingLifecycleHookCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScalingPolicyCfnProvisioner(autoScalingService));
                 discovered.add(new AutoScalingScheduledActionCfnProvisioner(autoScalingService));
@@ -1785,7 +1785,7 @@ final class CfnProvisionerFixture {
             return this;
         }
 
-        public Builder cloudWatchInsightRules(CloudWatchInsightRulesService v) {
+        public Builder cloudWatchInsightRules(InsightRuleService v) {
             this.cloudWatchInsightRulesService = v;
             return this;
         }

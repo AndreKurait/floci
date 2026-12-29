@@ -180,8 +180,8 @@ bucket deletion so concurrent changes do not overwrite each other or restore del
 Bucket policies can be attached, retrieved, and deleted by either `vectorBucketName` or
 `vectorBucketArn`. `PutVectorBucketPolicy` validates that the policy is a JSON object and
 stores it with the bucket; `GetVectorBucketPolicy` returns `NotFoundException` when no
-policy is attached. Bucket policies are stored and returned, but Floci does not evaluate
-or enforce them on requests.
+policy is attached. With IAM enforcement on, the policy decides together with the caller's own
+policies, as [Resource-based policies](iam.md#resource-based-policies) says.
 
 A bucket ARN or an index ARN must be of the request's partition, Region and account, as S3
 Vectors requires: one of another partition or Region is refused with a `ValidationException`

@@ -95,6 +95,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS runtime",
                 "Redshift zero-ETL consumer",
                 "S3 key paths",
+                "S3 lifecycle rules of stacks",
                 "S3 replication",
                 "S3 version history",
                 "SQS pollers",

@@ -21,6 +21,7 @@ import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
 import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
@@ -171,6 +172,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private final SecretsManagerService secretsManager;
     private final SsmEventPublisher eventPublisher;
     private final KmsService kmsService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public SsmService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -321,6 +323,11 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         this.eventPublisher = eventPublisher;
         this.kmsService = kmsService;
         registerLegacyOwners();
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     /**
@@ -1601,6 +1608,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         } else {
             setResourcePolicy(resourceArn, updated, region);
         }
+        policyPrincipals.keep(resourceArn, policy);
         LOG.debugv("Put resource policy {0} on {1}", id, resourceArn);
         return updated;
     }
@@ -1624,7 +1632,8 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
 
     public List<ParameterResourcePolicy> getResourcePolicies(String resourceArn, String region) {
         ParameterResourcePolicy policy = resourcePolicy(resourceArn, region);
-        return policy == null ? List.of() : List.of(policy);
+        return policy == null ? List.of() : List.of(new ParameterResourcePolicy(policy.policyId(), policy.policyHash(),
+                policyPrincipals.shown(resourceArn, policy.policy())));
     }
 
     public synchronized void deleteResourcePolicy(String resourceArn, String policyId, String policyHash,
@@ -1639,6 +1648,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         } else {
             setResourcePolicy(resourceArn, null, region);
         }
+        policyPrincipals.keep(resourceArn, null);
         LOG.debugv("Deleted resource policy {0} from {1}", policyId, resourceArn);
     }
 
@@ -1662,7 +1672,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 .or(() -> AccountAwareStorageBackend.readInAccount(parameterStore, account, regionKey(region, name)))
                 .filter(parameter -> arn.equals(parameter.getArn()))
                 .map(Parameter::getResourcePolicy)
-                .map(ParameterResourcePolicy::policy);
+                .map(policy -> policyPrincipals.shown(arn, policy.policy()));
     }
 
     /** Only a parameter ARN in the caller's account and region addresses a parameter here. */

@@ -79,6 +79,18 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    /** The negative control: before this check, the same call tagged the VPC with an empty FailedResourcesMap. */
+    @Test
+    void aCallerAllowedOnlyTheTaggingApiIsRefusedForTheVpcAndItIsLeftAlone() {
+        String vpc = vpc(ACCOUNT);
+        String caller = user(ACCOUNT);
+
+        JsonNode failed = tag(caller, List.of(vpc), Map.of("team", "a"));
+
+        assertAccessDenied(failed, vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
+    }
+
     @Test
     void aCallerAllowedTheQueuesTagActionTagsIt() {
         String queue = queue(ACCOUNT);
@@ -311,6 +323,24 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
         assertAccessDenied(tag(caller, List.of(queue), Map.of("owner", "x")), queue, "sqs:TagQueue");
         assertTrue(tag(caller, List.of(queue), Map.of("team", "a")).isEmpty());
         assertEquals(Map.of("team", "a"), queueTags(ACCOUNT, queue));
+    }
+
+    /**
+     * A resource only the tagging store holds is checked too, a VPC EC2 does not have here, and a refused untag leaves
+     * the store's copy alone.
+     */
+    @Test
+    void aResourceOnlyTheTaggingStoreHoldsIsRefusedToACallerAllowedOnlyTheTaggingApiAndItsStoredTagsStay() {
+        String vpc = vpc(ACCOUNT);
+        String caller = user(ACCOUNT);
+
+        assertAccessDenied(tag(caller, List.of(vpc), Map.of("team", "a")), vpc, "ec2:CreateTags");
+        assertEquals(Map.of(), listedTags(vpc));
+
+        tag(ACCOUNT, List.of(vpc), Map.of("team", "a"));
+        assertAccessDenied(untag(caller, List.of(vpc), List.of("team")), vpc, "ec2:DeleteTags");
+        assertEquals(Map.of("team", "a"), listedTags(vpc));
+        untag(ACCOUNT, List.of(vpc), List.of("team"));
     }
 
     /**
@@ -697,6 +727,12 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
                 .contentType("application/x-amz-json-1.1")
                 .body(body.toString().getBytes(StandardCharsets.UTF_8))
                 .post("/");
+    }
+
+    /** A VPC of {@code account} EC2 does not hold, so that the tagging store alone keeps its tags, by its ARN. */
+    private static String vpc(String account) {
+        return "arn:aws:ec2:us-east-1:" + account + ":vpc/vpc-" + UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 17);
     }
 
     private String queue(String account) {

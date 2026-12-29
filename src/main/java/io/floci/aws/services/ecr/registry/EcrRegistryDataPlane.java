@@ -890,9 +890,10 @@ public class EcrRegistryDataPlane {
             conditions.put("aws:ResourceTag/" + key, List.of(value));
             conditions.put("ecr:ResourceTag/" + key, List.of(value));
         });
-        authorization.requirePermission(identity, action, arn, metadata.getRepositoryPolicyText(), conditions);
+        String policy = ecrService.shownRepositoryPolicy(metadata);
+        authorization.requirePermission(identity, action, arn, policy, conditions);
         if (identity.pullScope() != null) {
-            authorization.requirePullPermissions(identity, arn, metadata.getRepositoryPolicyText(), conditions);
+            authorization.requirePullPermissions(identity, arn, policy, conditions);
         }
     }
 

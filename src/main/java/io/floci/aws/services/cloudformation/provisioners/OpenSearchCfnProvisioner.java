@@ -239,12 +239,12 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The settings, and of the tags only those the update may change: the ones the stack manages or now takes over. */
-    private static ObjectNode snapshot(Domain live, ArrayNode managedTags, Set<String> newTags) {
+    private ObjectNode snapshot(Domain live, ArrayNode managedTags, Set<String> newTags) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", live.getDomainName());
         snapshot.put("arn", live.getArn());
         snapshot.put("engineVersion", live.getEngineVersion());
-        snapshot.put("accessPolicies", live.getAccessPolicies());
+        snapshot.put("accessPolicies", openSearchService.policyOf(live));
         snapshot.set("clusterConfig", MAPPER.valueToTree(live.getClusterConfig()));
         snapshot.set("ebsOptions", MAPPER.valueToTree(live.getEbsOptions()));
         snapshot.set("options", MAPPER.valueToTree(new DomainOptions(live.getVpcOptions(),

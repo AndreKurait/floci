@@ -5,11 +5,14 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetGroupNotFoundException;
 
 import java.util.List;
 import java.util.Set;
@@ -17,13 +20,16 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code Targets} on {@code AWS::ElasticLoadBalancingV2::TargetGroup}, read back through the AWS SDK's
  * DescribeTargetHealth: the stack registers the declared targets, an update registers the ones the
  * template gains and deregisters the ones it drops on the same group, a failed update puts them back,
  * whether it failed on the group or on a later resource, and a target registered outside the stack
- * stays registered.
+ * stays registered. {@code TargetControlPort} is set, changed and put back in the same way.
  */
 @QuarkusTest
 class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
@@ -79,6 +85,87 @@ class CloudFormationElbV2TargetGroupTargetsIntegrationTest {
 
         stack.update(template("lambda", false, target(functionArn("second"))), "UPDATE_COMPLETE");
         assertEquals(Set.of(functionArn("second")), registrations(arn));
+    }
+
+    /** The zone {@code all} is for an address outside the group's VPC, and AWS::NoValue takes the targets away. */
+    @Test
+    void aTargetWithAZoneFollowsTheParameterUntilTheStackIsDeleted() {
+        Stack created = stack.create(zonedTemplate(8080, true, false));
+        String arn = output(created, "TgArn");
+        assertTrue(arn.endsWith(output(created, "FullName")), arn);
+        assertEquals(Set.of("10.97.0.8:8080 all"), zonedRegistrations(arn));
+        elb().registerTargets(request -> request.targetGroupArn(arn)
+                .targets(target -> target.id("10.97.0.8").port(9000).availabilityZone("all")));
+
+        Stack changed = stack.update(zonedTemplate(8090, true, false), "Address", "10.97.0.9", "UPDATE_COMPLETE");
+        assertEquals(arn, output(changed, "TgArn"));
+        assertEquals(Set.of("10.97.0.8:9000 all", "10.97.0.9:8090 all"), zonedRegistrations(arn));
+
+        stack.update(zonedTemplate(8100, true, true), "Address", "10.97.0.10", "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("10.97.0.8:9000 all", "10.97.0.9:8090 all"), zonedRegistrations(arn));
+
+        stack.update(zonedTemplate(8090, false, false), "UPDATE_COMPLETE");
+        assertEquals(Set.of("10.97.0.8:9000 all"), zonedRegistrations(arn));
+
+        CfnStackWaits.deleteStack(stack.name());
+        assertThrows(TargetGroupNotFoundException.class, () -> controlPort(arn));
+    }
+
+    @Test
+    void theControlPortIsTheLastOneTheTemplateNamed() {
+        String arn = output(stack.create(withSetting("\"TargetControlPort\": 8081", false)), "TgArn");
+        assertEquals(8081, controlPort(arn));
+
+        stack.update(withSetting("\"TargetControlPort\": 9000", false), "UPDATE_COMPLETE");
+        assertEquals(9000, controlPort(arn));
+
+        stack.update(template("ip", false), "UPDATE_COMPLETE");
+        assertEquals(9000, controlPort(arn));
+
+        stack.update(withSetting("\"TargetControlPort\": 9500", true), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(9000, controlPort(arn));
+    }
+
+    @Test
+    void aTargetGroupThatDeclaresNoControlPortReportsNone() {
+        assertNull(controlPort(createGroup("ip")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"Targets\": [{\"Id\": \"10.0.0.10\", \"Port\": 0}]", "\"TargetControlPort\": 70000"})
+    void aRefusedSettingLeavesNoTargetGroup(String setting) {
+        stack.create(withSetting("\"Name\": \"" + stack.name() + "\", " + setting, false), "ROLLBACK_COMPLETE");
+
+        assertThrows(TargetGroupNotFoundException.class,
+                () -> elb().describeTargetGroups(request -> request.names(stack.name())));
+    }
+
+    private static String withSetting(String setting, boolean laterFails) {
+        return template("ip", laterFails).replace("\"TargetType\"", setting + ", \"TargetType\"");
+    }
+
+    private Integer controlPort(String arn) {
+        return elb().describeTargetGroups(request -> request.targetGroupArns(arn)).targetGroups().getFirst()
+                .targetControlPort();
+    }
+
+    /** One target on {@code port}, at the address the parameter names, in no zone of its own. */
+    private static String zonedTemplate(int port, boolean declared, boolean laterFails) {
+        return withSetting("""
+                "Targets": {"Fn::If": ["Declared",
+                  [{"Id": {"Ref": "Address"}, "Port": %d, "AvailabilityZone": "all"}], {"Ref": "AWS::NoValue"}]}"""
+                .formatted(port), laterFails).replace("{\"Resources\"", """
+                {"Parameters": {"Address": {"Type": "String", "Default": "10.97.0.8"}},
+                 "Conditions": {"Declared": {"Fn::Equals": ["%s", "true"]}},
+                 "Resources\"""".formatted(declared)).replace("\"Outputs\": {", """
+                "Outputs": {"FullName": {"Value": {"Fn::GetAtt": ["Tg", "TargetGroupFullName"]}}, """);
+    }
+
+    private Set<String> zonedRegistrations(String arn) {
+        return elb().describeTargetHealth(request -> request.targetGroupArn(arn)).targetHealthDescriptions().stream()
+                .map(description -> description.target().id() + ":" + description.target().port() + " "
+                        + description.target().availabilityZone())
+                .collect(Collectors.toSet());
     }
 
     private ElasticLoadBalancingV2Client elb() {

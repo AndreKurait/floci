@@ -264,7 +264,8 @@ public class CfnResourcePolicies {
 
         @Override
         public String find(String id, String region) {
-            return vectors.getVectorBucket(vectors.bucketTarget(null, id, region).bucketName(), region).getPolicy();
+            return vectors.policyOf(
+                    vectors.getVectorBucket(vectors.bucketTarget(null, id, region).bucketName(), region));
         }
 
         @Override

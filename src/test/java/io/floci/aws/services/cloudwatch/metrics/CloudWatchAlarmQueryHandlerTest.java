@@ -164,7 +164,8 @@ class CloudWatchAlarmQueryHandlerTest {
         String region = "us-east-1";
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(region, "123456789012"));
-        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null);
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service,
+                null, null, null, null, null, null, null);
         MultivaluedMap<String, String> put = new MultivaluedHashMap<>();
         put.putSingle("AlarmName", "settings-query");
         put.putSingle("Namespace", "AWS/EC2");
@@ -202,7 +203,8 @@ class CloudWatchAlarmQueryHandlerTest {
         String region = "us-east-1";
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(region, "123456789012"));
-        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null);
+        CloudWatchMetricsQueryHandler handler = new CloudWatchMetricsQueryHandler(service,
+                null, null, null, null, null, null, null);
         MultivaluedMap<String, String> put = new MultivaluedHashMap<>();
         put.putSingle("AlarmName", "composite-settings-query");
         put.putSingle("AlarmRule", "TRUE");

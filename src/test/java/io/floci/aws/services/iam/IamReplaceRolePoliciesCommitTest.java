@@ -51,14 +51,14 @@ class IamReplaceRolePoliciesCommitTest {
         first = iam.createPolicy("first", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         second = iam.createPolicy("second", "/", null, IDENTITY_POLICY, Map.of()).getArn();
         boundary = iam.createPolicy("boundary", "/", null, IDENTITY_POLICY, Map.of()).getArn();
-        iam.replaceRolePolicies("worker", roleId, List.of(first), Map.of("old", OLD_INLINE), boundary, 3600);
+        iam.replaceRolePolicies("worker", List.of(first), Map.of("old", OLD_INLINE), boundary, 3600);
     }
 
     @Test
     void aRefusedReplacementLeavesTheRoleAndTheCountsAsTheStoreHoldsThem() {
         refuse.set(true);
 
-        assertThrows(IllegalStateException.class, () -> iam.replaceRolePolicies("worker", roleId, List.of(second),
+        assertThrows(IllegalStateException.class, () -> iam.replaceRolePolicies("worker", List.of(second),
                 Map.of("new", NEW_INLINE), null, 7200));
 
         IamRole role = iam.getRole("worker");
@@ -73,11 +73,11 @@ class IamReplaceRolePoliciesCommitTest {
     @Test
     void aReplacementAfterARefusedOneStartsFromTheStoredRoleAndMovesTheCounts() {
         refuse.set(true);
-        assertThrows(IllegalStateException.class, () -> iam.replaceRolePolicies("worker", roleId, List.of(second),
+        assertThrows(IllegalStateException.class, () -> iam.replaceRolePolicies("worker", List.of(second),
                 Map.of("new", NEW_INLINE), null, 7200));
         refuse.set(false);
 
-        iam.replaceRolePolicies("worker", roleId, List.of(second), Map.of("new", NEW_INLINE), null, 7200);
+        iam.replaceRolePolicies("worker", List.of(second), Map.of("new", NEW_INLINE), null, 7200);
 
         IamRole role = iam.getRole("worker");
         assertEquals(List.of(second), role.getAttachedPolicyArns());
@@ -90,7 +90,7 @@ class IamReplaceRolePoliciesCommitTest {
 
     @Test
     void aReplacementNamingAMissingPolicyChangesNothing() {
-        assertThrows(RuntimeException.class, () -> iam.replaceRolePolicies("worker", roleId,
+        assertThrows(RuntimeException.class, () -> iam.replaceRolePolicies("worker",
                 List.of(second + "Missing"), Map.of(), null, 3600));
 
         assertEquals(List.of(first), iam.getRole("worker").getAttachedPolicyArns());

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
@@ -16,6 +17,7 @@ import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
 import io.floci.aws.services.codebuild.model.Webhook;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -80,12 +82,18 @@ public class CodeBuildService {
     private final CodeBuildRunner runner;
     private final EmulatorConfig config;
     private final StorageFactory storageFactory;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory) {
         this.runner = runner;
         this.config = config;
         this.storageFactory = storageFactory;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     @PostConstruct
@@ -340,7 +348,7 @@ public class CodeBuildService {
             }
             persistRegion(projects, region);
             forget(webhookSecrets, region, name);
-            forget(resourcePolicies, region, project.getArn());
+            forgetPolicy(region, project.getArn());
         }
     }
 
@@ -524,6 +532,7 @@ public class CodeBuildService {
         synchronized (ownedLock) {
             requireStored(region, arn);
             remember(resourcePolicies, region, arn, policy);
+            policyPrincipals.keep(arn, policy);
         }
     }
 
@@ -533,13 +542,13 @@ public class CodeBuildService {
         if (policy == null) {
             throw new AwsException("ResourceNotFoundException", "Resource ARN resource policy does not exist", 400);
         }
-        return policy;
+        return policyPrincipals.shown(arn, policy);
     }
 
     public void deleteResourcePolicy(String region, String arn) {
         synchronized (ownedLock) {
             requireStored(region, arn);
-            forget(resourcePolicies, region, arn);
+            forgetPolicy(region, arn);
         }
     }
 
@@ -547,7 +556,12 @@ public class CodeBuildService {
     Optional<String> storedResourcePolicy(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return inRegion(resourcePolicyStorage, resourcePolicies, parsed.accountId(), parsed.region())
-                .map(byArn -> byArn.get(arn));
+                .map(byArn -> policyPrincipals.shown(arn, byArn.get(arn)));
+    }
+
+    private void forgetPolicy(String region, String arn) {
+        forget(resourcePolicies, region, arn);
+        policyPrincipals.keep(arn, null);
     }
 
     private void requireStored(String region, String arn) {
@@ -674,7 +688,7 @@ public class CodeBuildService {
                 throw new AwsException("ResourceNotFoundException", "Report group not found: " + arn, 400);
             }
             persistRegion(reportGroups, region);
-            forget(resourcePolicies, region, arn);
+            forgetPolicy(region, arn);
         }
     }
 
@@ -692,16 +706,14 @@ public class CodeBuildService {
 
     public ReportGroupPage listReportGroupsPage(String region, String sortBy, String sortOrder,
                                                 int maxResults, String nextToken) {
-        if (maxResults < 1 || maxResults > 100) {
-            throw new AwsException("InvalidInputException", "maxResults must be between 1 and 100", 400);
-        }
+        int pageSize = Pagination.validatePageSize(maxResults, 100, 100, "InvalidInputException");
         String criterion = sortBy == null ? "NAME" : sortBy;
         String order = sortOrder == null ? "ASCENDING" : sortOrder;
         List<ListSortKey> keys = reportGroupsFor(region).values().stream()
                 .map(group -> new ListSortKey(group.getCreated(), group.getLastModified(),
                         group.getName(), group.getArn()))
                 .toList();
-        CodeBuildPagination.Page<ListSortKey> page = paginateList(keys, region, criterion, order, maxResults, nextToken,
+        CodeBuildPagination.Page<ListSortKey> page = paginateList(keys, region, criterion, order, pageSize, nextToken,
                 "ListReportGroups", "lastArn");
         return new ReportGroupPage(page.items().stream().map(ListSortKey::id).toList(), page.nextToken());
     }

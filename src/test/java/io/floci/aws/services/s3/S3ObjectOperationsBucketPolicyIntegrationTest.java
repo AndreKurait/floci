@@ -230,6 +230,17 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
     }
 
     @Test
+    void theTaggingBodyOffersItsKeys() {
+        String bucket = lockedBucket();
+        owner().body("x").when().put(bucket + "/doc").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}",
+                "s3:PutObjectTagging"));
+
+        owner().queryParam("tagging", "").body(tagging("secret")).when().put(bucket + "/doc").then().statusCode(403);
+        owner().queryParam("tagging", "").body(tagging("open")).when().put(bucket + "/doc").then().statusCode(200);
+    }
+
+    @Test
     void anObjectCreationOffersItsTagAndObjectLockKeys() {
         String bucket = lockedBucket();
         policy(bucket, denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}",

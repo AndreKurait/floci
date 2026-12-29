@@ -10,7 +10,6 @@ import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmContributor;
@@ -68,52 +67,29 @@ public class CloudWatchMetricsQueryHandler {
     private CloudWatchMetricsService metricsService;
     private final CloudWatchDashboardsService dashboardsService;
     private final CloudWatchMetricStreamsService metricStreamsService;
-    private final CloudWatchInsightRulesHandler insightRules;
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
     private final InsightRuleReportService insightRuleReports;
     private final CloudWatchDetectorsAndRulesHandler detectorsAndRules;
-
-    public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
-                                         CloudWatchDashboardsService dashboardsService,
-                                         CloudWatchMetricStreamsService metricStreamsService) {
-        this(metricsService, dashboardsService, metricStreamsService, null);
-    }
-
-    public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
-                                         CloudWatchDashboardsService dashboardsService,
-                                         CloudWatchMetricStreamsService metricStreamsService,
-                                         CloudWatchInsightRulesHandler insightRules) {
-        this(metricsService, dashboardsService, metricStreamsService, insightRules, null, null, null, null);
-    }
-
-    public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
-                                         CloudWatchDashboardsService dashboardsService,
-                                         CloudWatchMetricStreamsService metricStreamsService,
-                                         OTelEnrichmentService otelEnrichment,
-                                         ResourceMetricsConfigurationService resourceMetrics,
-                                         InsightRuleReportService insightRuleReports) {
-        this(metricsService, dashboardsService, metricStreamsService, null, otelEnrichment, resourceMetrics,
-                insightRuleReports, null);
-    }
+    private final InsightRuleService insightRules;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
-                                         CloudWatchInsightRulesHandler insightRules,
                                          OTelEnrichmentService otelEnrichment,
                                          ResourceMetricsConfigurationService resourceMetrics,
                                          InsightRuleReportService insightRuleReports,
-                                         CloudWatchDetectorsAndRulesHandler detectorsAndRules) {
+                                         CloudWatchDetectorsAndRulesHandler detectorsAndRules,
+                                         InsightRuleService insightRules) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
-        this.insightRules = insightRules;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
         this.insightRuleReports = insightRuleReports;
         this.detectorsAndRules = detectorsAndRules;
+        this.insightRules = insightRules;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -125,10 +101,6 @@ public class CloudWatchMetricsQueryHandler {
                                 + CloudWatchLegacyProtocol.VERSION + " is not implemented.", 400);
             }
             CloudWatchLegacyProtocol.validateQueryMembers(normalizedAction, params);
-        }
-        if (insightRules != null && insightRules.handles(normalizedAction, params.getFirst("ResourceARN"))
-                && !isReportOfAServiceRule(normalizedAction, params, region)) {
-            return insightRules.query(normalizedAction, params, region);
         }
         return switch (normalizedAction) {
             case "PutMetricData" -> handlePutMetricData(params, region);
@@ -583,6 +555,8 @@ public class CloudWatchMetricsQueryHandler {
             tags = dashboardsService.listTagsForResource(arn, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             tags = metricStreamsService.listTagsForResource(arn, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            tags = insightRules.listTagsForResource(arn, region);
         } else {
             tags = metricsService.listTagsForResource(arn, region);
         }
@@ -599,6 +573,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.tagResource(arn, tags, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.tagResource(arn, tags, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.tagResource(arn, tags, region);
         } else {
             metricsService.tagResource(arn, tags, region);
         }
@@ -615,6 +591,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.untagResource(arn, keys, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.untagResource(arn, keys, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.untagResource(arn, keys, region);
         } else {
             metricsService.untagResource(arn, keys, region);
         }
@@ -1344,14 +1322,7 @@ public class CloudWatchMetricsQueryHandler {
         xml.end("Metrics");
     }
 
-    /** Whether the report is for a rule that no caller stored: one that another service keeps, or none at all. */
-    private boolean isReportOfAServiceRule(String action, MultivaluedMap<String, String> params, String region) {
-        return insightRuleReports != null && "GetInsightRuleReport".equals(action)
-                && !insightRules.holds(params.getFirst("RuleName"), region);
-    }
-
     private Response handleGetInsightRuleReport(MultivaluedMap<String, String> params, String region) {
-
         InsightRuleReportService.Report report = insightRuleReports.report(new InsightRuleReportService.ReportRequest(
                 params.getFirst("RuleName"), reportTime(params, "StartTime"), reportTime(params, "EndTime"),
                 parseInteger(params, "Period", "Period", 1, Integer.MAX_VALUE),

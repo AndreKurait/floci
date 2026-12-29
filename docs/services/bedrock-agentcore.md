@@ -222,7 +222,10 @@ A runtime or harness is invoked with a SigV4 signature, or with a JWT bearer tok
 with a `customJWTAuthorizer`: "An AgentCore Runtime can support either IAM SigV4 or JWT Bearer Token based
 inbound auth, but not both simultaneously". With IAM enforcement on, a bearer token invoking such a target
 runs as the account and in the Region its ARN names, and is left to it; one invoking a target that takes
-SigV4 is refused, as is an unsigned invocation. A runtime's authorizer is the one of the version the
+SigV4 is refused, as is an unsigned invocation. A signed one that IAM allows answers `403 AccessDeniedException`,
+"Authorization method mismatch", where the target takes bearer tokens, as [AWS's agent
+toolkit](https://github.com/aws/agent-toolkit-for-aws/blob/4115119642690da3677f9da8daa1dd0d12dc1eec/plugins/aws-agents/skills/agents-harden/SKILL.md)
+has it. A runtime's authorizer is the one of the version the
 invocation's `qualifier` endpoint serves, the newest for `DEFAULT`. A harness's is its current version's,
 served through `DEFAULT`, the only harness endpoint Floci serves, so a bearer token naming another
 `qualifier` is refused.

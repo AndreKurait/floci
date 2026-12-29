@@ -12,6 +12,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -25,6 +26,7 @@ import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** Under IAM enforcement an IamAuth endpoint evaluates lambda:InvokeWebFunctionEndpoint for the signer. */
 @QuarkusTest
@@ -111,10 +113,55 @@ class LambdaWebIamAuthIntegrationTest {
                  "Principal":{"AWS":"arn:aws:iam::000000000000:user/%s"},
                  "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s/endpoint/prod"}]}"""
                 .formatted(userName, functionArn);
+        putPolicy(policy);
+        invoke(granted).statusCode(200);
+    }
+
+    /**
+     * IAM User Guide, "AWS JSON policy elements: Principal": AWS keeps a principal's unique ID "when you save the
+     * policy", so one made again under the name isn't the one the policy names.
+     */
+    @Test
+    void aUserMadeAgainUnderItsNameIsNotTheOneTheFunctionPolicyNames() {
+        String userName = userName();
+        String userArn = "arn:aws:iam::000000000000:user/" + userName;
+        UserCredentials before = user(userName, null);
+        String id = EnforcementFixtures.query(baseUri.getPort(), IAM_ROOT, "GetUser", "UserName", userName)
+                .statusCode(200).extract().xmlPath().getString("GetUserResponse.GetUserResult.User.UserId");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                 "Action":["lambda:GetWebFunction","lambda:InvokeWebFunctionEndpoint"],
+                 "Resource":["%s","%s/endpoint/prod"]}]}""".formatted(userArn, functionArn, functionArn);
+        putPolicy(policy);
+        describe(before).statusCode(200);
+        assertEquals(userArn, policyPrincipal());
+
+        EnforcementFixtures.removeUser(baseUri.getPort(), IAM_ROOT, userName);
+        UserCredentials again = user(userName, null);
+
+        describe(again).statusCode(403);
+        invoke(again).statusCode(403);
+        assertEquals(id, policyPrincipal());
+        putPolicy(policy);
+        describe(again).statusCode(200);
+        assertEquals(userArn, policyPrincipal());
+    }
+
+    private void putPolicy(String policy) {
         given().header("Authorization", ROOT).contentType("application/json").body(Map.of("Policy", policy))
                 .when().put(BASE + "/resource-policy/" + functionArn)
                 .then().statusCode(200);
-        invoke(granted).statusCode(200);
+    }
+
+    private String policyPrincipal() {
+        String policy = given().header("Authorization", ROOT).when().get(BASE + "/resource-policy/" + functionArn)
+                .then().statusCode(200).extract().path("Policy");
+        return JsonPath.from(policy).getString("Statement[0].Principal.AWS");
+    }
+
+    private ValidatableResponse describe(UserCredentials credentials) {
+        return given().header("Authorization", auth(credentials.accessKeyId(), "lambda"))
+                .when().get(BASE + "/web-functions/" + functionName).then();
     }
 
     private static String userName() {

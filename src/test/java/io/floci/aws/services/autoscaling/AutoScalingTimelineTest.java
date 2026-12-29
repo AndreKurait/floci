@@ -63,7 +63,7 @@ class AutoScalingTimelineTest {
         service.ec2Service = ec2;
         group = group();
         member = group.getInstances().getFirst();
-        reconciler = new AutoScalingReconciler(service, ec2, targets, classic, null,
+        reconciler = new AutoScalingReconciler(service, ec2, targets, classic, null, mock(AutoScalingNotifications.class),
                 mock(ScheduledExecutorService.class), clock);
         Instance instance = new Instance();
         instance.setInstanceId(INSTANCE);

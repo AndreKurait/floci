@@ -12,6 +12,7 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3tables.model.Namespace;
@@ -68,11 +69,17 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     private final S3Service s3Service;
     private final IcebergTableMetadataWriter icebergMetadata;
     private final S3TablesKeys keys;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
     /**
      * The table whose data a warehouse holds, by the bucket's name. S3 asks for it while it holds a lock of the bucket,
      * which this service takes while it holds its own monitor, so it is read without that monitor.
      */
     private final Map<String, StoredResourceArns.DataHolder> tablesByWarehouse = new ConcurrentHashMap<>();
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
 
     @Inject
     public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
@@ -242,6 +249,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
             throw conflict("The table bucket is not empty.");
         }
         store.delete(storageKey(region, bucket.getName()));
+        policyPrincipals.keep(bucket.getArn(), null);
     }
 
     public synchronized Map<String, String> getTableBucketStorageClass(String tableBucketArn, String region) {
@@ -549,8 +557,8 @@ public class S3TablesService implements Resettable, AccountPurgeable {
             return List.of();
         }
         String tablePolicy = arn.equals(bucket.getArn()) ? null
-                : storedTableOf(bucket, arn).map(S3Table::getResourcePolicy).orElse(null);
-        return Stream.of(bucket.getResourcePolicy(), tablePolicy).filter(Objects::nonNull).toList();
+                : storedTableOf(bucket, arn).map(this::policyOf).orElse(null);
+        return Stream.of(policyOf(bucket), tablePolicy).filter(Objects::nonNull).toList();
     }
 
     /**
@@ -659,6 +667,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         deleteWarehouse(table.getWarehouseLocation());
         namespace.getTables().remove(name);
         persist(bucket, region);
+        policyPrincipals.keep(table.getArn(), null);
     }
 
     /**
@@ -824,6 +833,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         bucket.setResourcePolicy(resourcePolicy);
         persist(bucket, region);
+        policyPrincipals.keep(bucket.getArn(), resourcePolicy);
     }
 
     /** As {@link #putTableBucketPolicy}, for a table bucket that has no policy yet. */
@@ -854,7 +864,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     }
 
     public synchronized String getTableBucketPolicy(String tableBucketArn, String region) {
-        String policy = getTableBucket(tableBucketArn, region).getResourcePolicy();
+        String policy = policyOf(getTableBucket(tableBucketArn, region));
         if (policy == null) {
             throw notFound("The table bucket policy does not exist.");
         }
@@ -868,6 +878,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         }
         bucket.setResourcePolicy(null);
         persist(bucket, region);
+        policyPrincipals.keep(bucket.getArn(), null);
     }
 
     public synchronized void putTableBucketMaintenance(String tableBucketArn, String type, Object value, String region) {
@@ -897,6 +908,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         S3Table table = getTable(bucket, namespaceName, name);
         table.setResourcePolicy(resourcePolicy);
         persist(bucket, region);
+        policyPrincipals.keep(table.getArn(), resourcePolicy);
     }
 
     /** As {@link #putTablePolicy}, for a table that has no policy yet. */
@@ -909,7 +921,7 @@ public class S3TablesService implements Resettable, AccountPurgeable {
     }
 
     public synchronized String getTablePolicy(String tableBucketArn, String namespaceName, String name, String region) {
-        String policy = getTable(tableBucketArn, namespaceName, name, region).getResourcePolicy();
+        String policy = policyOf(getTable(tableBucketArn, namespaceName, name, region));
         if (policy == null) {
             throw notFound("The table policy does not exist.");
         }
@@ -924,6 +936,15 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         }
         table.setResourcePolicy(null);
         persist(bucket, region);
+        policyPrincipals.keep(table.getArn(), null);
+    }
+
+    private String policyOf(TableBucket bucket) {
+        return policyPrincipals.shown(bucket.getArn(), bucket.getResourcePolicy());
+    }
+
+    private String policyOf(S3Table table) {
+        return policyPrincipals.shown(table.getArn(), table.getResourcePolicy());
     }
 
     public synchronized void putTableMaintenance(String tableBucketArn, String namespaceName, String name, String type,

@@ -1975,7 +1975,8 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
     ID, from which the ARN is made (`_documented_member`); one of `accounts` is the member documented as the ID of an
     account (`_account_member`). Any other key no member or field is named as is, where its row says what it holds
     (`rows["described"]`), the member documented as that of the type (`_described_member`), and where its row gives a
-    few values (`rows["valued"]`), the member whose enum holds them all (`_valued_member`)."""
+    few values (`rows["valued"]`), the member, or field of a structure the shape holds, whose enum holds them all
+    (`_valued_member`)."""
     rows = rows or {"described": {}, "valued": {}}
     shape_name = _shape_name(resource["Name"])
     shape = shapes.get(shape_name)
@@ -2241,11 +2242,17 @@ ABBREVIATION_RE = re.compile(r"\(([a-z0-9]+)\)")
 
 
 def _valued_member(values: list[str], shape: dict, shapes: dict) -> tuple[str, str] | None:
-    """The one string member of `shape`, with its shape, whose botocore enum holds every one of `values`, those a key's
-    row gives it (`valued_keys`): a placement group's `Strategy`, of `cluster`, `spread` and `partition`; None for no
-    such member, or for more than one."""
-    found = [(name, spec["shape"]) for name, spec in shape.get("members", {}).items()
-             if set(values) <= set(shapes.get(spec["shape"], {}).get("enum", []))]
+    """The one string member of `shape`, or field of a structure it holds as `Structure.Field`, with its shape, whose
+    botocore enum holds every one of `values`, those a key's row gives it (`valued_keys`): a placement group's
+    `Strategy`, of `cluster`, `spread` and `partition`, an instance's `MetadataOptions.HttpTokens`, of `optional` and
+    `required`; None for no such member or field, or for more than one, a member and a field alike."""
+    candidates = []
+    for name, spec in shape.get("members", {}).items():
+        candidates.append((name, spec["shape"]))
+        held = shapes.get(spec["shape"], {})
+        if held.get("type") == "structure":
+            candidates += [(f"{name}.{field}", inner["shape"]) for field, inner in held.get("members", {}).items()]
+    found = [(name, kind) for name, kind in candidates if set(values) <= set(shapes.get(kind, {}).get("enum", []))]
     return found[0] if len(found) == 1 else None
 
 
@@ -3761,6 +3768,12 @@ def _created_aliases(model: dict) -> dict[str, str]:
     return aliases
 
 
+# A member botocore documents as one the service does not take: RequestSpotInstances' `LaunchSpecification
+# .SecurityGroups`, "Not supported.", beside its `SecurityGroupIds`, and Kinesis's `StreamId`, "Not Implemented.
+# Reserved for future use".
+UNSUPPORTED_RE = re.compile(r"(?:not supported|not implemented|reserved for future use)\b")
+
+
 def with_documented(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
                     resources: list[dict]) -> list[dict]:
     """The resources, completed from what botocore's shapes and documentation say each member names.
@@ -3788,7 +3801,9 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     - A field of a structure named as a top-level member filling the same variable fills it only when that member
       is absent or null (Cloud Map's `DnsConfig.NamespaceId`).
     - A bare id of the type a non-create operation is about, which its action does not act on, names the types the
-      action acts on through their service (`through`): a CodeBuild build id, its project."""
+      action acts on through their service (`through`): a CodeBuild build id, its project.
+    - A member documented as one its service does not take (`UNSUPPORTED_RE`) names nothing: RequestSpotInstances'
+      `LaunchSpecification.SecurityGroups`, "Not supported.", leaves its `SecurityGroupIds` the one member read."""
     name = operation.split(":", 1)[1]
     made = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
     # A create makes a type of its namespace: `AddTags` makes no tag, `RegisterUser` a user.
@@ -3904,7 +3919,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             if own and path not in own and not fact["nested"] \
                     and not related(stem(path.split(".")[-1]), stem(variable)):
                 continue
-            if path in used or re.search(r"arns?$", path, re.IGNORECASE) \
+            if path in used or re.search(r"arns?$", path, re.IGNORECASE) or UNSUPPORTED_RE.match(fact["lead"]) \
                     or any(resource.get("through") == fact["path"] for resource in resources):
                 continue
             field = path.split(".")[-1]

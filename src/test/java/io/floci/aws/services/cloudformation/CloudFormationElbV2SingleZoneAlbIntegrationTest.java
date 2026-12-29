@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -8,15 +7,15 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code floci.services.elbv2.single-zone-alb-accounts} on the CloudFormation path: a stack provisions
@@ -42,40 +41,24 @@ class CloudFormationElbV2SingleZoneAlbIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    @Test
-    void aStackInAGrantedAccountCreatesAOneSubnetApplicationLoadBalancer() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String stack = "alb-one-zone-" + suffix;
-        String name = "alb-one-" + suffix;
+    @ParameterizedTest
+    @CsvSource({GRANTED + ", CREATE_COMPLETE", OTHER + ", ROLLBACK_COMPLETE"})
+    void onlyAStackInAGrantedAccountCreatesAOneSubnetApplicationLoadBalancer(String account, String status) {
+        String name = "alb-one-" + Long.toString(System.nanoTime(), 36);
         try {
-            request(GRANTED, "cloudformation", "CreateStack", "StackName", stack, "TemplateBody", template(name))
+            request(account, "cloudformation", "CreateStack", "StackName", name, "TemplateBody", template(name))
                     .statusCode(200);
-            CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", auth(GRANTED, "cloudformation"));
-            request(GRANTED, "elasticloadbalancing", "DescribeLoadBalancers", "Names.member.1", name)
-                    .statusCode(200)
-                    .body(containsString("<ZoneName>us-east-1a</ZoneName>"));
+            CfnStackWaits.awaitStatus(name, status, auth(account, "cloudformation"));
+            if (account.equals(GRANTED)) {
+                request(account, "elasticloadbalancing", "DescribeLoadBalancers", "Names.member.1", name)
+                        .statusCode(200)
+                        .body(containsString("<ZoneName>us-east-1a</ZoneName>"));
+            } else {
+                assertThat(CfnStackWaits.failedResourceReason(name, auth(account, "cloudformation")), containsString(
+                        "At least two subnets in two different Availability Zones must be specified"));
+            }
         } finally {
-            request(GRANTED, "cloudformation", "DeleteStack", "StackName", stack);
-        }
-    }
-
-    @Test
-    void theSameStackInAnotherAccountFails() {
-        String suffix = Long.toString(System.nanoTime(), 36);
-        String stack = "alb-one-zone-" + suffix;
-        String name = "alb-one-" + suffix;
-        try {
-            request(OTHER, "cloudformation", "CreateStack", "StackName", stack, "TemplateBody", template(name))
-                    .statusCode(200);
-            CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", auth(OTHER, "cloudformation"));
-            String events = request(OTHER, "cloudformation", "DescribeStackEvents", "StackName", stack)
-                    .statusCode(200).extract().asString();
-            List<String> reasons = XmlParser.extractAll(events, "ResourceStatusReason");
-            assertTrue(reasons.stream().anyMatch(r -> r.contains(
-                    "At least two subnets in two different Availability Zones must be specified")),
-                    String.join(" | ", reasons));
-        } finally {
-            request(OTHER, "cloudformation", "DeleteStack", "StackName", stack);
+            request(account, "cloudformation", "DeleteStack", "StackName", name);
         }
     }
 
