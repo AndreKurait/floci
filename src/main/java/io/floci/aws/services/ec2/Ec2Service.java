@@ -32591,16 +32591,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return made;
     }
 
-    /** Sets DeleteOnTermination on the launched instance's network interfaces for an explicit request param. */
-    public void setNetworkInterfaceDeleteOnTermination(String region, String instanceId, boolean value) {
-        Instance inst = instances.get(key(region, instanceId)).orElse(null);
-        if (inst == null) return;
-        for (InstanceNetworkInterface eni : inst.getNetworkInterfaces()) {
-            setDeleteOnTermination(region, inst, eni, value);
-        }
-        storeInstance(region, inst);
-    }
-
     /** Sets one interface's DeleteOnTermination; the caller persists {@code inst}. */
     private void setDeleteOnTermination(String region, Instance inst, InstanceNetworkInterface eni, boolean value) {
         NetworkInterface ni = networkInterfaces.get(key(region, eni.getNetworkInterfaceId())).orElse(null);
