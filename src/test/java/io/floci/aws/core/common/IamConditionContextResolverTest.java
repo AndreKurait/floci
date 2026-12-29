@@ -4470,7 +4470,7 @@ class IamConditionContextResolverTest {
                     }
 
                     @Override
-                    public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                    public Map<String, List<String>> ofNamed(String action, JsonNode body, List<String> resources) {
                         return Map.of();
                     }
                 });

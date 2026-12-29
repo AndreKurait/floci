@@ -429,7 +429,8 @@ public class RoleResourceAccessAuthorizer {
     }
 
     /**
-     * The reader of a JSON request made by {@code operation}: the context of its parts, and the VPC keys of its body.
+     * The reader of a JSON request made by {@code operation}: the context of its parts, and the keys that hold what the
+     * resources its body names have.
      * Every check of a request made through this class takes it, so a key that only the reader gives is not left out
      * on one path and given on another.
      */
@@ -443,8 +444,8 @@ public class RoleResourceAccessAuthorizer {
             }
 
             @Override
-            public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
-                return conditionContext.vpcOfRequest(action, body, resources, region);
+            public Map<String, List<String>> ofNamed(String action, JsonNode body, List<String> resources) {
+                return conditionContext.conditionsOfNamed(action, body, resources, region, accountId);
             }
         };
     }

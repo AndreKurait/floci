@@ -425,6 +425,24 @@ final class RequestConditionKeys {
     }
 
     /**
+     * A key a request for {@code action} takes as what the resources it names are configured with
+     * ({@code glue:SubnetIds}, the subnets of the connections a job names): the member naming them, their type, the
+     * member of their record that is read, and whether the key holds the VPC of the subnet there.
+     */
+    record NamedRecordKey(String names, String type, String member, boolean vpc) {
+    }
+
+    static Map<String, NamedRecordKey> namedRecordKeys(String action) {
+        Map<String, NamedRecordKey> keys = new LinkedHashMap<>();
+        TABLE.path("namedRecordKeys").path(action).properties().forEach(entry -> keys.put(entry.getKey(),
+                new NamedRecordKey(JsonNodes.asText(entry.getValue().path("names")),
+                        JsonNodes.asText(entry.getValue().path("type")),
+                        JsonNodes.asText(entry.getValue().path("member")),
+                        entry.getValue().path("vpc").asBoolean())));
+        return keys;
+    }
+
+    /**
      * The keys {@code action} takes that hold whether its request has a member, each with that member of the body's top
      * level: {@code secretsmanager:ModifyRotationRules}, "whether the rotation rules of the secret are to be modified",
      * with a RotateSecret's {@code RotationRules}. Empty for an action taking none.

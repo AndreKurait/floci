@@ -1451,6 +1451,7 @@ public class IamConditionContextResolver {
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
+            case "glue" -> glueConditionContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
@@ -4553,16 +4554,79 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The VPC keys of a JSON request whose function, where it names one, is one of {@code resources}: the same keys the
-     * direct request reads, with the stored function found by its ARN among them (the function a request names is
-     * the one its resource is, as the request checks find it).
+     * The keys of a JSON request that hold what the resources it names have, the same the direct request reads: the VPC
+     * its subnets are in, or that of its stored function, found by its ARN among {@code resources} (the function a
+     * request names is the one its resource is, as the request checks find it), and what the resources it names are
+     * configured with ({@link #namedRecordConditions}).
      */
-    public Map<String, List<String>> vpcOfRequest(String action, JsonNode body, List<String> resources, String region) {
-        return vpcConditions(action, body, region, () -> resources.stream()
+    public Map<String, List<String>> conditionsOfNamed(String action, JsonNode body, List<String> resources,
+                                                       String region, String accountId) {
+        Map<String, List<String>> conditions = vpcConditions(action, body, region, () -> resources.stream()
                 .filter(arn -> arn.contains(LambdaResourceType.FUNCTION.prefix()))
                 .findFirst()
                 .map(arn -> lambdaService.isResolvable() ? lambdaService.get().storedVpcId(region, arn) : null)
                 .orElse(null));
+        conditions.putAll(namedRecordConditions(action, body, region, accountId));
+        return conditions;
+    }
+
+    private Map<String, List<String>> glueConditionContext(String action, ContainerRequestContext ctx) {
+        String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
+        String account = requestContext.getAccountId() == null ? config.defaultAccountId()
+                : requestContext.getAccountId();
+        Map<String, List<String>> conditions = namedRecordConditions(action, PassedRoles.jsonBody(ctx), region,
+                account);
+        return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys of a request that hold what the resources it names are configured with
+     * ({@link RequestConditionKeys#namedRecordKeys}: {@code glue:VpcIds}, {@code glue:SubnetIds} and
+     * {@code glue:SecurityGroupIds}, those of the connections a job names), each with the values all of them have
+     * there, and none where none of them has any. A key is unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS}) where a
+     * resource the request names doesn't exist, or a subnet whose VPC it holds: the service takes such a request, and
+     * what it will use is then decided by whoever makes that resource.
+     */
+    private Map<String, List<String>> namedRecordConditions(String action, JsonNode body, String region,
+                                                            String accountId) {
+        Map<String, RequestConditionKeys.NamedRecordKey> keys = RequestConditionKeys.namedRecordKeys(action);
+        if (keys.isEmpty() || body == null) {
+            return Map.of();
+        }
+        String namespace = action.substring(0, action.indexOf(':'));
+        List<StoredResourceArns> stored = storedResourceArns(namespace);
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        List<String> unknown = new ArrayList<>();
+        keys.forEach((key, named) -> {
+            Set<String> values = new LinkedHashSet<>();
+            boolean known = true;
+            for (String name : new LinkedHashSet<>(bodyValues(named.names(), body))) {
+                String arn = RequestResources.idArn(namespace, named.type(), name,
+                        regionResolver.partitionForRegion(region), region, accountId);
+                Optional<Object> record = inArnScope(arn, () -> stored.stream()
+                        .map(reader -> reader.heldRecord(arn)).flatMap(Optional::stream).findFirst());
+                known &= record.isPresent();
+                record.ifPresent(held -> values.addAll(RecordMembers.values(held, List.of(named.member()))
+                        .getOrDefault(named.member(), List.of())));
+            }
+            if (named.vpc() && !values.isEmpty()) {
+                Map<String, String> vpcs = ec2Service.isResolvable()
+                        ? ec2Service.get().vpcIdsOfSubnetsForNewResources(region, List.copyOf(values)) : Map.of();
+                known &= vpcs.keySet().containsAll(values);
+                values.clear();
+                values.addAll(vpcs.values());
+            }
+            if (!values.isEmpty()) {
+                conditions.put(key, List.copyOf(values));
+            }
+            if (!known) {
+                unknown.add(key);
+            }
+        });
+        if (!unknown.isEmpty()) {
+            conditions.put(IamPolicyEvaluator.UNKNOWN_KEYS, unknown);
+        }
+        return conditions;
     }
 
     private static List<String> subnetIdsIn(JsonNode config, String subnets) {

@@ -4349,6 +4349,48 @@ def test_the_vendored_table_reads_what_a_sagemaker_request_names_at_every_depth(
     assert "sagemaker:InstanceTypes" not in document["actions"].get("sagemaker:CreateModel", [])
 
 
+def test_a_key_of_what_the_resources_a_request_names_are_configured_with_is_read_from_their_records(monkeypatch):
+    key, named = "glue:SubnetIds", {"names": {"Make": "Connections.Names"}, "type": "connection",
+                                    "member": "Network.SubnetId", "vpc": False}
+    monkeypatch.setitem(r.SERVICES, "glue", {**r.NO_SERVICE, "models": {key: "glue"}, "namedRecords": {key: named}})
+    model = {"metadata": {"protocol": "json"}, "operations": {"Make": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {"Connections": {"shape": "Named"}}},
+                        "Named": {"type": "structure", "members": {"Names": {"shape": "Names"}}},
+                        "Names": {"type": "list", "member": {"shape": "Name"}}, "Name": {"type": "string"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    assert r.named_record_keys({"glue:Make": [key], "glue:Read": []}, None) == {"glue:Make": {key: {
+        "names": "Connections.Names.*", "type": "connection", "member": "Network.SubnetId", "vpc": False}}}
+    named["type"] = "network"
+    with pytest.raises(ValueError, match="has no ARN format"):
+        r.named_record_keys({"glue:Make": [key]}, None)
+    named["names"] = {"Make": "Connections.Listed"}
+    with pytest.raises(ValueError, match="no list of strings"):
+        r.named_record_keys({"glue:Make": [key]}, None)
+
+
+def test_a_job_s_network_is_that_of_the_connections_its_request_names():
+    document = json.loads(OUTPUT.read_text())
+    keys = {"glue:SecurityGroupIds", "glue:SubnetIds", "glue:VpcIds"}
+    for operation, names in (("CreateJob", "Connections.Connections.*"),
+                             ("UpdateJob", "JobUpdate.Connections.Connections.*")):
+        read = document["namedRecordKeys"][f"glue:{operation}"]
+        assert set(document["actions"][f"glue:{operation}"]) == set(read) == keys
+        assert {entry["names"] for entry in read.values()} == {names}
+        assert [key for key, entry in read.items() if entry["vpc"]] == ["glue:VpcIds"]
+        # No member of the request holds one.
+        assert f"glue:{operation}" not in document["members"]
+        unread = {**document["namedRecordKeys"], f"glue:{operation}": {}}
+        assert any("do not give glue:VpcIds" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+    assert any("namedRecordKeys is not" in problem for problem in r.validate(
+        {**document, "namedRecordKeys": {"glue:DeleteJob": document["namedRecordKeys"]["glue:CreateJob"]}}))
+    # A path that ends at the list names none of its elements.
+    listed = {key: {**read, "names": "Connections.Connections"}
+              for key, read in document["namedRecordKeys"]["glue:CreateJob"].items()}
+    assert any("namedRecordKeys is not" in problem for problem in r.validate(
+        {**document, "namedRecordKeys": {**document["namedRecordKeys"], "glue:CreateJob": listed}}))
+
+
 def test_a_key_the_guide_gives_as_the_vpc_of_the_subnets_is_read_from_them_and_from_the_stored_function(monkeypatch):
     key = "lambda:VpcIds"
     vpc_of = {"subnets": "VpcConfig.SubnetIds", "absent": "VpcConfig", "stored": frozenset({"Update"})}

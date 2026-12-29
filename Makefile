@@ -1844,6 +1844,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
 	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/lambda-vpc-condition-keys.json \
 	tools/aws/fetch_lambda_vpc_conditions.py tools/aws/test_fetch_lambda_vpc_conditions.py \
+	tools/aws/sources/glue-connection-condition-keys.json tools/aws/fetch_glue_connection_conditions.py \
+	tools/aws/test_fetch_glue_connection_conditions.py \
 	tools/aws/sources/apigateway-condition-keys.json \
 	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
 	tools/aws/sources/ec2-instance-connect-tunnel-parameters.json \

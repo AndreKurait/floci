@@ -2047,8 +2047,23 @@
     "glue:CreateConnection": [
       "glue:ConnectionType"
     ],
+    "glue:CreateJob": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
+    ],
+    "glue:CreateSession": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
+    ],
     "glue:UpdateConnection": [
       "glue:ConnectionType"
+    ],
+    "glue:UpdateJob": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
     ],
     "identitystore:UpdateIdentityStore": [
       "identitystore:VpceAccessRequired"
@@ -6947,6 +6962,15 @@
     ],
     "glue:ConnectionType": [
       "String"
+    ],
+    "glue:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "glue:SubnetIds": [
+      "ArrayOfString"
+    ],
+    "glue:VpcIds": [
+      "ArrayOfString"
     ],
     "identitystore:VpceAccessRequired": [
       "Bool"
@@ -31419,6 +31443,68 @@
         "subnets": "VpcConfig.SubnetIds",
         "absent": "VpcConfig",
         "stored": true
+      }
+    }
+  },
+  "namedRecordKeys": {
+    "glue:CreateJob": {
+      "glue:SecurityGroupIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
+      }
+    },
+    "glue:CreateSession": {
+      "glue:SecurityGroupIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
+      }
+    },
+    "glue:UpdateJob": {
+      "glue:SecurityGroupIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
       }
     }
   },

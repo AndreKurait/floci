@@ -3185,6 +3185,11 @@ public class GlueService {
         return CONNECTION_STATUS_READY;
     }
 
+    /** The caller's connection of the name {@code name}; empty when there is none. */
+    Optional<Connection> findConnection(String name) {
+        return connectionStore.get(name);
+    }
+
     public Connection getConnection(String name, boolean hidePassword) {
         validateRequired(name, "Name");
         Connection connection = connectionStore.get(name)

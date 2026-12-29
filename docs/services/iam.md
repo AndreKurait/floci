@@ -6892,6 +6892,17 @@ floci populates:
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.
+- The AWS Glue keys on the network of a job, as the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html)
+  gives them: `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds` of a `CreateJob` or `UpdateJob`, made directly
+  or by a stack. No member of the request holds them. The
+  [AWS Glue guide](https://docs.aws.amazon.com/glue/latest/dg/security_iam_id-based-policy-examples.html) says that they
+  are "inferred from the job "connections" field", so they are the subnet and the security groups of each connection the
+  request names, and the VPC its subnet is in. A request that names no connection, or only ones without a subnet, gives
+  them no value. The guide does not say what they hold for a connection that does not exist, or whose subnet does not.
+  They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
+  `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
+  `tools/aws/sources/glue-connection-condition-keys.json`.
 - The Auto Scaling keys on what a group is made with, as the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html)
   and the

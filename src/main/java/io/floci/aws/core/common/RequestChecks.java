@@ -80,18 +80,18 @@ public final class RequestChecks {
 
     /**
      * Reads the request condition keys a check takes from state the request table does not hold: the context of a
-     * part, and the keys of a request's VPC configuration. Both methods are abstract, so a caller giving a reader gives
-     * the VPC keys too.
+     * part, and the keys that hold what the resources a request names have. Both methods are abstract, so a caller
+     * giving a reader gives those keys too.
      */
     public interface ContextReader {
         Map<String, List<String>> read(String action, JsonNode part);
 
         /**
-         * The VPC keys (lambda:VpcIds) of a JSON request for {@code action}: the VPC its subnets are in, or, where it
-         * names no VPC configuration, the stored VPC of the function the {@code resources} name. Empty when it has
-         * none.
+         * The keys of a JSON request for {@code action} that hold what the resources it names have: the VPC its subnets
+         * are in (lambda:VpcIds), or, where it names no VPC configuration, the stored VPC of the function the
+         * {@code resources} name, and the network of the connections a job names (glue:VpcIds). Empty when it has none.
          */
-        Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources);
+        Map<String, List<String>> ofNamed(String action, JsonNode body, List<String> resources);
     }
 
     private RequestChecks() {
@@ -275,9 +275,9 @@ public final class RequestChecks {
             if (resolved != null) {
                 requestContext.putAll(resolved);
             }
-            // The VPC keys of a JSON request, read from its subnets, or the stored function's VPC where it names none.
+            // The keys of a JSON request that hold what the resources it names have.
             if (conditionKeys != null && body != null && target.element() == null) {
-                requestContext.putAll(conditionKeys.vpcOf(target.action(), body, target.resources()));
+                requestContext.putAll(conditionKeys.ofNamed(target.action(), body, target.resources()));
             }
             // As the filter gives them to a direct request: the request's tags go to the operation's own
             // action, not to another action a part of it is checked as, and a part taking a key of whether
