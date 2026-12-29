@@ -1141,10 +1141,10 @@ Admin for the calling account, `GetOpenIDConnectProvider` also returns its resol
 
 | Action | Description |
 |--------|-------------|
-| CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional tags echoed back in the response. |
+| CreateSAMLProvider | Creates a SAML identity provider from a metadata document, with optional trusted identity propagation configuration and tags, which are echoed back in the response. |
 | GetSAMLProvider | Returns a provider's metadata document, the hashes of its signing keys, unique ID, creation date and tags. |
 | ListSAMLProviders | Lists the stored SAML providers of the calling account. |
-| UpdateSAMLProvider | Replaces a provider's metadata document. |
+| UpdateSAMLProvider | Replaces a provider's metadata document, or sets or removes its context provider or IAM Identity Center instance. |
 | DeleteSAMLProvider | Deletes a SAML identity provider. |
 | TagSAMLProvider | Adds tags to a SAML identity provider. |
 | UntagSAMLProvider | Removes tags from a SAML identity provider. |
@@ -1160,7 +1160,10 @@ fails without leaving a provider behind, as AWS documents.
 stored by an earlier version of Floci has no UUID, and may have a minimal document rebuilt from its entity ID and
 signing certificate. The certificate assertions are verified with is the first that the document's `IDPSSODescriptor`
 gives for signing, or without a `use`. `UpdateSAMLProvider` parses a new `SAMLMetadataDocument` and replaces the stored one; omitting it
-leaves the provider unchanged, since it is optional on the request. AWS's current `UpdateSAMLProvider`
+leaves the document unchanged, since it is optional on the request. A provider also keeps a `ContextProvider` for
+trusted identity propagation and an `IdentityCenterInstanceArn`, set, changed and removed as those of an OIDC provider
+are. "A single request can change either the context provider or the provider metadata, but not both", so an update that
+gives a document and changes the context provider is refused with `InvalidInput`. AWS's current `UpdateSAMLProvider`
 and `GetSAMLProvider` also manage an `AssertionEncryptionMode` and a private-key list for decrypting
 encrypted assertions; Floci's assertion verifier only checks signatures against a single certificate and
 does not model encrypted assertions at all, so neither of those is modeled here either.

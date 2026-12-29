@@ -1063,7 +1063,7 @@ final class CfnProvisionerFixture {
                         ssoAdminService == null ? mock(SsoAdminService.class) : ssoAdminService));
                 discovered.add(new IamManagedPolicyCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService)));
                 discovered.add(new IamSamlProviderCfnProvisioner(mock(SAMLProviderService.class),
-                        CfnResourceAccesses.unchecked(), new RegionResolver("us-east-1", "000000000000")));
+                        CfnResourceAccesses.unchecked(), new RegionResolver("us-east-1", "000000000000"), mock()));
                 discovered.add(new IamServerCertificateCfnProvisioner(CfnResourceAccesses.uncheckedIam(iamService),
                         mock()));
             }

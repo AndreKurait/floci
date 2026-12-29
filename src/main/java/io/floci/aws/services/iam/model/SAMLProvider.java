@@ -21,6 +21,10 @@ public class SAMLProvider {
     private String metadataDocument;
     private Instant createDate = Instant.now();
     private Map<String, String> tags = new ConcurrentHashMap<>();
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ContextProvider contextProvider;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String identityCenterInstanceArn;
 
     public SAMLProvider() {}
 
@@ -39,5 +43,11 @@ public class SAMLProvider {
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {
         this.tags = tags == null ? new ConcurrentHashMap<>() : new ConcurrentHashMap<>(tags);
+    }
+    public ContextProvider getContextProvider() { return contextProvider; }
+    public void setContextProvider(ContextProvider contextProvider) { this.contextProvider = contextProvider; }
+    public String getIdentityCenterInstanceArn() { return identityCenterInstanceArn; }
+    public void setIdentityCenterInstanceArn(String identityCenterInstanceArn) {
+        this.identityCenterInstanceArn = identityCenterInstanceArn;
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.testing.ClientCertificates;
 import io.floci.aws.testing.SamlMetadata;
@@ -19,10 +20,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -94,12 +94,13 @@ class IdentityProviderConditionKeysTest {
     @Test
     void theOtherKindsProviderDecidesNothing() {
         String metadata = SamlMetadata.forEntity("https://idp.example.com");
-        saml.create("aws", ACCOUNT, "idp", metadata, Map.of());
+        String another = "arn:aws:sso:::instance/ssoins-abcdef1234567890";
+        saml.create("aws", ACCOUNT, "idp", metadata, Map.of(), new ContextProvider("sub", null, null, null), another);
         List<String> hashes = SAMLProviderService.SAMLMetadata.signingKeyHashes(metadata);
 
         for (String change : List.of("Update", "Delete")) {
-            assertEquals(Map.of(HELD, hashes), of(change + "SAMLProvider", "SAMLProviderArn", samlArn("idp"),
-                    "OpenIDConnectProviderArn", OIDC));
+            assertEquals(Map.of(HELD, hashes, HELD_INSTANCE, List.of(another)), of(change + "SAMLProvider",
+                    "SAMLProviderArn", samlArn("idp"), "OpenIDConnectProviderArn", OIDC));
             assertEquals(Map.of(HELD, List.of("idp.example.com/Tenant/"), HELD_INSTANCE, List.of(INSTANCE)),
                     of(change + "OpenIDConnectProvider", "OpenIDConnectProviderArn", OIDC,
                             "SAMLProviderArn", samlArn("idp")));
@@ -189,18 +190,15 @@ class IdentityProviderConditionKeysTest {
             });
         }
         listed.remove("iam:RequestIdentityCenterInstanceArn");
-        saml.create("aws", ACCOUNT, "all", SamlMetadata.forEntity("https://idp.example.com"), Map.of());
+        saml.create("aws", ACCOUNT, "all", SamlMetadata.forEntity("https://idp.example.com"), Map.of(),
+                new ContextProvider("sub", null, null, null), INSTANCE);
         boolean oidc = action.contains("OpenID");
         Map<String, List<String>> made = of(action, "Url", "https://idp.example.com",
                 "SAMLMetadataDocument", SamlMetadata.forEntity("https://idp.example.com"),
                 "ContextProvider.SubjectSourceKey", "sub", "IdentityCenterInstanceArn", INSTANCE,
                 oidc ? "OpenIDConnectProviderArn" : "SAMLProviderArn", oidc ? OIDC : samlArn("all"));
 
-        assertTrue(listed.containsAll(made.keySet()), () -> made.keySet() + " of " + listed);
-        listed.removeAll(made.keySet());
-        // A SAML provider holds no Identity Center instance.
-        assertEquals(oidc || action.startsWith("Create") ? List.of() : List.of(HELD_INSTANCE),
-                List.copyOf(new TreeSet<>(listed)));
+        assertEquals(made.keySet(), Set.copyOf(listed));
     }
 
     private Map<String, List<String>> of(String operation, String... parameters) {

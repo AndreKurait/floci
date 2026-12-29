@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,6 +59,14 @@ public class SAMLProviderService {
 
     public SAMLProvider create(String partition, String accountId, String name, String metadata,
                                Map<String, String> tags) {
+        return create(partition, accountId, name, metadata, tags, null, null);
+    }
+
+    /** With trusted identity propagation, where {@code contextProvider} is given. */
+    public SAMLProvider create(String partition, String accountId, String name, String metadata,
+                               Map<String, String> tags, ContextProvider contextProvider,
+                               String identityCenterInstanceArn) {
+        IamService.validatePropagation(contextProvider, identityCenterInstanceArn);
         String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.SAML_PROVIDER.prefix() + name).toString();
         if (!ARN.matcher(arn).matches()) {
             throw new AwsException("InvalidInput", "Invalid SAML provider name.", 400);
@@ -87,6 +96,8 @@ public class SAMLProviderService {
         provider.setCertificate(parsed.certificateBase64());
         provider.setMetadataDocument(metadata);
         provider.setTags(tags);
+        provider.setContextProvider(contextProvider == null ? null : contextProvider.copy());
+        provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
         synchronized (providerLock) {
             if (findForAccount(accountId, arn).isPresent()) {
                 throw new AwsException("EntityAlreadyExists",
@@ -159,8 +170,29 @@ public class SAMLProviderService {
      * so those inputs are not modeled here either.
      */
     public SAMLProvider update(String accountId, String arn, String metadata) {
+        return update(accountId, arn, metadata, null, null, false, false);
+    }
+
+    /**
+     * As {@link #update(String, String, String)}, with the provider's trusted identity propagation. "A single request
+     * can change either the context provider or the provider metadata, but not both", the IAM Identity Center
+     * association being of the metadata.
+     */
+    public SAMLProvider update(String accountId, String arn, String metadata, ContextProvider contextProvider,
+                               String identityCenterInstanceArn, boolean removeContextProvider,
+                               boolean removeIdentityCenterInstance) {
+        IamService.validatePropagationChange(contextProvider, identityCenterInstanceArn, removeContextProvider,
+                removeIdentityCenterInstance);
+        boolean changesContext = contextProvider != null || removeContextProvider;
+        if (metadata != null && changesContext) {
+            throw new AwsException("InvalidInput",
+                    "Cannot update both ContextProvider and provider metadata in the same request.", 400);
+        }
         if (metadata == null) {
-            return getForAccount(accountId, arn);
+            return !changesContext && identityCenterInstanceArn == null && !removeIdentityCenterInstance
+                    ? getForAccount(accountId, arn)
+                    : replace(accountId, arn, null, null, contextProvider, identityCenterInstanceArn,
+                            removeContextProvider, removeIdentityCenterInstance);
         }
         // Request shape (parsing) before the read-modify-write, matching tag/untag's order.
         // An explicitly empty document is invalid input, the same as CreateSAMLProvider already
@@ -174,8 +206,18 @@ public class SAMLProviderService {
         } catch (Exception e) {
             throw new AwsException("InvalidInput", "The SAML metadata document is invalid.", 400);
         }
+        return replace(accountId, arn, metadata, parsed, null, identityCenterInstanceArn, false,
+                removeIdentityCenterInstance);
+    }
+
+    /** The provider with what is given changed, {@code metadata} and what was {@code parsed} of it together. */
+    private SAMLProvider replace(String accountId, String arn, String metadata, SAMLMetadata.Parsed parsed,
+                                 ContextProvider contextProvider, String identityCenterInstanceArn,
+                                 boolean removeContextProvider, boolean removeIdentityCenterInstance) {
         synchronized (providerLock) {
             SAMLProvider existing = getForAccount(accountId, arn);
+            IamService.validatePropagationOf(existing.getContextProvider(), existing.getIdentityCenterInstanceArn(),
+                    identityCenterInstanceArn, removeContextProvider);
             // A new object, not an in-place mutation of the existing one: assertion verification
             // (StsQueryHandler) reads a provider via find()/findForAccount() without taking this
             // lock, so setting entityId and certificate as two separate writes on the live,
@@ -188,9 +230,17 @@ public class SAMLProviderService {
             updated.setUuid(existing.getUuid());
             updated.setCreateDate(existing.getCreateDate());
             updated.setTags(existing.getTags());
-            updated.setEntityId(parsed.entityId());
-            updated.setCertificate(parsed.certificateBase64());
-            updated.setMetadataDocument(metadata);
+            updated.setEntityId(parsed == null ? existing.getEntityId() : parsed.entityId());
+            updated.setCertificate(parsed == null ? existing.getCertificate() : parsed.certificateBase64());
+            updated.setMetadataDocument(parsed == null ? existing.getMetadataDocument() : metadata);
+            if (!removeContextProvider) {
+                updated.setContextProvider(contextProvider == null ? existing.getContextProvider()
+                        : contextProvider.copy());
+            }
+            if (!removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn == null
+                        ? existing.getIdentityCenterInstanceArn() : identityCenterInstanceArn);
+            }
             putInAccount(providers, accountId, arn, updated);
             return updated;
         }

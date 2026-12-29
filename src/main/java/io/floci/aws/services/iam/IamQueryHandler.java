@@ -762,7 +762,8 @@ public class IamQueryHandler {
     private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params) {
         SAMLProvider provider = samlProviderService.create(regionResolver.getPartition(),
                 regionResolver.getAccountId(), getParam(params, "Name"),
-                getParam(params, "SAMLMetadataDocument"), extractTags(params, false));
+                getParam(params, "SAMLMetadataDocument"), extractTags(params, false), extractContextProvider(params),
+                getParam(params, "IdentityCenterInstanceArn"));
         return Response.ok(AwsQueryResponse.envelope("CreateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
@@ -777,12 +778,13 @@ public class IamQueryHandler {
                 : "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\""
                 + provider.getEntityId() + "\"><md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data><ds:X509Certificate>"
                 + provider.getCertificate() + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor></md:EntityDescriptor>";
-        return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM,
-                new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
+        XmlBuilder xml = new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .elem("SAMLProviderUUID", provider.getUuid()).elem("CreateDate", isoDate(provider.getCreateDate()))
                         .elem("ValidUntil", isoDate(provider.getCreateDate().plusSeconds(31536000))).elem("SAMLMetadataDocument", metadata)
                         .raw(samlKeyHashes(provider))
-                        .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
+                        .raw(tagsElement(new TreeMap<>(provider.getTags())));
+        putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(), accountId);
+        return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM, xml.build())).build();
     }
 
     /** What a policy names the provider's issuer by: "check the SAMLKeyHashes response element". */
@@ -796,7 +798,10 @@ public class IamQueryHandler {
     private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
         String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.update(accountId,
-                getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"));
+                getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"),
+                extractContextProvider(params), getParam(params, "IdentityCenterInstanceArn"),
+                getBooleanParam(params, "RemoveContextProvider", false),
+                getBooleanParam(params, "RemoveIdentityCenterInstance", false));
         return Response.ok(AwsQueryResponse.envelope("UpdateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).build())).build();
     }
@@ -870,7 +875,15 @@ public class IamQueryHandler {
         if (!provider.getTags().isEmpty()) {
             xml.start("Tags").raw(tagsXml(provider.getTags())).end("Tags");
         }
-        ContextProvider contextProvider = provider.getContextProvider();
+        putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(),
+                regionResolver.getAccountId());
+        return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build()))
+                .build();
+    }
+
+    /** The trusted identity propagation of an OIDC or SAML provider of {@code accountId}, where it has any. */
+    private void putPropagation(XmlBuilder xml, ContextProvider contextProvider, String identityCenterInstanceArn,
+                                String accountId) {
         if (contextProvider != null) {
             xml.start("ContextProvider");
             List<ContextProviderKeyDefinition> keyDefinitions = contextProvider.getKeyDefinitionList();
@@ -889,13 +902,11 @@ public class IamQueryHandler {
                     .elem("SubjectTypeSourceKey", contextProvider.getSubjectTypeSourceKey())
                     .end("ContextProvider");
         }
-        String identityCenterInstanceArn = provider.getIdentityCenterInstanceArn();
         if (identityCenterInstanceArn != null) {
             xml.elem("IdentityCenterInstanceArn", identityCenterInstanceArn);
-            ssoAdminService.resolveIdentityStoreArn(regionResolver.getAccountId(), identityCenterInstanceArn)
+            ssoAdminService.resolveIdentityStoreArn(accountId, identityCenterInstanceArn)
                     .ifPresent(identityStoreArn -> xml.elem("IdentityStoreArn", identityStoreArn));
         }
-        return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build())).build();
     }
 
     private Response handleUpdateOpenIDConnectProvider(MultivaluedMap<String, String> params) {

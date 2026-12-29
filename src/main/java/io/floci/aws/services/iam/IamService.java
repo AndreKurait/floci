@@ -6661,16 +6661,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                              Map<String, String> providerTags,
                                                              ContextProvider contextProvider,
                                                              String identityCenterInstanceArn) {
-        if (identityCenterInstanceArn != null) {
-            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
-            if (contextProvider == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
-            }
-        }
-        if (contextProvider != null) {
-            validateContextProvider(contextProvider);
-        }
+        validatePropagation(contextProvider, identityCenterInstanceArn);
         if (url == null || url.isBlank()) {
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
@@ -6729,6 +6720,44 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                             boolean removeContextProvider,
                                             boolean removeIdentityCenterInstance) {
         requireProviderArn(arn);
+        validatePropagationChange(contextProvider, identityCenterInstanceArn, removeContextProvider,
+                removeIdentityCenterInstance);
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
+            validatePropagationOf(existing.getContextProvider(), existing.getIdentityCenterInstanceArn(),
+                    identityCenterInstanceArn, removeContextProvider);
+            OpenIDConnectProvider updated = existing.copy();
+            if (contextProvider != null) {
+                updated.setContextProvider(contextProvider.copy());
+            } else if (removeContextProvider) {
+                updated.setContextProvider(null);
+            }
+            if (identityCenterInstanceArn != null) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            } else if (removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(null);
+            }
+            oidcProviders.put(arn, updated);
+        }
+    }
+
+    /** The trusted identity propagation a new OIDC or SAML provider may be given. */
+    static void validatePropagation(ContextProvider contextProvider, String identityCenterInstanceArn) {
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
+            }
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+    }
+
+    /** What one request may change of a provider's trusted identity propagation. */
+    static void validatePropagationChange(ContextProvider contextProvider, String identityCenterInstanceArn,
+                                          boolean removeContextProvider, boolean removeIdentityCenterInstance) {
         if (contextProvider != null && removeContextProvider) {
             throw new AwsException("InvalidInput",
                     "ContextProvider and RemoveContextProvider cannot both be specified in the same request.", 400);
@@ -6750,28 +6779,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (identityCenterInstanceArn != null) {
             validateIdentityCenterInstanceArn(identityCenterInstanceArn);
         }
-        synchronized (oidcProviderLock) {
-            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
-            if (removeContextProvider && existing.getIdentityCenterInstanceArn() != null) {
-                throw new AwsException("InvalidInput",
-                        "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
-            }
-            if (identityCenterInstanceArn != null && existing.getContextProvider() == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
-            }
-            OpenIDConnectProvider updated = existing.copy();
-            if (contextProvider != null) {
-                updated.setContextProvider(contextProvider.copy());
-            } else if (removeContextProvider) {
-                updated.setContextProvider(null);
-            }
-            if (identityCenterInstanceArn != null) {
-                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
-            } else if (removeIdentityCenterInstance) {
-                updated.setIdentityCenterInstanceArn(null);
-            }
-            oidcProviders.put(arn, updated);
+    }
+
+    /** What a provider with this context provider and instance may be changed to. */
+    static void validatePropagationOf(ContextProvider held, String heldInstanceArn, String identityCenterInstanceArn,
+                                      boolean removeContextProvider) {
+        if (removeContextProvider && heldInstanceArn != null) {
+            throw new AwsException("InvalidInput",
+                    "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
+        }
+        if (identityCenterInstanceArn != null && held == null) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
         }
     }
 

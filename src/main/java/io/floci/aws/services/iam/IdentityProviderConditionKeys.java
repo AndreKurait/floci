@@ -147,7 +147,8 @@ public class IdentityProviderConditionKeys implements RequestConditionSpelling {
     }
 
     private Optional<String> heldInstance(String action, Map<String, String> form) {
-        return oidcProvider(action, form).map(OpenIDConnectProvider::getIdentityCenterInstanceArn);
+        return oidcProvider(action, form).map(OpenIDConnectProvider::getIdentityCenterInstanceArn)
+                .or(() -> samlProvider(action, form).map(SAMLProvider::getIdentityCenterInstanceArn));
     }
 
     /** The provider an action works on is of the action's own kind: it ignores the other kind's parameter. */

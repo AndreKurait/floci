@@ -98,8 +98,6 @@ AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no
 AWS::GuardDuty::Member	DisableEmailNotification	accepted and ignored: Floci sends no invitation
 AWS::GuardDuty::Member	Message	accepted and ignored: Floci sends no invitation
 AWS::IAM::SAMLProvider	AddPrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
-AWS::IAM::SAMLProvider	ContextProvider	Floci's SAML providers have no trusted identity propagation
-AWS::IAM::SAMLProvider	IdentityCenterInstanceArn	Floci's SAML providers have no trusted identity propagation
 AWS::IAM::SAMLProvider	PrivateKeyList	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::IAM::SAMLProvider	RemovePrivateKey	Floci reads no encrypted SAML assertion, so a provider's decryption keys have no use
 AWS::IoT::Command	CreatedAt	IoT sets it

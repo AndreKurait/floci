@@ -331,11 +331,12 @@ request that empties the list.
 ## IAM SAML providers and server certificates
 
 [`AWS::IAM::SAMLProvider`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-samlprovider.html)
-registers a SAML provider. A new `Name` replaces it, `SamlMetadataDocument` and `Tags` update in place, and a template
-without a `Name` gets a generated one. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the provider's
-unique ID. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource;
-`AddPrivateKey`, `RemovePrivateKey`, `PrivateKeyList`, `ContextProvider` and `IdentityCenterInstanceArn` are accepted
-and have no effect, and `IdentityStoreArn` is not provided.
+registers a SAML provider. A new `Name` replaces it, and a template without a `Name` gets a generated one.
+`SamlMetadataDocument`, `ContextProvider`, `IdentityCenterInstanceArn` and `Tags` update in place, and one of the first
+three that the template no longer has stays as it was. `Ref` and `Fn::GetAtt` `Arn` give the ARN, `SamlProviderUUID` the
+provider's unique ID, and `IdentityStoreArn` the identity store while an IAM Identity Center instance of the account is
+associated. Floci does not read encrypted assertions, so `AssertionEncryptionMode: Required` fails the resource, and
+`AddPrivateKey`, `RemovePrivateKey` and `PrivateKeyList` are accepted and have no effect.
 
 [`AWS::IAM::ServerCertificate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-iam-servercertificate.html)
 uploads a certificate. `Path` and `Tags` update in place, a dropped `Path` becoming `/`. A new `CertificateBody`,

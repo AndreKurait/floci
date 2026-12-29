@@ -721,7 +721,7 @@ public class CfnIam {
         return form;
     }
 
-    private static void putContextProvider(Map<String, String> form, ContextProvider context) {
+    static void putContextProvider(Map<String, String> form, ContextProvider context) {
         if (context == null) {
             return;
         }

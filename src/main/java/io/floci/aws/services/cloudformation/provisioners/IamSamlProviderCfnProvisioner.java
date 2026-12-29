@@ -7,7 +7,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.SAMLProviderService;
+import io.floci.aws.services.iam.model.ContextProvider;
 import io.floci.aws.services.iam.model.SAMLProvider;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -22,7 +24,7 @@ import java.util.Set;
 /**
  * Provisions {@code AWS::IAM::SAMLProvider}, whose metadata says whose assertions a role that trusts it takes: each
  * request needs the permission it needs when it is made directly, and finds only a provider of the caller's account.
- * {@code Ref} and {@code Arn} are the provider's ARN.
+ * {@code Ref} and {@code Arn} are the provider's ARN. A property an update's template leaves out stays as it is.
  */
 @ApplicationScoped
 public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
@@ -36,13 +38,30 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
     private final SAMLProviderService providers;
     private final CfnResourceAccess access;
     private final RegionResolver regionResolver;
+    private final SsoAdminService identityCenter;
 
     @Inject
     public IamSamlProviderCfnProvisioner(SAMLProviderService providers, CfnResourceAccess access,
-                                         RegionResolver regionResolver) {
+                                         RegionResolver regionResolver, SsoAdminService identityCenter) {
         this.providers = providers;
         this.access = access;
         this.regionResolver = regionResolver;
+        this.identityCenter = identityCenter;
+    }
+
+    /** What a stack decides of a provider besides its name and tags; null is what is left as it is. */
+    private record Settings(String metadata, ContextProvider context, String instanceArn) {
+
+        static Settings of(SAMLProvider provider) {
+            return new Settings(provider.getMetadataDocument(), provider.getContextProvider(),
+                    provider.getIdentityCenterInstanceArn());
+        }
+
+        /** These settings, with those of {@code held} for what the template does not give. */
+        Settings over(Settings held) {
+            return new Settings(metadata == null ? held.metadata : metadata, context == null ? held.context : context,
+                    instanceArn == null ? held.instanceArn : instanceArn);
+        }
     }
 
     @Override
@@ -69,29 +88,39 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("UnsupportedOperation", TYPE + " with AssertionEncryptionMode Required is not"
                     + " supported: encrypted SAML assertions can't be read.", 400);
         }
-        String metadata = ctx.resolveOptional(props, "SamlMetadataDocument");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
             // What the update leaves is not written again: it may have been changed outside the stack since.
-            update(r, ctx.leaves(TYPE, props, "SamlMetadataDocument") ? null : metadata, tags, ctx);
+            update(r, settings(ctx.written(TYPE, props), ctx), tags, ctx);
         } else {
             String name = ctx.resolveOptional(props, "Name");
-            create(r, name == null ? ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false) : name, metadata,
-                    tags, ctx);
+            create(r, name == null ? ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false) : name,
+                    settings(props, ctx), tags, ctx);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         SettledValues.record(r, digest);
     }
 
-    private void create(StackResource r, String name, String metadata, Map<String, String> tags,
-                        ProvisionContext ctx) {
-        Map<String, String> request = CfnIam.form("Name", name, "SAMLMetadataDocument", metadata);
-        CfnIam.putCheckedTags("CreateSAMLProvider", request, tags);
-        access.requireIam("iam:CreateSAMLProvider", request);
-        publish(r, providers.create(AwsRegions.partitionFor(ctx.region()), ctx.accountId(), name, metadata, tags));
+    private static Settings settings(JsonNode props, ProvisionContext ctx) {
+        return new Settings(ctx.resolveOptional(props, "SamlMetadataDocument"),
+                IamOidcProviderCfnProvisioner.isGiven(props, "ContextProvider", ctx)
+                        ? IamOidcProviderCfnProvisioner.context(
+                                ctx.engine().resolvePropertyShape(props.get("ContextProvider")), ctx) : null,
+                ctx.resolveOptionalLimit(props, "IdentityCenterInstanceArn", TYPE));
     }
 
-    private void update(StackResource r, String metadata, Map<String, String> tags, ProvisionContext ctx) {
+    private void create(StackResource r, String name, Settings settings, Map<String, String> tags,
+                        ProvisionContext ctx) {
+        Map<String, String> request = CfnIam.form("Name", name, "SAMLMetadataDocument", settings.metadata(),
+                "IdentityCenterInstanceArn", settings.instanceArn());
+        CfnIam.putContextProvider(request, settings.context());
+        CfnIam.putCheckedTags("CreateSAMLProvider", request, tags);
+        access.requireIam("iam:CreateSAMLProvider", request);
+        publish(r, providers.create(AwsRegions.partitionFor(ctx.region()), ctx.accountId(), name, settings.metadata(),
+                tags, settings.context(), settings.instanceArn()), ctx.accountId());
+    }
+
+    private void update(StackResource r, Settings written, Map<String, String> tags, ProvisionContext ctx) {
         String arn = ctx.priorPhysicalId();
         if (!tags.isEmpty()) {
             CfnIam.putCheckedTags("TagSAMLProvider", CfnIam.form("SAMLProviderArn", arn), tags);
@@ -99,36 +128,81 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         SAMLProvider held = providers.getForAccount(ctx.accountId(), arn);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         Set<String> managed = ctx.leavesTags(r) ? Set.of() : Ec2Tags.touched(owned, tags);
-        ObjectNode snapshot = MAPPER.createObjectNode().put("metadata", held.getMetadataDocument());
+        ObjectNode snapshot = put(MAPPER.createObjectNode(), Settings.of(held));
         CfnRollback.putTagSnapshot(snapshot, managed, held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> publish(r, settle(arn, metadata, MovedTags.dropped(managed, tags),
-                        ctx.givenTags(r, CfnRollback.valuesOf(tags, managed)))));
+                () -> settle(r, arn, written.over(Settings.of(held)), MovedTags.dropped(managed, tags),
+                        ctx.givenTags(r, CfnRollback.valuesOf(tags, managed))));
+    }
+
+    private static ObjectNode put(ObjectNode snapshot, Settings held) {
+        snapshot.put("metadata", held.metadata()).put("instanceArn", held.instanceArn());
+        return snapshot.set("context", MAPPER.valueToTree(held.context()));
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> put(before, Settings.of(
+                providers.getForAccount(regionResolver.getAccountId(), resource.getPhysicalId()))));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
-        String metadata = CfnRollback.takeTagsAlone(snapshot) ? null : CfnRollback.snapshotText(snapshot, "metadata");
-        publish(r, settle(r.getPhysicalId(), metadata,
-                CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot)));
+        Settings now = Settings.of(providers.getForAccount(regionResolver.getAccountId(), r.getPhysicalId()));
+        JsonNode context = snapshot.path("context");
+        // A snapshot of an earlier version has the metadata alone, which was all that such an update changed.
+        Settings held = CfnRollback.takeTagsAlone(snapshot) ? now
+                : new Settings(CfnRollback.snapshotText(snapshot, "metadata"),
+                        context.isMissingNode() ? now.context()
+                                : context.isObject() ? MAPPER.treeToValue(context, ContextProvider.class) : null,
+                        snapshot.has("instanceArn") ? CfnRollback.snapshotText(snapshot, "instanceArn")
+                                : now.instanceArn());
+        settle(r, r.getPhysicalId(), held, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
     }
 
-    /** Gives the provider these tags and this metadata, null for the metadata it has. */
-    private SAMLProvider settle(String arn, String metadata, Collection<String> managedTags,
-                                Map<String, String> tags) {
+    /** Gives the provider these tags and settings, without metadata where it has none of a document. */
+    private void settle(StackResource r, String arn, Settings desired, Collection<String> managedTags,
+                        Map<String, String> tags) {
         String account = regionResolver.getAccountId();
         SAMLProvider held = providers.getForAccount(account, arn);
         CfnRollback.reconcileTags(held.getTags(), managedTags, tags, keys -> untag(account, arn, keys),
                 changed -> tag(account, arn, changed));
-        if (metadata != null && !metadata.equals(held.getMetadataDocument())) {
+        if (desired.metadata() != null && !desired.metadata().equals(held.getMetadataDocument())) {
             access.requireIam("iam:UpdateSAMLProvider",
-                    CfnIam.form("SAMLProviderArn", arn, "SAMLMetadataDocument", metadata));
-            return providers.update(account, arn, metadata);
+                    CfnIam.form("SAMLProviderArn", arn, "SAMLMetadataDocument", desired.metadata()));
+            providers.update(account, arn, desired.metadata());
         }
-        return held;
+        // An Identity Center instance needs the context provider, so it goes first and comes last.
+        if (desired.instanceArn() == null && held.getIdentityCenterInstanceArn() != null) {
+            associate(account, arn, null);
+        }
+        if (!MAPPER.valueToTree(desired.context()).equals(MAPPER.valueToTree(held.getContextProvider()))) {
+            propagate(account, arn, desired.context());
+        }
+        if (desired.instanceArn() != null && !desired.instanceArn().equals(held.getIdentityCenterInstanceArn())) {
+            associate(account, arn, desired.instanceArn());
+        }
+        publish(r, providers.getForAccount(account, arn), account);
+    }
+
+    /** Sets the context provider, or with {@code null} takes it off the provider. */
+    private void propagate(String account, String arn, ContextProvider context) {
+        Map<String, String> request = CfnIam.form("SAMLProviderArn", arn,
+                "RemoveContextProvider", context == null ? "true" : null);
+        CfnIam.putContextProvider(request, context);
+        access.requireIam("iam:UpdateSAMLProvider", request);
+        providers.update(account, arn, null, context, null, context == null, false);
+    }
+
+    /** Associates the IAM Identity Center instance, or with {@code null} ends the association there is. */
+    private void associate(String account, String arn, String instanceArn) {
+        access.requireIam("iam:UpdateSAMLProvider", CfnIam.form("SAMLProviderArn", arn,
+                "IdentityCenterInstanceArn", instanceArn,
+                "RemoveIdentityCenterInstance", instanceArn == null ? "true" : null));
+        providers.update(account, arn, null, null, instanceArn, false, instanceArn == null);
     }
 
     private void tag(String account, String arn, Map<String, String> tags) {
@@ -145,11 +219,17 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         providers.untag(account, arn, keys);
     }
 
-    private static void publish(StackResource r, SAMLProvider provider) {
+    private void publish(StackResource r, SAMLProvider provider, String account) {
         r.setPhysicalId(provider.getArn());
         r.getAttributes().put("Arn", provider.getArn());
         if (provider.getUuid() != null) {
             r.getAttributes().put("SamlProviderUUID", provider.getUuid());
+        }
+        r.getAttributes().remove("IdentityStoreArn");
+        // Asking makes an account's default Identity Center instance.
+        if (provider.getIdentityCenterInstanceArn() != null) {
+            identityCenter.resolveIdentityStoreArn(account, provider.getIdentityCenterInstanceArn())
+                    .ifPresent(store -> r.getAttributes().put("IdentityStoreArn", store));
         }
     }
 
