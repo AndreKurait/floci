@@ -11,6 +11,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,9 +26,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
@@ -58,6 +61,26 @@ class Ec2GuestRebootDockerNightlyIntegrationTest {
     @ParameterizedTest
     @ValueSource(ints = {2, 3})
     void anInstanceWhoseGuestRebootsKeepsRunningInItsContainer(int boots, @TempDir Path directory) throws Exception {
+        onInstance(directory, boots, instance -> rebootFromWithin(instance, boots));
+    }
+
+    // Its new guest is another container, which has to be watched for the reboot as the launched one was.
+    @Test
+    void anInstanceWhoseGuestRebootsAfterItsRootVolumeWasReplacedKeepsRunning(@TempDir Path directory) throws Exception {
+        onInstance(directory, 2, instance -> {
+            String launched = instance.getDockerContainerId();
+            String task = ec2Service.createReplaceRootVolumeTask(REGION, instance.getInstanceId(), null, null, false,
+                    null, List.of(), false).getReplaceRootVolumeTaskId();
+            await().atMost(Duration.ofMinutes(3)).untilAsserted(() -> assertEquals("succeeded",
+                    ec2Service.describeReplaceRootVolumeTasks(REGION, List.of(task), null, null, null).items()
+                            .getFirst().getTaskState()));
+            assertNotEquals(launched, instance.getDockerContainerId());
+
+            rebootFromWithin(instance, 2);
+        });
+    }
+
+    private void onInstance(Path directory, int boots, Consumer<Instance> test) throws Exception {
         Files.writeString(directory.resolve("Dockerfile"), """
                 FROM %s
                 ENTRYPOINT ["sh", "-c", "trap 'exit 129' HUP; echo boot >> /root/boots; n=$(wc -l < /root/boots); \
@@ -70,36 +93,40 @@ class Ec2GuestRebootDockerNightlyIntegrationTest {
             Instance instance = ec2Service.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1, null, List.of(),
                     null, null, List.of(), "#!/bin/sh\nwc -l < /root/boots >> /root/user-data\n", null)
                     .getInstances().getFirst();
-            List<String> ids = List.of(instance.getInstanceId());
             try {
                 ec2Service.awaitContainerLaunch(instance);
-                String container = instance.getDockerContainerId();
-                String privateAddress = instance.getPrivateIpAddress();
-                await().pollInterval(Duration.ofSeconds(1)).atMost(Duration.ofMinutes(3))
-                        .untilAsserted(() -> assertEquals("1", inGuest(container, "cat /root/user-data")));
-
-                dockerClient.killContainerCmd(container).withSignal("HUP").exec();
-
-                Set<String> seen = new TreeSet<>();
-                // Docker refuses a command in the container between its end and its start.
-                await().pollInterval(Duration.ofMillis(100)).atMost(Duration.ofMinutes(1)).ignoreExceptions()
-                        .untilAsserted(() -> {
-                            seen.add(described(ids).getState().getName());
-                            assertEquals(Set.of("running"), seen);
-                            assertEquals(String.valueOf(boots), inGuest(container, "wc -l < /root/boots"));
-                        });
-                assertEquals("1", inGuest(container, "cat /root/user-data"), "UserData ran again");
-                Instance rebooted = described(ids);
-                assertEquals("running", rebooted.getState().getName());
-                assertEquals(container, rebooted.getDockerContainerId());
-                assertEquals(privateAddress, rebooted.getPrivateIpAddress());
+                test.accept(instance);
             } finally {
-                ec2Service.terminateInstances(REGION, ids);
+                ec2Service.terminateInstances(REGION, List.of(instance.getInstanceId()));
                 await().atMost(Duration.ofMinutes(1)).until(() -> "terminated".equals(instance.getState().getName()));
             }
         } finally {
             dockerClient.removeImageCmd(image).exec();
         }
+    }
+
+    private void rebootFromWithin(Instance instance, int boots) {
+        List<String> ids = List.of(instance.getInstanceId());
+        String container = instance.getDockerContainerId();
+        String privateAddress = instance.getPrivateIpAddress();
+        await().pollInterval(Duration.ofSeconds(1)).atMost(Duration.ofMinutes(3))
+                .untilAsserted(() -> assertEquals("1", inGuest(container, "cat /root/user-data")));
+
+        dockerClient.killContainerCmd(container).withSignal("HUP").exec();
+
+        Set<String> seen = new TreeSet<>();
+        // Docker refuses a command in the container between its end and its start.
+        await().pollInterval(Duration.ofMillis(100)).atMost(Duration.ofMinutes(1)).ignoreExceptions()
+                .untilAsserted(() -> {
+                    seen.add(described(ids).getState().getName());
+                    assertEquals(Set.of("running"), seen);
+                    assertEquals(String.valueOf(boots), inGuest(container, "wc -l < /root/boots"));
+                });
+        assertEquals("1", inGuest(container, "cat /root/user-data"), "UserData ran again");
+        Instance rebooted = described(ids);
+        assertEquals("running", rebooted.getState().getName());
+        assertEquals(container, rebooted.getDockerContainerId());
+        assertEquals(privateAddress, rebooted.getPrivateIpAddress());
     }
 
     private String inGuest(String container, String command) {
