@@ -1783,7 +1783,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
                 .formParam("HealthCheckProtocol", "HTTP")
                 .formParam("HealthCheckPath", "/")
                 .formParam("HealthCheckIntervalSeconds", "5")
-                .formParam("HealthyThresholdCount", "1")
+                .formParam("HealthyThresholdCount", "2")
                 .header("Authorization", AUTH)
             .when()
                 .post("/")

@@ -11,6 +11,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -66,6 +68,7 @@ class ElbV2IntegrationTest {
                 .formParam("ListenerArn", "missing-listener")
                 .formParam("Protocol", "HTTP")
                 .formParam("Port", port)
+                .formParam("DefaultActions.member.1.Type", "forward")
                 .when().post("/").then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                 .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value '" + port
@@ -82,10 +85,20 @@ class ElbV2IntegrationTest {
                 .formParam("Subnets.member.1", Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"))
                 .when().post("/").then().statusCode(200)
                 .extract().path("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
+        String groupArn = given().header("Authorization", AUTH)
+                .formParam("Action", "CreateTargetGroup")
+                .formParam("Name", "gateway-listener-port")
+                .formParam("Protocol", "GENEVE")
+                .formParam("Port", 6081)
+                .formParam("VpcId", Ec2Service.defaultVpcId("us-east-1", "000000000000"))
+                .when().post("/").then().statusCode(200)
+                .extract().path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        Map<String, String> forward = Map.of("DefaultActions.member.1.Type", "forward",
+                "DefaultActions.member.1.TargetGroupArn", groupArn);
         try {
             given().header("Authorization", AUTH)
                     .formParam("Action", "CreateListener").formParam("LoadBalancerArn", gatewayArn)
-                    .formParam(field, value)
+                    .formParams(forward).formParam(field, value)
                     .when().post("/").then().statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("InvalidConfigurationRequest"));
             given().header("Authorization", AUTH)
@@ -93,7 +106,7 @@ class ElbV2IntegrationTest {
                     .when().post("/").then().statusCode(200)
                     .body("DescribeListenersResponse.DescribeListenersResult.Listeners.member.size()", equalTo(0));
             Response created = given().header("Authorization", AUTH)
-                    .formParam("Action", "CreateListener").formParam("LoadBalancerArn", gatewayArn)
+                    .formParam("Action", "CreateListener").formParam("LoadBalancerArn", gatewayArn).formParams(forward)
                     .when().post("/").then().statusCode(200).extract().response();
             String gatewayListener = created.path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
             String originalProtocol = created.path("CreateListenerResponse.CreateListenerResult.Listeners.member.Protocol");
@@ -115,6 +128,9 @@ class ElbV2IntegrationTest {
         } finally {
             given().header("Authorization", AUTH)
                     .formParam("Action", "DeleteLoadBalancer").formParam("LoadBalancerArn", gatewayArn)
+                    .when().post("/").then().statusCode(200);
+            given().header("Authorization", AUTH)
+                    .formParam("Action", "DeleteTargetGroup").formParam("TargetGroupArn", groupArn)
                     .when().post("/").then().statusCode(200);
         }
     }

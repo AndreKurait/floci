@@ -56,6 +56,7 @@ import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_elasticbeanstalk_shapes
+import regen_elbv2_shapes
 import regen_globalaccelerator_shapes
 import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
@@ -339,6 +340,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_dynamodb_shapes, "dynamodb/2012-08-10", "dynamodb-request-shapes.json", {"required": True}),
     (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json",
      {"constraints": True, "prepare": regen_dynamodbstreams_shapes.prepare}),
+    (regen_elbv2_shapes, "elbv2/2015-12-01", "elbv2-request-shapes.json",
+     {"constraints": True, "prepare": regen_elbv2_shapes.prepare}),
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),

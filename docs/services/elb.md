@@ -467,6 +467,11 @@ no blank lines, and its comments start with `#` and hold no `-`.
   [five values and six wildcards](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)
   together. A listener's default rule can't be modified, moved or deleted: `ModifyListener` changes its actions.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
+- Every request is held to the lengths, patterns, ranges, enum values and required members of the Elastic Load Balancing
+  API before the operation looks for what it names. One that breaks a constraint is a `ValidationError` with AWS's text
+  and every broken one in it: `1 validation error detected: Value '401' at 'pageSize' failed to satisfy constraint:
+  Member must have value less than or equal to 400`. `tools/aws/regen_elbv2_shapes.py` generates the constraints from
+  botocore's service model.
 - `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` refuse
   [actions that AWS doesn't take](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-action-types.html)
   with its codes and messages: two of `forward`, `redirect` and `fixed-response`, one of these that isn't the last by

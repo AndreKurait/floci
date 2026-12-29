@@ -76,6 +76,7 @@ class ElbV2NumberParameterTest {
         params.putSingle("Actions.member.1.ForwardConfig.TargetGroups.member.1.TargetGroupArn", "target-group-arn");
         params.putSingle("DefaultActions.member.1.Type", "forward");
         params.putSingle("DefaultActions.member.1.TargetGroupArn", "target-group-arn");
+        params.putSingle("Targets.member.1.Id", "i-1");
         params.putSingle("RulePriorities.member.1.RuleArn", "rule-arn");
         params.putSingle("RulePriorities.member.1.Priority", "10");
         params.putSingle("Targets.member.1.Id", "i-0123456789abcdef0");

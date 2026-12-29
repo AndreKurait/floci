@@ -93,6 +93,7 @@ public class ElbV2QueryHandler {
         LOG.debugv("ELBv2 action: {0}", action);
         try {
             AwsQueryLists.requireIndexes(params);
+            ElbV2RequestShapes.check(action, params);
             return switch (action) {
                 // Load Balancers
                 case "CreateLoadBalancer"            -> handleCreateLoadBalancer(params, region);
