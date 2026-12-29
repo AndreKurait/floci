@@ -83,6 +83,8 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
     private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
     private static final String DOCUMENT_PREFIX = SsmResourceType.DOCUMENT.prefix();
+    /** What ModifyDocumentPermission shares where the request names no version. */
+    private static final String DEFAULT_VERSION = "$DEFAULT";
     private static final String AUTOMATION_DEFINITION_PREFIX = SsmResourceType.AUTOMATION_DEFINITION.prefix();
     private static final String PARAMETER_PREFIX = SsmResourceType.PARAMETER.prefix();
     private static final String ASSOCIATION_PREFIX = SsmResourceType.ASSOCIATION.prefix();
@@ -2082,6 +2084,21 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 .orElse(List.of());
     }
 
+    /** The version the document is shared at with each account, in the order it was shared. */
+    public Map<String, String> documentSharedVersions(String name, String region) {
+        Map<String, String> versions = requireOwnedDocument(name, region).getSharedVersions();
+        Map<String, String> shared = new LinkedHashMap<>();
+        describeDocumentPermission(name, region).forEach(
+                accountId -> shared.put(accountId, versions.getOrDefault(accountId, DEFAULT_VERSION)));
+        return shared;
+    }
+
+    /** Shares the document's default version, as a request that names no version does. */
+    public void modifyDocumentPermission(String name, List<String> accountIdsToAdd,
+                                         List<String> accountIdsToRemove, String region) {
+        modifyDocumentPermission(name, accountIdsToAdd, accountIdsToRemove, DEFAULT_VERSION, region);
+    }
+
     /**
      * Shares (or un-shares) a document with other accounts.
      *
@@ -2095,9 +2112,17 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
      * owner field keeps the guard and the storage scope from ever disagreeing.
      */
     public synchronized void modifyDocumentPermission(String name, List<String> accountIdsToAdd,
-                                         List<String> accountIdsToRemove, String region) {
-        requireOwnedDocument(name, region);
+                                         List<String> accountIdsToRemove, String sharedVersion, String region) {
+        SsmDocument document = requireOwnedDocument(name, region);
         String storageKey = regionKey(region, name);
+        Map<String, String> sharedVersions = new LinkedHashMap<>(document.getSharedVersions());
+        accountIdsToAdd.forEach(accountId -> sharedVersions.put(accountId, sharedVersion));
+        accountIdsToRemove.forEach(sharedVersions::remove);
+        sharedVersions.values().removeIf(DEFAULT_VERSION::equals);
+        if (!sharedVersions.equals(document.getSharedVersions())) {
+            document.setSharedVersions(sharedVersions);
+            documentStore.put(storageKey, document);
+        }
         List<String> accountIds = new ArrayList<>(
                 documentPermissionStore.get(storageKey).orElse(List.of()));
         for (String accountId : accountIdsToAdd) {
