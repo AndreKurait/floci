@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -32,8 +33,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Periodically drains queued CloudTrail records from {@link CloudTrailService}
- * and writes them as gzipped JSON log files into each trail's destination
+ * Periodically drains queued CloudTrail records from {@link CloudTrailService},
+ * sends them to the CloudWatch Logs log group of each trail that has one, and
+ * writes them as gzipped JSON log files into each trail's destination
  * S3 bucket, using AWS's documented key layout:
  *
  * <pre>{@code
@@ -59,6 +61,7 @@ public class CloudTrailLogWriter {
     private final EmulatorConfig config;
     private final CloudTrailService cloudTrailService;
     private final TrailBucketAccess bucketAccess;
+    private final TrailLogGroupAccess logGroupAccess;
     private final RegionResolver regionResolver;
     private final ObjectMapper mapper;
     private final SecureRandom rng = new SecureRandom();
@@ -70,11 +73,13 @@ public class CloudTrailLogWriter {
     public CloudTrailLogWriter(EmulatorConfig config,
                                CloudTrailService cloudTrailService,
                                TrailBucketAccess bucketAccess,
+                               TrailLogGroupAccess logGroupAccess,
                                RegionResolver regionResolver,
                                ObjectMapper mapper) {
         this.config = config;
         this.cloudTrailService = cloudTrailService;
         this.bucketAccess = bucketAccess;
+        this.logGroupAccess = logGroupAccess;
         this.regionResolver = regionResolver;
         this.mapper = mapper;
     }
@@ -161,8 +166,9 @@ public class CloudTrailLogWriter {
 
     private int flushTrail(CloudTrailService.TrailKey key) {
         Trail trail = cloudTrailService.getTrail(key.region(), key.trailName());
-        if (trail == null) {
-            // Trail was deleted while records were pending: drop them.
+        if (trail == null || (key.destination() == CloudTrailService.Destination.LOG_GROUP
+                && trail.cloudWatchLogsLogGroupArn() == null)) {
+            // Trail was deleted, or its log group taken off, while records were pending: drop them.
             cloudTrailService.discardPendingRecords(key);
             return 0;
         }
@@ -172,17 +178,9 @@ public class CloudTrailLogWriter {
             return 0;
         }
 
-        byte[] payload;
-        String objectKey;
+        Optional<LogFile> logFile;
         try {
-            payload = serializeAndGzip(records);
-            String accountId = regionResolver.getAccountId();
-            // Use the event region for the S3 delivery path so multi-region trail
-            // events from us-west-2 land under CloudTrail/us-west-2, not the trail's home region.
-            objectKey = buildObjectKey(trail, accountId, key.eventRegion());
-            bucketAccess.write(trail, objectKey, payload);
-            LOG.debugv("CloudTrail wrote {0} records to s3://{1}/{2}",
-                    records.size(), trail.s3BucketName(), objectKey);
+            logFile = deliver(key, trail, records);
         } catch (RuntimeException e) {
             // Re-queue so records survive the failed flush and are retried next cycle.
             cloudTrailService.requeueRecords(key, records);
@@ -201,10 +199,35 @@ public class CloudTrailLogWriter {
             LOG.warnv(e, "CloudTrail delivery success status update failed for trail {0}", key.trailName());
         }
         cloudTrailService.completeDelivery(key);
+        logFile.ifPresent(written -> emitSelfDelivery(key, trail, written));
+        return records.size();
+    }
 
-        // The write above already succeeded and durably delivered the records:
-        // from here on, records must never be re-queued. Doing so on a failure
-        // in this block would deliver the same batch to S3 again next flush.
+    private record LogFile(String objectKey, int bytes) {
+    }
+
+    /** Sends {@code records} where the queue of {@code key} goes, and returns the log file when that is the bucket. */
+    private Optional<LogFile> deliver(CloudTrailService.TrailKey key, Trail trail, List<ObjectNode> records) {
+        if (key.destination() == CloudTrailService.Destination.LOG_GROUP) {
+            logGroupAccess.write(trail, records);
+            LOG.debugv("CloudTrail sent {0} records to {1}", records.size(), trail.cloudWatchLogsLogGroupArn());
+            return Optional.empty();
+        }
+        byte[] payload = serializeAndGzip(records);
+        // Use the event region for the S3 delivery path so multi-region trail
+        // events from us-west-2 land under CloudTrail/us-west-2, not the trail's home region.
+        String objectKey = buildObjectKey(trail, regionResolver.getAccountId(), key.eventRegion());
+        bucketAccess.write(trail, objectKey, payload);
+        LOG.debugv("CloudTrail wrote {0} records to s3://{1}/{2}",
+                records.size(), trail.s3BucketName(), objectKey);
+        return Optional.of(new LogFile(objectKey, payload.length));
+    }
+
+    /**
+     * Records the write of {@code logFile}, which already succeeded and durably delivered its records:
+     * a failure here must never re-queue them. Doing so would deliver the same batch to S3 again next flush.
+     */
+    private void emitSelfDelivery(CloudTrailService.TrailKey key, Trail trail, LogFile logFile) {
         try {
             // The write above goes straight to S3Service, bypassing the HTTP-facing
             // S3Controller that normally emits data events for API-driven puts.
@@ -215,11 +238,11 @@ public class CloudTrailLogWriter {
                     .region(key.eventRegion())
                     .eventName("PutObject")
                     .bucketName(trail.s3BucketName())
-                    .key(objectKey)
+                    .key(logFile.objectKey())
                     .accessKeyId(null)
                     .sourceIp(null)
                     .userAgent(ServicePrincipals.of("cloudtrail"))
-                    .bytesIn(payload.length)
+                    .bytesIn(logFile.bytes())
                     .bytesOut(0)
                     .errorCode(null)
                     .errorMessage(null)
@@ -229,7 +252,6 @@ public class CloudTrailLogWriter {
             LOG.warnv(e, "CloudTrail self-delivery event emission failed for trail {0} "
                     + "(write already succeeded, records not re-queued)", key.trailName());
         }
-        return records.size();
     }
 
     private String deliveryError(RuntimeException e) {

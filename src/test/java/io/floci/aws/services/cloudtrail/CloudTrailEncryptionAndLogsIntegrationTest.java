@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudtrail;
 
 import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.LogsAuthorizationFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,9 +13,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -82,6 +88,56 @@ class CloudTrailEncryptionAndLogsIntegrationTest {
         given().header("Authorization", s3).get("/" + name + "/" + file).then().statusCode(200)
                 .header("x-amz-server-side-encryption", equalTo("aws:kms"))
                 .header("x-amz-server-side-encryption-aws-kms-key-id", equalTo(key));
+    }
+
+    /** With IAM enforcement off no role is asked, but a log group that is not there takes no events. */
+    @Test
+    void eventsOfAnotherRegionAreInTheStreamOfTheTrailsRegionOnceTheLogGroupIsThere() {
+        String account = "661100000633";
+        String region = "eu-west-1";
+        String s3 = EnforcementFixtures.auth(account, "s3");
+        String cloudTrail = EnforcementFixtures.auth(account, region, "cloudtrail");
+        String name = "cwl-files-" + System.nanoTime();
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, s3, name);
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "CreateTrail", "{\"Name\":\"" + name
+                        + "\",\"S3BucketName\":\"" + name + "\",\"IsMultiRegionTrail\":true,"
+                        + "\"CloudWatchLogsLogGroupArn\":\"arn:aws:logs:" + region + ":" + account + ":log-group:"
+                        + name + ":*\",\"CloudWatchLogsRoleArn\":\"arn:aws:iam::" + account + ":role/" + name + "\"}")
+                .then().statusCode(200);
+        String trail = "{\"Name\":\"" + name + "\"}";
+        cleanup.register(() -> CloudTrailRequests.invokeCloudTrail(cloudTrail, "DeleteTrail", trail)
+                .then().statusCode(200));
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "StartLogging", trail).then().statusCode(200);
+        EnforcementFixtures.createUser(cleanup, RestAssured.port, EnforcementFixtures.auth(account, "iam"), name);
+        writer.flushNow();
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "GetTrailStatus", trail).then().statusCode(200)
+                .body("LatestCloudWatchLogsDeliveryError", startsWith("ResourceNotFoundException"));
+
+        Map<String, String> group = Map.of("logGroupName", name);
+        LogsAuthorizationFixtures.call(RestAssured.port, account, region, "CreateLogGroup", group)
+                .then().statusCode(200);
+        cleanup.register(() -> LogsAuthorizationFixtures.call(RestAssured.port, account, region, "DeleteLogGroup",
+                group).then().statusCode(200));
+        writer.flushNow();
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "GetTrailStatus", trail).then().statusCode(200)
+                .body("LatestCloudWatchLogsDeliveryError", nullValue())
+                .body("LatestCloudWatchLogsDeliveryTime", notNullValue());
+        Map<String, String> stream = Map.of("logGroupName", name, "logStreamName", account + "_CloudTrail_" + region);
+        LogsAuthorizationFixtures.call(RestAssured.port, account, region, "GetLogEvents", stream)
+                .then().statusCode(200)
+                .body("events.message", hasItem(allOf(containsString("\"eventName\":\"CreateUser\""),
+                        containsString("\"awsRegion\":\"us-east-1\""))));
+        int delivered = LogsAuthorizationFixtures.call(RestAssured.port, account, region, "GetLogEvents", stream)
+                .jsonPath().getList("events").size();
+
+        CloudTrailRequests.invokeCloudTrail(cloudTrail, "UpdateTrail", "{\"Name\":\"" + name
+                        + "\",\"CloudWatchLogsLogGroupArn\":\"\",\"CloudWatchLogsRoleArn\":\"\"}")
+                .then().statusCode(200);
+        EnforcementFixtures.createUser(cleanup, RestAssured.port, EnforcementFixtures.auth(account, "iam"),
+                name + "-2");
+        writer.flushNow();
+        LogsAuthorizationFixtures.call(RestAssured.port, account, region, "GetLogEvents", stream)
+                .then().statusCode(200).body("events.size()", equalTo(delivered));
     }
 
     private static ValidatableResponse call(String action, String body) {
