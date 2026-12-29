@@ -11,7 +11,9 @@ import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
 import io.floci.aws.services.ssoadmin.model.ApplicationGrant;
+import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
+import io.floci.aws.services.ssooidc.model.Assertion;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -42,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -149,14 +152,16 @@ public class SsoOidcController {
         if (!IAM_GRANT_TYPES.contains(grantType)) {
             throw new SsoOidcException("unsupported_grant_type", "Unsupported grant type: " + grantType, 400);
         }
+        SsoApplication application;
         try {
-            ssoAdminService.applicationForOidc(applicationArn);
+            application = ssoAdminService.applicationForOidc(applicationArn);
         } catch (RuntimeException e) {
             throw new SsoOidcException("invalid_client", "Application is invalid", 401);
         }
         if (!applicationPolicies.allows(applicationArn, "CreateTokenWithIAM")) {
             throw new SsoOidcException("access_denied", "The IAM principal is not authorized by the application policy", 400);
         }
+        requireEnabled(application);
 
         ApplicationGrant grant;
         try {
@@ -170,13 +175,12 @@ public class SsoOidcController {
         } else {
             scopes = resolveIamScopes(applicationArn, request);
         }
-        if ("urn:ietf:params:oauth:grant-type:jwt-bearer".equals(grantType)) {
-            validateJwtBearerGrant(request, grant);
-        }
+        Assertion assertion = "urn:ietf:params:oauth:grant-type:jwt-bearer".equals(grantType)
+                ? assertionOfJwtBearerGrant(request, grant, application.instanceArn()) : null;
         if ("urn:ietf:params:oauth:grant-type:token-exchange".equals(grantType)) {
             validateTokenExchangeTarget(request, applicationArn);
         }
-        TokenSession session = service.createIamToken(request, applicationArn, scopes);
+        TokenSession session = service.createIamToken(request, applicationArn, scopes, assertion);
         String issuedTokenType = "urn:ietf:params:oauth:token-type:access_token";
         if ("urn:ietf:params:oauth:grant-type:token-exchange".equals(grantType)) {
             String requested = SsoOidcService.optionalText(request, "requestedTokenType");
@@ -184,7 +188,8 @@ public class SsoOidcController {
                 issuedTokenType = requested;
             }
         }
-        String idToken = localIdToken(applicationArn, requestContext.getAccountId());
+        String idToken = localIdToken(applicationArn,
+                session.principalId() != null ? session.principalId() : requestContext.getAccountId());
         return tokenResponse(session, scopes, issuedTokenType,
                 new String[]{idToken, service.issueIdentityContext(session)});
     }
@@ -243,9 +248,11 @@ public class SsoOidcController {
      * ("Prerequisites and considerations for trusted token issuers"): "The token must be signed and in JSON Web Token
      * (JWT) format using the RS256 algorithm", with the {@code iss}, {@code sub}, {@code aud} and {@code exp} claims,
      * and its signature verified with the public keys the issuer's OIDC discovery endpoint gives. The guide also
-     * supports the optional claims of RFC 7523, whose {@code nbf} is a time before which a token is not accepted.
+     * supports the optional claims of RFC 7523, whose {@code nbf} is a time before which a token is not accepted. "The
+     * token must have an attribute that can be mapped uniquely to one IAM Identity Center user". Its {@code jti} is one
+     * of the issuer's, so the assertion's ID names both, and the IAM Identity Center instance that trusts the issuer.
      */
-    private void validateJwtBearerGrant(JsonNode request, ApplicationGrant grant) {
+    private Assertion assertionOfJwtBearerGrant(JsonNode request, ApplicationGrant grant, String instanceArn) {
         String assertion = requiredText(request, "assertion");
         String[] parts = assertion.split("\\.", -1);
         if (parts.length != 3) {
@@ -273,13 +280,36 @@ public class SsoOidcController {
         if (audiences.isEmpty()) {
             throw new SsoOidcException("invalid_grant", "assertion must contain aud", 400);
         }
+        boolean authorized = false;
         for (JsonNode configuredIssuer : grant.grant().path("JwtBearer").path("AuthorizedTokenIssuers")) {
-            if (issuedBy(configuredIssuer, issuer, audiences) && signedBy(issuer, assertion)) {
-                return;
+            Optional<TrustedTokenIssuer> trusted = trustedIssuer(configuredIssuer, instanceArn, issuer,
+                    audiences);
+            if (trusted.isPresent() && (authorized || signedBy(issuer, assertion))) {
+                authorized = true;
+                Optional<String> user = ssoAdminService.userOfToken(trusted.get(), claims);
+                if (user.isPresent()) {
+                    String jti = JsonNodes.asText(claims.path("jti"), null);
+                    return new Assertion(user.get(),
+                            jti == null ? null : instanceArn + " " + issuer + " " + jti,
+                            JsonNodes.asLong(claims.path("exp"), 0));
+                }
             }
+        }
+        if (authorized) {
+            throw new SsoOidcException("invalid_grant", "Resource not found", 400);
         }
         // One message for all three, so that the answer does not tell which of them an assertion got right.
         throw new SsoOidcException("invalid_grant", "assertion issuer, audience or signature is not authorized", 400);
+    }
+
+    /**
+     * "To prevent users from authenticating to an AWS managed application, you can disable the application" (IAM
+     * Identity Center User Guide), and {@code UpdateApplication} gives the status to any application.
+     */
+    private static void requireEnabled(SsoApplication application) {
+        if ("DISABLED".equals(application.status())) {
+            throw new SsoOidcException("unauthorized_client", "The application is disabled", 400);
+        }
     }
 
     private static String requiredClaim(JsonNode claims, String name) {
@@ -290,32 +320,37 @@ public class SsoOidcController {
         return claim.stringValue();
     }
 
-    /** Whether the grant's trusted token issuer is the assertion's, for one of the audiences the grant gives it. */
-    private boolean issuedBy(JsonNode configuredIssuer, String issuer, Set<String> audiences) {
+    /**
+     * The grant's trusted token issuer when it is the assertion's, for one of the audiences the grant gives it, and one
+     * of the application's own instance, whose users its tokens are of.
+     */
+    private Optional<TrustedTokenIssuer> trustedIssuer(JsonNode configuredIssuer, String instanceArn, String issuer,
+                                                       Set<String> audiences) {
         String issuerArn = JsonNodes.asText(configuredIssuer.path("TrustedTokenIssuerArn"), null);
         if (issuerArn == null) {
-            return false;
+            return Optional.empty();
         }
         TrustedTokenIssuer trusted;
         try {
             trusted = ssoAdminService.getTrustedTokenIssuer(issuerArn);
         } catch (AwsException e) {
             LOG.debugv("A JWT Bearer grant names a trusted token issuer that cannot be read: {0}", e.getMessage());
-            return false;
+            return Optional.empty();
         }
-        if (!issuer.equals(trusted.oidcJwtConfiguration().issuerUrl())) {
-            return false;
+        if (!instanceArn.equals(trusted.instanceArn())
+                || !issuer.equals(trusted.oidcJwtConfiguration().issuerUrl())) {
+            return Optional.empty();
         }
         JsonNode configuredAudiences = configuredIssuer.path("AuthorizedAudiences");
         if (!configuredAudiences.isArray()) {
-            return true;
+            return Optional.of(trusted);
         }
         for (JsonNode audience : configuredAudiences) {
             if (audience.isString() && audiences.contains(audience.stringValue())) {
-                return true;
+                return Optional.of(trusted);
             }
         }
-        return false;
+        return Optional.empty();
     }
 
     /**
@@ -365,11 +400,11 @@ public class SsoOidcController {
         }
     }
 
-    private String localIdToken(String applicationArn, String accountId) {
+    private String localIdToken(String applicationArn, String subject) {
         ObjectNode header = objectMapper.createObjectNode().put("alg", "none").put("typ", "JWT");
         long now = Instant.now().getEpochSecond();
         ObjectNode claims = objectMapper.createObjectNode()
-                .put("sub", accountId)
+                .put("sub", subject)
                 .put("aud", applicationArn)
                 .put("iat", now)
                 .put("exp", now + 3600);
@@ -426,6 +461,7 @@ public class SsoOidcController {
             AuthorizationCode authorization;
             if (AwsArnUtils.looksLikeArn(clientId)) {
                 ApplicationGrant grant = ssoAdminService.applicationGrantForOidc(clientId, "authorization_code");
+                requireEnabled(ssoAdminService.applicationForOidc(clientId));
                 List<String> redirects = new ArrayList<>();
                 grant.grant().path("AuthorizationCode").path("RedirectUris")
                         .forEach(uri -> { if (uri.isString()) redirects.add(uri.stringValue(null)); });
