@@ -32,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 final class DynamoDbAccessPathValidator {
 
@@ -75,6 +76,57 @@ final class DynamoDbAccessPathValidator {
         if (attributesToGet != null && attributesToGet.isArray() && attributesToGet.size() < minimum) {
             throw validationException("1 validation error detected: " + SmithyValidationErrors.lengthTooShort(
                     "attributesToGet", attributesToGet.toString(), minimum));
+        }
+        requireEachAttributeOnce(attributesToGet);
+    }
+
+    static void requireEachAttributeOnce(JsonNode attributesToGet) {
+        if (attributesToGet == null) {
+            return;
+        }
+        Set<String> names = new HashSet<>();
+        for (JsonNode attribute : attributesToGet) {
+            String name = JsonNodes.asText(attribute);
+            if (!names.add(name)) {
+                throw validationException("One or more parameter values were invalid: "
+                        + "Duplicate value in attribute name: " + name);
+            }
+        }
+    }
+
+    /** A projection that reads into a key of the table, or of the index it reads, is refused before the read. */
+    static void requireNoProjectionInsideKey(TableDefinition table, DynamoDbAccessPath accessPath,
+                                             String projectionExpression, JsonNode names) {
+        if (ProjectionEvaluator.hasProjection(projectionExpression)) {
+            Set<String> keys = new LinkedHashSet<>(tableKeyNames(table));
+            keys.addAll(accessPath.keyAttributeNames());
+            requireNoneInsideKey(keys, ProjectionEvaluator.attributesReadInside(projectionExpression, names));
+        }
+    }
+
+    /** As for a projection, for the filter of a Scan of the table. */
+    static void requireNoFilterInsideKey(TableDefinition table, String filterExpression, JsonNode names) {
+        if (filterExpression != null) {
+            Set<String> readInside = new HashSet<>();
+            forEachPath(parseExpression(filterExpression, "FilterExpression"), path -> {
+                if (path.segments().size() > 1) {
+                    readInside.add(topLevelAttribute(path, names));
+                }
+            });
+            requireNoneInsideKey(tableKeyNames(table), readInside);
+        }
+    }
+
+    static Set<String> tableKeyNames(TableDefinition table) {
+        return DynamoDbAccessPath.resolve(table, null).keyAttributeNames();
+    }
+
+    static void requireNoneInsideKey(Collection<String> keyAttributes, Set<String> attributes) {
+        for (String key : keyAttributes) {
+            if (attributes.contains(key)) {
+                throw validationException("Key attributes must be scalars; list random access '[]' and map "
+                        + "lookup '.' are not allowed: Key: " + key);
+            }
         }
     }
 
@@ -528,36 +580,41 @@ final class DynamoDbAccessPathValidator {
     }
 
     private static void collectAttributes(Expr expression, JsonNode names, Set<String> attributes) {
-        switch (expression) {
-            case AndExpr and -> and.operands().forEach(item -> collectAttributes(item, names, attributes));
-            case OrExpr or -> or.operands().forEach(item -> collectAttributes(item, names, attributes));
-            case NotExpr not -> collectAttributes(not.operand(), names, attributes);
-            case CompareExpr compare -> {
-                collectAttributes(compare.left(), names, attributes);
-                collectAttributes(compare.right(), names, attributes);
-            }
-            case BetweenExpr between -> {
-                collectAttributes(between.value(), names, attributes);
-                collectAttributes(between.low(), names, attributes);
-                collectAttributes(between.high(), names, attributes);
-            }
-            case InExpr in -> {
-                collectAttributes(in.value(), names, attributes);
-                in.candidates().forEach(item -> collectAttributes(item, names, attributes));
-            }
-            case FunctionCallExpr function ->
-                    function.args().forEach(item -> collectAttributes(item, names, attributes));
-        }
-    }
-
-    private static void collectAttributes(Operand operand, JsonNode names, Set<String> attributes) {
-        if (operand instanceof PathOperand path) {
+        forEachPath(expression, path -> {
             String attribute = topLevelAttribute(path, names);
             if (attribute != null) {
                 attributes.add(attribute);
             }
+        });
+    }
+
+    private static void forEachPath(Expr expression, Consumer<PathOperand> read) {
+        switch (expression) {
+            case AndExpr and -> and.operands().forEach(item -> forEachPath(item, read));
+            case OrExpr or -> or.operands().forEach(item -> forEachPath(item, read));
+            case NotExpr not -> forEachPath(not.operand(), read);
+            case CompareExpr compare -> {
+                forEachPath(compare.left(), read);
+                forEachPath(compare.right(), read);
+            }
+            case BetweenExpr between -> {
+                forEachPath(between.value(), read);
+                forEachPath(between.low(), read);
+                forEachPath(between.high(), read);
+            }
+            case InExpr in -> {
+                forEachPath(in.value(), read);
+                in.candidates().forEach(item -> forEachPath(item, read));
+            }
+            case FunctionCallExpr function -> function.args().forEach(item -> forEachPath(item, read));
+        }
+    }
+
+    private static void forEachPath(Operand operand, Consumer<PathOperand> read) {
+        if (operand instanceof PathOperand path) {
+            read.accept(path);
         } else if (operand instanceof FunctionOperand function) {
-            function.args().forEach(item -> collectAttributes(item, names, attributes));
+            function.args().forEach(item -> forEachPath(item, read));
         }
     }
 

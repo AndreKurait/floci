@@ -2,6 +2,7 @@ package io.floci.aws.services.elasticache.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.floci.aws.core.common.BackupWindows;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -42,7 +43,7 @@ public class ReplicationGroup {
     private String kmsKeyId;
     private int snapshotRetentionLimit;
     private String snapshotWindow;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private boolean clusterEnabled;
     private int numNodeGroups = 1;
     private int replicasPerNodeGroup;
@@ -62,11 +63,27 @@ public class ReplicationGroup {
     private List<String> securityGroupIds = new ArrayList<>();
     private boolean automaticFailoverEnabled;
     private boolean multiAzEnabled;
+    /** Whether the group tiers data between memory and SSD, which only the r6gd node types do. */
+    private boolean dataTiering;
+    /**
+     * The zones a create listed for a cluster-mode-disabled group's members, in member order; the first holds
+     * the primary. Empty when the create listed none.
+     */
+    private List<String> preferredCacheClusterAzs = new ArrayList<>();
     private List<ClusterNode> clusterNodes = new ArrayList<>();
     private List<LogDeliveryConfiguration> logDeliveryConfigurations = new ArrayList<>();
+    // a group persisted before these were stored reads back with the defaults AWS reports
+    private boolean autoMinorVersionUpgrade = true;
+    private String preferredMaintenanceWindow = BackupWindows.DEFAULT_MAINTENANCE_WINDOW;
+    private String notificationTopicArn;
+    private String ipDiscovery = "ipv4";
+    private String networkType = "ipv4";
 
     // Transient fields — not persisted, restored on container restart
     private transient String containerId;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private transient String containerHost;
     private transient int containerPort;
 
@@ -227,6 +244,21 @@ public class ReplicationGroup {
     public boolean isMultiAzEnabled() { return multiAzEnabled; }
     public void setMultiAzEnabled(boolean multiAzEnabled) { this.multiAzEnabled = multiAzEnabled; }
 
+    public boolean isDataTiering() { return dataTiering; }
+    public void setDataTiering(boolean dataTiering) { this.dataTiering = dataTiering; }
+
+    public List<String> getPreferredCacheClusterAzs() { return preferredCacheClusterAzs; }
+    public void setPreferredCacheClusterAzs(List<String> preferredCacheClusterAzs) {
+        this.preferredCacheClusterAzs = preferredCacheClusterAzs == null
+                ? new ArrayList<>() : new ArrayList<>(preferredCacheClusterAzs);
+    }
+
+    /** The zone the member numbered {@code memberNumber} was placed in, or null when the create placed none there. */
+    public String zoneOfMember(int memberNumber) {
+        return memberNumber >= 1 && memberNumber <= preferredCacheClusterAzs.size()
+                ? preferredCacheClusterAzs.get(memberNumber - 1) : null;
+    }
+
     public List<ClusterNode> getClusterNodes() { return clusterNodes; }
     public void setClusterNodes(List<ClusterNode> clusterNodes) {
         this.clusterNodes = clusterNodes != null ? clusterNodes : new ArrayList<>();
@@ -238,8 +270,32 @@ public class ReplicationGroup {
                 ? new ArrayList<>() : new ArrayList<>(logDeliveryConfigurations);
     }
 
+    public boolean isAutoMinorVersionUpgrade() { return autoMinorVersionUpgrade; }
+    public void setAutoMinorVersionUpgrade(boolean autoMinorVersionUpgrade) {
+        this.autoMinorVersionUpgrade = autoMinorVersionUpgrade;
+    }
+
+    public String getPreferredMaintenanceWindow() { return preferredMaintenanceWindow; }
+    public void setPreferredMaintenanceWindow(String preferredMaintenanceWindow) {
+        this.preferredMaintenanceWindow = preferredMaintenanceWindow;
+    }
+
+    public String getNotificationTopicArn() { return notificationTopicArn; }
+    public void setNotificationTopicArn(String notificationTopicArn) {
+        this.notificationTopicArn = notificationTopicArn;
+    }
+
+    public String getIpDiscovery() { return ipDiscovery; }
+    public void setIpDiscovery(String ipDiscovery) { this.ipDiscovery = ipDiscovery; }
+
+    public String getNetworkType() { return networkType; }
+    public void setNetworkType(String networkType) { this.networkType = networkType; }
+
     public List<String> getSecurityGroupIds() { return securityGroupIds; }
     public void setSecurityGroupIds(List<String> securityGroupIds) {
         this.securityGroupIds = securityGroupIds == null ? new ArrayList<>() : new ArrayList<>(securityGroupIds);
     }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }
