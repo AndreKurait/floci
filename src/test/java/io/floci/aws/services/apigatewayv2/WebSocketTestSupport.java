@@ -10,6 +10,7 @@ import io.restassured.specification.RequestSpecification;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 /**
  * Shared test utilities for WebSocket integration tests.
@@ -137,6 +140,24 @@ public final class WebSocketTestSupport {
     }
 
     // ──────────────────────────── WebSocket close ────────────────────────────
+
+    /**
+     * Connects to {@code wsUrl} with {@code headers} and drops the connection again. Returns 101 where the handshake
+     * was taken, and otherwise the status it was refused with.
+     */
+    public static int handshakeStatus(String wsUrl, Map<String, String> headers) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            WebSocket.Builder builder = client.newWebSocketBuilder();
+            headers.forEach(builder::header);
+            try {
+                builder.buildAsync(URI.create(wsUrl), new WebSocket.Listener() {}).get(10, TimeUnit.SECONDS).abort();
+                return 101;
+            } catch (ExecutionException refused) {
+                return assertInstanceOf(WebSocketHandshakeException.class, refused.getCause()).getResponse()
+                        .statusCode();
+            }
+        }
+    }
 
     /**
      * Closes the client side and waits for its input to close. Tests that depend on server-side
