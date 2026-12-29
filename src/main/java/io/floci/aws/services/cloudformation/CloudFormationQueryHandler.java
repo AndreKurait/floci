@@ -1322,7 +1322,7 @@ public class CloudFormationQueryHandler {
         try {
             String stackSetName = params.getFirst("StackSetName");
             PaginatedResult<StackSetAutoDeploymentTarget> targets = page(params, "targets/" + stackSetName,
-                    stackSetService.listStackSetAutoDeploymentTargets(stackSetName),
+                    stackSetService.autoDeploymentTargetsAsked(stackSetName),
                     StackSetAutoDeploymentTarget::getOrganizationalUnitId, Comparator.naturalOrder());
             XmlBuilder xml = new XmlBuilder().start("ListStackSetAutoDeploymentTargetsResponse", CF_NS)
                     .start("ListStackSetAutoDeploymentTargetsResult").start("Summaries");

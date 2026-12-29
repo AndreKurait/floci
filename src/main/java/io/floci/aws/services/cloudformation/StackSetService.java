@@ -84,10 +84,13 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String UNION = "UNION";
     private static final List<String> ACCOUNT_FILTER_TYPES = List.of("NONE", "INTERSECTION", "DIFFERENCE", UNION);
     private static final String ORGANIZATIONS_ACCESS_KEY = "organizations-access";
+    private static final List<String> REGION_CONCURRENCY_TYPES = List.of("SEQUENTIAL", "PARALLEL");
+    private static final List<String> CONCURRENCY_MODES =
+            List.of("STRICT_FAILURE_TOLERANCE", "SOFT_FAILURE_TOLERANCE");
     private static final List<String> STACK_SET_STATUSES = List.of("ACTIVE", "DELETED");
     private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
-    private static final Pattern STACK_SET_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,127}");
+    private static final Pattern STACK_SET_NAME = Pattern.compile("[a-zA-Z][-a-zA-Z0-9]*");
     private static final Pattern EXECUTION_ROLE_NAME = Pattern.compile("[a-zA-Z_0-9+=,.@-]+");
     private static final Pattern OPERATION_ID = Pattern.compile("[A-Za-z0-9][-A-Za-z0-9]{0,127}");
     private static final Pattern OU_OR_ROOT_ID = Pattern.compile("(?:ou-[a-z0-9]{4,32}-[a-z0-9]{8,32}|r-[a-z0-9]{4,32})");
@@ -666,8 +669,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             return;
         }
         if (!listStackInstances(name, null, null).isEmpty()) {
-            throw new AwsException("StackSetNotEmptyException",
-                    "StackSet is not empty. Delete all stack instances first.", 409);
+            throw new AwsException("StackSetNotEmptyException", "StackSet is not empty", 409);
         }
         deleteAutoDeploymentTargets(name);
         for (StackSetOperation operation : listStackSetOperations(name)) {
@@ -816,6 +818,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
+    /** As {@link #listStackSetAutoDeploymentTargets}, for a request, which a self-managed stack set refuses. */
+    public List<StackSetAutoDeploymentTarget> autoDeploymentTargetsAsked(String name) {
+        if (!isServiceManaged(getStackSetOrThrow(name))) {
+            throw new AwsException("ValidationError",
+                    "Auto-deployment targets are only available for service-managed stack sets", 400);
+        }
+        return listStackSetAutoDeploymentTargets(name);
+    }
+
     public List<StackSetAutoDeploymentTarget> listStackSetAutoDeploymentTargets(String name) {
         getStackSetOrThrow(name);
         String prefix = name + "::";
@@ -959,7 +970,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
      */
     private synchronized void awaitRunningOperation(String name) {
         try {
-            while (operationRunning(name)) {
+            while (runningOperation(name).isPresent()) {
                 wait();
             }
         } catch (InterruptedException e) {
@@ -1026,8 +1037,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         requireKnownRegions(List.of(region));
         return instances.get(instanceKey(name, account, region))
-                .orElseThrow(() -> new AwsException("StackInstanceNotFoundException",
-                        "Stack instance for [" + account + "/" + region + "] not found in stack set " + name, 404));
+                .orElseThrow(() -> new AwsException("StackInstanceNotFoundException", "StackInstance not found", 404));
     }
 
     public StackSetOperation deleteStackInstances(String name, List<String> accounts, List<String> regions,
@@ -1159,9 +1169,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (operationId == null || operationId.isBlank()) {
             throw new AwsException("ValidationError", "OperationId is required", 400);
         }
-        return operations.get(name + ":" + operationId)
-                .orElseThrow(() -> new AwsException("OperationNotFoundException",
-                        "Operation " + operationId + " not found for stack set " + name, 404));
+        return operations.get(name + ":" + operationId).orElseThrow(StackSetService::operationNotFound);
     }
 
     // ── Internal helpers ────────────────────────────────────────────────────────
@@ -1245,9 +1253,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                         .filter(operation -> request.repeats(operation.getOperationId(), operation.getRequestDigest()));
     }
 
-    private boolean operationRunning(String stackSetName) {
+    private Optional<StackSetOperation> runningOperation(String stackSetName) {
         return operations.scan(key -> key.startsWith(stackSetName + ":")).stream()
-                .anyMatch(operation -> "RUNNING".equals(operation.getStatus()));
+                .filter(operation -> "RUNNING".equals(operation.getStatus())).findFirst();
     }
 
     private StackSetOperation reserveOperation(String stackSetName, String action, IdentifiedRequest request,
@@ -1261,29 +1269,43 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             throw new AwsException("OperationIdAlreadyExistsException",
                     "Operation with Id " + operationId + " already exists", 409);
         }
-        if (operationRunning(stackSetName)) {
-            throw new AwsException("OperationInProgressException",
-                    "Another operation is currently in progress for StackSet " + stackSetName + ".", 409);
-        }
+        runningOperation(stackSetName).ifPresent(running -> {
+            throw new AwsException("OperationInProgressException", "Another Operation on StackSet "
+                    + stackSetArn(getStackSetOrThrow(stackSetName), regionResolver.getRegion()) + " is in progress: "
+                    + running.getOperationId(), 409);
+        });
         StackSetOperation operation = newOperation(stackSetName, action, operationId, preferences);
         operation.setRequestDigest(request.digest());
         operations.put(stackSetName + ":" + operationId, operation);
         return operation;
     }
 
+    private static AwsException operationNotFound() {
+        return new AwsException("OperationNotFoundException", "Operation not found", 404);
+    }
+
     private void completeOperation(String stackSetName, String operationId, String status) {
         StackSetOperation operation = operations.get(stackSetName + ":" + operationId)
-                .orElseThrow(() -> new AwsException("OperationNotFoundException",
-                        "Operation " + operationId + " not found for stack set " + stackSetName, 404));
+                .orElseThrow(StackSetService::operationNotFound);
         operation.setStatus(status);
         operation.setEndTimestamp(clock.instant());
         operations.put(stackSetName + ":" + operationId, operation);
     }
 
     private static void validateStackSetName(String name) {
-        if (name == null || !STACK_SET_NAME.matcher(name).matches()) {
-            throw new AwsException("ValidationError",
-                    "StackSetName must start with a letter, contain only alphanumeric characters and hyphens, and be at most 128 characters.", 400);
+        if (name == null) {
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("stackSetName"));
+        }
+        List<String> violations = new ArrayList<>();
+        String length = SmithyValidationErrors.lengthOutOfRange("stackSetName", name, 1, 128);
+        if (length != null) {
+            violations.add(length);
+        }
+        if (!STACK_SET_NAME.matcher(name).matches()) {
+            violations.add(SmithyValidationErrors.pattern("stackSetName", name, STACK_SET_NAME.pattern()));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationError(violations);
         }
     }
 
@@ -1369,21 +1391,19 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         requireKnownRegions(targets.regions());
         boolean deploymentTargets = !targets.organizationalUnits().isEmpty() || !targets.unitAccounts().isEmpty();
         if (!targets.accounts().isEmpty() && deploymentTargets) {
-            throw new AwsException("InvalidOperationException",
-                    "Specify Accounts or DeploymentTargets, but not both.", 400);
+            throw new AwsException("ValidationError", "Cannot specify both Accounts and DeploymentTargets", 400);
         }
         if (targets.accounts().isEmpty() && !deploymentTargets) {
             throw new AwsException("ValidationError",
                     "Accounts or DeploymentTargets must contain at least one value.", 400);
         }
         if (deploymentTargets && !isServiceManaged(stackSet)) {
-            throw new AwsException("InvalidOperationException",
-                    "DeploymentTargets can be used only with SERVICE_MANAGED StackSets.", 400);
+            throw new AwsException("ValidationError",
+                    "StackSets with SELF_MANAGED permission model can only have accounts as target", 400);
         }
         if (!targets.accounts().isEmpty() && isServiceManaged(stackSet)) {
-            throw new AwsException("InvalidOperationException",
-                    "Accounts can be used only with SELF_MANAGED StackSets. "
-                            + "Use DeploymentTargets for SERVICE_MANAGED StackSets.", 400);
+            throw new AwsException("ValidationError",
+                    "StackSets with SERVICE_MANAGED permission model can only have OrganizationalUnit as target", 400);
         }
         if (targets.accountFilterType() != null && !ACCOUNT_FILTER_TYPES.contains(targets.accountFilterType())) {
             throw new AwsException("ValidationError",
@@ -1565,24 +1585,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         if (preferences == null) {
             return;
         }
-        String concurrencyType = preferences.getRegionConcurrencyType();
-        if (concurrencyType != null && !"SEQUENTIAL".equals(concurrencyType) && !"PARALLEL".equals(concurrencyType)) {
-            throw preferenceError("RegionConcurrencyType must be SEQUENTIAL or PARALLEL.");
-        }
-        String mode = preferences.getConcurrencyMode();
-        if (mode != null && !"STRICT_FAILURE_TOLERANCE".equals(mode) && !"SOFT_FAILURE_TOLERANCE".equals(mode)) {
-            throw preferenceError("ConcurrencyMode must be STRICT_FAILURE_TOLERANCE or SOFT_FAILURE_TOLERANCE.");
-        }
+        requireOneOf("regionConcurrencyType", preferences.getRegionConcurrencyType(), REGION_CONCURRENCY_TYPES);
+        requireOneOf("concurrencyMode", preferences.getConcurrencyMode(), CONCURRENCY_MODES);
         if (preferences.getFailureToleranceCount() != null && preferences.getFailureTolerancePercentage() != null) {
             throw preferenceError("Specify either FailureToleranceCount or FailureTolerancePercentage, but not both.");
         }
         if (preferences.getMaxConcurrentCount() != null && preferences.getMaxConcurrentPercentage() != null) {
             throw preferenceError("Specify either MaxConcurrentCount or MaxConcurrentPercentage, but not both.");
         }
-        requireWithin("FailureToleranceCount", preferences.getFailureToleranceCount(), 0, Integer.MAX_VALUE);
-        requireWithin("FailureTolerancePercentage", preferences.getFailureTolerancePercentage(), 0, 100);
-        requireWithin("MaxConcurrentCount", preferences.getMaxConcurrentCount(), 1, Integer.MAX_VALUE);
-        requireWithin("MaxConcurrentPercentage", preferences.getMaxConcurrentPercentage(), 1, 100);
+        requireWithin("failureToleranceCount", preferences.getFailureToleranceCount(), 0, Integer.MAX_VALUE);
+        requireWithin("failureTolerancePercentage", preferences.getFailureTolerancePercentage(), 0, 100);
+        requireWithin("maxConcurrentCount", preferences.getMaxConcurrentCount(), 1, Integer.MAX_VALUE);
+        requireWithin("maxConcurrentPercentage", preferences.getMaxConcurrentPercentage(), 1, 100);
         if (preferences.getRegionOrder().size() > 128) {
             throw preferenceError("RegionOrder must contain at most 128 Regions.");
         }
@@ -1594,8 +1608,17 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     }
 
     private static void requireWithin(String member, Integer value, int minimum, int maximum) {
-        if (value != null && (value < minimum || value > maximum)) {
-            throw preferenceError(member + " must be between " + minimum + " and " + maximum + ".");
+        String violation = value == null ? null
+                : SmithyValidationErrors.outOfRange("operationPreferences." + member, value, minimum, maximum);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationError(violation);
+        }
+    }
+
+    private static void requireOneOf(String member, String value, List<String> values) {
+        if (value != null && !values.contains(value)) {
+            throw SmithyValidationErrors.validationError(
+                    SmithyValidationErrors.notInEnum(value, "operationPreferences." + member, values));
         }
     }
 
