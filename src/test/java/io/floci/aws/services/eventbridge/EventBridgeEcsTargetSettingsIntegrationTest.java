@@ -45,7 +45,8 @@ class EventBridgeEcsTargetSettingsIntegrationTest {
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
                 .build();
         rule = "ecs-settings-" + UUID.randomUUID();
-        client.putRule(request -> request.name(rule).eventPattern("{}").state(RuleState.DISABLED));
+        client.putRule(request -> request.name(rule).eventPattern("{\"source\":[\"my.app\"]}")
+                .state(RuleState.DISABLED));
     }
 
     @AfterEach

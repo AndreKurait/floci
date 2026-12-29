@@ -42,7 +42,7 @@ class EventBridgeRuleLengthsIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"scheduleExpression, 256", "eventPattern, 4096", "description, 512", "roleArn, 1600"})
+    @CsvSource({"scheduleExpression, 256", "description, 512", "roleArn, 1600"})
     void aMemberMayBeAsLongAsAwsAllows(String member, int limit) {
         String value = value(member, limit);
 
@@ -57,6 +57,24 @@ class EventBridgeRuleLengthsIntegrationTest {
                 () -> client.putRule(with(member, value(member, limit + 1), OTHER_RULE))), member,
                 value(member, limit + 1), limit);
         assertThrows(ResourceNotFoundException.class, () -> client.describeRule(request -> request.name(OTHER_RULE)));
+    }
+
+    @Test
+    void anEventPatternMayHave2048CharactersAndTheModelAllows4096() {
+        String longest = value("eventPattern", 2048);
+
+        client.putRule(with("eventPattern", longest, RULE));
+
+        assertEquals(longest, stored("eventPattern"));
+        EventBridgeException refused = assertThrows(EventBridgeException.class,
+                () -> client.putRule(with("eventPattern", value("eventPattern", 4096), RULE)));
+        assertEquals("InvalidEventPatternException", refused.awsErrorDetails().errorCode());
+        assertEquals("Parameter EventPattern for rule " + RULE + " exceeds limit of 2048.",
+                refused.awsErrorDetails().errorMessage());
+        assertTooLong(assertThrows(EventBridgeException.class,
+                () -> client.putRule(with("eventPattern", value("eventPattern", 4097), RULE))), "eventPattern",
+                value("eventPattern", 4097), 4096);
+        assertEquals(longest, stored("eventPattern"));
     }
 
     @Test

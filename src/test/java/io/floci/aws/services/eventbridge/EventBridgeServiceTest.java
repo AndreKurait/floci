@@ -1642,7 +1642,8 @@ class EventBridgeServiceTest {
 
     @Test
     void crossAccountBusUpdateReplacesStoredTargetWithoutArn() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         service.putTargets("role-rule", null, List.of(new Target("bus", null, null, null)), REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
 
@@ -1661,7 +1662,8 @@ class EventBridgeServiceTest {
             "aws-cn, cn-north-1"
     })
     void omittedRoleOnCrossAccountBusUpdateRetainsTheStoredRole(String partition, String region) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, region);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, region);
         String arn = "arn:" + partition + ":events:" + region + ":111111111111:event-bus/destination";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:" + partition + ":iam::000000000000:role/eventbridge-target");
@@ -1682,7 +1684,8 @@ class EventBridgeServiceTest {
             "arn:aws:events:us-east-1:111111111111:rule/other"
     })
     void omittedRoleDoesNotRetainRolesForOtherTargetTypes(String arn) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         Target original = new Target("target", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
         service.putTargets("role-rule", null, List.of(original), REGION);
@@ -1694,7 +1697,8 @@ class EventBridgeServiceTest {
 
     @Test
     void replacingCrossAccountBusArnOrIdDoesNotCopyTheOldRole() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/original";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
@@ -1709,7 +1713,8 @@ class EventBridgeServiceTest {
 
     @Test
     void explicitRoleUpdateReplacesCrossAccountBusRole() {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         String arn = "arn:aws:events:us-east-1:111111111111:event-bus/destination";
         Target original = new Target("bus", arn, null, null);
         original.setRoleArn("arn:aws:iam::000000000000:role/original");
@@ -1741,7 +1746,8 @@ class EventBridgeServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {38, 1600})
     void putTargetsAcceptsWellFormedRoleArnWithinModelLengthBounds(int length) {
-        service.putRule("role-rule", null, "{}", null, RuleState.ENABLED, null, null, null, REGION);
+        service.putRule("role-rule", null, "{\"source\":[\"my.app\"]}", null, RuleState.ENABLED,
+                null, null, null, REGION);
         Target target = new Target("workflow", "arn:aws:states:us-east-1:000000000000:stateMachine:example", null, null);
         String prefix = "arn:aws:iam::000000000000:role/";
         target.setRoleArn(prefix + "r".repeat(length - prefix.length()));
@@ -1967,7 +1973,7 @@ class EventBridgeServiceTest {
         String pattern = "{\"detail\":{\"value\":[{\"numeric\":[" + comparisons + "]}]}}";
 
         assertEquals(expected, service.matchesPattern(event, pattern));
-        assertEquals(expected, service.testEventPattern(pattern, "{\"detail\":{\"value\":" + value + "}}"));
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"value\":" + value + "}")));
         service.putRule("valid-numeric", null, pattern, null, RuleState.ENABLED, null, null, null, REGION);
         assertEquals(pattern, service.describeRule("valid-numeric", null, REGION).getEventPattern());
     }
@@ -1977,7 +1983,7 @@ class EventBridgeServiceTest {
     void malformedNumericComparisonIsRejectedByPublicApis(String pattern) {
         for (String detail : List.of("{\"severity\":7}", "{\"severity\":\"7\"}", "{}")) {
             AwsException error = assertThrows(AwsException.class,
-                    () -> service.testEventPattern(pattern, "{\"source\":\"example.test\",\"detail\":" + detail + "}"));
+                    () -> service.testEventPattern(pattern, event(detail)));
             assertEquals("InvalidEventPatternException", error.getErrorCode());
             assertEquals(400, error.getHttpStatus());
         }
@@ -2000,15 +2006,77 @@ class EventBridgeServiceTest {
         assertEquals(original, service.describeRule("existing", null, REGION).getEventPattern());
     }
 
+    private static String event(String detail) {
+        return "{\"id\":\"e-1\",\"detail-type\":\"Example\",\"source\":\"example.test\",\"account\":\"000000000000\","
+                + "\"time\":\"2026-11-06T00:00:00Z\",\"region\":\"us-east-1\",\"detail\":" + detail + "}";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"id", "detail-type", "source", "account", "time", "region"})
+    void testEventPatternRefusesAnEventWithoutAFieldOfTheEnvelope(String field) {
+        String event = event("{}").replace("\"" + field + "\"", "\"x\"");
+        assertInvalidEvent("Parameter Event is not valid.", event);
+        assertInvalidEvent("Parameter Event is not valid.", "{not json");
+        assertInvalidEvent("Parameter Event is not valid. Reason: Invalid time.",
+                event("{}").replace("2026-11-06T00:00:00Z", "yesterday"));
+        assertTrue(service.testEventPattern("{\"source\":[\"example.test\"]}",
+                event("{}").replace(",\"detail\":{}", "")));
+    }
+
+    private void assertInvalidEvent(String message, String event) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.testEventPattern("{\"source\":[\"example.test\"]}", event));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "10.0.0.0/24,          10.0.0.255,        true",
+            "10.0.0.0/24,          10.0.1.0,          false",
+            "10.0.0.77/24,         10.0.0.1,          true",
+            "10.0.0.0/24,          10.0.0.1:443,      false",
+            "10.0.0.0/24,          10.0.0.1/32,       false",
+            "10.0.0.0/24,          10.0.0,            false",
+            "10.0.0.0/24,          999.0.0.1,         false",
+            "10.0.0.0/24,          2001:db8::1,       false",
+            "2001:db8:1:12::/64,   2001:DB8:1:12::9,  true",
+            "2001:db8:1:12::/64,   2001:db8:1:13::9,  false",
+            "0.0.0.0/0,            2001:db8::1,       true",
+            "::/0,                 192.0.2.10,        true",
+            "::/0,                 host,              false",
+            "::/0,                 :::::,             false",
+            "0.0.0.0/0,            999.0.0.1,         false"
+    })
+    void aCidrFilterMatchesTheAddressesOfItsBlock(String block, String address, boolean expected) {
+        String pattern = "{\"detail\":{\"ip\":[{\"cidr\":\"" + block + "\"}]}}";
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"ip\":\"" + address + "\"}")));
+        assertEquals(expected, service.testEventPattern(pattern, event("{\"ip\":[1,\"" + address + "\"]}")));
+        assertFalse(service.testEventPattern(pattern, event("{}")));
+    }
+
+    /** PutRule reads a {@code $or} that joins nothing as a field of that name. */
+    @Test
+    void anOrThatJoinsNothingIsAField() {
+        String pattern = "{\"detail\":{\"$or\":[\"a\",{\"prefix\":\"b\"}]}}";
+        service.putRule("or-field", null, pattern, null, RuleState.ENABLED, null, null, null, REGION);
+
+        assertTrue(service.matchesPattern(Map.of("Detail", "{\"$or\":\"a\"}"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Detail", "{\"$or\":\"bc\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Detail", "{\"$or\":\"c\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Detail", "{\"a\":\"a\"}"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "a", "Detail", "{}"), "{\"$or\":[\"a\"]}"));
+    }
+
     @Test
     void numericFieldNameIsNotConfusedWithNumericOperator() {
-        assertTrue(service.testEventPattern("{\"detail\":{\"numeric\":[7]}}", "{\"detail\":{\"numeric\":7}}"));
+        assertTrue(service.testEventPattern("{\"detail\":{\"numeric\":[7]}}", event("{\"numeric\":7}")));
     }
 
     @Test
     void exactLiteralsMatchArrayElements() {
-        assertTrue(service.testEventPattern("{\"detail\":{\"value\":[7]}}", "{\"detail\":{\"value\":[3,7]}}"));
-        assertFalse(service.testEventPattern("{\"detail\":{\"value\":[7]}}", "{\"detail\":{\"value\":[3,6]}}"));
+        assertTrue(service.testEventPattern("{\"detail\":{\"value\":[7]}}", event("{\"value\":[3,7]}")));
+        assertFalse(service.testEventPattern("{\"detail\":{\"value\":[7]}}", event("{\"value\":[3,6]}")));
     }
 
     @Test
@@ -2651,7 +2719,7 @@ class EventBridgeServiceTest {
 
     @Test
     void testEventPatternMatchesAnyTopLevelFieldOfTheEvent() {
-        String event = "{\"source\":\"my.app\",\"tenant\":\"a\",\"meta\":{\"id\":7}}";
+        String event = event("{}").replace("\"region\"", "\"tenant\":\"a\",\"meta\":{\"id\":7},\"region\"");
         assertTrue(service.testEventPattern("{\"tenant\":[\"a\"],\"meta\":{\"id\":[7]}}", event));
         assertFalse(service.testEventPattern("{\"tenant\":[\"b\"]}", event));
         assertFalse(service.testEventPattern("{\"tenant\":[{\"exists\":false}]}", event));

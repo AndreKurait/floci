@@ -10,6 +10,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.InvalidEventPatternException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.List;
 
@@ -23,10 +26,22 @@ class EventBridgeTestEventPatternIntegrationTest {
 
     private static final String EVENT_BRIDGE_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TARGET = "AWSEvents.TestEventPattern";
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** The {@code request} with the fields every event must have, where its event leaves them out. */
+    private static String withEnvelope(String request) {
+        ObjectNode body = (ObjectNode) JSON.readTree(request);
+        ObjectNode event = (ObjectNode) JSON.readTree(body.get("Event").stringValue());
+        for (String field : List.of("id", "detail-type", "source", "account", "region")) {
+            event.putIfAbsent(field, StringNode.valueOf("any"));
+        }
+        event.putIfAbsent("time", StringNode.valueOf("2026-11-06T00:00:00Z"));
+        return body.put("Event", event.toString()).toString();
     }
 
     @ParameterizedTest
@@ -99,12 +114,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"com.myapp\\"]}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -117,12 +132,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"com.myapp\\"]}",
                     "Event": "{\\"source\\":\\"com.otherapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -135,12 +150,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"com.myapp\\"],\\"detail-type\\":[\\"OrderPlaced\\"]}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -153,12 +168,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"status\\":[\\"PAID\\"]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"status\\":\\"PAID\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -171,12 +186,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"enabled\\":[true]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"enabled\\":true}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -189,12 +204,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"enabled\\":[true]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"enabled\\":false}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -208,12 +223,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"enabled\\":[\\"true\\"]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"enabled\\":true}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -226,12 +241,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"enabled\\":[true]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"enabled\\":\\"true\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -244,12 +259,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[5]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":5}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -263,12 +278,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[\\"5\\"]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":5}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -281,12 +296,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[5]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":\\"5\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -300,12 +315,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[300]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":300.0}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -318,12 +333,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[3.0e2]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":300.0}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -336,12 +351,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"enabled\\":[{\\"exists\\":true}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"enabled\\":false}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -354,12 +369,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[null]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"field\\":null}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -372,12 +387,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[null]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"other\\":1}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -391,12 +406,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[{\\"exists\\":true}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"field\\":null}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -409,12 +424,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[{\\"exists\\":false}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"field\\":null}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -427,12 +442,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[{\\"exists\\":false}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"other\\":1}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -445,12 +460,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"field\\":[{\\"exists\\":true}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"other\\":1}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -463,12 +478,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[{\\"anything-but\\":[3]}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":5}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -481,12 +496,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[{\\"anything-but\\":[5]}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":5}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -499,12 +514,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"state\\":[{\\"anything-but\\":\\"initializing\\"}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"state\\":\\"running\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -517,12 +532,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"state\\":[{\\"anything-but\\":\\"initializing\\"}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"state\\":\\"initializing\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -535,12 +550,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[{\\"anything-but\\":5}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":3}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -553,12 +568,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"count\\":[{\\"anything-but\\":5}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"count\\":5}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -571,12 +586,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"detail\\":{\\"state\\":[{\\"anything-but\\":\\"initializing\\"}]}}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{\\"other\\":1}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -589,12 +604,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[{\\"prefix\\":\\"com.\\"}]}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -607,12 +622,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
                     "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -625,12 +640,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
                     "Event": "{\\"source\\":\\"org.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -662,12 +677,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"account\\":[\\"999999999999\\"]}",
                     "Event": "{\\"source\\":\\"x\\",\\"detail-type\\":\\"y\\",\\"account\\":\\"999999999999\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -680,12 +695,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"account\\":[\\"999999999999\\"]}",
                     "Event": "{\\"source\\":\\"x\\",\\"detail-type\\":\\"y\\",\\"account\\":\\"111111111111\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -698,12 +713,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"region\\":[\\"eu-west-1\\"]}",
                     "Event": "{\\"source\\":\\"x\\",\\"detail-type\\":\\"y\\",\\"region\\":\\"eu-west-1\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -716,12 +731,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"region\\":[\\"eu-west-1\\"]}",
                     "Event": "{\\"source\\":\\"x\\",\\"detail-type\\":\\"y\\",\\"region\\":\\"us-east-1\\",\\"detail\\":{}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -818,12 +833,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
                     "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe:abc\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -836,12 +851,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
                     "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc\\"}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -854,12 +869,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"aws.s3\\"],\\"detail-type\\":[\\"Object Created\\"],\\"detail\\":{\\"object\\":{\\"key\\":[{\\"wildcard\\":\\"templates/*/v*/.switchboard.yaml\\"}]}}}",
                     "Event": "{\\"source\\":\\"aws.s3\\",\\"detail-type\\":\\"Object Created\\",\\"detail\\":{\\"bucket\\":{\\"name\\":\\"registry\\"},\\"object\\":{\\"key\\":\\"templates/app/v1.0.0/.switchboard.yaml\\"}}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
@@ -872,12 +887,12 @@ class EventBridgeTestEventPatternIntegrationTest {
         given()
             .contentType(EVENT_BRIDGE_CONTENT_TYPE)
             .header("X-Amz-Target", TARGET)
-            .body("""
+            .body(withEnvelope("""
                 {
                     "EventPattern": "{\\"source\\":[\\"aws.s3\\"],\\"detail-type\\":[\\"Object Created\\"],\\"detail\\":{\\"object\\":{\\"key\\":[{\\"wildcard\\":\\"templates/*/v*/.switchboard.yaml\\"}]}}}",
                     "Event": "{\\"source\\":\\"aws.s3\\",\\"detail-type\\":\\"Object Created\\",\\"detail\\":{\\"bucket\\":{\\"name\\":\\"registry\\"},\\"object\\":{\\"key\\":\\"templates/app/v1.0.0/assets/index.js\\"}}}"
                 }
-                """)
+                """))
         .when()
             .post("/")
         .then()
