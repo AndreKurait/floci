@@ -117,6 +117,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         this.lifecycle = lifecycle;
         this.vpcNetworks = vpcNetworks;
         this.frontends = frontends;
+        // Unregistering a node's interface removes its helper, too.
+        firewall.beforeHelperRemoval(this::withdrawIpv6);
     }
 
     boolean enabled() {
@@ -405,6 +407,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 interfaces.remove(eni);
                 eni = withIpv6Address(region, eni, zone, leftIpv6);
             }
+            eni = withNodeIpv6(balancer, eni, zone, leftIpv6);
             ec2.holdNetworkInterfaceForService(region, eni.getNetworkInterfaceId());
             List<String> groups = nodeGroups(balancer, region, eni, persist);
             Attachment attachment = live.remove(eni.getNetworkInterfaceId());
@@ -416,6 +419,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                     recovered.add(eni.getNetworkInterfaceId());
                 }
             } else {
+                attachment = servingIpv6(balancer, eni, attachment);
                 SecurityGroupFirewallManager.Protection protection =
                         protection(account, region, new Launch(arn, eni, groups, ipv6InDns(balancer)), attachment);
                 firewall.register(protection.endpoint(), protection.helperId(), protection.prefixLists());
@@ -461,6 +465,31 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
         ec2.assignIpv6Addresses(region, eniId, List.of(address), null);
         return ec2.describeNetworkInterfaces(region, List.of(eniId), Map.of()).networkInterfaces().getFirst();
+    }
+
+    /**
+     * On AWS a dual-stack load balancer's interface has an IPv6 address of its subnet. Security groups in the same VPC
+     * judge the node by it, so a node that guests with IPv6 are to reach needs one.
+     */
+    private NetworkInterface withNodeIpv6(LoadBalancer balancer, NetworkInterface eni, AvailabilityZone zone,
+                                          Map<String, List<String>> left) {
+        boolean held = !eni.getIpv6Addresses().isEmpty();
+        if (!guestsReachIpv6(balancer) || zone.getIpv6Address() != null || held == ipv6InDns(balancer)) {
+            return eni;
+        }
+        String eniId = eni.getNetworkInterfaceId();
+        if (held) {
+            left.put(eniId, eni.getIpv6Addresses());
+            return eni;
+        }
+        try {
+            ec2.assignIpv6Addresses(balancer.getRegion(), eniId, List.of(), 1);
+        } catch (AwsException failure) {
+            LOG.warnv("Guests with IPv6 reach the node on {0} over IPv4 only: {1}", eniId, failure.getMessage());
+            return eni;
+        }
+        return ec2.describeNetworkInterfaces(balancer.getRegion(), List.of(eniId), Map.of())
+                .networkInterfaces().getFirst();
     }
 
     private NetworkInterface createInterface(LoadBalancer balancer, AvailabilityZone zone) {
@@ -559,11 +588,11 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         try {
             List<Attachment> started = eachAtOnce(account, region, launches, launch -> {
                 Attachment attachment = attach(account, region, "alb-", launch, helpers,
-                        "ALB backend namespace could not attach to its VPC");
+                        "ALB backend namespace could not attach to its VPC", guestsReachIpv6(balancer));
                 if (frontendsEnabled()) {
                     frontends.prepare(balancer, launch.eni(), attachment);
                 }
-                return attachment;
+                return servingIpv6(balancer, launch.eni(), attachment);
             });
             protect(account, region, launches, started);
             List<Supplier<Attachment>> proxies = new ArrayList<>();
@@ -583,20 +612,63 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
+    /** Whatever its address type is now: it can become dual-stack while its nodes run. */
+    private boolean guestsReachIpv6(LoadBalancer balancer) {
+        return config.services().ec2().guestIpv6() && frontendsEnabled()
+                && "internet-facing".equals(balancer.getScheme());
+    }
+
     /** Creates the helper of an interface, closed until its policy is registered, and attaches it to its subnet. */
     private Attachment attach(String account, String region, String prefix, Launch launch, Map<String, String> helpers,
-                              String unattached) {
+                              String unattached, boolean ipv6) {
         NetworkInterface eni = launch.eni();
-        SecurityGroupFirewallManager.Namespace namespace = firewall.createNamespace("elbv2", prefix + launch.eniId(),
-                account, region, config.docker().network(), Map.of(),
-                Map.of(ENI_LABEL, launch.eniId(), BALANCER_LABEL, launch.balancer()));
+        Map<String, String> labels = Map.of(ENI_LABEL, launch.eniId(), BALANCER_LABEL, launch.balancer());
+        SecurityGroupFirewallManager.Namespace namespace = ipv6
+                ? firewall.createNamespace("elbv2", prefix + launch.eniId(), account, region, config.docker().network(),
+                        Map.of(), labels, null, null, true)
+                : firewall.createNamespace("elbv2", prefix + launch.eniId(), account, region, config.docker().network(),
+                        Map.of(), labels);
         helpers.put(launch.eniId(), namespace.helperId());
-        if (vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
-                eni.getPrivateIpAddress()).isEmpty()) {
-            throw new IllegalStateException(unattached);
-        }
+        String network = (ipv6
+                ? vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
+                        eni.getPrivateIpAddress(), true)
+                : vpcNetworks.attach(account, region, eni.getVpcId(), eni.getSubnetId(), namespace.helperId(),
+                        eni.getPrivateIpAddress())).orElseThrow(() -> new IllegalStateException(unattached));
         return new Attachment(launch.eniId(), namespace.helperId(), namespace.transportAddress(),
-                controllerAddress(namespace.transportAddress()), namespace.transportIpv6Address());
+                controllerAddress(namespace.transportAddress()), namespace.transportIpv6Address(),
+                ipv6 ? network : null, false);
+    }
+
+    /** Lets guests with IPv6 reach the node while DNS gives them its IPv6 address, and takes that back otherwise. */
+    private Attachment servingIpv6(LoadBalancer balancer, NetworkInterface eni, Attachment node) {
+        String address = node.transportIpv6Address();
+        if (node.guestNetwork() == null || address == null || address.isBlank()) {
+            return node;
+        }
+        boolean serving = ipv6InDns(balancer) && !eni.getIpv6Addresses().isEmpty();
+        if (serving && node.guestsReachIpv6()) {
+            return node;
+        }
+        if (serving) {
+            serving = ec2.serveIpv6Frontend(balancer.getRegion(), eni.getSubnetId(), node.guestNetwork(),
+                    node.helperId(), eni.getPrivateIpAddress(), address);
+        } else {
+            ec2.withdrawIpv6Frontend(node.helperId());
+        }
+        return new Attachment(node.eniId(), node.helperId(), node.transportAddress(), node.controllerAddress(), address,
+                node.guestNetwork(), serving);
+    }
+
+    /** Its address may go to another container then, which no guest may reach. */
+    private void removeHelper(String helper) {
+        withdrawIpv6(helper);
+        lifecycle.removeIfExistsStrict(helper);
+    }
+
+    private void withdrawIpv6(String helper) {
+        if (config.services().ec2().guestIpv6()) {
+            ec2.withdrawIpv6Frontend(helper);
+        }
     }
 
     private void protect(String account, String region, List<Launch> launches, List<Attachment> started) {
@@ -642,7 +714,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                     retireFrontend(eniId);
                     firewall.unregister(eniId);
                 }
-                lifecycle.removeIfExistsStrict(helpers.get(eniId));
+                removeHelper(helpers.get(eniId));
                 releaseRoute(account, region, eniId);
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
@@ -714,7 +786,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                         new SecurityGroupNftCompiler.ControlConnection(attachment.controllerAddress(),
                                 config.tls().httpsPort())) : List.of(), false, Set.of(eni.getPrivateIpAddress()),
                 List.of(new SecurityGroupNftCompiler.ControlListener(attachment.controllerAddress(), PROXY_PORT)),
-                Map.of(), launch.ipv6InDns()),
+                Map.of(), launch.ipv6InDns(), attachment.guestsReachIpv6()),
                 attachment.helperId(), prefixLists);
     }
 
@@ -741,7 +813,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 // Match the exact endpoint, provider and resource namespace when recovering after a killed parent.
                 removeSavedHelpers(launch.balancer(), launch.eniId());
                 Attachment attachment = attach(account, region, "vpce-", launch, helpers,
-                        "PrivateLink interface failed to attach to its consumer subnet");
+                        "PrivateLink interface failed to attach to its consumer subnet", false);
                 frontends.preparePrivateLink(account, region, launch.eni().getVpcId(), launch.balancer(), launch.eni(),
                         attachment);
                 return attachment;
@@ -800,7 +872,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
 
     private void removeSavedHelpers(String arn, String eniId) {
         for (Container helper : helpers(Map.of(BALANCER_LABEL, arn, ENI_LABEL, eniId))) {
-            lifecycle.removeIfExistsStrict(helper.getId());
+            removeHelper(helper.getId());
         }
     }
 
@@ -886,14 +958,14 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                         firewall.unregister(eniId);
                     } catch (RuntimeException error) {
                         try {
-                            lifecycle.removeIfExistsStrict(helper.getId());
+                            removeHelper(helper.getId());
                         } catch (RuntimeException cleanupFailure) {
                             error.addSuppressed(cleanupFailure);
                         }
                         throw error;
                     }
                 }
-                lifecycle.removeIfExistsStrict(helper.getId());
+                removeHelper(helper.getId());
                 attachments.replaceAll((arn, current) -> current.stream()
                         .filter(attachment -> !helper.getId().equals(attachment.helperId())).toList());
                 attachments.entrySet().removeIf(entry -> entry.getValue().isEmpty());
@@ -1039,8 +1111,14 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         }
     }
 
+    /** {@code guestNetwork} is the VPC network by which guests with IPv6 can reach the node, null when none ever can. */
     record Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
-                      String transportIpv6Address) {
+                      String transportIpv6Address, String guestNetwork, boolean guestsReachIpv6) {
+        Attachment(String eniId, String helperId, String transportAddress, String controllerAddress,
+                   String transportIpv6Address) {
+            this(eniId, helperId, transportAddress, controllerAddress, transportIpv6Address, null, false);
+        }
+
         Attachment(String eniId, String helperId, String transportAddress, String controllerAddress) {
             this(eniId, helperId, transportAddress, controllerAddress, null);
         }

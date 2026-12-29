@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.Route;
 
@@ -12,13 +13,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /** Public frontend sockets use the subnet's native return route before security-group admission. */
 record VpcFrontendIngress(String address, String device, Set<Integer> ports, List<Decision> routes, Ipv6 ipv6) {
     record Decision(Cidr4 destination, boolean internet) {}
 
-    record Ipv6(String address, Map<String, Boolean> prefixes) {
+    /**
+     * {@code vpc} is the interface by which clients with IPv6 in a VPC arrive, null without one. Unlike the external
+     * one it also serves the load balancer's own VPC, whose clients need no internet gateway.
+     */
+    record Ipv6(String address, Map<String, Boolean> prefixes, Vpc vpc) {
+        record Vpc(String device, Map<String, Boolean> prefixes) {
+            Vpc {
+                device = VpcRoutingCommands.device(device);
+                prefixes = Map.copyOf(prefixes);
+            }
+        }
+
+        Ipv6(String address, Map<String, Boolean> prefixes) {
+            this(address, prefixes, null);
+        }
+
         Ipv6 {
             if (!(InetAddress.ofLiteral(address) instanceof Inet6Address)
                     || address.contains("%") || address.startsWith("[")) {
@@ -29,6 +46,33 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
 
         static Ipv6 fromRoutes(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
                                Function<String, List<String>> prefixLists) {
+            return fromRoutes(address, vpc, routes, gateways, prefixLists, null);
+        }
+
+        static Ipv6 fromRoutes(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
+                               Function<String, List<String>> prefixLists, String vpcDevice) {
+            Map<String, Route> selected = byPrefix(routes, prefixLists);
+            return new Ipv6(address, decide(selected, route -> VpcRouteSelection.internet(route, vpc, gateways)),
+                    vpcDevice == null ? null : new Vpc(vpcDevice, decide(selected,
+                            route -> VpcRouteSelection.local(route) || VpcRouteSelection.internet(route, vpc, gateways))));
+        }
+
+        /** Whether the most specific of the client's routes to {@code address} leads out of its VPC to the internet. */
+        static boolean reaches(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
+                               Function<String, List<String>> prefixLists) {
+            return byPrefix(routes, prefixLists).entrySet().stream()
+                    .filter(entry -> SecurityGroupPolicy.inCidr(address, entry.getKey()))
+                    .max(Comparator.comparingInt(entry -> prefixLength(entry.getKey()))).map(Map.Entry::getValue)
+                    .filter(route -> VpcRouteSelection.internet(route, vpc, gateways)
+                            || VpcRouteSelection.egressOnly(route)).isPresent();
+        }
+
+        private static Map<String, Boolean> decide(Map<String, Route> selected, Predicate<Route> allowed) {
+            return selected.entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getKey, entry -> allowed.test(entry.getValue())));
+        }
+
+        private static Map<String, Route> byPrefix(List<Route> routes, Function<String, List<String>> prefixLists) {
             Map<String, Route> selected = new LinkedHashMap<>();
             for (Route route : routes) {
                 List<String> destinations;
@@ -49,8 +93,7 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
                     }
                 }
             }
-            return new Ipv6(address, selected.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
-                    entry -> VpcRouteSelection.internet(entry.getValue(), vpc, gateways))));
+            return selected;
         }
     }
 
@@ -106,6 +149,13 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
     }
 
     private void appendIpv6(StringBuilder rules, boolean reply) {
+        appendIpv6(rules, reply, device, ipv6.prefixes());
+        if (ipv6.vpc() != null) {
+            appendIpv6(rules, reply, ipv6.vpc().device(), ipv6.vpc().prefixes());
+        }
+    }
+
+    private void appendIpv6(StringBuilder rules, boolean reply, String device, Map<String, Boolean> prefixes) {
         String rule = "add rule inet floci_vpc_routes " + (reply ? "egress oifname" : "ingress iifname")
                 + " \"" + device + "\" ";
         rules.append(rule).append("ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n");
@@ -114,13 +164,16 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
         if (!ports.isEmpty()) {
             String tuple = destination + (reply ? " ct original proto-dst " : " tcp dport ") + portSet()
                     + (reply ? " ip6 daddr " : " ip6 saddr ");
-            ipv6.prefixes().keySet().stream().sorted(Comparator.comparingInt((String prefix) ->
-                    Integer.parseInt(prefix.substring(prefix.lastIndexOf('/') + 1))).reversed()
+            prefixes.keySet().stream().sorted(Comparator.comparingInt(VpcFrontendIngress::prefixLength).reversed()
                     .thenComparing(Comparator.naturalOrder())).forEach(prefix ->
-                    rules.append(tuple).append(prefix).append(ipv6.prefixes().get(prefix)
+                    rules.append(tuple).append(prefix).append(prefixes.get(prefix)
                             ? " counter accept\n" : " counter drop\n"));
         }
         rules.append(destination).append(" counter drop\n");
+    }
+
+    private static int prefixLength(String prefix) {
+        return Integer.parseInt(prefix.substring(prefix.lastIndexOf('/') + 1));
     }
 
     private void append(StringBuilder rules, String chain, String socket, String peer) {

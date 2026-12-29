@@ -58,6 +58,7 @@ class Ec2NativePeerRestoreTest {
         eni.setNetworkInterfaceId("eni-test");
         eni.setPrivateIpAddress("10.0.1.10");
         eni.setIpv6Addresses(List.of("fd00:1::10"));
+        eni.setVpcIpv6CidrBlocks(List.of("fd00:1::/56"));
         instance.setNetworkInterfaces(List.of(eni));
         SecurityGroup group = new SecurityGroup();
         group.setGroupId("sg-test");
@@ -70,6 +71,7 @@ class Ec2NativePeerRestoreTest {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ec2().nativePeerDependencies()).thenReturn(declaration);
             when(config.docker().resourceNamespace()).thenReturn(Optional.of("native-peer-restore"));
+            when(config.services().ec2().guestIpv6()).thenReturn(true);
             InspectContainerResponse helper = mapper.convertValue(Map.of("Id", HELPER,
                     "HostConfig", Map.of("NetworkMode", "control"),
                     "Config", Map.of("Labels", Map.of(
@@ -107,6 +109,7 @@ class Ec2NativePeerRestoreTest {
         assertTrue(removed.controlConnections().isEmpty());
         assertEquals(List.of("fd00:1::10"), configured.logicalIpv6Addresses());
         assertEquals("fd00:2::3", configured.transportIpv6Address());
+        assertFalse(configured.ipv6InVpc(), "without its VPC's network there is no way back to IPv6, and it is restored all the same");
         assertEquals(configured.logicalIpv6Addresses(), removed.logicalIpv6Addresses());
         assertEquals(configured.transportIpv6Address(), removed.transportIpv6Address());
         assertEquals(configured.transportAddress(), removed.transportAddress());

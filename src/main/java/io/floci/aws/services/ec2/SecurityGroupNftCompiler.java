@@ -49,7 +49,8 @@ public final class SecurityGroupNftCompiler {
 
     /**
      * A protected interface. {@code ipv6InDns} says that DNS gives its Docker IPv6 address to clients in every VPC, as
-     * it does for a node of an internet-facing dual-stack load balancer.
+     * it does for a node of an internet-facing dual-stack load balancer. {@code ipv6InVpc} says that the namespace has
+     * IPv6 on its VPC interface: a guest that sends from its own address there, or such a node that serves these guests.
      */
     public record Endpoint(String accountId, String region, String vpcId, String eniId,
                            String logicalAddress, List<String> logicalIpv6Addresses,
@@ -57,7 +58,20 @@ public final class SecurityGroupNftCompiler {
                            Set<String> groupIds, List<SecurityGroup> groups,
                            List<ControlConnection> controlConnections, boolean instanceMetadataAllowed,
                            Set<String> additionalTransportAddresses, List<ControlListener> controlListeners,
-                           Map<String, ControlConnection> nativePeerDependencies, boolean ipv6InDns) {
+                           Map<String, ControlConnection> nativePeerDependencies, boolean ipv6InDns,
+                           boolean ipv6InVpc) {
+
+        public Endpoint(String accountId, String region, String vpcId, String eniId,
+                        String logicalAddress, List<String> logicalIpv6Addresses,
+                        String transportAddress, String transportIpv6Address,
+                        Set<String> groupIds, List<SecurityGroup> groups,
+                        List<ControlConnection> controlConnections, boolean instanceMetadataAllowed,
+                        Set<String> additionalTransportAddresses, List<ControlListener> controlListeners,
+                        Map<String, ControlConnection> nativePeerDependencies, boolean ipv6InDns) {
+            this(accountId, region, vpcId, eniId, logicalAddress, logicalIpv6Addresses, transportAddress,
+                    transportIpv6Address, groupIds, groups, controlConnections, instanceMetadataAllowed,
+                    additionalTransportAddresses, controlListeners, nativePeerDependencies, ipv6InDns, false);
+        }
 
         public Endpoint(String accountId, String region, String vpcId, String eniId,
                         String logicalAddress, List<String> logicalIpv6Addresses,
@@ -156,7 +170,7 @@ public final class SecurityGroupNftCompiler {
             return new Endpoint(accountId, region, vpcId, eniId, logicalAddress, logicalIpv6Addresses,
                     transportAddress, transportIpv6Address, groupIds, groups, controlConnections,
                     instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies,
-                    ipv6InDns);
+                    ipv6InDns, ipv6InVpc);
         }
 
         /** The same ENI and policy, holding {@code addresses} as its IPv6 addresses now. */
@@ -164,10 +178,15 @@ public final class SecurityGroupNftCompiler {
             return new Endpoint(accountId, region, vpcId, eniId, logicalAddress, addresses, transportAddress,
                     transportIpv6Address, groupIds, groups, controlConnections,
                     instanceMetadataAllowed, additionalTransportAddresses, controlListeners, nativePeerDependencies,
-                    ipv6InDns);
+                    ipv6InDns, ipv6InVpc);
         }
 
-        boolean sameVpc(Endpoint other) {
+        /** Whether this is a guest with IPv6 and {@code node} a load balancer's node that serves these. */
+        public boolean hasIpv6PathTo(Endpoint node) {
+            return ipv6InVpc && !ipv6InDns && node.ipv6InVpc && node.ipv6InDns;
+        }
+
+        public boolean sameVpc(Endpoint other) {
             return accountId.equals(other.accountId) && region.equals(other.region) && vpcId.equals(other.vpcId);
         }
 
@@ -626,6 +645,7 @@ public final class SecurityGroupNftCompiler {
                 .filter(peer -> !target.eniId().equals(peer.eniId()))
                 .filter(peer -> !peer.transports().isEmpty())
                 .toList();
+        routedPublicAddresses = withIpv6Frontends(routedPublicAddresses, target, managed);
         Settled settled = decisionsOnly
                 ? Settled.of(target, managed, prefixLists, isolatedAddressSpaces, admitted, routedPublicAddresses)
                 : Settled.NONE;
@@ -651,6 +671,18 @@ public final class SecurityGroupNftCompiler {
         appendForwardPolicy(rules, target, managed, prefixLists, isolatedAddressSpaces, admitted, emulatorOrigins,
                 emulatorAddresses, routedPublicAddresses, devices, closed, settled);
         return rules.toString();
+    }
+
+    /** {@code routed} and the IPv6 addresses at which another VPC's client with IPv6 finds the load balancers' nodes. */
+    private static Set<String> withIpv6Frontends(Set<String> routed, Endpoint target, List<Endpoint> managed) {
+        if (!target.ipv6InVpc()) {
+            return routed;
+        }
+        Set<String> all = new HashSet<>(routed);
+        managed.stream().filter(peer -> target.hasIpv6PathTo(peer) && !target.sameVpc(peer))
+                .map(Endpoint::transportIpv6Address)
+                .filter(SecurityGroupNftCompiler::literal).forEach(all::add);
+        return all;
     }
 
     /** Before any other rule of the two chains: a connection opened while a device is closed would stay accepted. */
@@ -745,11 +777,12 @@ public final class SecurityGroupNftCompiler {
             String addressField = egress ? "daddr" : "saddr";
             Set<String> settled = egress ? settledPeers.egress() : settledPeers.ingress();
             if (egress) {
-                // DNS gives this address to clients in a VPC, and no route leads there from one, whatever the groups
-                // allow. Refused at once, they go on to the IPv4 address; dropped, each connect would wait for its
-                // timeout. A reset, since the kernel holds an ICMP error back for a second while connect() is in
-                // progress.
-                managed.stream().filter(Endpoint::ipv6InDns).map(Endpoint::transportIpv6Address)
+                // DNS gives this address to clients in a VPC, and no route leads there from one without IPv6 of its
+                // own, whatever the groups allow. Refused at once, they go on to the IPv4 address; dropped, each
+                // connect would wait for its timeout. A reset, since the kernel holds an ICMP error back for a second
+                // while connect() is in progress.
+                managed.stream().filter(peer -> peer.ipv6InDns() && !target.hasIpv6PathTo(peer))
+                        .map(Endpoint::transportIpv6Address)
                         .filter(SecurityGroupNftCompiler::literal).forEach(address -> appendRule(rules, chain,
                                 addressField, address, "meta l4proto tcp reject with tcp reset"));
             }
