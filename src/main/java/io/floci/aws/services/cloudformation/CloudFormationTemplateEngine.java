@@ -127,8 +127,8 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
-    /** Whether {@code Fn::Base64} encoded a dynamic reference as written while they were suspended. */
-    private boolean encodedReference;
+    /** The texts with a dynamic reference that {@code Fn::Base64} encoded as written while they were suspended. */
+    private final List<String> encodedReferences = new ArrayList<>();
     /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
     private CloudFormationTemplateEngine deployed;
     /** The engine whose {@link #deployed} this is, which reads the parameters; null for any other. */
@@ -279,8 +279,13 @@ public class CloudFormationTemplateEngine {
     /**
      * Runs {@code work} with every dynamic reference, export and stack output keeping the value it was first read with,
      * so that a property checked and then used is one value, though a parameter or another stack changes in between.
+     * Inside another one, that keeps them.
      */
     public void readingOnce(Runnable work) {
+        if (outsideValues != null) {
+            work.run();
+            return;
+        }
         outsideValues = new HashMap<>();
         try {
             work.run();
@@ -493,13 +498,26 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * Whether {@code node} reads a dynamic reference, which is in what it resolves to without them, or in a text that
-     * {@code Fn::Base64} encodes there. A reference in such a text is resolved before it is encoded.
+     * The text that has the dynamic references {@code node} reads: what it resolves to without them, and each text with
+     * one that {@code Fn::Base64} encodes there. A reference in such a text is resolved before it is encoded.
      */
+    String dynamicReferenceText(JsonNode node) {
+        encodedReferences.clear();
+        return resolveNodeWithoutDynamicReferences(node) + String.join("", encodedReferences);
+    }
+
     boolean readsDynamicReference(JsonNode node) {
-        encodedReference = false;
-        return CfnDynamicReferences.holdsDynamicReference(resolveNodeWithoutDynamicReferences(node).toString())
-                || encodedReference;
+        return CfnDynamicReferences.holdsDynamicReference(dynamicReferenceText(node));
+    }
+
+    /**
+     * What {@code node} resolves to without its dynamic references, for a value that is resolved once more. Null where
+     * {@code Fn::Base64} encodes one: the value would have its text, so the function has to stay.
+     */
+    JsonNode resolveNodeAroundDynamicReferences(JsonNode node) {
+        encodedReferences.clear();
+        JsonNode resolved = resolveNodeWithoutDynamicReferences(node);
+        return encodedReferences.isEmpty() ? resolved : null;
     }
 
     private String resolveIntrinsic(JsonNode node) {
@@ -536,7 +554,7 @@ public class CloudFormationTemplateEngine {
                         "Template error: every Fn::Base64 object must have a String-typed value.");
                 String text = resolve(node.get("Fn::Base64"));
                 if (dynamicReferencesSuspended > 0 && CfnDynamicReferences.holdsDynamicReference(text)) {
-                    encodedReference = true;
+                    encodedReferences.add(text);
                 }
                 return Base64.getEncoder().encodeToString(text.getBytes());
             }

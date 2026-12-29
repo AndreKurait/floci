@@ -3924,6 +3924,15 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
   page gives its `kms:ViaService`, so the entries name that key as `undocumented`, and a condition on it is undecided:
   see [Customer managed keys](appconfig.md#kms-keys).
+  CodeArtifact's come from its user guide's page on forward access sessions and its example key policy. The grant they
+  create is the one AWS's emulator evaluation suite records: see [Customer managed keys](codeartifact.md#kms-keys).
+  ECR's come from its user guide's page on encryption at rest, with the grant its example AWS CloudTrail event shows.
+  The entry of the grants' retirement names the condition keys on the grant as `undocumented`: see
+  [AWS KMS keys](ecr.md#kms-keys).
+  RDS's come from the user guides of Amazon RDS and Amazon Aurora, for each operation with a `KmsKeyId`. Neither says
+  what the grant holds, so the condition keys on it are undecided: see [Customer managed keys](rds.md#kms-keys).
+  Neptune's come from its user guide, for the operations of `rds` that make a DB cluster, under `neptune`, as it asks
+  more. What it doesn't say of a request is `undocumented`: see [KMS keys](neptune.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).
@@ -6827,6 +6836,29 @@ floci populates:
   [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
   example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
   the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- The AWS Certificate Manager keys of a certificate request, as their rows in the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscertificatemanager.html)
+  and the [ACM user guide](https://docs.aws.amazon.com/acm/latest/userguide/acm-conditions.html) give them:
+  `acm:DomainNames` is the `DomainName` and each of the `SubjectAlternativeNames` of a `RequestCertificate`,
+  `acm:CertificateAuthority` its `CertificateAuthorityArn`, `acm:CertificateTransparencyLogging` the preference in its
+  `Options`, `ENABLED` where it gives none, and `acm:ValidationMethod` its `ValidationMethod`, or that of the `Options`
+  of an `UpdateCertificateOptions`, "Default 'EMAIL' if no key is present in the request".
+  `acm:CertificateKeyPairOrigin` is `AWS_MANAGED` on a `RequestCertificate`, and what the certificate has,
+  `CUSTOMER_PROVIDED` for an imported one, on `AddTagsToCertificate`, `DeleteCertificate` and `RevokeCertificate`. The
+  reference lists `acm:DomainNames` on `ExportCertificate` and `RevokeCertificate` too, whose requests name no domain.
+  No AWS page says what the key holds there, so it has no value on them. `tools/aws/fetch_acm_conditions.py` vendors
+  the rows and sentences into `tools/aws/sources/acm-condition-keys.json`.
+- The Elastic Load Balancing keys of a listener, as the
+  [Elastic Load Balancing user guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/security_iam_service-with-iam.html)
+  gives them. `elasticloadbalancing:ListenerProtocol` is the `Protocol` of a `CreateListener` and a `ModifyListener`,
+  and that of each of the `Listeners` of a Classic `CreateLoadBalancer` and `CreateLoadBalancerListeners`, in capital
+  letters however the request writes it. `elasticloadbalancing:SecurityPolicy` is the `SslPolicy` of a `CreateListener`
+  and a `ModifyListener`. A `CreateListener` that names no protocol, or no policy for an HTTPS or a TLS listener, is
+  checked with what the listener is made with, `HTTP` and `ELBSecurityPolicy-2016-08`. The guide lists
+  `elasticloadbalancing:SecurityPolicy` on the Classic `CreateLoadBalancerPolicy` and
+  `SetLoadBalancerPoliciesOfListener` too. No AWS page says which attribute or policy name of theirs it holds, so it has
+  no value on them. `tools/aws/fetch_elasticloadbalancing_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/elasticloadbalancing-condition-keys.json`.
 - The ElastiCache keys, each read from the parameters its row in the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
   names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others

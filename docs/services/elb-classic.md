@@ -35,7 +35,7 @@ selects Classic. With neither present the request goes to ELB v2.
 | CreateLoadBalancer | Creates a Classic load balancer with listeners, subnets or AZs, security groups, scheme, and tags. Returns `DNSName`. |
 | DescribeLoadBalancers | Returns `LoadBalancerDescription` records, optionally filtered by `LoadBalancerNames`. |
 | DeleteLoadBalancer | Deletes a load balancer; deleting one that does not exist succeeds. |
-| CreateLoadBalancerListeners | Adds listeners. A conflicting listener on a port already in use is rejected with `DuplicateListener`. |
+| CreateLoadBalancerListeners | Adds listeners. The [condition key](iam.md) `elasticloadbalancing:ListenerProtocol` holds the protocol of each. A conflicting listener on a port already in use is rejected with `DuplicateListener`. |
 | DeleteLoadBalancerListeners | Removes listeners by `LoadBalancerPorts`. |
 | CreateLoadBalancerPolicy / DescribeLoadBalancerPolicies / DeleteLoadBalancerPolicy | Manages SSL negotiation policy definitions and predefined policies. |
 | SetLoadBalancerPoliciesOfListener | Replaces a listener's policy assignments. Attached policies cannot be deleted. |

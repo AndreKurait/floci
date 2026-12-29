@@ -419,7 +419,11 @@ public class LambdaUrlInvocationController {
                 .build();
     }
 
-    /** Lambda's answer to a request that is signed for something else, down to the space that ends its message. */
+    /**
+     * Lambda's answer to a request that is signed for something else, down to the space that ends its message. The
+     * message for another service is the one the IAM user guide gives:
+     * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html
+     */
     private Response invalidSignature(String message) {
         return Response.status(403).type(MediaType.APPLICATION_JSON)
                 .header("x-amzn-ErrorType", "InvalidSignatureException")

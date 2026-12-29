@@ -2521,6 +2521,7 @@ See the [routing design and qualification limits](../design/vpc-public-routing.m
 |--------|-------------|
 | CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers and dates parse; as on AWS, the instance type, count and Availability Zone aren't checked first. |
 | DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from the reservation's own fields; a name AWS does not document is refused with `InvalidParameterValue` instead of matching every reservation. |
+| GetCapacityReservationUsage | Returns a reservation's type, state and counts, and how many of its instances each account runs: always the owner, and with a shared reservation each account that runs one there. An account that it is shared with sees the counts and only its own instances. `DryRun=true` is answered with `DryRunOperation` before the id is looked up. Interruptible reservations are not modeled. |
 | ModifyCapacityReservation | Updates `InstanceCount`, `EndDate`, `EndDateType` or `InstanceMatchCriteria` in place. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
 | CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `CapacityReservationId` is given; as on AWS, the reservation isn't looked up first. |
 | MoveCapacityReservationInstances | Transfers capacity between compatible reservations and returns both updated reservations. |
@@ -3187,11 +3188,14 @@ AWS documents nothing else about an interface attached across accounts (how the 
 describes, detaches or deletes it), so Floci keeps its account isolation there: to the
 instance's account it is still another account's interface: `DescribeNetworkInterfaces` does not list
 it, and a request to change, lend or delete it, or to give it an address, is
-`InvalidNetworkInterfaceID.NotFound`. The owner detaches it as any attachment of its interface, and terminating the
-instance returns it to `available`. Under IAM enforcement, until `INSTANCE-ATTACH` is modelled as
-the resource-side grant, an interface owner cannot detach its interface from another account's
-instance: the request is checked on that instance in the instance's account, which grants the
-owner nothing.
+`InvalidNetworkInterfaceID.NotFound`. What the owner changes on it (its groups, description,
+source/destination check and `DeleteOnTermination`, or its assigned IPv6 addresses and prefixes) is
+on the instance as well, and the instance's type limits how many addresses the owner can assign. The
+owner detaches it as any attachment of its interface, and terminating the instance returns it to
+`available`, or deletes it once the owner set `DeleteOnTermination`. Under IAM enforcement, until
+`INSTANCE-ATTACH` is modelled as the resource-side grant, an interface owner cannot detach its
+interface from another account's instance: the request is checked on that instance in the instance's
+account, which grants the owner nothing.
 
 
 ### Volumes

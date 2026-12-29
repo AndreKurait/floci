@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codeartifact.CodeArtifactService;
@@ -45,13 +46,15 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
     private final CodeArtifactService codeArtifact;
     private final RegionResolver regionResolver;
     private final CfnResourceAccess access;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
     public CodeArtifactCfnProvisioner(CodeArtifactService codeArtifact, RegionResolver regionResolver,
-                                      CfnResourceAccess access) {
+                                      CfnResourceAccess access, CfnOperationCaller operationCaller) {
         this.codeArtifact = codeArtifact;
         this.regionResolver = regionResolver;
         this.access = access;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -95,7 +98,7 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             String name = text(values, "DomainName");
             create(DOMAIN, name, "ConflictException", () -> r.setPhysicalId(codeArtifact.createDomain(region, name,
-                    text(values, "EncryptionKey"), tags).domain().getArn()));
+                    text(values, "EncryptionKey"), tags, operationCaller.caller(region)).domain().getArn()));
             convergeDomain(name, values, region);
         } else {
             change(r, r.getPhysicalId(), tags, ctx,

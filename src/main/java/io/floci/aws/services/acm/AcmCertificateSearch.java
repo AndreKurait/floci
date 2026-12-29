@@ -131,9 +131,9 @@ public class AcmCertificateSearch {
         if (certificate.getManagedBy() != null) {
             node.put("ManagedBy", certificate.getManagedBy());
         }
+        node.put("CertificateKeyPairOrigin", certificate.keyPairOrigin());
         if (imported) {
             putTime(node, "ImportedAt", certificate.getImportedAt());
-            node.put("CertificateKeyPairOrigin", "CUSTOMER_PROVIDED");
             return node;
         }
         putTime(node, "IssuedAt", certificate.getIssuedAt());
@@ -142,7 +142,6 @@ public class AcmCertificateSearch {
         if (certificate.getValidationMethod() != null) {
             node.put("ValidationMethod", certificate.getValidationMethod().name());
         }
-        node.put("CertificateKeyPairOrigin", "AWS_MANAGED");
         return node;
     }
 

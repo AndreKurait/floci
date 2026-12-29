@@ -30,6 +30,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * JSON handler for AWS Certificate Manager (ACM) API operations.
@@ -196,7 +198,7 @@ public class AcmJsonHandler {
         ValidationMethod validationMethod = amazonN2 != null && requestedMethod == null
             ? null : parseValidationMethod(requestedMethod);
         String idempotencyToken = JsonNodes.asText(request.path("IdempotencyToken"), null);
-        KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(JsonNodes.asText(request.path("KeyAlgorithm"), null));
+        KeyAlgorithm keyAlgorithm = parseKeyAlgorithm(JsonNodes.asText(request.path("KeyAlgorithm"), null));
         String certAuthorityArn = JsonNodes.asText(request.path("CertificateAuthorityArn"), null);
         CertificateOptions options = parseOptions(request.path("Options"));
         Map<String, String> tags = parseTags(request.path("Tags"));
@@ -456,6 +458,7 @@ public class AcmJsonHandler {
 
         node.put("Status", cert.getStatus().name());
         node.put("Type", cert.getType().name());
+        node.put("CertificateKeyPairOrigin", cert.keyPairOrigin());
         if (cert.getFailureReason() != null) {
             node.put("FailureReason", cert.getFailureReason());
         }
@@ -659,10 +662,21 @@ public class AcmJsonHandler {
         return validationDomains;
     }
 
+    /** By its exact name, as a policy conditions the request on it. */
+    private static KeyAlgorithm parseKeyAlgorithm(String name) {
+        try {
+            return KeyAlgorithm.requested(name);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("ValidationException", "Invalid key algorithm: " + name + ". Must be one of "
+                + Arrays.stream(KeyAlgorithm.values()).map(Enum::name).collect(Collectors.joining(", ")) + ".", 400);
+        }
+    }
+
+    /** By its exact name too. */
     private ValidationMethod parseValidationMethod(String method) {
         if (method == null) return ValidationMethod.DNS;
         try {
-            return ValidationMethod.requestable(method.toUpperCase());
+            return ValidationMethod.requestable(method);
         } catch (IllegalArgumentException e) {
             throw new AwsException(
                 "ValidationException",
@@ -673,11 +687,11 @@ public class AcmJsonHandler {
 
     private CertificateOptions parseOptions(JsonNode optionsNode) {
         if (optionsNode.isMissingNode()) return null;
-        String ctPref = JsonNodes.asText(optionsNode.path("CertificateTransparencyLoggingPreference"), "ENABLED");
+        String logging = parseOptionValue(optionsNode, "CertificateTransparencyLoggingPreference");
         // The request is the one place Export can be set: "You cannot update the value of Export after the
         // certificate is created" (CertificateOptions in the model).
         String export = parseOptionValue(optionsNode, "Export");
-        return new CertificateOptions(ctPref, export == null ? "DISABLED" : export);
+        return new CertificateOptions(logging == null ? "ENABLED" : logging, export == null ? "DISABLED" : export);
     }
 
     private List<CertificateStatus> parseCertificateStatuses(JsonNode node) {

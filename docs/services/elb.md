@@ -174,6 +174,9 @@ matching AWS's default for API, CLI and CloudFormation creation. An explicit pol
 is preserved, and omitting the policy on subsequent modifications retains its current
 value. These policies remain present in create, describe and modify responses;
 listeners with no policy, such as HTTP listeners, omit `SslPolicy`.
+With [IAM enforcement](iam.md) the condition keys `elasticloadbalancing:ListenerProtocol` and
+`elasticloadbalancing:SecurityPolicy` hold the protocol and the policy the listener is made with, also where the
+request names none.
 
 Changing HTTPS to HTTP or TLS to TCP removes the SSL policy and certificate configuration.
 Changing HTTP to HTTPS or TCP to TLS requires an explicit SSL policy and default certificate;

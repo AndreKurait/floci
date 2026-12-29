@@ -296,6 +296,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+import fetch_acm_conditions
 import fetch_apigateway_conditions
 import fetch_autoscaling_conditions
 import fetch_autoscaling_subnet_conditions
@@ -308,6 +309,7 @@ import fetch_bedrock_inline_agent_conditions
 import fetch_ec2_attribute_key
 import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
+import fetch_elasticloadbalancing_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_elasticache_conditions
@@ -542,6 +544,9 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # tools/aws/fetch_payment_cryptography_conditions.py vendors them.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
+    "acm": [{"model": "acm", "source": fetch_acm_conditions.OUTPUT, "fetcher": fetch_acm_conditions}],
+    "elasticloadbalancing": [{"model": "elbv2", "source": fetch_elasticloadbalancing_conditions.OUTPUT,
+                              "fetcher": fetch_elasticloadbalancing_conditions}],
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
              "fetcher": fetch_eks_conditions}],
     "events": [{"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
@@ -810,12 +815,15 @@ def vendored_service(namespace: str) -> dict:
     resource and what it is associated with) holds the ARN of the latter, on each action the reference lists it on
     (`associated_reading`). A key the page says describes what a resource has (`described`, by key, the resource),
     beside the operations setting it, is read from the resource's record on an action that sets none (`record_keys`).
+    A key the page says is read from the stored resource on some operations (`recorded`, by key, the type of the resource,
+    the member of its record and the operations), whatever it holds on others, is read there on those (`record_keys`).
     A key a page gives by what several members of a request hold together (`cases`, by key and operation) takes the
     value of the first case that holds (`member_cases`)."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources, paths = {}, {}, {}, {}, {}, {}, {}, set()
     qualifiers, present, operation_values, forms, headers, api_values, associated = {}, {}, {}, {}, {}, {}, {}
     described: dict[str, str] = {}
+    recorded: dict[str, dict] = {}
     cases: dict[str, dict[str, list[dict]]] = {}
     vpc_of: dict[str, dict] = {}
     stored_members: dict[str, dict] = {}
@@ -839,7 +847,7 @@ def vendored_service(namespace: str) -> dict:
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
                            "described": described, "clients": clients, "byClient": by_client,
                            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
-                            "cases": cases},
+                            "cases": cases, "recorded": recorded},
                           granted["model"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
@@ -853,7 +861,7 @@ def vendored_service(namespace: str) -> dict:
             "apiValues": api_values, "associated": associated, "described": described,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
             "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
-            "cases": cases}
+            "cases": cases, "recorded": recorded}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -938,6 +946,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             continue
         if "operationValues" in entry:
             readings["operationValues"][entry["key"]] = dict(entry["operationValues"])
+            if "recorded" in entry:
+                readings["recorded"][entry["key"]] = {**entry["recorded"],
+                                                      "operations": frozenset(entry["recorded"]["operations"])}
             continue
         if "apiValue" in entry:
             readings["apiValues"].setdefault(entry["key"], {})[client] = entry["apiValue"]
@@ -1038,7 +1049,7 @@ NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": 
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
               "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}, "flags": {},
-              "cases": {}}
+              "cases": {}, "recorded": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -1063,6 +1074,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
+    if operation in service.get("recorded", {}).get(key, {}).get("operations", ()):
+        return True
     if operation in service.get("operationValues", {}).get(key, {}):
         # A key a page gives a value on some operations may be read from a member on others (`memorydb:TLSEnabled`).
         return True
@@ -1215,6 +1228,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         # A page may give a value on each operation on a resource whose row lists the key (`rds:Vpc`, a DB instance's).
         keys |= {key for key, valued in service["operationValues"].items()
                  if key in _condition_keys(namespace, action, resource_keys) and action["Name"] in valued}
+        keys |= {key for key, held in service["recorded"].items()
+                 if key in own and action["Name"] in held["operations"]}
         keys |= {key for key, valued in service["apiValues"].items()
                  if key in own and any(action["Name"] in client_actions(namespace, reference, client)
                                        for client in valued)}
@@ -3683,7 +3698,10 @@ def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str
     member, so on the same URL: GetFunctionUrlConfig, which answers with the `AuthType`, and DeleteFunctionUrlConfig.
     ListFunctionUrlConfigs, on every URL of a function, and RemovePermission, on a statement of its policy, are on
     another path, and read none. An operation setting the member at another path than the rest, a path on which none
-    answers with the member, or an action on more than one resource type fails the run."""
+    answers with the member, or an action on more than one resource type fails the run. Each key a page says is read
+    from the stored resource on the operations it names (`recorded`: "For AddTagsToCertificate and RevokeCertificate,
+    the value is read from the existing certificate") is there too, with the ARN format of the type it names; one of
+    those actions not checked on that type alone fails the run."""
     checked = _request_resources()["operations"]
     formats = _request_resources()["arnFormats"]
     found: dict[str, dict[str, list[dict]]] = {}
@@ -3712,6 +3730,16 @@ def record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str
                     raise ValueError(f"{action} takes {key} from the {described} it is on, but is checked on "
                                      f"{types or 'no resource type'}")
                 found.setdefault(action, {})[key] = [{"arn": formats[namespace][types[0]], "member": member}]
+        for key, held in sorted(service["recorded"].items()):
+            for operation in sorted(held["operations"]):
+                action = f"{namespace}:{operation}"
+                if key not in actions.get(action, ()):
+                    continue
+                if (types := checked.get(action, {}).get("types", [])) != [held["type"]]:
+                    raise ValueError(f"{action} takes {key} from the {held['type']} it is on, but is checked on "
+                                     f"{types or 'no resource type'}")
+                found.setdefault(action, {})[key] = [{"arn": formats[namespace][held["type"]],
+                                                      "member": held["member"]}]
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
@@ -4551,7 +4579,8 @@ def referred_values(key: str, named: re.Match[str], models: dict[str, dict]) -> 
 def key_values(actions: dict[str, list[str]], data: Path) -> dict[str, list[str]]:
     """The values each key supports, where the vendored source of its operation's parameters (`PARAMETER_SOURCES`)
     lists them, as it gives them: the MWAA user guide's `DAG`, `Connection` and on for `airflow:ResourceType`. And
-    those of the member of a request its vendored row names (`referred_values`)."""
+    those of the member of a request its vendored row names (`referred_values`), or its vendored entry lists
+    (`spelledAs`): the protocols of a load balancer's listener, which the Classic API reads in any letter case."""
     taken = {key for keys in actions.values() for key in keys}
     found = {}
     for granted in PARAMETER_SOURCES.values():
@@ -4563,6 +4592,8 @@ def key_values(actions: dict[str, list[str]], data: Path) -> dict[str, list[str]
     for namespace, grants in CONDITION_SOURCES.items():
         for granted in grants:
             for entry in json.loads(granted["source"].read_text(encoding="utf-8")).get("keys", []):
+                if "spelledAs" in entry and entry["key"] in taken:
+                    found[entry["key"]] = entry["spelledAs"]
                 named = REFERRED_VALUES_RE.search(entry.get("row") or "")
                 if named is not None and entry["key"] in taken:
                     found[entry["key"]] = referred_values(entry["key"], named, _models(data, namespace))

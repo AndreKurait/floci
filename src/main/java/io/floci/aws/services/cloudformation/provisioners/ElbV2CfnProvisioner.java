@@ -1056,6 +1056,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(r, tags, ctx);
             return;
         }
+        requireListenerProtocol(r, prior, gateway ? null : protocol, ctx);
         requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
         nameListener(r, prior.getListenerArn());
@@ -1072,6 +1073,18 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
             reconcileTags(r, tags, ctx);
         }, () -> listenerSettings.isListenerAsBefore(r) && leftNoSnapshot(r));
+    }
+
+    /**
+     * Requires the request that gives a listener another protocol than it has: the default one where the template
+     * stopped naming one, which the check on what the update changes does not know.
+     */
+    private static void requireListenerProtocol(StackResource r, Listener prior, String protocol,
+                                                ProvisionContext ctx) {
+        if (protocol != null && !protocol.equalsIgnoreCase(prior.getProtocol())) {
+            ctx.requireUpdateCall(r, "elasticloadbalancing:ModifyListener", MAPPER.createObjectNode()
+                    .put("ListenerArn", prior.getListenerArn()).put("Protocol", protocol));
+        }
     }
 
     /**

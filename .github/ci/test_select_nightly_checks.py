@@ -39,64 +39,182 @@ SOURCES = {
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
     'services/eks/EksStackDockerNightlyIntegrationTest': '',
 }
+CHECK = 'io/floci/aws/services/'
+RDS = [CHECK + 'rds/RdsMysqlDockerNightlyIntegrationTest',
+       CHECK + 'rds/export/RdsSnapshotExportDockerNightlyIntegrationTest']
+YAML = 'src/main/resources/application.yml'
+CONFIG = MAIN + '/config/EmulatorConfig.java'
+DOCKER = MAIN + '/core/common/docker/'
+SELECTOR = '.github/ci/select-nightly-checks.sh'
+SCOPE = '.github/ci/nightly_change_scope.py'
+RUN = '.github/ci/run-nightly-checks.sh'
+WORKFLOW = '.github/workflows/nightly-checks.yml'
+
+# The shared files at the base commit, which nightly_change_scope.py reads beside the change.
+BASE_FILES = {
+    YAML: '''floci:
+  network:
+    helper-image: floci/network-helper:local
+  storage:
+    services:
+      rds:
+        init-image: busybox:stable
+  services:
+    rds:
+      enabled: true
+      default-image: "postgres:16"  # the engine
+    emr:
+      hue:
+        image: gethue/hue:4
+    ui:
+      image: floci/ui:1
+    imagebuilder:
+      enabled: true
+''',
+    CONFIG: '''public interface EmulatorConfig {
+    ServicesConfig services();
+    NetworkConfig network();
+    interface NetworkConfig {
+        @WithDefault("helper:1")
+        String helperImage();
+        SharedConfig shared();
+    }
+    interface ServicesConfig {
+        RdsServiceConfig rds();
+        EmrServiceConfig emr();
+        CurServiceConfig cur();
+    }
+    interface RdsServiceConfig {
+        String DEFAULT_MYSQL_IMAGE = "mysql:8.0";
+        /** The image {@code "of"} the engine. */
+        @WithDefault("postgres:16")
+        String defaultImage();
+        boolean enabled();
+        SharedConfig shared();
+    }
+    interface EmrServiceConfig { Optional<HueConfig> hue(); }
+    interface HueConfig { @WithDefault("hue:{4;}") String image(); }
+    interface CurServiceConfig extends DuckConfig { boolean enabled(); }
+    interface DuckConfig { String duckImage(); }
+    interface SharedConfig { String sharedImage(); }
+}
+''',
+    MAIN + '/services/rds/RdsService.java': 'class RdsService { ContainerFiles files; }',
+    MAIN + '/services/emr/EmrService.java': 'class EmrService { /** Not a {@link ContainerFiles}. */ }',
+    MAIN + '/services/cur/CurService.java': 'class CurService {}',
+    MAIN + '/services/imagebuilder/ImageBuilderService.java': 'class ImageBuilderService {}',
+    MAIN + '/services/redshift/RedshiftService.java':
+        'class RedshiftService { String image = config.services().rds().defaultImage(); }',
+    MAIN + '/lifecycle/Startup.java': 'class Startup { SharedTool tool; }',
+    MAIN + '/core/common/dns/DnsServer.java': 'class DnsServer { BridgeAddress address; }',
+    DOCKER + 'ContainerFiles.java': 'class ContainerFiles { TarReader reader; }',
+    DOCKER + 'TarReader.java': 'class TarReader {}',
+    DOCKER + 'SharedTool.java': 'class SharedTool {}',
+    DOCKER + 'BridgeAddress.java': 'class BridgeAddress {}',
+    DOCKER + 'Unnamed.java': 'class Unnamed {}',
+    DOCKER + 'Listener.java': 'class Listener { void on(@Observes Event e) {} }',
+    DOCKER + 'Plan.java': 'interface Plan {}',
+    DOCKER + 'FastPlan.java': 'class FastPlan implements Plan {}',
+    MAIN + '/services/cur/CurRunner.java': 'class CurRunner { Plan plan; Listener listener; }',
+    WORKFLOW: 'jobs:\n  # a comment\n  - uses: actions/checkout@abc # v1\n  checks:\n    timeout: 1\n',
+    SELECTOR: PATH.read_text(),
+    SCOPE: PATH.with_name('nightly_change_scope.py').read_text(),
+    RUN: '# a comment\nmvn test\n',
+}
 E2E = sorted('io/floci/aws/' + name for name in SOURCES if name.endswith('DockerNightlyIntegrationTest'))
 
 
-class SelectNightlyChecksTest(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        for name, body in SOURCES.items():
-            path = self.root / TEST / (name + '.java')
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body + 'class Fixture {}\n')
+def git(root, *args):
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', *args],
+                   cwd=root, check=True, capture_output=True, text=True)
 
-    def matrix(self, files=None):
-        """The matrix the script writes, for a pull request changing files, or for a scheduled run when None."""
-        output = self.root / 'output.txt'
-        output.write_text('')
-        env = dict(os.environ, GITHUB_OUTPUT=str(output))
-        env.pop('PR', None)
-        if files is not None:
-            fixture = self.root / 'files.json'
-            fixture.write_text(json.dumps([{'filename': f, 'patch': p} for f, p in files.items()]))
-            env.update(PR='1', SELECT_NIGHTLY_FILES=str(fixture))
-        result = subprocess.run(['bash', str(PATH)], cwd=self.root, capture_output=True, text=True, env=env)
-        self.assertEqual(0, result.returncode, result.stderr)
-        return json.loads(output.read_text().strip().removeprefix('matrix='))
+
+def write(root, path, text):
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+
+
+def repository(test_class, files):
+    """The root of a repository with the files committed, removed with the test class."""
+    directory = tempfile.TemporaryDirectory()
+    test_class.addClassCleanup(directory.cleanup)
+    root = Path(directory.name)
+    for path, text in files.items():
+        write(root, path, text)
+    git(root, 'init', '-q')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'base')
+    return root
+
+
+def run_selector(root, changes=None):
+    """The selection's matrix, for a commit that makes changes ({path: text, or None to delete}) or for a schedule."""
+    env = {key: value for key, value in os.environ.items() if key not in ('BASE', 'GITHUB_OUTPUT')}
+    if changes is not None:
+        for path, text in changes.items():
+            if text is None:
+                (root / path).unlink()
+            else:
+                write(root, path, text)
+        git(root, 'add', '-A')
+        git(root, 'commit', '-qm', 'change')
+        env['BASE'] = 'HEAD^1'
+    try:
+        result = subprocess.run(['bash', SELECTOR], cwd=root, capture_output=True, text=True, env=env)
+    finally:
+        if changes is not None:
+            git(root, 'reset', '-q', '--hard', 'HEAD^1')
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+class SelectNightlyChecksTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tests = {f'{TEST}/{name}.java': body + 'class Fixture {}\n' for name, body in SOURCES.items()}
+        cls.root = repository(cls, {**tests, **BASE_FILES})
 
     def select(self, files=None):
-        """The selected classes per group, the docker-e2e jobs together, for a pull request or (None) a schedule."""
+        """The selected classes per group, for a pull request changing files, or for a scheduled run when None."""
         groups = {}
-        for entry in self.matrix(files):
-            group = 'docker-e2e' if re.fullmatch(r'docker-e2e-\d+', entry['group']) else entry['group']
-            groups.setdefault(group, []).extend(entry['classes'].split())
+        for entry in run_selector(self.root, files):
+            groups.setdefault(entry['group'], []).extend(entry['classes'].split())
         return {group: sorted(classes) for group, classes in groups.items()}
 
     def e2e(self, files):
         return self.select(files).get('docker-e2e', [])
 
-    def e2e_jobs(self, files=None):
-        """The docker-e2e jobs in matrix order: [(group, timeout, classes)]."""
-        return [(entry['group'], entry['timeout'], entry['classes'].split()) for entry in self.matrix(files)
-                if entry['group'].startswith('docker-e2e')]
+    def replaced(self, path, old, new):
+        """The base's file with one text replaced, as a change to it."""
+        self.assertEqual(1, BASE_FILES[path].count(old), old)
+        return {path: BASE_FILES[path].replace(old, new)}
 
     def add_checks(self, count):
-        """Adds count docker-e2e checks: every third on the default profile, the rest on one of ten shared profiles,
-        and the last four each on a profile of their own. Returns the profile of every added class path."""
+        """Commits count more docker-e2e checks for this test: every third on the default profile, the rest on one of
+        ten shared profiles, and the last four each on a profile of their own. Returns each one's profile."""
         profiles = {}
         for number in range(count):
             profile = None if number % 3 == 0 else 'Shared%d' % (number % 10)
             if number >= count - 4:
                 profile = 'Own%d' % number
-            name = 'io/floci/aws/services/bulk/Bulk%03dDockerNightlyIntegrationTest' % number
-            path = self.root / 'src/test/java' / (name + '.java')
-            path.parent.mkdir(parents=True, exist_ok=True)
+            name = CHECK + 'bulk/Bulk%03dDockerNightlyIntegrationTest' % number
             annotation = '' if profile is None else '@TestProfile(%s.class)\n' % profile
-            path.write_text(annotation + 'class Fixture {}\n')
+            write(self.root, f'src/test/java/{name}.java', annotation + 'class Fixture {}\n')
             profiles[name] = profile
+        git(self.root, 'add', '-A')
+        git(self.root, 'commit', '-qm', 'checks')
+        self.addCleanup(git, self.root, 'reset', '-q', '--hard', 'HEAD^1')
         return profiles
+
+    def e2e_jobs(self, files=None):
+        """The docker-e2e jobs in matrix order: [(name, timeout, classes)]."""
+        return [(entry['name'], entry['timeout'], entry['classes'].split())
+                for entry in run_selector(self.root, files) if entry['group'] == 'docker-e2e']
+
+    def every_container(self):
+        """A change that selects every docker-e2e check."""
+        return self.replaced(YAML, 'network-helper:local', 'network-helper:1')
 
     def test_dnsChangesStartThePullRequestWorkflow(self):
         workflow = PATH.parent.parent / 'workflows' / 'nightly-checks.yml'
@@ -113,12 +231,58 @@ class SelectNightlyChecksTest(unittest.TestCase):
                           'io/floci/aws/services/emr/EmrZeppelinNightlyIntegrationTest'], groups['emr-apps'])
         self.assertEqual(['io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'], groups['standard'])
 
-    def test_changingTheSelectorOrItsWorkflowRunsEveryCheck(self):
-        for path in ('.github/workflows/nightly-checks.yml', '.github/ci/select-nightly-checks.sh',
-                     '.github/ci/test_select_nightly_checks.py', '.github/ci/run-nightly-checks.sh',
-                     '.github/ci/test_run_nightly_checks.py'):
-            with self.subTest(path=path):
-                self.assertEqual(4, len(self.select({path: '+x'})))
+    def test_changingTheWorkflowRunsEveryCheck(self):
+        self.assertEqual(self.select(), self.select(self.replaced(WORKFLOW, 'timeout: 1', 'timeout: 2')))
+
+    def test_changingTheWorkflowsCommentsSelectsNothing(self):
+        self.assertEqual({}, self.select(self.replaced(WORKFLOW, '# a comment', '# another')))
+        self.assertEqual({}, self.select(self.replaced(WORKFLOW, '# v1', '# v1.0')))
+        self.assertEqual(self.select(), self.select(self.replaced(WORKFLOW, '@abc', '@abd')))
+
+    def test_changingTheRunScriptRunsEveryCheckAndItsCommentsNone(self):
+        self.assertEqual(self.select(), self.select(self.replaced(RUN, 'mvn test', 'mvn verify')))
+        self.assertEqual({}, self.select(self.replaced(RUN, '# a comment', '# another')))
+
+    def test_changingTheSelectionRulesRunsEveryCheck(self):
+        for change in (self.replaced(SELECTOR, "    'floci:/services/redshift/", "    'sqs:/services/redshift/"),
+                       self.replaced(SELECTOR, 'SPLIT_OVER=40', 'SPLIT_OVER=50'),
+                       self.replaced(SCOPE, "PER_SERVICE = ('ServicesConfig', ", "PER_SERVICE = ("
+                                                                                 "'ServicesConfig', 'Other', ")):
+            with self.subTest(change=list(change)):
+                self.assertEqual(self.select(), self.select(change))
+
+    def test_anImageSettingSelectsItsServicesChecksOfEveryGroup(self):
+        for change in (self.replaced(YAML, 'gethue/hue:4', 'gethue/hue:5'),
+                       self.replaced(CONFIG, 'hue:{4;}', 'hue:{5;}')):
+            with self.subTest(change=list(change)):
+                groups = self.select(change)
+                self.assertEqual(['docker-runner', 'emr-apps'], sorted(groups))
+                self.assertTrue(all('/services/emr/' in name for checks in groups.values() for name in checks))
+        self.assertEqual({}, self.select({MAIN + '/services/emr/EmrService.java': 'class EmrService {}'}))
+
+    def test_changingAGroupsTimeoutRunsThatGroup(self):
+        self.assertEqual(['emr-apps'], list(self.select(self.replaced(SELECTOR, 'emr-apps:221', 'emr-apps:230'))))
+
+    def test_movingACheckToAnotherGroupRunsTheGroupItJoins(self):
+        groups = self.select(self.replaced(SELECTOR, "APPS='/(EmrZeppelin|", "APPS='/(EksEcrMirror|EmrZeppelin|"))
+        # standard lost its only check here, so it has nothing left to run.
+        self.assertEqual(['emr-apps'], list(groups))
+        self.assertIn(CHECK + 'eks/EksEcrMirrorNightlyIntegrationTest', groups['emr-apps'])
+
+    def test_addingACheckToAGroupRunsNoOtherGroup(self):
+        added = CHECK + 'emr/EmrLivyNightlyIntegrationTest'
+        change = self.replaced(SELECTOR, "APPS='/(EmrZeppelin|", "APPS='/(EmrLivy|EmrZeppelin|")
+        self.assertEqual({'emr-apps': [added]}, self.select({**change, f'src/test/java/{added}.java': 'class X {}'}))
+
+    def test_aSelectorChangeThatMovesNoCheckSelectsNothing(self):
+        self.assertEqual({}, self.select(self.replaced(SELECTOR, '# Groups:', '# The groups:')))
+
+    def test_aSelectorThatCannotBeComparedReachesEverything(self):
+        write(self.root, SELECTOR, 'exit 1\n')
+        self.addCleanup(git, self.root, 'reset', '-q', '--hard', 'HEAD^1')
+        git(self.root, 'commit', '-qam', 'change')
+        result = subprocess.run(['python3', SCOPE, 'HEAD^1'], cwd=self.root, capture_output=True, text=True, check=True)
+        self.assertEqual('everything\n', result.stdout)
 
     def test_aServiceSelectsItsOwnChecks(self):
         self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',
@@ -163,20 +327,83 @@ class SelectNightlyChecksTest(unittest.TestCase):
         self.assertEqual(['io/floci/aws/services/appconfig/AppConfigAgentDockerNightlyIntegrationTest'],
                          self.e2e({MAIN + '/services/lambda/launcher/ContainerLauncher.java': '+x'}))
 
-    def test_anImagePinSelectsEveryContainerCheck(self):
-        pins = (('src/main/resources/application.yml',
-                 '@@ -1 +1 @@\n-      image: postgres:16\n+      image: postgres:17'),
-                ('src/test/resources/application.yml', '+      default-image: mysql:8.4'),
-                (MAIN + '/config/EmulatorConfig.java', '-        String DEFAULT_MYSQL_IMAGE = "mysql:8.0";'),
-                # GitHub sends no patch for a large file, so its change might be a pin.
-                ('src/main/resources/application.yml', None))
-        for path, patch in pins:
-            with self.subTest(path=path, patch=patch):
-                self.assertEqual(E2E, self.e2e({path: patch}))
+    def test_anImageSettingSelectsItsServiceAndTheServicesThatReadIt(self):
+        firehose = CHECK + 'firehose/FirehoseRedshiftDeliveryDockerNightlyIntegrationTest'
+        for change in (self.replaced(YAML, 'postgres:16', 'postgres:17'),
+                       self.replaced(CONFIG, 'postgres:16', 'postgres:17')):
+            with self.subTest(change=list(change)):
+                selected = self.e2e(change)
+                self.assertTrue(set(RDS) <= set(selected))
+                self.assertIn(firehose, selected)
+                self.assertNotIn(CHECK + 'cur/ParquetEmitterDockerNightlyIntegrationTest', selected)
+
+    def test_anImageSettingNothingElseReadsSelectsItsService(self):
+        cur = sorted(name for name in E2E if '/services/cur/' in name)
+        for change, expected in (
+                (self.replaced(CONFIG, 'mysql:8.0', 'mysql:8.4'), RDS),
+                (self.replaced(YAML, 'busybox:stable', 'busybox:1.37'), RDS),
+                # An interface the service's own extends, and one nested in an Optional.
+                (self.replaced(CONFIG, 'String duckImage();', '@WithDefault("duck:2") String duckImage();'), cur),
+                (self.replaced(CONFIG, 'hue:{4;}', 'hue:{5;}'), []),
+                (self.replaced(YAML, 'gethue/hue:4', 'gethue/hue:5'), []),
+                (self.replaced(YAML, '    emr:\n', '    cur:\n      duck-image: duck:1\n    emr:\n'), cur)):
+            with self.subTest(change=change):
+                self.assertEqual(expected, self.e2e(change))
+
+    def test_anImageSettingOfNoOneServiceSelectsEveryContainerCheck(self):
+        for change in (self.replaced(YAML, 'network-helper:local', 'network-helper:1'),
+                       self.replaced(YAML, 'floci/ui:1', 'floci/ui:2'),
+                       self.replaced(CONFIG, 'helper:1', 'helper:2'),
+                       self.replaced(CONFIG, 'String sharedImage();', '@WithDefault("a:1") String sharedImage();'),
+                       {MAIN + '/config/Defaults.java': 'class Defaults { String IMAGE = "a:1"; }'},
+                       {**self.replaced(YAML, 'gethue/hue:4', 'gethue/hue:5'),
+                        MAIN + '/lifecycle/Hue.java': 'class Hue { String i = c.services().emr().hue().image(); }'}):
+            with self.subTest(change=change):
+                self.assertEqual(E2E, self.e2e(change))
+
+    def test_aRemovedConfigFileSelectsEveryContainerCheck(self):
+        self.assertEqual(E2E, self.e2e({YAML: None}))
 
     def test_aConfigChangeWithoutAnImageSelectsNoContainerCheck(self):
-        self.assertEqual({}, self.select({'src/main/resources/application.yml': '@@ -1 +1 @@\n+      enabled: true',
-                                          MAIN + '/config/EmulatorConfig.java': '+    boolean enabled();'}))
+        for change in (self.replaced(YAML, 'rds:\n      enabled: true', 'rds:\n      enabled: false'),
+                       self.replaced(YAML, 'imagebuilder:\n      enabled: true', 'imagebuilder:\n      enabled: false'),
+                       self.replaced(YAML, '# the engine', '# the image of the engine'),
+                       self.replaced(CONFIG, 'The image {@code', 'The Docker image {@code'),
+                       self.replaced(CONFIG, 'CurServiceConfig cur();',
+                                     'CurServiceConfig cur(); ImageBuilderServiceConfig imagebuilder();')):
+            with self.subTest(change=change):
+                self.assertEqual({}, self.select(change))
+
+    def test_aDockerClassSelectsTheServicesThatReachIt(self):
+        cur = sorted(name for name in E2E if '/services/cur/' in name)
+        for name, expected in (('ContainerFiles', RDS), ('TarReader', RDS), ('FastPlan', cur)):
+            with self.subTest(name=name):
+                path = DOCKER + name + '.java'
+                self.assertEqual(expected, self.e2e({path: BASE_FILES[path] + ' '}))
+
+    def test_aDockerClassWithWiderReachSelectsEveryContainerCheck(self):
+        for name in ('SharedTool', 'Unnamed', 'Listener'):
+            with self.subTest(name=name):
+                self.assertEqual(E2E, self.e2e({DOCKER + name + '.java': BASE_FILES[DOCKER + name + '.java'] + ' '}))
+        self.assertEqual(E2E, self.e2e({DOCKER + 'TarReader.java': None}))
+
+    def test_aDockerClassTheDnsServerUsesSelectsTheDnsChecks(self):
+        dns = 'io/floci/aws/core/common/dns/ZoneDockerNightlyIntegrationTest'
+        self.assertEqual([dns], self.e2e({f'src/test/java/{dns}.java': 'class X {}',
+                                          DOCKER + 'BridgeAddress.java': 'class BridgeAddress { int a; }'}))
+
+    def test_aLargeContainerSelectionIsSplit(self):
+        added = {f'{TEST}/services/eks/Eks{n:02}DockerNightlyIntegrationTest.java': 'class X {}' for n in range(61)}
+        jobs = run_selector(self.root, added)
+        self.assertEqual(['docker-e2e-1', 'docker-e2e-2'], [job['name'] for job in jobs])
+        self.assertEqual({'docker-e2e'}, {job['group'] for job in jobs})
+        classes = [name for job in jobs for name in job['classes'].split()]
+        self.assertEqual(sorted(path[len('src/test/java/'):-len('.java')] for path in added), sorted(classes))
+        self.assertLessEqual(max(len(job['classes'].split()) for job in jobs), 31)
+
+    def test_aSmallContainerSelectionIsOneJob(self):
+        self.assertEqual(['docker-e2e'],
+                         [job['name'] for job in run_selector(self.root, {MAIN + '/services/rds/A.java': 'class A {}'})])
 
     def test_aTestHelperSelectsTheChecksThatNameIt(self):
         self.assertEqual(['io/floci/aws/services/cur/CurEmissionDockerNightlyIntegrationTest'],
@@ -203,8 +430,8 @@ class SelectNightlyChecksTest(unittest.TestCase):
         classes = [name for _, _, names in jobs for name in names]
         self.assertEqual(sorted(E2E + list(added)), sorted(classes))
         self.assertEqual(len(classes), len(set(classes)))
-        for group, timeout, names in jobs:
-            with self.subTest(group=group):
+        for name, timeout, names in jobs:
+            with self.subTest(name=name):
                 self.assertTrue(names)
                 self.assertEqual(jobs[0][1], timeout)
 
@@ -214,56 +441,57 @@ class SelectNightlyChecksTest(unittest.TestCase):
 
     def test_theSameSelectionIsSplitTheSameWay(self):
         self.add_checks(150)
-        self.assertEqual(self.matrix(), self.matrix())
-        pin = {'src/main/resources/application.yml': None}
-        self.assertEqual(self.matrix(pin), self.matrix(pin))
+        self.assertEqual(run_selector(self.root), run_selector(self.root))
+        change = self.every_container()
+        self.assertEqual(run_selector(self.root, change), run_selector(self.root, change))
 
     def test_aSmallSelectionStaysInOneJob(self):
         self.add_checks(150)
         jobs = self.e2e_jobs({MAIN + '/services/rds/RdsService.java': '+x'})
-        self.assertEqual(['docker-e2e-1'], [job[0] for job in jobs])
+        self.assertEqual(['docker-e2e'], [job[0] for job in jobs])
         self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',
                           'io/floci/aws/services/rds/export/RdsSnapshotExportDockerNightlyIntegrationTest'],
                          sorted(jobs[0][2]))
 
     def test_aJobTakesFortyChecksBeforeASecondJobStarts(self):
-        pin = {'src/main/resources/application.yml': None}
         self.add_checks(40 - len(E2E))
-        self.assertEqual(['docker-e2e-1'], [job[0] for job in self.e2e_jobs(pin)])
-        self.add_checks(41 - len(E2E))
-        jobs = self.e2e_jobs(pin)
+        self.assertEqual(['docker-e2e'], [job[0] for job in self.e2e_jobs(self.every_container())])
+        write(self.root, f'{TEST}/services/bulk/OneMoreDockerNightlyIntegrationTest.java', 'class X {}')
+        git(self.root, 'add', '-A')
+        git(self.root, 'commit', '-qm', 'one more')
+        self.addCleanup(git, self.root, 'reset', '-q', '--hard', 'HEAD^1')
+        jobs = self.e2e_jobs(self.every_container())
         self.assertEqual(['docker-e2e-1', 'docker-e2e-2'], [job[0] for job in jobs])
         self.assertTrue(all(job[2] for job in jobs))
 
     def test_aProfileIsSplitOverJobsOnlyAtACut(self):
         added = self.add_checks(150)
         jobs = self.e2e_jobs()
-        job_of = {name: group for group, _, names in jobs for name in names}
+        job_of = {name: job for job, _, names in jobs for name in names}
         spread = {}
         for name, profile in added.items():
             if profile is not None:
                 spread.setdefault(profile, set()).add(job_of[name])
         # Consecutive slices of checks sorted by profile cut at most one profile at each of their boundaries.
-        self.assertLessEqual(sum(len(groups) - 1 for groups in spread.values()), len(jobs) - 1)
+        self.assertLessEqual(sum(len(names) - 1 for names in spread.values()), len(jobs) - 1)
 
     def test_theOtherGroupsAreTheSameWhateverTheDockerE2eSplit(self):
         self.add_checks(150)
-        matrix = self.matrix()
+        matrix = run_selector(self.root)
         self.assertEqual(['standard', 'docker-runner'], [entry['group'] for entry in matrix[:2]])
-        self.assertEqual([{'group': 'standard', 'timeout': 359,
+        self.assertEqual([{'name': 'standard', 'group': 'standard', 'timeout': 359,
                            'classes': 'io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'},
-                          {'group': 'docker-runner', 'timeout': 359,
+                          {'name': 'docker-runner', 'group': 'docker-runner', 'timeout': 359,
                            'classes': 'io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'}], matrix[:2])
 
     def test_theWorkflowRunsEveryDockerE2eJob(self):
         workflow = (PATH.parent.parent / 'workflows' / 'nightly-checks.yml').read_text()
-        self.assertNotIn("matrix.group == 'docker-e2e'", workflow)
-        self.assertIn("startsWith(matrix.group, 'docker-e2e') && contains(matrix.classes, 'DynamoDbLocal", workflow)
+        self.assertIn("matrix.group == 'docker-e2e' && contains(matrix.classes, 'DynamoDbLocal", workflow)
         packaged = checks_steps()['Package Floci']
         self.assertIn("contains(matrix.classes, 'Ec2ControlNetworkRestartDockerNightlyIntegrationTest')", packaged)
         self.assertIn('maven_compile.py package', packaged)
-        # One artifact per job: a name without the group would collide across the docker-e2e jobs.
-        self.assertIn('name: nightly-checks-${{ matrix.group }}', workflow)
+        # One artifact per job: the group's name would collide across the docker-e2e jobs.
+        self.assertIn('name: nightly-checks-${{ matrix.name }}', workflow)
 
 
 WORKFLOWS = PATH.parent.parent / 'workflows'
@@ -305,7 +533,7 @@ class NightlyWorkflowTest(unittest.TestCase):
 
     def test_theWorkflowSetsAClassLimitOnlyForTheDockerE2eGroups(self):
         run = checks_steps()['Run the nightly checks']
-        self.assertIn("CLASS_TIMEOUT_MINUTES: ${{ startsWith(matrix.group, 'docker-e2e') && '20' || '0' }}", run)
+        self.assertIn("CLASS_TIMEOUT_MINUTES: ${{ matrix.group == 'docker-e2e' && '20' || '0' }}", run)
         self.assertIn('-Dnightly.class.timeout.minutes="${CLASS_TIMEOUT_MINUTES:-0}"', RUN_SCRIPT.read_text())
 
     def test_aHungGroupStillUploadsWhatTheRunScriptKept(self):
@@ -346,19 +574,18 @@ EXPECTED = {DNS + name for name in NAMES}
 
 
 class DnsGuestNightlyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = repository(cls, {SELECTOR: BASE_FILES[SELECTOR], SCOPE: BASE_FILES[SCOPE],
+                                    **{str(path.relative_to(ROOT)): path.read_text()
+                                       for path in TESTS.rglob('*NightlyIntegrationTest.java')}})
+
     def select(self, changed=None):
-        with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ)
-            for key in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT'):
-                env.pop(key, None)
-            if changed is not None:
-                files = Path(directory) / 'files.json'
-                files.write_text(json.dumps([{'filename': path, 'patch': '+changed'} for path in changed]))
-                env.update(PR='1', SELECT_NIGHTLY_FILES=str(files))
-            result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
-                                    env=env, capture_output=True, text=True, check=True)
-            return {name for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')
-                    for name in group['classes'].split()}
+        changes = None if changed is None else {
+            path: (ROOT / path).read_text() + '// changed\n' if (ROOT / path).is_file() else 'changed'
+            for path in changed}
+        return {name for job in run_selector(self.root, changes) if job['group'] == 'docker-e2e'
+                for name in job['classes'].split()}
 
     def test_schedule_discovers_all_five_guests(self):
         self.assertTrue(EXPECTED <= self.select())
@@ -413,13 +640,13 @@ class DnsGuestNightlyTest(unittest.TestCase):
 class DockerE2eSplitRepositoryTest(unittest.TestCase):
     def test_every_docker_e2e_check_of_the_repository_runs_in_exactly_one_of_at_most_four_jobs(self):
         env = {key: value for key, value in os.environ.items()
-               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+               if key not in ('BASE', 'GITHUB_OUTPUT')}
         result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
                                 env=env, capture_output=True, text=True, check=True)
-        jobs = [group for group in json.loads(result.stdout) if group['group'].startswith('docker-e2e')]
-        self.assertTrue(1 <= len(jobs) <= 4)
+        jobs = [group for group in json.loads(result.stdout) if group['group'] == 'docker-e2e']
+        self.assertTrue(2 <= len(jobs) <= 4)
         self.assertEqual(['docker-e2e-%d' % number for number in range(1, len(jobs) + 1)],
-                         [job['group'] for job in jobs])
+                         [job['name'] for job in jobs])
         selected = sorted(name for job in jobs for name in job['classes'].split())
         on_disk = sorted(str(path.relative_to(TESTS))[:-len('.java')]
                          for path in TESTS.rglob('*DockerNightlyIntegrationTest.java'))
@@ -504,7 +731,7 @@ class TestInventoryRepositoryTest(unittest.TestCase):
 
     def test_everyNightlyCheckOfTheRepositoryRunsInExactlyOneGroupOfAScheduledRun(self):
         env = {key: value for key, value in os.environ.items()
-               if key not in ('PR', 'SELECT_NIGHTLY_FILES', 'GITHUB_OUTPUT')}
+               if key not in ('BASE', 'GITHUB_OUTPUT')}
         result = subprocess.run(['bash', '.github/ci/select-nightly-checks.sh'], cwd=ROOT,
                                 env=env, capture_output=True, text=True, check=True)
         selected = sorted(name for group in json.loads(result.stdout) for name in group['classes'].split())

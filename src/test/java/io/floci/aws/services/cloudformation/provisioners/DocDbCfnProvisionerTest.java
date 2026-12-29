@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -51,7 +52,7 @@ class DocDbCfnProvisionerTest {
 
     private final DocDbService service = mock(DocDbService.class);
     private final DocDbCfnProvisioner provisioner = new DocDbCfnProvisioner(service,
-            mock(RdsFamilyIdentifiers.class));
+            mock(RdsFamilyIdentifiers.class), mock(CfnOperationCaller.class));
 
     @BeforeEach
     void clustersOnFile() {
@@ -218,7 +219,7 @@ class DocDbCfnProvisionerTest {
         assertRefusedFor(noSnapshot, "rds:CreateDBClusterSnapshot");
 
         verify(service, never()).createDbCluster(anyString(), any(), anyString(), anyString(), anyBoolean(), any(),
-                any());
+                any(), any());
         verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
     }
 
@@ -233,7 +234,7 @@ class DocDbCfnProvisionerTest {
 
         assertRefusedFor(refused, "rds:CreateDBClusterSnapshot");
         verify(service, never()).createDbCluster(anyString(), any(), anyString(), anyString(), anyBoolean(), any(),
-                any());
+                any(), any());
     }
 
     @Test

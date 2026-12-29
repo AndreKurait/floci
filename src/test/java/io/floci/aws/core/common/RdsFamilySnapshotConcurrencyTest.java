@@ -72,7 +72,7 @@ class RdsFamilySnapshotConcurrencyTest {
                 "snapshot".equalsIgnoreCase(invocation.getArgument(0)) && exists.get());
         CountDownLatch capturing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any())).thenAnswer(invocation -> {
+        when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any(), any())).thenAnswer(invocation -> {
             capturing.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
             exists.set(true);
@@ -108,7 +108,7 @@ class RdsFamilySnapshotConcurrencyTest {
         when(stored.stream()).thenAnswer(invocation -> Stream.empty());
         when(neptune.hasCluster("graph")).thenReturn(true);
         when(neptune.findSnapshotSource("graph")).thenReturn(Optional.of(new NeptuneCluster()));
-        when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any()))
+        when(neptuneHandler.handle(eq("CreateDBClusterSnapshot"), any(), any()))
                 .thenThrow(new AwsException("InvalidDBClusterStateFault", "Capture failed", 400));
         Response failed = controller.dispatch("signed", uriInfo, request("graph"));
         assertEquals(400, failed.getStatus());

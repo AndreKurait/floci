@@ -860,6 +860,74 @@ def test_a_key_describing_what_a_resource_has_is_read_from_its_record_where_the_
         reading(_described_model(PutThing={"http": {"requestUri": "/thing-modes/{Name}"}}))
 
 
+def test_a_key_a_page_gives_from_the_stored_resource_is_read_there_on_the_operations_it_names(monkeypatch, tmp_path):
+    # The ACM user guide: "For RequestCertificate, the value is always AWS_MANAGED. For AddTagsToCertificate and
+    # RevokeCertificate, the value is read from the existing certificate."
+    import regen_request_condition_keys as r
+    key, operations = "svc:Origin", ("CreateThing", "GetThing", "DeleteThing")
+    entry = {"key": key, "operationValues": {"CreateThing": "MANAGED"},
+             "recorded": {"type": "cluster", "member": "Origin", "operations": ["DeleteThing", "PingThing"]}}
+    source = tmp_path / "svc-condition-keys.json"
+    source.write_text(json.dumps({"keys": [entry]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "svc", [{"model": "svc", "source": source}])
+    service = r.vendored_service("svc")
+    monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, **service}})
+    assert [operation for operation in (*operations, "PingThing") if r.page_reads("svc", key, operation)] \
+        == ["CreateThing", "DeleteThing", "PingThing"]
+    reference = {"Actions": [{"Name": operation, "ActionConditionKeys": [key]} for operation in operations]}
+    actions = r.action_keys("svc", reference, {"svc": _described_model()})
+    assert actions == {"svc:CreateThing": [key], "svc:DeleteThing": [key]}
+
+    def reading(*types: str) -> dict:
+        table = tmp_path / "-".join(types)
+        table.mkdir()
+        monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(table, {
+            action: {"types": list(types)} for action in actions}))
+        return r.record_keys(actions, tmp_path)
+
+    # Not PingThing, which the reference lists no key on.
+    assert reading("cluster") == {"svc:DeleteThing": {key: [
+        {"arn": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}", "member": "Origin"}]}}
+    with pytest.raises(ValueError, match="svc:DeleteThing takes svc:Origin from the cluster it is on, but is checked"):
+        reading("cluster", "service")
+
+
+def test_the_vendored_table_reads_the_acm_keys_from_the_request_and_the_stored_certificate():
+    document = json.loads(OUTPUT.read_text())
+    request, update = "acm:RequestCertificate", "acm:UpdateCertificateOptions"
+    assert document["members"][request] == {
+        "acm:CertificateAuthority": ["CertificateAuthorityArn"],
+        "acm:CertificateTransparencyLogging": ["Options.CertificateTransparencyLoggingPreference"],
+        "acm:DomainNames": ["DomainName", "SubjectAlternativeNames.*"], "acm:Export": ["Options.Export"],
+        "acm:KeyAlgorithm": ["KeyAlgorithm"], "acm:ValidationMethod": ["ValidationMethod"]}
+    assert document["members"][update] == {"acm:ValidationMethod": ["Options.ValidationMethod"]}
+    assert document["memberDefaults"][request] == {
+        "acm:CertificateKeyPairOrigin": "AWS_MANAGED", "acm:CertificateTransparencyLogging": "ENABLED",
+        "acm:ValidationMethod": "EMAIL"}
+    held = {"acm:CertificateKeyPairOrigin": [{
+        "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+        "member": "CertificateKeyPairOrigin"}]}
+    assert {action: keys for action, keys in document["recordKeys"].items() if action.startswith("acm:")} \
+        == {f"acm:{operation}": held for operation in ("AddTagsToCertificate", "DeleteCertificate",
+                                                       "RevokeCertificate")}
+
+
+def test_the_vendored_table_reads_a_listeners_protocol_and_policy_from_the_request_of_either_api():
+    document = json.loads(OUTPUT.read_text())
+    protocol, policy = "elasticloadbalancing:ListenerProtocol", "elasticloadbalancing:SecurityPolicy"
+    for operation in ("CreateListener", "ModifyListener"):
+        assert document["members"][f"elasticloadbalancing:{operation}"] == {
+            protocol: ["Protocol"], policy: ["SslPolicy"]}
+    for operation in ("CreateLoadBalancer", "CreateLoadBalancerListeners"):
+        assert document["members"][f"elasticloadbalancing:{operation}"][protocol] == ["Listeners.member.*.Protocol"]
+    # No page says what of these requests the key holds.
+    for operation in ("CreateLoadBalancerPolicy", "SetLoadBalancerPoliciesOfListener"):
+        assert document["actions"][f"elasticloadbalancing:{operation}"] == [policy]
+        assert f"elasticloadbalancing:{operation}" not in document["members"]
+    assert {"HTTP", "HTTPS", "TCP", "SSL", "TLS", "TCP_UDP"} <= set(document["keyValues"][protocol])
+    assert policy not in document["keyValues"]
+
+
 def test_api_gateway_s_resource_keys_are_read_from_what_an_update_or_a_deletion_is_on():
     # list_apigateway.html: "Filters access by access log destination of the current Stage resource. Available during
     # the UpdateStage and DeleteStage operations".
@@ -887,7 +955,8 @@ def test_api_gateway_s_resource_keys_are_read_from_what_an_update_or_a_deletion_
     # No request carries a routing rule's update under the row's name.
     assert not {key for keys in held.values() for key in keys if key.endswith(("/ConditionBasePaths", "/Priority"))}
     assert set(recorded) == {*(f"apigateway:{name}" for name in held), "lambda:DeleteFunctionUrlConfig",
-                             "lambda:GetFunctionUrlConfig"}
+                             "lambda:GetFunctionUrlConfig", "acm:AddTagsToCertificate", "acm:DeleteCertificate",
+                             "acm:RevokeCertificate"}
 
 
 @pytest.mark.parametrize("entry", [

@@ -161,6 +161,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ECDSA_P256_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_FINGERPRINT;
@@ -2946,6 +2947,203 @@ class Ec2ServiceTest {
                 .collect(Collectors.toSet()));
     }
 
+    /** As versions stored them that named the default account as the owner of every account's interfaces. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInterfaceNamedForTheDefaultAccountIsItsOwnAccountsFromTheStartOn(boolean defaultSubnet) {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        String account = "111111111111";
+        stores.context.setAccountId(account);
+        String subnet = publicSubnet(service, "us-east-1", "10.243.0.0/24");
+        Subnet stored = stores.subnets.get("us-east-1::" + subnet).orElseThrow();
+        stored.setDefaultForAz(defaultSubnet);
+        stores.subnets.put("us-east-1::" + subnet, stored);
+        String attached = service.createNetworkInterface("us-east-1", subnet, null, "10.243.0.10",
+                List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        Instance instance = stores.instanceWith(subnet, attached);
+        String launched = instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId();
+        instance.getNetworkInterfaces().forEach(eni -> eni.setOwnerId("000000000000"));
+        stores.instances.put("us-east-1::" + instance.getInstanceId(), instance);
+        NetworkInterface record = stores.interfaces.get("us-east-1::" + attached).orElseThrow();
+        record.setOwnerId("000000000000");
+        record.getAttachment().setInstanceOwnerId("000000000000");
+        stores.interfaces.put("us-east-1::" + attached, record);
+
+        service.correctInterfaceOwners();
+
+        assertAll(Stream.of(launched, attached).map(id -> () -> {
+            service.modifyNetworkInterfaceAttribute("us-east-1", id, new Ec2Service.NetworkInterfaceAttributeChange(
+                    List.of(), "changed", null, null, null), false);
+            NetworkInterface described = service.describeNetworkInterfaces("us-east-1", List.of(id), Map.of())
+                    .networkInterfaces().getFirst();
+            assertAll(
+                    () -> assertEquals("changed", described.getDescription()),
+                    () -> assertEquals(account, described.getOwnerId()),
+                    () -> assertEquals("in-use", described.getStatus()),
+                    () -> assertEquals(account, described.getAttachment().getInstanceOwnerId()));
+        }));
+    }
+
+    @Test
+    void anInterfaceOfAnotherAccountIsNotTakenOverAtTheStart() {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        String owner = "000000000000";
+        String borrower = "111111111111";
+        stores.context.setAccountId(owner);
+        String lent = service.createNetworkInterface("us-east-1", publicSubnet(service, "us-east-1", "10.243.0.0/24"),
+                null, "10.243.0.10", List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        service.createNetworkInterfacePermission("us-east-1", lent, borrower, null, Ec2Service.INSTANCE_ATTACH);
+        stores.context.setAccountId(borrower);
+        String instanceId = stores.instanceWith(publicSubnet(service, "us-east-1", "10.244.0.0/24"), lent)
+                .getInstanceId();
+        // A record without its owner's, in a subnet that is not the borrower's.
+        NetworkInterface left = interfaceOf(owner, "eni-left");
+        left.setSubnetId("subnet-0123456789abcdef0");
+        stores.interfaces.put("us-east-1::eni-left", left);
+
+        service.correctInterfaceOwners();
+
+        assertAll(
+                () -> assertEquals(List.of(borrower, owner), stores.instances.get("us-east-1::" + instanceId)
+                        .orElseThrow().getNetworkInterfaces().stream()
+                        .map(InstanceNetworkInterface::getOwnerId).toList()),
+                () -> assertEquals(borrower, stores.interfaces.getForAccount(owner, "us-east-1::" + lent)
+                        .orElseThrow().getAttachment().getInstanceOwnerId()),
+                () -> assertEquals(owner, stores.interfaces.get("us-east-1::eni-left").orElseThrow().getOwnerId()));
+    }
+
+    /**
+     * Default subnets once had the same IDs in every account, so a subnet says nothing of the owner. Where the borrower
+     * has a second record, both stay as they are.
+     */
+    @ParameterizedTest
+    @CsvSource({"222222222222, false", "222222222222, true", "000000000000, false", "000000000000, true"})
+    void aLentInterfaceNamedForTheDefaultAccountIsNeverTheBorrowers(String borrower, boolean secondRecord) {
+        InterfaceStores stores = new InterfaceStores();
+        Ec2Service service = stores.service;
+        String owner = "111111111111";
+        stores.context.setAccountId(owner);
+        String subnetId = publicSubnet(service, "us-east-1", "10.243.0.0/24");
+        String lent = service.createNetworkInterface("us-east-1", subnetId, null, "10.243.0.10",
+                List.of(), List.of(), List.of()).getNetworkInterfaceId();
+        service.createNetworkInterfacePermission("us-east-1", lent, borrower, null, Ec2Service.INSTANCE_ATTACH);
+        stores.context.setAccountId(borrower);
+        Subnet subnet = stores.subnets.getForAccount(owner, "us-east-1::" + subnetId).orElseThrow();
+        subnet.setDefaultForAz(true);
+        stores.subnets.putForAccount(owner, "us-east-1::" + subnetId, subnet);
+        stores.subnets.put("us-east-1::" + subnetId, subnet);
+        Instance instance = stores.instanceWith(publicSubnet(service, "us-east-1", "10.244.0.0/24"), lent);
+        instance.getNetworkInterfaces().get(1).setOwnerId("000000000000");
+        stores.instances.put("us-east-1::" + instance.getInstanceId(), instance);
+        NetworkInterface record = stores.interfaces.getForAccount(owner, "us-east-1::" + lent).orElseThrow();
+        record.setOwnerId("000000000000");
+        record.getAttachment().setInstanceOwnerId("000000000000");
+        stores.interfaces.putForAccount(owner, "us-east-1::" + lent, record);
+        if (secondRecord) {
+            NetworkInterface second = interfaceOf("000000000000", lent);
+            second.setSubnetId(subnetId);
+            stores.interfaces.put("us-east-1::" + lent, second);
+        }
+
+        service.correctInterfaceOwners();
+        service.dropSecondInterfaceRecords();
+
+        String named = secondRecord ? "000000000000" : owner;
+        assertAll(
+                () -> assertEquals(named, stores.interfaces.getForAccount(owner, "us-east-1::" + lent)
+                        .orElseThrow().getOwnerId()),
+                () -> assertEquals(secondRecord, stores.interfaces.get("us-east-1::" + lent).isPresent()),
+                () -> assertEquals(List.of(borrower, named), stores.instances.get("us-east-1::"
+                        + instance.getInstanceId()).orElseThrow().getNetworkInterfaces().stream()
+                        .map(InstanceNetworkInterface::getOwnerId).toList()));
+    }
+
+    /**
+     * The start drops a second record only where one record alone names its own account, which the default account's
+     * does by itself only in a subnet of its own that is no default one, and where the borrower lent nothing on.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            // owner, borrower, named by both records, who has the subnet, a default one, borrower lends on, records left
+            "111111111111, 222222222222, 111111111111, nobody, false, false, 1",
+            "111111111111, 222222222222, 111111111111, both, true, false, 1",
+            "111111111111, 222222222222, 111111111111, 111111111111, false, true, 2",
+            "111111111111, 000000000000, 111111111111, 111111111111, false, false, 1",
+            "111111111111, 000000000000, 111111111111, both, true, false, 1",
+            "111111111111, 000000000000, 111111111111, 111111111111, false, true, 2",
+            "000000000000, 111111111111, 000000000000, 000000000000, false, false, 1",
+            "000000000000, 111111111111, 000000000000, 000000000000, false, true, 2",
+            "000000000000, 111111111111, 000000000000, 000000000000, true, false, 2",
+            "000000000000, 111111111111, 000000000000, both, true, false, 2",
+            "000000000000, 111111111111, 000000000000, 111111111111, false, false, 2",
+            "000000000000, 111111111111, 000000000000, 111111111111, false, true, 2",
+            "000000000000, 111111111111, 000000000000, nobody, false, false, 2",
+            "111111111111, 222222222222, 000000000000, 111111111111, false, false, 2",
+            "111111111111, 222222222222, 000000000000, 111111111111, false, true, 2",
+            "111111111111, 222222222222, 000000000000, both, true, true, 2",
+            "111111111111, 222222222222, 000000000000, nobody, false, true, 2",
+            "111111111111, 000000000000, 000000000000, 111111111111, false, false, 2",
+            "111111111111, 000000000000, 000000000000, 111111111111, false, true, 2",
+            "111111111111, 000000000000, 000000000000, both, true, true, 2",
+            "111111111111, 000000000000, 000000000000, 000000000000, true, false, 2",
+            "111111111111, 000000000000, 000000000000, nobody, false, true, 2"})
+    void theStartDropsASecondRecordOnlyWhereTheOwnerIsCertain(String owner, String borrower, String named,
+            String subnetOf, boolean defaultSubnet, boolean lentOn, int left) {
+        InterfaceStores stores = new InterfaceStores();
+        for (String account : List.of(owner, borrower)) {
+            NetworkInterface record = interfaceOf(named, "eni-both");
+            record.setSubnetId("subnet-old");
+            if (lentOn && account.equals(borrower)) {
+                NetworkInterfacePermission permission = new NetworkInterfacePermission();
+                permission.setPermission(Ec2Service.INSTANCE_ATTACH);
+                permission.setAwsAccountId(owner);
+                record.getPermissions().add(permission);
+            }
+            stores.interfaces.putForAccount(account, "us-east-1::eni-both", record);
+            if ("both".equals(subnetOf) || account.equals(subnetOf)) {
+                Subnet subnet = new Subnet();
+                subnet.setDefaultForAz(defaultSubnet);
+                stores.subnets.putForAccount(account, "us-east-1::subnet-old", subnet);
+            }
+        }
+
+        stores.service.correctInterfaceOwners();
+        stores.service.dropSecondInterfaceRecords();
+
+        assertEquals(named, stores.interfaces.getForAccount(owner, "us-east-1::eni-both").orElseThrow().getOwnerId());
+        assertEquals(Collections.nCopies(left, named), stores.interfaces.scanAllAccountEntries(key -> true).stream()
+                .map(entry -> entry.value().getOwnerId()).toList());
+    }
+
+    /** A service whose calling account {@code context} names, with the stores of its instances and interfaces. */
+    private static final class InterfaceStores {
+        private final RequestContext context = new RequestContext();
+        private final jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        private final AccountAwareStorageBackend<NetworkInterface> interfaces =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), contexts, "000000000000");
+        private final AccountAwareStorageBackend<Instance> instances =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), contexts, "000000000000");
+        private final AccountAwareStorageBackend<Subnet> subnets =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), contexts, "000000000000");
+        private final Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of(
+                        "ec2-network-interfaces.json", interfaces, "ec2-instances.json", instances,
+                        "ec2-subnets.json", subnets), contexts),
+                contexts);
+
+        /** A running instance of the calling account with {@code networkInterfaceId} as its second interface. */
+        private Instance instanceWith(String subnetId, String networkInterfaceId) {
+            Instance launched = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro", 1, 1, null,
+                    List.of(), subnetId, null, List.of(), null, null, null).getInstances().getFirst();
+            launched.setState(InstanceState.running());
+            service.attachNetworkInterface("us-east-1", networkInterfaceId, launched.getInstanceId(), 1);
+            return instances.get("us-east-1::" + launched.getInstanceId()).orElseThrow();
+        }
+    }
+
     @Test
     void aDeletedSecondRecordOfALentInterfaceLeavesTheOwnersTags() {
         String owner = "111111111111";
@@ -2967,54 +3165,6 @@ class Ec2ServiceTest {
         assertTrue(store.getForAccount(borrower, region + "::eni-lent").isEmpty());
         assertEquals("owner", service.resourceTags(owner, region, "eni-lent").getFirst().getValue());
         assertTrue(service.resourceTags(borrower, region, "eni-lent").isEmpty());
-    }
-
-    /** Two records as earlier versions stored them, which named the default account for every account's interfaces. */
-    @ParameterizedTest
-    @CsvSource({
-            "000000000000, permission, 1", "000000000000, attachment, 1", "000000000000, subnet, 1",
-            "111111111111, permission, 2", "111111111111, attachment, 2", "111111111111, subnet, 2",
-            "000000000000, default subnet, 2", "111111111111, default subnet, 2",
-            "000000000000, permission of both, 2", "000000000000, nothing, 2", "111111111111, nothing, 2"})
-    void theStartDropsNoRecordOfAnInterfaceThatMayBeItsOwners(String owner, String evidence, int left) {
-        String borrower = "000000000000".equals(owner) ? "111111111111" : "000000000000";
-        AccountAwareStorageBackend<NetworkInterface> store = AccountAwareStorageBackend.inMemory("000000000000");
-        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
-        AccountAwareStorageBackend<Subnet> subnets = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", store,
-                "ec2-instances.json", instances, "ec2-subnets.json", subnets)));
-        for (String account : List.of(owner, borrower)) {
-            NetworkInterface record = interfaceOf("000000000000", "eni-lent");
-            record.setSubnetId("subnet-old");
-            if ("attachment".equals(evidence)) {
-                NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
-                attachment.setInstanceId("i-old");
-                attachment.setInstanceOwnerId("000000000000");
-                record.setAttachment(attachment);
-            }
-            if ("permission of both".equals(evidence) || "permission".equals(evidence) && account.equals(owner)) {
-                NetworkInterfacePermission permission = new NetworkInterfacePermission();
-                permission.setPermission(Ec2Service.INSTANCE_ATTACH);
-                permission.setAwsAccountId(account.equals(owner) ? borrower : "222222222222");
-                record.getPermissions().add(permission);
-            }
-            store.putForAccount(account, "us-east-1::eni-lent", record);
-            if (!evidence.endsWith("subnet") || account.equals(owner)) {
-                Subnet subnet = new Subnet();
-                subnet.setDefaultForAz("default subnet".equals(evidence));
-                subnets.putForAccount(account, "us-east-1::subnet-old", subnet);
-            }
-        }
-        InstanceNetworkInterface lent = new InstanceNetworkInterface();
-        lent.setNetworkInterfaceId("eni-lent");
-        Instance instance = new Instance();
-        instance.setNetworkInterfaces(List.of(lent));
-        instances.putForAccount(borrower, "us-east-1::i-old", instance);
-
-        service.dropSecondInterfaceRecords();
-
-        assertTrue(store.getForAccount(owner, "us-east-1::eni-lent").isPresent());
-        assertEquals(left, store.scanAllAccountEntries(key -> true).size());
     }
 
     private static NetworkInterface interfaceOf(String ownerId, String id) {

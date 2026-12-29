@@ -24,9 +24,27 @@
     "acm-pca:IssueCertificate": [
       "acm-pca:TemplateArn"
     ],
+    "acm:AddTagsToCertificate": [
+      "acm:CertificateKeyPairOrigin"
+    ],
+    "acm:DeleteCertificate": [
+      "acm:CertificateKeyPairOrigin"
+    ],
+    "acm:ExportCertificate": [
+      "acm:DomainNames"
+    ],
     "acm:RequestCertificate": [
+      "acm:CertificateAuthority",
+      "acm:CertificateKeyPairOrigin",
+      "acm:CertificateTransparencyLogging",
+      "acm:DomainNames",
       "acm:Export",
-      "acm:KeyAlgorithm"
+      "acm:KeyAlgorithm",
+      "acm:ValidationMethod"
+    ],
+    "acm:RevokeCertificate": [
+      "acm:CertificateKeyPairOrigin",
+      "acm:DomainNames"
     ],
     "acm:UpdateCertificateOptions": [
       "acm:ValidationMethod"
@@ -1879,10 +1897,28 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": [
       "elasticloadbalancing:Subnet"
     ],
+    "elasticloadbalancing:CreateListener": [
+      "elasticloadbalancing:ListenerProtocol",
+      "elasticloadbalancing:SecurityPolicy"
+    ],
     "elasticloadbalancing:CreateLoadBalancer": [
+      "elasticloadbalancing:ListenerProtocol",
       "elasticloadbalancing:Scheme",
       "elasticloadbalancing:SecurityGroup",
       "elasticloadbalancing:Subnet"
+    ],
+    "elasticloadbalancing:CreateLoadBalancerListeners": [
+      "elasticloadbalancing:ListenerProtocol"
+    ],
+    "elasticloadbalancing:CreateLoadBalancerPolicy": [
+      "elasticloadbalancing:SecurityPolicy"
+    ],
+    "elasticloadbalancing:ModifyListener": [
+      "elasticloadbalancing:ListenerProtocol",
+      "elasticloadbalancing:SecurityPolicy"
+    ],
+    "elasticloadbalancing:SetLoadBalancerPoliciesOfListener": [
+      "elasticloadbalancing:SecurityPolicy"
     ],
     "elasticloadbalancing:SetSecurityGroups": [
       "elasticloadbalancing:SecurityGroup"
@@ -5324,6 +5360,18 @@
     "acm-pca:TemplateArn": [
       "ARN"
     ],
+    "acm:CertificateAuthority": [
+      "String"
+    ],
+    "acm:CertificateKeyPairOrigin": [
+      "String"
+    ],
+    "acm:CertificateTransparencyLogging": [
+      "String"
+    ],
+    "acm:DomainNames": [
+      "ArrayOfString"
+    ],
     "acm:Export": [
       "String"
     ],
@@ -6743,10 +6791,17 @@
     "elasticfilesystem:Encrypted": [
       "Bool"
     ],
+    "elasticloadbalancing:ListenerProtocol": [
+      "ArrayOfString",
+      "String"
+    ],
     "elasticloadbalancing:Scheme": [
       "String"
     ],
     "elasticloadbalancing:SecurityGroup": [
+      "ArrayOfString"
+    ],
+    "elasticloadbalancing:SecurityPolicy": [
       "ArrayOfString"
     ],
     "elasticloadbalancing:Subnet": [
@@ -8494,6 +8549,11 @@
         "replicationgroup"
       ]
     },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "loadbalancer"
+      ]
+    },
     "memorydb:DeleteCluster": {
       "memorydb:TLSEnabled": [
         "multiregioncluster"
@@ -9052,6 +9112,12 @@
       "user",
       "usergroup"
     ],
+    "elasticloadbalancing:CreateLoadBalancer": [
+      "loadbalancer",
+      "loadbalancer/app/",
+      "loadbalancer/gwy/",
+      "loadbalancer/net/"
+    ],
     "memorydb:DeleteCluster": [
       "cluster",
       "multiregioncluster",
@@ -9365,11 +9431,24 @@
       ]
     },
     "acm:RequestCertificate": {
+      "acm:CertificateAuthority": [
+        "CertificateAuthorityArn"
+      ],
+      "acm:CertificateTransparencyLogging": [
+        "Options.CertificateTransparencyLoggingPreference"
+      ],
+      "acm:DomainNames": [
+        "DomainName",
+        "SubjectAlternativeNames.*"
+      ],
       "acm:Export": [
         "Options.Export"
       ],
       "acm:KeyAlgorithm": [
         "KeyAlgorithm"
+      ],
+      "acm:ValidationMethod": [
+        "ValidationMethod"
       ]
     },
     "acm:UpdateCertificateOptions": {
@@ -13063,7 +13142,18 @@
         "Subnets.member.*"
       ]
     },
+    "elasticloadbalancing:CreateListener": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Protocol"
+      ],
+      "elasticloadbalancing:SecurityPolicy": [
+        "SslPolicy"
+      ]
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Listeners.member.*.Protocol"
+      ],
       "elasticloadbalancing:Scheme": [
         "Scheme"
       ],
@@ -13073,6 +13163,19 @@
       "elasticloadbalancing:Subnet": [
         "Subnets.member.*",
         "SubnetMappings.member.*.SubnetId"
+      ]
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Listeners.member.*.Protocol"
+      ]
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Protocol"
+      ],
+      "elasticloadbalancing:SecurityPolicy": [
+        "SslPolicy"
       ]
     },
     "elasticloadbalancing:SetSecurityGroups": {
@@ -18477,8 +18580,13 @@
       "TemplateArn": "Arn"
     },
     "acm:RequestCertificate": {
+      "CertificateAuthorityArn": "PcaArn",
+      "DomainName": "DomainNameString",
       "KeyAlgorithm": "KeyAlgorithm",
-      "Options.Export": "CertificateExport"
+      "Options.CertificateTransparencyLoggingPreference": "CertificateTransparencyLoggingPreference",
+      "Options.Export": "CertificateExport",
+      "SubjectAlternativeNames.*": "DomainNameString",
+      "ValidationMethod": "ValidationMethod"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "ValidationMethod"
@@ -20249,11 +20357,23 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": {
       "Subnets.member.*": "SubnetId"
     },
+    "elasticloadbalancing:CreateListener": {
+      "Protocol": "ProtocolEnum",
+      "SslPolicy": "SslPolicyName"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "Protocol",
       "Scheme": "LoadBalancerScheme",
       "SecurityGroups.member.*": "SecurityGroupId",
       "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "Protocol"
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "Protocol": "ProtocolEnum",
+      "SslPolicy": "SslPolicyName"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroupId"
@@ -22921,8 +23041,13 @@
       "TemplateArn": "string"
     },
     "acm:RequestCertificate": {
+      "CertificateAuthorityArn": "string",
+      "DomainName": "string",
       "KeyAlgorithm": "string",
-      "Options.Export": "string"
+      "Options.CertificateTransparencyLoggingPreference": "string",
+      "Options.Export": "string",
+      "SubjectAlternativeNames.*": "string",
+      "ValidationMethod": "string"
     },
     "acm:UpdateCertificateOptions": {
       "Options.ValidationMethod": "string"
@@ -24693,11 +24818,23 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": {
       "Subnets.member.*": "string"
     },
+    "elasticloadbalancing:CreateListener": {
+      "Protocol": "string",
+      "SslPolicy": "string"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "string",
       "Scheme": "string",
       "SecurityGroups.member.*": "string",
       "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "string"
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "Protocol": "string",
+      "SslPolicy": "string"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "string"
@@ -27505,9 +27642,13 @@
       "Subnets.member.*": "Subnets.*"
     },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "Listeners.*.Protocol",
       "SecurityGroups.member.*": "SecurityGroups.*",
       "SubnetMappings.member.*.SubnetId": "SubnetMappings.*.SubnetId",
       "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "Listeners.*.Protocol"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroups.*"
@@ -28345,7 +28486,10 @@
     "elasticfilesystem:CreateFileSystem": "rest-json",
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
     "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
+    "elasticloadbalancing:CreateListener": "query",
     "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticloadbalancing:CreateLoadBalancerListeners": "query",
+    "elasticloadbalancing:ModifyListener": "query",
     "elasticloadbalancing:SetSecurityGroups": "query",
     "elasticloadbalancing:SetSubnets": "query",
     "elasticmapreduce:AddJobFlowSteps": "json",
@@ -28904,6 +29048,14 @@
     "kms:CallerAccount"
   ],
   "memberDefaults": {
+    "acm:RequestCertificate": {
+      "acm:CertificateKeyPairOrigin": "AWS_MANAGED",
+      "acm:CertificateTransparencyLogging": "ENABLED",
+      "acm:ValidationMethod": "EMAIL"
+    },
+    "acm:UpdateCertificateOptions": {
+      "acm:ValidationMethod": "EMAIL"
+    },
     "apigateway:CreateApi": {
       "apigateway:Request/DisableExecuteApiEndpoint": "false"
     },
@@ -30832,6 +30984,30 @@
     }
   },
   "recordKeys": {
+    "acm:AddTagsToCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
+    "acm:DeleteCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
+    "acm:RevokeCertificate": {
+      "acm:CertificateKeyPairOrigin": [
+        {
+          "arn": "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}",
+          "member": "CertificateKeyPairOrigin"
+        }
+      ]
+    },
     "apigateway:DELETE": {
       "apigateway:Resource/AccessLoggingDestination": [
         {
@@ -31373,6 +31549,18 @@
       "Configuration",
       "View",
       "CustomView"
+    ],
+    "elasticloadbalancing:ListenerProtocol": [
+      "HTTP",
+      "HTTPS",
+      "TCP",
+      "TLS",
+      "UDP",
+      "TCP_UDP",
+      "GENEVE",
+      "QUIC",
+      "TCP_QUIC",
+      "SSL"
     ],
     "rds:DatabaseEngine": [
       "docdb",

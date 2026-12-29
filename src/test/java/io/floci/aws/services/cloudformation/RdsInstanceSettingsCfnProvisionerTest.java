@@ -590,8 +590,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 "VPCSecurityGroups":["sg-1"]"""));
 
         assertEquals(Arrays.asList(created.getPhysicalId(), "snap", null, "us-east-1b", true, null, List.of("sg-1"),
-                Map.of(), "us-east-1", 6000, true, new RequestedStorage(50, "gp3", 12000, 500), null, false),
-                arguments("restoreDbInstanceFromDbSnapshot").getFirst());
+                Map.of(), "us-east-1", 6000, true, new RequestedStorage(50, "gp3", 12000, 500), null, false, null,
+                null), arguments("restoreDbInstanceFromDbSnapshot").getFirst());
         assertEquals(Arrays.asList(created.getPhysicalId(), "password2", null, null, null, "options", "us-east-1", false,
                 new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true, 31,
                         "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",
@@ -741,11 +741,12 @@ class RdsInstanceSettingsCfnProvisionerTest {
         String template = "{" + WEST + """
                 ,"AutomaticBackupReplicationRetentionPeriod":14,"AutomaticBackupReplicationKmsKeyId":"key"}""";
         create(template);
-        assertEquals(List.of(List.of("us-west-2", ARN, 14, "key")), arguments(START));
+        // no caller to check without IAM enforcement
+        assertEquals(List.of(Arrays.asList("us-west-2", ARN, 14, "key", null)), arguments(START));
         verify(rds, never()).deleteDbInstance(anyString(), anyString());
 
         doThrow(new AwsException("InvalidDBInstanceState", "Automated backups are not enabled", 400))
-                .when(rds).startDbInstanceAutomatedBackupsReplication(any(), any(), any(), any());
+                .when(rds).startDbInstanceAutomatedBackupsReplication(any(), any(), any(), any(), any());
         StackResource refused = provision(template, null, null, Map.of());
         assertEquals("CREATE_FAILED", refused.getStatus());
         verify(rds).deleteDbInstance(onFile.getDbInstanceIdentifier(), "us-east-1");
@@ -808,7 +809,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
     void theReplicationStartsAgainWhenTheOneThatReplacesItIsRefused() {
         StackResource created = create("{" + WEST + "}");
         doThrow(new AwsException("InvalidDBInstanceAutomatedBackupState", "already replicating", 400))
-                .when(rds).startDbInstanceAutomatedBackupsReplication(eq("eu-west-1"), any(), any(), any());
+                .when(rds).startDbInstanceAutomatedBackupsReplication(eq("eu-west-1"), any(), any(), any(), any());
 
         StackResource refused = provision("{" + WEST.replace("us-west-2", "eu-west-1") + "}", created.getPhysicalId(),
                 "{" + WEST + "}", created.getAttributes());

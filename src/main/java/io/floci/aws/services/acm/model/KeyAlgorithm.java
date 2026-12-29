@@ -63,6 +63,16 @@ public enum KeyAlgorithm {
         throw new IllegalArgumentException("No ACM key algorithm for " + keyAlgorithm);
     }
 
+    /**
+     * The algorithm a RequestCertificate call or a template names, by its name in the API alone: the condition key
+     * {@code acm:KeyAlgorithm} holds the name as it is given. {@link #RSA_2048} where none is.
+     *
+     * @throws IllegalArgumentException for any other spelling of it
+     */
+    public static KeyAlgorithm requested(String name) {
+        return name == null ? RSA_2048 : valueOf(name);
+    }
+
     public static KeyAlgorithm fromAwsName(String name) {
         if (name == null) return RSA_2048;
         // Normalize both directions: RSA_2048 ↔ RSA-2048

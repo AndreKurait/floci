@@ -100,6 +100,7 @@ import regen_sts_shapes
 import regen_tagging_shapes
 import regen_route53_shapes
 import regen_textract_shapes
+import regen_transcribe_shapes
 import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
@@ -591,6 +592,7 @@ def test_build_constraints_output_is_stable():
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_translate_shapes, "translate/2017-07-01", "translate-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_transcribe_shapes, "transcribe/2017-10-26", "transcribe-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
     (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
@@ -795,6 +797,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,
     regen_translate_shapes,
+    regen_transcribe_shapes,
     regen_identitystore_shapes,
     regen_cognito_identity_shapes,
     regen_appconfig_shapes,

@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
@@ -8847,6 +8848,23 @@ class CodeArtifactServiceTest {
         service.createDomain(REGION, "dom", null, Map.of());
         assertEquals("Default root package group",
                 service.describePackageGroup(REGION, "dom", null, "/*").description());
+    }
+
+    @Test
+    void aDomainThatCannotBeStoredKeepsNoGrantOnItsKey() {
+        String key = "arn:aws:kms:" + REGION + ":" + ACCOUNT_ID + ":key/11111111-2222-3333-4444-555555555555";
+        service.domainKeys = mock(CodeArtifactDomainKeys.class);
+        when(service.domainKeys.grant(eq(key), anyString(), any()))
+                .thenReturn(new CodeArtifactDomainKeys.Granted(key, List.of("grant")));
+        doThrow(new IllegalStateException("storage unavailable")).when(packageGroupStore)
+                .putForAccount(anyString(), startsWith(REGION + "::dom::"), any());
+        assertThrows(IllegalStateException.class, () -> service.createDomain(REGION, "dom", key, Map.of()));
+
+        ArgumentCaptor<CodeArtifactDomain> retired = ArgumentCaptor.forClass(CodeArtifactDomain.class);
+        verify(service.domainKeys).retire(retired.capture());
+        assertEquals(List.of(key, List.of("grant")),
+                List.of(retired.getValue().getEncryptionKey(), retired.getValue().getKmsGrantIds()));
+        assertTrue(service.listDomains(REGION, null, null).items().isEmpty());
     }
 
     @Test

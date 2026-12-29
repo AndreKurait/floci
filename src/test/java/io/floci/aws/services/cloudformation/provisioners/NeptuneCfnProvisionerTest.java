@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -50,7 +51,7 @@ class NeptuneCfnProvisionerTest {
 
     private final NeptuneService service = mock(NeptuneService.class);
     private final NeptuneCfnProvisioner provisioner = new NeptuneCfnProvisioner(service,
-            mock(RdsFamilyIdentifiers.class));
+            mock(RdsFamilyIdentifiers.class), mock(CfnOperationCaller.class));
 
     @BeforeEach
     void clustersOnFile() {
@@ -216,7 +217,7 @@ class NeptuneCfnProvisionerTest {
                 "Snapshot");
         assertRefusedFor(noSnapshot, "rds:CreateDBClusterSnapshot");
 
-        verify(service, never()).createDbCluster(anyString(), any(), anyBoolean(), any(), any());
+        verify(service, never()).createDbCluster(anyString(), any(), anyBoolean(), any(), any(), any());
         verify(service, never()).createDbClusterSnapshot(anyString(), anyString(), anyMap());
     }
 
@@ -230,7 +231,7 @@ class NeptuneCfnProvisionerTest {
         StackResource refused = replace(CfnResourceAccesses.enforcing(policy), "Snapshot");
 
         assertRefusedFor(refused, "rds:CreateDBClusterSnapshot");
-        verify(service, never()).createDbCluster(anyString(), any(), anyBoolean(), any(), any());
+        verify(service, never()).createDbCluster(anyString(), any(), anyBoolean(), any(), any(), any());
     }
 
     @Test

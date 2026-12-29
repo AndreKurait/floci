@@ -97,7 +97,8 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         ValidationMethod validationMethod = method == null
                 ? ValidationMethod.DNS
                 : ValidationMethod.requestable(method);
-        KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(ctx.resolveOptional(props, "KeyAlgorithm"));
+        String algorithmName = presentOrNull(ctx.resolveOptional(props, "KeyAlgorithm"));
+        KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(algorithmName);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String export = optionValue(ctx, props, "CertificateExport", "DISABLED");
         String transparencyLogging = optionValue(ctx, props, "CertificateTransparencyLoggingPreference", "ENABLED");
@@ -129,6 +130,7 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                 reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
             }
         } else {
+            requireAlgorithmByItsName(algorithmName);
             ctx.requireCreate(r, props, existing != null);
             Certificate requested = acmService.requestCertificate(domainName, sans, validationMethod, null,
                     keyAlgorithm, authority, options, tags, Map.of(), amazonN2, ctx.region());
@@ -305,6 +307,19 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                     + " must be ENABLED or DISABLED, not " + value, 400);
         }
         return value;
+    }
+
+    /**
+     * A certificate is requested with the algorithm's exact name alone, which the condition key of the request holds.
+     * One made earlier from another spelling stays as it is.
+     */
+    private static void requireAlgorithmByItsName(String name) {
+        try {
+            KeyAlgorithm.requested(name);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("ValidationError",
+                    "AWS::CertificateManager::Certificate has no KeyAlgorithm " + name, 400);
+        }
     }
 
     /** Blank counts as absent here too. */

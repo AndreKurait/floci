@@ -31,8 +31,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -521,6 +524,25 @@ class ElbClassicServiceTest {
 
         assertEquals(initial, List.copyOf(service.describeInstanceHealth(REGION, "my-elb", List.of()).keySet()));
         assertEquals(List.of("i-1", "i-3"), service.requireLoadBalancer(REGION, "my-elb").getInstanceIds());
+    }
+
+    @Test
+    void concurrentRegistrationsReturnEachInstanceOnce() throws Exception {
+        create("my-elb");
+        List<String> ids = IntStream.range(0, 256).mapToObj(i -> "i-" + i).toList();
+        CyclicBarrier start = new CyclicBarrier(2);
+        Callable<List<String>> register = () -> {
+            start.await(10, TimeUnit.SECONDS);
+            return service.registerInstances(REGION, "my-elb", ids);
+        };
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<List<String>> first = pool.submit(register);
+            Future<List<String>> second = pool.submit(register);
+            assertEquals(ids, first.get(10, TimeUnit.SECONDS));
+            assertEquals(ids, second.get(10, TimeUnit.SECONDS));
+        }
+        assertEquals(ids, service.requireLoadBalancer(REGION, "my-elb").getInstanceIds());
     }
 
     @Test
