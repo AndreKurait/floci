@@ -168,6 +168,7 @@ PAGES = (
     "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html",
     "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
     "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html",
+    "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html",
 )
 GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/",
           "https://docs.aws.amazon.com/redshift/latest/mgmt/")

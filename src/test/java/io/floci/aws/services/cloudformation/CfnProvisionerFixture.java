@@ -1174,7 +1174,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new LambdaMicrovmsCfnProvisioner(lambdaMicrovmsService));
             }
             if (lambdaWebService != null) {
-                discovered.add(new LambdaWebCfnProvisioner(lambdaWebService));
+                discovered.add(new LambdaWebCfnProvisioner(lambdaWebService, mock(CfnOperationCaller.class)));
             }
             if (awsConfigService != null) {
                 discovered.add(new ConfigCfnProvisioner(awsConfigService));

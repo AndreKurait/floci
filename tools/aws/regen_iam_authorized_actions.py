@@ -561,6 +561,9 @@ KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # encrypted with a customer managed key, the AWS KMS developer guide's kms:ViaService value of Lambda and the encryption
 # context key of Lambda's requests, as tools/aws/fetch_lambda_kms_permissions.py copies them.
 LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.json"
+# What the principal creating a web function revision with a customer managed key needs of AWS KMS, and the encryption
+# context of the requests: the Lambda developer guide's page, as tools/aws/fetch_lambda_web_kms_permissions.py copies it.
+LAMBDA_WEB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -2436,6 +2439,14 @@ def load_lambda_kms_permissions(source: Path = LAMBDA_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_lambda_web_kms_permissions(source: Path = LAMBDA_WEB_KMS_PERMISSIONS) -> dict:
+    """The vendored Lambda developer guide's sentence on the AWS KMS permissions the principal who creates a web
+    function revision with a customer managed key needs, and its key policy's statements for that principal. The file is
+    required: without it a caller could have a revision encrypted with a key that caller may not use, with nothing
+    beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_kinesis_stream_key_permissions(source: Path = KINESIS_STREAM_KEY_PERMISSIONS) -> dict:
     """The vendored Amazon Kinesis Data Streams pages' sentences on the AWS KMS permissions a producer and a
     consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_stream_key_permissions`).
@@ -3193,7 +3204,8 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
             **sqs_forwarded(documents, load_sqs_kms_permissions(), via_services),
             **sns_forwarded(documents, load_sns_kms_permissions(), via_services),
-            **lambda_forwarded(documents, load_lambda_kms_permissions()),
+            **_of_one_namespace(lambda_forwarded(documents, load_lambda_kms_permissions()),
+                                lambda_web_forwarded(documents, load_lambda_web_kms_permissions())),
             **kinesis_forwarded(documents, load_kinesis_stream_key_permissions(), via_services),
             **events_forwarded(documents, load_eventbridge_kms_permissions(), via_services),
             **aps_forwarded(documents, aps),
@@ -7418,6 +7430,82 @@ def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = N
                 {**use, "context": {"member": "EncryptionContext", "pairs": {carried["key"]: "arn"}}})
     found.update(_lambda_filter_uses(by_name, source["filterCriteria"], model, listed_operations))
     return {"lambda": dict(sorted(found.items()))} if found else {}
+
+
+# The resource of Lambda whose ARN the encryption context of a web function's requests holds, and botocore's name of the
+# key a request names for one.
+LAMBDA_WEB_REVISION = "webFunctionRevision"
+LAMBDA_WEB_KEY_MEMBER = "kmsKeyArn"
+
+
+def lambda_web_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                         kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Lambda operation that creates a web function revision with a customer managed key has
+    Lambda make as the caller, on the key the request names, from the developer guide (`source`,
+    `load_lambda_web_kms_permissions`): "To create a revision with a customer managed key, you need the following
+    permissions on the AWS KMS key", in that order. The operations are those the Service Reference lists whose request
+    names a `kmsKeyArn` in botocore's `model` of Lambda Web: CreateWebFunction and CreateWebFunctionRevision.
+
+    The guide's key policy gives the creator the same actions, each through Lambda's endpoint. Each request carries, as
+    `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and the principal
+    `aws:CalledVia` names Lambda by (`calledVia`), and, where botocore's model of AWS KMS (`kms_model`) has it take an
+    encryption context, the policy's: the ARN of the revision under its key. `undocumented` names the other condition
+    keys the reference gives an action.
+
+    A policy of other actions, for another endpoint or with a context on other requests than those that take one, a
+    context of no web function revision, no such operation, or an action the reference doesn't give a key alone, fails
+    rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    lambda_document = by_name.get("lambda")
+    if lambda_document is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("lambda-web")
+    kms_model = kms_model or _botocore_model("kms")
+    needed, statements = source["required"]["actions"], source["creator"]
+    if sorted(needed) != sorted(action for statement in statements for action in statement["actions"]):
+        raise ValueError(f"the Lambda guide has the creator of a web function revision need {needed}, and its key "
+                         f"policy allows other actions: {statements}")
+    endpoint = model["metadata"]["endpointPrefix"]
+    formats = [arn for resource in lambda_document.get("Resources") or [] if resource.get("Name") == LAMBDA_WEB_REVISION
+               for arn in resource.get("ARNFormats") or []]
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    uses = []
+    for action in needed:
+        statement = next(statement for statement in statements if action in statement["actions"])
+        context = statement.get("context")
+        if re.fullmatch(rf"{endpoint}\.[a-z0-9-]+\.amazonaws\.com", statement["viaService"]) is None \
+                or (context is not None) != (action.split(":")[1] in taking):
+            raise ValueError(f"the Lambda guide's key policy allows {action} through {statement['viaService']} under "
+                             f"{context}, not through {endpoint} with a context where AWS KMS takes one")
+        if context is not None and not any(_fits(context["holds"], arn) for arn in formats):
+            raise ValueError(f"the encryption context of a web function revision holds {context['holds']}, which is no "
+                             f"ARN the Service Reference gives a {LAMBDA_WEB_REVISION}")
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"Lambda makes {action} for a web function revision, an action the Service Reference does "
+                             f"not give a key alone")
+        use = {**_forwarded_use(action, listed, kinds[0], endpoint), "calledVia": LAMBDA_CALLED_VIA}
+        uses.append({**use, **_undocumented(use, listed)} if context is None else
+                    {**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "arn"}},
+                     **_undocumented(use, listed, KMS_CONTEXT_KEYS)})
+    listed_operations = {operation.get("Name") for operation in lambda_document.get("Operations") or []}
+    names = [name for name in model["operations"]
+             if name in listed_operations and LAMBDA_WEB_KEY_MEMBER in _members_at_any_depth(model, name)]
+    if not uses or not names:
+        raise ValueError(f"no operation of Lambda names a {LAMBDA_WEB_KEY_MEMBER} for a web function any more")
+    return {"lambda": {name: [dict(use) for use in uses] for name in sorted(names)}}
+
+
+def _of_one_namespace(*found: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
+    """The requests of the operations of one namespace that several pages give, each operation by one of them."""
+    merged: dict[str, dict[str, list[dict]]] = {}
+    for of_page in found:
+        for namespace, operations in of_page.items():
+            named = merged.setdefault(namespace, {})
+            if named.keys() & operations.keys():
+                raise ValueError(f"two pages give the requests of {sorted(named.keys() & operations.keys())}")
+            named.update(operations)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in merged.items()}
 
 
 # What each Amazon Kinesis Data Streams operation has the service ask AWS KMS for as the caller, by the operation, checked
@@ -13820,6 +13908,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_ecr_kms_permissions
                 import fetch_efs_kms_permissions
                 import fetch_firehose_kms_permissions
+                import fetch_lambda_web_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -13882,6 +13971,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_s3vectors_kms_permissions.fetch_all, "Amazon S3 user guide"),
                     (FIREHOSE_KMS_PERMISSIONS, load_firehose_kms_permissions(), fetch_firehose_kms_permissions,
                      fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
+                    (LAMBDA_WEB_KMS_PERMISSIONS, load_lambda_web_kms_permissions(), fetch_lambda_web_kms_permissions,
+                     fetch_lambda_web_kms_permissions.fetch_all, "Lambda developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
                     (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,

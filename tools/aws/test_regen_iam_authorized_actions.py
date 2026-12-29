@@ -10409,6 +10409,90 @@ def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_droppin
         opensearch_forwarded(**changed)
 
 
+# The Lambda developer guide on the key of a web function revision, as tools/aws/fetch_lambda_web_kms_permissions.py
+# copies it.
+WEB_REVISIONS = "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+WEB_VIA = "lambda.us-east-1.amazonaws.com"
+WEB_CONTEXT = {"key": "aws:lambda:WebFunctionRevisionArn", "holds": WEB_REVISIONS}
+WEB_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]},
+                  "creator": [{"actions": ["kms:Decrypt"], "viaService": WEB_VIA, "context": WEB_CONTEXT},
+                              {"actions": ["kms:DescribeKey"], "viaService": WEB_VIA}]}
+WEB_OPERATIONS = ("CreateWebFunction", "CreateWebFunctionRevision", "GetWebFunction")
+WEB_KEY_REFERENCE = [
+    {**service("lambda", {name: [f"lambda:{name}"] for name in WEB_OPERATIONS}),
+     "Resources": [{"Name": "webFunctionRevision", "ARNFormats": [
+         "arn:${Partition}:lambda:${Region}:${Account}:web-function/${FunctionName}/revision/${RevisionId}"]}]},
+    DSQL_KEY_REFERENCE[1]]
+WEB_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "lambda"},
+    "operations": {name: {"input": {"shape": name}} for name in (*WEB_OPERATIONS, "CopyUnlisted")},
+    "shapes": {"CreateWebFunction": {"type": "structure", "members": {"revisionConfig": {"shape": "Revision"}}},
+               "CreateWebFunctionRevision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "GetWebFunction": {"type": "structure", "members": {"functionName": {"shape": "Key"}}},
+               "CopyUnlisted": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "Revision": {"type": "structure", "members": {"kmsKeyArn": {"shape": "Key"}}},
+               "Key": {"type": "string"}}}
+
+
+def web_forwarded(documents=WEB_KEY_REFERENCE, source=WEB_KEY_SOURCE, model=None):
+    return r.lambda_web_forwarded(documents, source, model or WEB_KEY_MODEL, DSQL_KMS_MODEL)
+
+
+def test_creating_a_web_function_revision_with_a_key_needs_what_the_guide_lists():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "lambda", "calledVia": "lambda.amazonaws.com"}
+    uses = [{"action": "kms:DescribeKey", **use, "undocumented": ["kms:RequestAlias"]},
+            {"action": "kms:Decrypt", **use,
+             "context": {"member": "EncryptionContext", "pairs": {"aws:lambda:WebFunctionRevisionArn": "arn"}},
+             "undocumented": ["kms:EncryptionAlgorithm"]}]
+    found = web_forwarded()
+    # Not an operation that names no key, nor one the Service Reference does not list.
+    assert found == {"lambda": {"CreateWebFunction": uses, "CreateWebFunctionRevision": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert web_forwarded(WEB_KEY_REFERENCE[1:]) == web_forwarded(WEB_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_web_functions_gives_the_vendored_requests_and_what_lambda_does_itself():
+    vendored = json.loads(r.OUTPUT.read_text())
+    uses = vendored["forwarded"]["lambda"]["CreateWebFunction"]
+    kms = {"Name": "kms", "Actions": [
+        {"Name": use["action"].split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *use["undocumented"]]} for use in uses]}
+    found = r.lambda_web_forwarded([WEB_KEY_REFERENCE[0], kms], r.load_lambda_web_kms_permissions())["lambda"]
+    assert found == {name: vendored["forwarded"]["lambda"][name] for name in WEB_OPERATIONS[:2]}
+    assert set(vendored["serviceGrants"]["lambda"]["kms"]) <= {use["action"] for use in uses}
+
+
+def test_the_vendored_web_function_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_lambda_web_kms_permissions(tmp_path / "lambda-web-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": {**WEB_KEY_SOURCE, "required": {"actions": ["kms:DescribeKey"]}}}, "allows other actions"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{**statement, "viaService": "s3.us-east-1.amazonaws.com"}
+                                               for statement in WEB_KEY_SOURCE["creator"]]}}, "not through lambda"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{**statement, "context": WEB_CONTEXT}
+                                               for statement in WEB_KEY_SOURCE["creator"]]}}, "allows kms:DescribeKey"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [{"actions": ["kms:DescribeKey", "kms:Decrypt"], "viaService": WEB_VIA}]}},
+     "allows kms:Decrypt"),
+    ({"source": {**WEB_KEY_SOURCE, "creator": [
+        {**WEB_KEY_SOURCE["creator"][0], "context": {**WEB_CONTEXT, "holds": WEB_REVISIONS.replace("revision", "x")}},
+        WEB_KEY_SOURCE["creator"][1]]}}, "no ARN the Service Reference gives"),
+    ({"documents": [WEB_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+    ({"model": {**WEB_KEY_MODEL, "operations": {}}}, "no operation of Lambda names a kmsKeyArn"),
+])
+def test_a_web_function_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        web_forwarded(**changed)
+
+
+def test_an_operation_two_pages_give_requests_for_fails():
+    with pytest.raises(ValueError, match="two pages give the requests"):
+        r._of_one_namespace({"lambda": {"Invoke": []}}, {"lambda": {"Invoke": []}})
+
+
 # The EventBridge user guide on the key of a pipe, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]}, "role": "pipe-execution-role",
                     "context": {"key": "aws:pipe:arn", "service": "pipes", "resource": "pipe",

@@ -40,6 +40,7 @@ The `Lambda Web` service model (apiVersion 2025-03-07, `aws lambda-web` in the A
 - **Each revision keeps its own copy of the code**, read at creation from the version the request names or the current one, under the Lambda `code-path`. As on AWS, a later write in the bucket or a delete marker does not change what the revision runs. Deleting that object version, or taking away Lambda's `s3:GetObjectVersion` on it under IAM enforcement, moves the revision to `Failed` for good, as on AWS. AWS does this when it next checks the object, at a time it does not document. Floci checks each time it reads the revision's state or routes a request to it, so the revision fails at once. Its `stateReason` is the `CreateWebFunctionRevision` refusal for the same cause, as AWS's wording was not seen. Endpoints keep their weights, and the requests routed to the revision get `409` with `Platform.RevisionNotActive`.
 - **Revision cleanup:** when a revision turns `Active` and the function has more than 50, the oldest revisions that no endpoint routes to are deleted until 50 are left, `Failed` ones included, as on AWS. A new `Failed` revision deletes nothing. The revision that a `LatestRevision` endpoint leaves is not deleted before the next revision turns `Active`, as on AWS.
 - **Execution role:** a role in another account is `403 AccessDeniedException` "Cross-account pass role is not allowed.". A role that does not exist in IAM, or whose trust policy does not let `lambda.amazonaws.com` assume it, is `400 ValidationException` "The execution role <arn> cannot be assumed by lambda.amazonaws.com. Verify its trust policy. If the role was just created, retry in a few seconds.". As on AWS, this check sets no `aws:SourceAccount` or `aws:SourceArn`, so a trust policy that requires either refuses the role.
+- **Customer managed keys:** `kmsKeyArn` names the KMS key a revision is encrypted with, and Lambda validates it when `CreateWebFunction` or `CreateWebFunctionRevision` creates the revision. See [KMS keys](#kms-keys).
 - **Egress network connectors:** `egressNetworkConnectorArn` names a connector version by the connector id, in the function's region, as on AWS. A version that does not exist, a connector name, or another region is `404 ResourceNotFoundException` "The egress network connector <arn> does not exist.". A connector without `WebFunction` in its `AssociatedComputeResourceTypes` is `400 ValidationException`. An unknown region, a partition that is not the region's, or a version such as `0` or `01` is `400 ValidationException` "The egress network connector ARN: '<arn>' is not valid. ...", and a connector in another account is `403 AccessDeniedException`. A version past the 64-bit range is `500 InternalServerException` with the body `{}`, as on AWS. Only a `HomeRegion` endpoint can serve such a revision: `CreateWebFunction` with another endpoint type, and weights of a `PerRegion` or `MultiRegion` endpoint that name such a revision, are `400 ValidationException`. Floci settles a connector at once, so the AWS refusal of a `PENDING` version never happens. When IAM enforcement is on, the caller also needs `lambda:PassNetworkConnector` on the version ARN as the request gives it, refused as on AWS (see [IAM](iam.md)). Floci checks it before the request reaches Lambda, so a refusal comes before the ARN checks above, which AWS runs first. The connector does not change the network of the function's container.
 - **Resource policies** are checked the way AWS checks them before storing: the document grammar, a `lambda:` action, a `Resource` that names the function, a valid principal, and no public `Allow`. An action is `*` or `<service>:<action>`, and each one names `lambda` in any case unless the list also holds `*`, as on AWS. AWS reads only the service and the resource of a `Resource`, so `lambda` with `web-function/<name>`, `web-function/<name>*` or `web-function/<name>/...` passes in any partition, region or account, as on AWS. A wildcard principal needs a positive condition (`StringEquals`, `StringLike`, `ArnLike`, `Bool`) on one of the trusted keys AWS's web function permissions page lists, such as `aws:PrincipalAccount` or `aws:PrincipalArn`, with no wildcard in the account it names, and `aws:PrincipalIsAWSService` set to `true`. An `Allow` for a `Federated` principal is public in the same way, unless its values include `*`, as on AWS. AWS checks no pattern on `Federated` and `CanonicalUser` values. Every principal has to exist, as on AWS. A role or user is looked up by its ARN in the account the ARN names, or by its unique id (`AROA...`, `AIDA...`) in the function's account, and a missing one, an assumed-role session, a `CanonicalUser` or an ARN in another partition is `400 ValidationException` "The provided principal was invalid. Please check the principal and try again.". A role or user named under a path other than its own is "The principal arn provided does not match the actual principal arn. Please check your input and try again.". Each check runs on every statement before the next check starts, in the order AWS reports them, so an `Effect` other than `Allow` or `Deny` ("Invalid effect: <value>") in any statement comes before a principal error in another. The principals are looked up once every statement passes its other checks, and before any statement is refused as public. Floci holds every account, so any account id or root is taken to exist, and it keeps no list of service principals, so an unknown one is accepted. `PutResourcePolicy` answers and keeps the policy in Lambda's own form, as on AWS. It is compact JSON with the elements in a fixed order, a missing `Version` as `2008-10-17`, a statement object as a list of one, a principal's types in name order, the effect capitalized, a list of one value as the value, and condition values as text with numbers as written. An operator without keys is left out, and the operators come in the order AWS gives them. `GetResourcePolicy` also names an account id by its root ARN and drops repeated principals. AWS orders the keys of a condition, and in `GetResourcePolicy` the principals, at random on each call. Floci keeps the keys in the order they were written and the principals in the order `PutResourcePolicy` gives them. An `IamAuth` endpoint evaluates the policy on requests, as below.
 - **Endpoint quota:** a function holds up to 10 endpoints, as on AWS. Another one is `402 ServiceQuotaExceededException` "The function <arn> has reached the maxEndpointsPerFunction quota of 10.", checked after the revisions it routes to, so a missing, `Failed` or connector revision is refused first, as on AWS. A deleted endpoint frees its place at once.
@@ -47,6 +48,46 @@ The `Lambda Web` service model (apiVersion 2025-03-07, `aws lambda-web` in the A
 - **ARNs** given as identifiers must name the request's region and the caller's account, as on AWS. A revision or endpoint ARN resolves by its id or name only.
 - **Page tokens** are base64 cursors that carry the request and the position of the page, not the UUIDs AWS issues. A token reused with other parameters gets the AWS "does not match the request" error, and any other token the "invalid or has expired" error.
 - **Domain names** take the form `<id>.001.lambda-web.<region>.<floci host>` and `<id>.lambda-web.global.<floci host>`, with the host and port of `floci.base-url`. A `PerRegion` endpoint gets one domain per region in `regionalEndpoints`, all with the same id, as on AWS.
+
+### KMS keys {#kms-keys}
+
+A key that does not exist, is not enabled or is asymmetric is `400 ValidationException`, on both operations and in a
+stack, and nothing of the revision is kept. The messages are those of AWS KMS, such as "<key ARN> is disabled." and
+"Key '<key ARN>' does not exist", which AWS gives for these two. A key in another region is refused in the same way.
+
+With IAM enforcement on, whoever creates the revision also needs `kms:DescribeKey`, `kms:GenerateDataKey` and
+`kms:Decrypt` on the key, and the key's policy has to let `lambda.amazonaws.com` call `kms:Decrypt`, as the
+[developer guide](https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html) requires. The guide says
+that during the create "Lambda also makes a dry-run Decrypt call as lambda.amazonaws.com to confirm the service
+principal can use the key." A key made with the default key policy doesn't let it, so the revision is refused until the
+policy has a statement such as the guide's:
+
+```json
+{
+  "Sid": "Allow Lambda to decrypt the data key for Web Function revisions",
+  "Effect": "Allow",
+  "Principal": { "Service": "lambda.amazonaws.com" },
+  "Action": "kms:Decrypt",
+  "Resource": "*",
+  "Condition": {
+    "StringLike": {
+      "kms:EncryptionContext:aws:lambda:WebFunctionRevisionArn": "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*",
+      "aws:SourceArn": "arn:aws:lambda:us-east-1:111122223333:web-function/my-function/revision/*"
+    }
+  }
+}
+```
+
+The creator's requests carry `kms:ViaService` of Lambda in the region, and Lambda's own the revision ARN as
+`aws:SourceArn` and the function's account as `aws:SourceAccount`. All but `kms:DescribeKey` carry the revision ARN in
+the encryption context, under `aws:lambda:WebFunctionRevisionArn`. Where the creator or Lambda lacks a permission, the
+answer is `403 AccessDeniedException` with the message of AWS KMS. The guide doesn't give the answer, so its code and
+text are Floci's choice. It comes before the key's state is told. A stack needs the permissions of whoever it acts as,
+and only for a revision it creates.
+
+Floci checks a key when the revision is created, and not again: a key that is disabled later, or whose policy no longer
+lets Lambda decrypt, doesn't stop new environments. It doesn't look for the replica keys the regions of a `MultiRegion`
+or `PerRegion` endpoint need. The code and the variables are not encrypted in Floci's storage.
 
 ### `aws lambda-web deploy`
 

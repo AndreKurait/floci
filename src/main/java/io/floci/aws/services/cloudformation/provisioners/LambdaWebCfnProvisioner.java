@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses;
@@ -47,10 +48,12 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern INTEGER_TEXT = Pattern.compile("-?[0-9]{1,10}");
 
     private final LambdaWebService service;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public LambdaWebCfnProvisioner(LambdaWebService service) {
+    public LambdaWebCfnProvisioner(LambdaWebService service, CfnOperationCaller operationCaller) {
         this.service = service;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -177,7 +180,8 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         }
         if (revision == null) {
             ctx.requireCreate(r, props, standing);
-            revision = service.createRevision(ctx.region(), functionName, request);
+            revision = service.createRevision(ctx.region(), functionName, request,
+                    operationCaller.caller(ctx.region()));
         }
         r.setPhysicalId(revision.revisionArn);
         if (revision.failureReason != null) {
