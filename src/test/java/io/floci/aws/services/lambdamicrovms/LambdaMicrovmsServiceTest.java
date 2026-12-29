@@ -137,6 +137,24 @@ class LambdaMicrovmsServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:lambda:us-east-1:000000000000:microvm-image:missing"));
     }
 
+    /** The tags of the create are the connector's own, as those a TagResource gives are. */
+    @Test
+    void aConnectorHasTheTagsItIsCreatedWith() {
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
+        LambdaMicrovmsService service = new LambdaMicrovmsService(regionResolver, mock(StorageFactory.class));
+
+        LambdaMicrovmsService.NetworkConnector created = service.createConnector(REGION, ACCOUNT_ID, "tagged",
+                List.of("subnet-00000000000000001"), List.of("sg-00000000000000000"),
+                "arn:aws:iam::000000000000:role/operator", "token", List.of("MicroVm"), "IPv4",
+                Map.of("team", "red"));
+
+        assertEquals(Map.of("team", "red"), service.listTags(REGION, created.arn));
+        assertEquals(Map.of("team", "red"), service.storedTags(created.arn));
+        service.tagResource(REGION, created.arn, Map.of("cost", "1"));
+        assertEquals(Map.of("team", "red", "cost", "1"), service.listTags(REGION, created.arn));
+    }
+
     @Test
     void aVersionQualifiedConnectorIsNotATagTarget() {
         RegionResolver regionResolver = mock(RegionResolver.class);

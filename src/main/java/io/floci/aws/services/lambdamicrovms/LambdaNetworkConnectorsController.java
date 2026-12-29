@@ -30,7 +30,9 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Lambda network connectors ("Lambda Core", apiVersion 2026-04-30, rest-json,
@@ -71,7 +73,8 @@ public class LambdaNetworkConnectorsController {
                 text(request, "OperatorRole"),
                 text(request, "ClientToken"),
                 stringList(vpc.path("AssociatedComputeResourceTypes")),
-                text(vpc, "NetworkProtocol"));
+                text(vpc, "NetworkProtocol"),
+                stringMap(request.path("Tags")));
         return Response.status(202).entity(connectorNode(connector, ConnectorShape.CREATE)).build();
     }
 
@@ -273,6 +276,12 @@ public class LambdaNetworkConnectorsController {
     private String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    private static Map<String, String> stringMap(JsonNode node) {
+        Map<String, String> out = new LinkedHashMap<>();
+        node.properties().forEach(entry -> out.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return out;
     }
 
     private List<String> stringList(JsonNode node) {
