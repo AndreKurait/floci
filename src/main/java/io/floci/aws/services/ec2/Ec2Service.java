@@ -4839,6 +4839,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final StripedLocks interfaceDeviceLocks = new StripedLocks(LOCK_STRIPES);
     /** The attachments whose instance does not have the device yet. Not stored: a restart restores the devices. */
     private final Set<String> attachmentsWithoutDevice = ConcurrentHashMap.newKeySet();
+    /** How long a device waits for the end of its instance's stop or start. A guest may take minutes for either. */
+    private static final Duration DEVICE_WAITS_FOR_STATE = Duration.ofMinutes(30);
 
     /**
      * The locks of transit gateway peering attachments, apart from {@link #resourceLocks}: a peering's lock is taken
@@ -34716,7 +34718,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         Thread.ofVirtual().name("interface-attachment-" + attachmentId).start(() -> {
             try {
-                RequestScopes.runAs(account, region, () -> plugUnlessDetached(account, region, made));
+                RequestScopes.runAs(account, region, () -> plugOnceSettled(account, region, made));
             } catch (RuntimeException failure) {
                 LOG.warnv(failure, "Could not give EC2 instance {0} the device of {1}", instanceId, networkInterfaceId);
             } finally {
@@ -34727,18 +34729,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Gives the instance the device of an attachment, unless a detach or a termination came first. Without the device
-     * the attachment ends, as nobody waits for the reason: the interface is available again, and what is left of the
+     * Gives the instance the device of an attachment, unless a detach or a termination comes first. A stop or a start
+     * that comes first is waited for, as it changes the namespace the device goes into. Without the device the
+     * attachment ends, as nobody waits for the reason: the interface is available again, and what is left of the
      * device goes as with every detach.
      */
-    private void plugUnlessDetached(String account, String region, NewAttachment made) {
+    private void plugOnceSettled(String account, String region, NewAttachment made) {
         Instance instance = made.instance();
-        synchronized (interfaceDeviceLock(account, region, instance.getInstanceId())) {
-            boolean held = List.copyOf(instance.getNetworkInterfaces()).stream()
-                    .anyMatch(each -> made.attachment().getAttachmentId().equals(each.getAttachmentId()));
-            if (held && List.of("running", "stopped").contains(instance.getState().getName())) {
+        long started = System.nanoTime();
+        while (true) {
+            synchronized (interfaceDeviceLock(account, region, instance.getInstanceId())) {
+                boolean held = List.copyOf(instance.getNetworkInterfaces()).stream()
+                        .anyMatch(each -> made.attachment().getAttachmentId().equals(each.getAttachmentId()));
+                String state = instance.getState().getName();
+                if (!held || List.of("shutting-down", "terminated").contains(state)) {
+                    return;
+                }
                 try {
-                    plugNetworkInterface(made.owner(), region, instance, made.attached(), true);
+                    if (List.of("running", "stopped").contains(state)) {
+                        plugNetworkInterface(made.owner(), region, instance, made.attached(), true);
+                        return;
+                    }
+                    if (System.nanoTime() - started > DEVICE_WAITS_FOR_STATE.toNanos()) {
+                        throw new IllegalStateException("the instance stays " + state);
+                    }
                 } catch (RuntimeException failure) {
                     try {
                         detachNetworkInterfaceAndUnplug(region, made.attachment().getAttachmentId());
@@ -34747,6 +34761,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     throw failure;
                 }
+            }
+            // Outside the lock, so that a detach does not have to wait for the state.
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
             }
         }
     }
