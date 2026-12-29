@@ -3,12 +3,14 @@ package io.floci.aws.services.s3tables;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -322,13 +324,16 @@ public class S3TablesService implements Resettable, AccountPurgeable {
                         ? bucket.getStorageClassConfiguration() : storageClassConfiguration), tags);
         table.setNamespaceId(namespace.getNamespaceId());
         table.setTableBucketId(bucket.getTableBucketId());
-        S3TablesKeys.keyOf(encryptionConfiguration == null ? bucketEncryption(bucket) : encryptionConfiguration)
-                .ifPresent(kmsKey -> keys.requireMaintainable(kmsKey, table.getArn()));
+        Optional<String> kmsKey = S3TablesKeys.keyOf(encryptionConfiguration == null ? bucketEncryption(bucket)
+                : encryptionConfiguration);
+        kmsKey.ifPresent(key -> keys.requireMaintainable(key, table.getArn()));
         createWarehouse(table, region);
         try {
+            kmsKey.ifPresent(key -> encryptWarehouse(table.getWarehouseLocation(), key));
             Map<?, ?> iceberg = icebergToWrite(metadata);
             if (iceberg != null) {
-                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(table.getWarehouseLocation(), iceberg));
+                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(S3TablesKeys.maintenanceOf(table),
+                        table.getWarehouseLocation(), iceberg));
             }
             namespace.getTables().put(name, table);
             persist(bucket, region);
@@ -668,6 +673,20 @@ public class S3TablesService implements Resettable, AccountPurgeable {
             table.setWarehouseLocation(null);
             throw e;
         }
+    }
+
+    /** Has S3 encrypt what is written to a table's warehouse with {@code kmsKey}, the table's key. */
+    private void encryptWarehouse(String warehouseLocation, String kmsKey) {
+        s3Service.putBucketEncryption(warehouseLocation.substring(WAREHOUSE_SCHEME.length()), new XmlBuilder()
+                .start("ServerSideEncryptionConfiguration", AwsNamespaces.S3)
+                .start("Rule")
+                .start("ApplyServerSideEncryptionByDefault")
+                .elem("SSEAlgorithm", S3TablesKeys.SSE_KMS)
+                .elem("KMSMasterKeyID", kmsKey)
+                .end("ApplyServerSideEncryptionByDefault")
+                .end("Rule")
+                .end("ServerSideEncryptionConfiguration")
+                .build());
     }
 
     /** Deletes a table's warehouse with everything in it, as deleting an S3 Tables table deletes its data. */

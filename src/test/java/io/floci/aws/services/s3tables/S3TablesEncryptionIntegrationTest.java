@@ -1,13 +1,19 @@
 package io.floci.aws.services.s3tables;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.BadRequestException;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
@@ -17,7 +23,11 @@ import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
 import software.amazon.awssdk.services.s3tables.model.TableSummary;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +35,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class S3TablesEncryptionIntegrationTest {
     @TestHTTPResource
     URI endpoint;
+
+    @Inject
+    S3TablesService tables;
 
     @ParameterizedTest
     @CsvSource({"us-east-1,aws", "us-gov-west-1,aws-us-gov", "cn-north-1,aws-cn"})
@@ -184,6 +197,116 @@ class S3TablesEncryptionIntegrationTest {
                 client.deleteTableBucket(request -> request.tableBucketARN(arn));
             }
         }
+    }
+
+    // Catches: a file of a table stored without the table's key, or read once AWS KMS no longer decrypts with it, or
+    // a table that can't be deleted then.
+    @Test
+    void theFilesOfATableAreEncryptedWithItsKey() {
+        String account = "111111111111";
+        try (S3TablesClient client = client("us-east-1", account);
+                S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                        Region.US_EAST_1, endpoint);
+                KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1, endpoint)) {
+            EncryptionConfiguration key = underAKey("us-east-1", account);
+            String arn = client.createTableBucket(request -> request.name(name()).encryptionConfiguration(key)).arn();
+            try {
+                String warehouse = warehouse(client, arn, createTable(client, arn, null));
+                s3.putObject(put -> put.bucket(warehouse).key("data/a"), RequestBody.fromString("rows"));
+                HeadObjectResponse stored = s3.headObject(head -> head.bucket(warehouse).key("data/a"));
+                assertEquals("aws:kms", stored.serverSideEncryptionAsString());
+                assertEquals(key.kmsKeyArn(), stored.ssekmsKeyId());
+                kms.disableKey(disable -> disable.keyId(key.kmsKeyArn()));
+                assertEquals("KMS.DisabledException", assertThrows(S3Exception.class, () -> s3.getObjectAsBytes(get ->
+                        get.bucket(warehouse).key("data/a"))).awsErrorDetails().errorCode());
+                kms.enableKey(enable -> enable.keyId(key.kmsKeyArn()));
+                assertEquals("rows", s3.getObjectAsBytes(get -> get.bucket(warehouse).key("data/a")).asUtf8String());
+
+                String plain = warehouse(client, arn, createTable(client, arn,
+                        EncryptionConfiguration.builder().sseAlgorithm("AES256").build()));
+                s3.putObject(put -> put.bucket(plain).key("data/a"), RequestBody.fromString("rows"));
+                assertEquals("AES256", s3.headObject(head -> head.bucket(plain).key("data/a"))
+                        .serverSideEncryptionAsString());
+                kms.disableKey(disable -> disable.keyId(key.kmsKeyArn()));
+            } finally {
+                deleteBucket(client, arn);
+            }
+        }
+    }
+
+    // Catches: a header of the write that takes a file from its table's encryption: S3's API reference says it can't be
+    // changed.
+    @Test
+    void anEncryptionHeaderChangesNothingForAFileOfATable() {
+        String account = "111111111111";
+        try (S3TablesClient client = client("us-east-1", account);
+                S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                        Region.US_EAST_1, endpoint)) {
+            EncryptionConfiguration key = underAKey("us-east-1", account);
+            String arn = client.createTableBucket(request -> request.name(name())).arn();
+            try {
+                String keyed = warehouse(client, arn, createTable(client, arn, key));
+                String plain = warehouse(client, arn, createTable(client, arn, null));
+                String other = underAKey("us-east-1", account).kmsKeyArn();
+                for (Map.Entry<String, String> each : Map.of(keyed, "aws:kms " + key.kmsKeyArn(), plain, "AES256 null")
+                        .entrySet()) {
+                    String warehouse = each.getKey();
+                    s3.putObject(put -> put.bucket(warehouse).key("own").serverSideEncryption("AES256"),
+                            RequestBody.fromString("rows"));
+                    s3.putObject(put -> put.bucket(warehouse).key("default").serverSideEncryption("aws:kms"),
+                            RequestBody.fromString("rows"));
+                    s3.putObject(put -> put.bucket(warehouse).key("other").serverSideEncryption("aws:kms")
+                            .ssekmsKeyId(other), RequestBody.fromString("rows"));
+                    s3.copyObject(copy -> copy.sourceBucket(warehouse).sourceKey("own").destinationBucket(warehouse)
+                            .destinationKey("copied").serverSideEncryption("AES256"));
+                    String upload = s3.createMultipartUpload(create -> create.bucket(warehouse).key("parts")
+                            .serverSideEncryption("AES256")).uploadId();
+                    String etag = s3.uploadPart(part -> part.bucket(warehouse).key("parts").uploadId(upload)
+                            .partNumber(1), RequestBody.fromString("rows")).eTag();
+                    s3.completeMultipartUpload(complete -> complete.bucket(warehouse).key("parts").uploadId(upload)
+                            .multipartUpload(with -> with.parts(part -> part.partNumber(1).eTag(etag))));
+                    for (String file : List.of("own", "default", "other", "copied", "parts")) {
+                        HeadObjectResponse stored = s3.headObject(head -> head.bucket(warehouse).key(file));
+                        assertEquals(each.getValue(),
+                                stored.serverSideEncryptionAsString() + " " + stored.ssekmsKeyId(), file);
+                        assertEquals("rows", s3.getObjectAsBytes(get -> get.bucket(warehouse).key(file))
+                                .asUtf8String());
+                    }
+                }
+            } finally {
+                deleteBucket(client, arn);
+            }
+        }
+    }
+
+    // Catches: S3 waiting for the table service while it holds a lock of the bucket, which DeleteTable takes while it
+    // holds the service: the two would wait for each other.
+    @Test
+    void aFileIsEncryptedWhileAnotherRequestHoldsTheTables() {
+        String account = "111111111111";
+        try (S3TablesClient client = client("us-east-1", account);
+                S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                        Region.US_EAST_1, endpoint)) {
+            String arn = client.createTableBucket(request -> request.name(name())).arn();
+            try {
+                String warehouse = warehouse(client, arn, createTable(client, arn, underAKey("us-east-1", account)));
+                synchronized (ClientProxy.unwrap(tables)) {
+                    CompletableFuture.runAsync(() -> {
+                        s3.createMultipartUpload(create -> create.bucket(warehouse).key("parts"));
+                        s3.putObject(put -> put.bucket(warehouse).key("small"), RequestBody.fromString("rows"));
+                    }).orTimeout(30, TimeUnit.SECONDS).join();
+                }
+                assertEquals("aws:kms", s3.headObject(head -> head.bucket(warehouse).key("small"))
+                        .serverSideEncryptionAsString());
+            } finally {
+                deleteBucket(client, arn);
+            }
+        }
+    }
+
+    private static String warehouse(S3TablesClient client, String bucketArn, String namespace) {
+        return client.getTable(request -> request.tableBucketARN(bucketArn).namespace(namespace).name("orders"))
+                .warehouseLocation().substring("s3://".length());
     }
 
     /** The encryption with a new key of the account. */

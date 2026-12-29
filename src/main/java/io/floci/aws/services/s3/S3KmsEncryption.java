@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -50,6 +51,8 @@ public class S3KmsEncryption {
     private final S3SelectReadGrants selectReadGrants;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final ServiceWriterKeyAccess serviceWriters;
+    /** Finds the objects that are data another service keeps in a bucket; null where no object is such. */
+    private final IamConditionContextResolver resources;
     private final SecureRandom random = new SecureRandom();
 
     /**
@@ -61,7 +64,7 @@ public class S3KmsEncryption {
     public S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization,
                            RequestContext request, RegionResolver regions, IamService iam,
                            S3SelectReadGrants selectReadGrants, RoleResourceAccessAuthorizer roleAccess,
-                           ServiceWriterKeyAccess serviceWriters) {
+                           ServiceWriterKeyAccess serviceWriters, IamConditionContextResolver resources) {
         this.kms = kms;
         this.iam = iam;
         this.authorization = authorization;
@@ -70,6 +73,14 @@ public class S3KmsEncryption {
         this.selectReadGrants = selectReadGrants;
         this.roleAccess = Objects.requireNonNull(roleAccess);
         this.serviceWriters = Objects.requireNonNull(serviceWriters);
+        this.resources = resources;
+    }
+
+    /** As above where every object is its bucket's own. */
+    S3KmsEncryption(KmsService kms, IamEnforcementFilter authorization, RequestContext request, RegionResolver regions,
+                    IamService iam, S3SelectReadGrants selectReadGrants, RoleResourceAccessAuthorizer roleAccess,
+                    ServiceWriterKeyAccess serviceWriters) {
+        this(kms, authorization, request, regions, iam, selectReadGrants, roleAccess, serviceWriters, null);
     }
 
     public record Material(S3KmsEnvelope envelope, byte[] plaintextKey) implements AutoCloseable {
@@ -163,8 +174,7 @@ public class S3KmsEncryption {
                 }
             });
         }
-        context.put("aws:s3:arn", AwsArnUtils.Arn.global(AwsRegions.partitionFor(region), "s3", "",
-                bucketKey ? bucket : bucket + "/" + object).toString());
+        context.put("aws:s3:arn", contextArn(resources, AwsRegions.partitionFor(region), bucket, object, bucketKey));
         if (serviceWriter != null) {
             for (IamAuthorizedActions.Forwarded use : uses) {
                 serviceWriters.require(serviceWriter, use, arn, region, forwardedRequest(use.context(), context));
@@ -180,6 +190,22 @@ public class S3KmsEncryption {
                 () -> kms.generateDataKey(arn, "AES_256", null, context, region));
         return new Material(envelope(arn, (byte[]) result.get("CiphertextBlob"), context),
                 (byte[]) result.get("Plaintext"));
+    }
+
+    /**
+     * The ARN S3 has a data key bound to: the object's, or its bucket's ({@code ofBucket}) with an S3 Bucket Key. An
+     * object that is data another service keeps in the bucket, as {@code resources} finds it (null where none is),
+     * has its place in that service's resource instead, which the key policies the S3 user guide gives for S3 Tables
+     * name with {@code <table-or-table-bucket-arn>/*}
+     * (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-kms-permissions.html">user guide</a>).
+     */
+    static String contextArn(IamConditionContextResolver resources, String partition, String bucket, String object,
+                             boolean ofBucket) {
+        String arn = S3ResourceArns.object(partition, bucket, object);
+        return (resources == null ? Optional.<IamConditionContextResolver.HeldData>empty()
+                : resources.heldData(PUT_OBJECT, arn))
+                .map(held -> held.holder() + "/" + object)
+                .orElseGet(() -> ofBucket ? S3ResourceArns.bucket(partition, bucket) : arn);
     }
 
     Material decrypt(S3KmsEnvelope envelope) {

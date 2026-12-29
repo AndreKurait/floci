@@ -1923,7 +1923,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         S3ObjectEncryption encryption = capturedEncryption != null ? capturedEncryption
                 : body.encryption() != null ? body.encryption()
                 : S3ObjectEncryption.resolve(bucket.getEncryptionConfiguration(),
-                        normalizedServerSideEncryption, effectiveOptions.getSseKmsKeyId(), sseCustomerKey != null);
+                        requestedOf(bucket, normalizedServerSideEncryption), effectiveOptions.getSseKmsKeyId(),
+                        sseCustomerKey != null);
         checkWritePreconditions(bucketName, key, effectiveOptions.getIfMatch(), effectiveOptions.getIfNoneMatch());
 
         byte[] data = body instanceof BytesBody bytes ? bytes.data() : null;
@@ -2179,8 +2180,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                                                 String bucketName, String key, PutObjectOptions options) {
         return stageEncryptedObject(plaintext, file, bucket, bucketName, key, options,
                 S3ObjectEncryption.resolve(bucket.getEncryptionConfiguration(),
-                        normalizeServerSideEncryption(options.getServerSideEncryption()), options.getSseKmsKeyId(),
-                        options.getSseCustomerKey() != null));
+                        requestedOf(bucket, normalizeServerSideEncryption(options.getServerSideEncryption())),
+                        options.getSseKmsKeyId(), options.getSseCustomerKey() != null));
+    }
+
+    /**
+     * {@code serverSideEncryption}, the one a write into {@code bucket} asks for; null for a file of an S3 Tables
+     * table, which has the encryption of its table whatever the write asks for: "For S3 Tables, the default value is
+     * (SSE-S3) (AES256) and it can't be changed"
+     * (https://docs.aws.amazon.com/AmazonS3/latest/developerguide/developing-s3-tables-APIs.html).
+     */
+    private String requestedOf(Bucket bucket, String serverSideEncryption) {
+        return serverSideEncryption != null && holdsAnotherServicesData(bucket.getName()) ? null : serverSideEncryption;
     }
 
     /**
@@ -3583,6 +3594,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public Optional<String> fixedAcl(String objectArn) {
         return conditionContexts == null ? Optional.empty() : conditionContexts.get()
                 .heldData(S3ObjectActions.forOperation("PutObject"), objectArn).map(held -> TABLE_FILE_ACL);
+    }
+
+    /**
+     * Whether another service keeps its data in the bucket, as S3 Tables keeps a table's in its warehouse
+     * ({@link IamConditionContextResolver#heldData}).
+     */
+    public boolean holdsAnotherServicesData(String bucketName) {
+        return conditionContexts != null && fixedAcl(S3ResourceArns.object(
+                AwsRegions.partitionFor(regionResolver.getDefaultRegion()), bucketName, "*")).isPresent();
     }
 
     /**
@@ -7479,9 +7499,10 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                     ownerAccount, acl, objectOptions.getGrantRead(), objectOptions.getGrantWrite(),
                     objectOptions.getGrantFullControl(), objectOptions.getGrantReadAcp(),
                     objectOptions.getGrantWriteAcp()));
-            String normalizedServerSideEncryption = normalizeServerSideEncryption(serverSideEncryption);
+            String sentServerSideEncryption = normalizeServerSideEncryption(serverSideEncryption);
             SseCustomerKey customerKey = validateSseCustomerKey(sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMd5);
-            rejectConflictingServerSideEncryption(normalizedServerSideEncryption, customerKey);
+            rejectConflictingServerSideEncryption(sentServerSideEncryption, customerKey);
+            String normalizedServerSideEncryption = requestedOf(destination, sentServerSideEncryption);
             rejectBlockedSseCustomerEncryption(destination, bucket, key, customerKey);
             S3ObjectEncryption encryption = S3ObjectEncryption.resolve(destination.getEncryptionConfiguration(),
                     normalizedServerSideEncryption, sseKmsKeyId, customerKey != null);
@@ -8517,7 +8538,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         String algorithm;
         try {
-            algorithm = normalizeServerSideEncryption(serverSideEncryption);
+            algorithm = requestedOf(bucket.get(), normalizeServerSideEncryption(serverSideEncryption));
         } catch (AwsException ignored) {
             // The write refuses the encryption itself.
             return null;
@@ -8533,18 +8554,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     /**
      * The body of the request S3 sends KMS for {@code key}: the encryption context the generated table gives
      * ({@link IamAuthorizedActions.ForwardedContext}), one pair holding the ARN of the object {@code key} encrypts or
-     * of its bucket, as the object uses an S3 Bucket Key or not, after the pairs its write provided where the table
-     * says S3 sends them; null where the table gives none. A provided pair whose key is S3's own in another case is
-     * left out: a condition key is read without regard to case, and S3's pair is the one it appends.
+     * of its bucket, as the object uses an S3 Bucket Key or not, or, for another service's data, its place in that
+     * service's resource ({@link S3KmsEncryption#contextArn}), after the pairs its write provided where the table says
+     * S3 sends them; null where the table gives none. A provided pair whose key is S3's own in another case is left
+     * out: a condition key is read without regard to case, and S3's pair is the one it appends.
      */
     public ObjectNode forwardedKmsRequest(IamAuthorizedActions.ForwardedContext context, NamedKmsKey key) {
         if (context == null) {
             return null;
         }
-        String partition = bucketPartition(key.bucket());
-        String arn = "object".equals(context.arn(key.bucketKey()))
-                ? S3ResourceArns.object(partition, key.bucket(), key.key())
-                : S3ResourceArns.bucket(partition, key.bucket());
+        String arn = S3KmsEncryption.contextArn(conditionContexts == null ? null : conditionContexts.get(),
+                bucketPartition(key.bucket()), key.bucket(), key.key(),
+                !"object".equals(context.arn(key.bucketKey())));
         ObjectNode request = JsonNodeFactory.instance.objectNode();
         ObjectNode pairs = request.putObject(context.member());
         if (context.provided() && key.context() != null) {
@@ -13362,7 +13383,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         // selection, so a default the bucket takes meanwhile cannot leave a body staged under one encryption
         // stored as another.
         S3ObjectEncryption destinationEncryption = S3ObjectEncryption.resolve(destination.getEncryptionConfiguration(),
-                normalizedServerSideEncryption, effectiveOptions.getSseKmsKeyId(), destinationCustomerKey != null);
+                requestedOf(destination, normalizedServerSideEncryption), effectiveOptions.getSseKmsKeyId(),
+                destinationCustomerKey != null);
 
         boolean replaceMetadata = "REPLACE".equalsIgnoreCase(effectiveOptions.getMetadataDirective());
         Map<String, String> metadata = replaceMetadata ? new LinkedHashMap<>() : new LinkedHashMap<>(source.getMetadata());
