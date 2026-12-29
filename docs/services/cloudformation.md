@@ -883,6 +883,7 @@ A role the template gives to a resource of another service needs
 | `AWS::ECS::CapacityProvider` | `InfrastructureRoleArn` of its `ManagedInstancesProvider` | `ecs` |
 | `AWS::ECS::Service` | those of its `TaskDefinition`; `Role` and the infrastructure roles of its load balancers, volumes, hooks and TLS | `ecs-tasks`; `ecs` |
 | `AWS::ECS::TaskDefinition` | `TaskRoleArn`, `ExecutionRoleArn` | `ecs-tasks` |
+| `AWS::ECS::TaskSet` | those of its `TaskDefinition` | `ecs-tasks` |
 | `AWS::EFS::FileSystem` | `RoleArn` of its replication destinations | `elasticfilesystem` |
 | `AWS::EKS::Addon` | `ServiceAccountRoleArn`; the `RoleArn` of each of its `PodIdentityAssociations` | `eks` |
 | `AWS::EKS::Cluster` | `RoleArn`; `NodeRoleArn` of its `ComputeConfig` | `eks`; `ec2` |
@@ -915,8 +916,9 @@ A role the template gives to a resource of another service needs
 
 - These are the types whose
   [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists
-  `iam:PassRole` among the permissions of its create or update handler, and `AWS::EC2::LaunchTemplate`, whose role an
-  instance launched from it gets. A role is asked for whether or not Floci applies the property.
+  `iam:PassRole` among the permissions of its create or update handler, `AWS::EC2::LaunchTemplate`, whose role an
+  instance launched from it gets, and `AWS::ECS::TaskSet`, as `CreateTaskSet` needs it for the roles its tasks run with.
+  A role is asked for whether or not Floci applies the property.
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
 - An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A

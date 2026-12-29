@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -43,6 +45,22 @@ class CloudFormationTaskSetIamIntegrationTest extends CloudFormationEnforcementF
                 statement("Allow", "ecs:TagResource", arn)), tagged, "UPDATE_COMPLETE");
         assertUpdateRefused(caller(STACKS_ONLY, allow("ecs:UpdateTaskSet"),
                 statement("Allow", "ecs:UntagResource", service)), taskSet(name, ""), "ecs:UntagResource");
+        deleteStack(root);
+    }
+
+    /** The tasks of a set run with the roles of its task definition, so who makes the set passes them. */
+    @Test
+    void aTaskSetIsMadeOnlyByWhoMayPassTheRolesOfItsTasks() {
+        String name = "passed-" + suffix;
+        String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", name,
+                TRUST_EC2.replace("ec2.", "ecs-tasks."), policyOf(allow("s3:GetObject")));
+        String with = taskSet(name, "").replace("\"ContainerDefinitions\"",
+                "\"TaskRoleArn\": \"" + role + "\", \"ContainerDefinitions\"");
+        deploy("CreateStack", root, with.replaceFirst("(?s),\\s*\"Resource\": .*", "}}"), "CREATE_COMPLETE");
+
+        assertUpdateRefused(caller(STACKS_ONLY, allow("ecs:*")), with, "iam:PassRole on resource: " + role);
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("ecs:*"), statement("Allow", "iam:PassRole", role)), with,
+                "UPDATE_COMPLETE");
         deleteStack(root);
     }
 
