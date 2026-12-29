@@ -7,6 +7,7 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -39,12 +40,15 @@ public class BedrockAgentCoreHarnessInvokeController {
     private static final String SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id";
 
     private final BedrockAgentCoreHarnessService harnessService;
+    private final BedrockAgentCoreJwtAuthorizer jwtAuthorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
     public BedrockAgentCoreHarnessInvokeController(BedrockAgentCoreHarnessService harnessService,
+                                                   BedrockAgentCoreJwtAuthorizer jwtAuthorizer,
                                                    ObjectMapper objectMapper) {
         this.harnessService = harnessService;
+        this.jwtAuthorizer = jwtAuthorizer;
         this.objectMapper = objectMapper;
     }
 
@@ -62,7 +66,9 @@ public class BedrockAgentCoreHarnessInvokeController {
     public Response invokeHarness(@Context HttpHeaders headers,
                                   @QueryParam("harnessArn") String harnessArn,
                                   @QueryParam("qualifier") String harnessQualifier,
+                                  @Context ContainerRequestContext requestContext,
                                   String body) {
+        jwtAuthorizer.requireAdmitted(requestContext, harnessArn, harnessQualifier);
         ObjectNode request;
         try {
             JsonNode parsed = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");

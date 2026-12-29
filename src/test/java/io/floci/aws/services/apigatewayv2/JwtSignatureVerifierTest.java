@@ -118,6 +118,25 @@ class JwtSignatureVerifierTest {
         verifier.verify(token, issuer); // does not throw
     }
 
+    /** A caller configured with a discovery document's URL is told which issuer the document names. */
+    @Test
+    void aDiscoveryUrlsTokenIsVerifiedWithItsDocumentsKeys() throws Exception {
+        server.createContext("/.well-known/oauth-authorization-server/tenant", exchange -> respond(exchange,
+                "{\"issuer\":\"https://tenant.example\",\"jwks_uri\":\"" + issuer + "/jwks\"}"));
+        server.createContext("/nameless/.well-known/openid-configuration", exchange -> respond(exchange,
+                "{\"jwks_uri\":\"" + issuer + "/jwks\"}"));
+        String token = signToken("test-key-1", privateKey);
+        String metadata = issuer + "/.well-known/oauth-authorization-server/tenant";
+
+        assertEquals(Optional.of("https://tenant.example"), verifier.verifyByDiscoveryUrl(token, metadata));
+        assertEquals(Optional.of("https://tenant.example"), verifier.verifyByDiscoveryUrl(token, metadata));
+        assertEquals(Optional.empty(), verifier.verifyByDiscoveryUrl(token,
+                issuer + "/nameless/.well-known/openid-configuration"));
+        String altered = token.substring(0, token.lastIndexOf('.') + 1) + "AAAA";
+        assertThrows(JwtSignatureVerifier.JwtVerificationException.class,
+                () -> verifier.verifyByDiscoveryUrl(altered, metadata));
+    }
+
     @Test
     void signingKeyIsThePublishedKeyWithTheTokensKid() throws Exception {
         Optional<RSAPublicKey> key = verifier.signingKey(issuer, "test-key-1");

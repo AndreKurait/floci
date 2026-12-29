@@ -7656,7 +7656,7 @@ A bearer token invoking an AgentCore runtime or harness configured with a `custo
 left to that target, as the account and in the Region its ARN names: "An AgentCore Runtime can support
 either IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously". For a runtime,
 the authorizer is the one of the version the invocation's `qualifier` endpoint serves, the newest for
-`DEFAULT`. Floci does not validate the token against the authorizer's discovery URL. A bearer token on a
+`DEFAULT`. The [authorizer checks the token](bedrock-agentcore.md#inbound-auth). A bearer token on a
 target that takes SigV4 is refused as below.
 
 A path recognized by a service model under another HTTP method also requires credentials.
