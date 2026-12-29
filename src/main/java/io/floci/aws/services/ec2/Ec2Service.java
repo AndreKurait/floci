@@ -2100,6 +2100,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         runInstancesReplay.recoverPending(recovery -> RequestScopes.runAs(recovery.account(), recovery.region(),
                 () -> compensateRunInstances(recovery.region(), recovery.allocations())));
         migrateTagsToRegionKeys();
+        correctInterfaceOwners();
         dropSecondInterfaceRecords();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
@@ -2942,6 +2943,67 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * Names the right account on the interfaces that earlier versions stored for another account than the default one:
+     * they named the default account as the interface's owner, on the instance too, and as the owner of the instance it
+     * is attached to. An interface whose owner the records do not prove, and an instance that the named account has,
+     * are left as they are. Runs once at startup.
+     */
+    void correctInterfaceOwners() {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> entry
+                : entriesOfEveryAccount(networkInterfaces)) {
+            NetworkInterface ni = entry.value();
+            String region = regionOfKey(entry.key());
+            String owner = interfaceOwner(entry.accountId(), ni.getOwnerId(), region, ni.getNetworkInterfaceId(),
+                    ni.getSubnetId());
+            boolean renamed = !Objects.equals(owner, ni.getOwnerId());
+            NetworkInterfaceAttachment attachment = ni.getAttachment();
+            boolean hosted = attachment != null && attachment.getInstanceId() != null
+                    && attachment.getInstanceOwnerId() != null
+                    && !attachment.getInstanceOwnerId().equals(entry.accountId())
+                    && getForOwner(instances, attachment.getInstanceOwnerId(),
+                            key(region, attachment.getInstanceId())).isEmpty()
+                    && getForOwner(instances, entry.accountId(), key(region, attachment.getInstanceId())).isPresent();
+            ni.setOwnerId(owner);
+            if (hosted) {
+                attachment.setInstanceOwnerId(entry.accountId());
+            }
+            if (renamed || hosted) {
+                putForOwner(networkInterfaces, entry, ni);
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            boolean renamed = false;
+            for (InstanceNetworkInterface eni : nullToEmpty(entry.value().getNetworkInterfaces())) {
+                String owner = interfaceOwner(entry.accountId(), eni.getOwnerId(), regionOfKey(entry.key()),
+                        eni.getNetworkInterfaceId(), eni.getSubnetId());
+                renamed |= !Objects.equals(owner, eni.getOwnerId());
+                eni.setOwnerId(owner);
+            }
+            if (renamed) {
+                putForOwner(instances, entry, entry.value());
+            }
+        }
+    }
+
+    /**
+     * The owner of an interface that {@code holder} has a record of or has on an instance: {@code named}, unless that
+     * is the default account or one without a record of it, and {@link #provenInterfaceOwner} finds another. Only an
+     * interface nobody has a record of is {@code holder}'s for being on its instance, as one launched with it is.
+     */
+    private String interfaceOwner(String holder, String named, String region, String networkInterfaceId,
+                                  String subnetId) {
+        String interfaceKey = key(region, networkInterfaceId);
+        if (named == null || !(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)
+                || !defaultAccountId.equals(named) && aware.getForAccount(named, interfaceKey).isPresent()) {
+            return named;
+        }
+        if (aware.findAllAccountEntries(interfaceKey).isEmpty()) {
+            return getForOwner(subnets, holder, key(region, subnetId)).isPresent() ? holder : named;
+        }
+        return provenInterfaceOwner(region, networkInterfaceId, subnetId).orElse(named);
+    }
+
+    /**
      * Drops the records that earlier versions made of a lent interface in the account of the instance it was attached
      * to. By such a record that account could change the interface, lend it and attach it again as its own. The
      * owner's record stays, and one whose interface the owner no longer has is left alone. So are both where they name
@@ -2975,9 +3037,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The one account whose record of the interface no other account's record lends to it, or, where the records do
-     * not tell that, the only one of them that has the interface's subnet. Between two records a default subnet does
-     * not count: those of a Region once had the same IDs in every account, and one could be deleted with an interface
-     * in it.
+     * not tell that, the only one of them that has the interface's subnet. A record that has permissions is not taken
+     * for a lent one's, as a second record was made without any. Between two records a default subnet does not count:
+     * those of a Region once had the same IDs in every account, and one could be deleted with an interface in it. Nor
+     * does a subnet count against the default account's record, as another account can share it with that account.
      */
     private Optional<String> provenInterfaceOwner(String region, String networkInterfaceId, String subnetId) {
         if (!(networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware)) {
@@ -2985,17 +3048,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> records =
                 aware.findAllAccountEntries(key(region, networkInterfaceId));
-        List<String> owners = records.stream().map(AccountAwareStorageBackend.AccountEntry::accountId).distinct()
-                .filter(account -> records.stream().noneMatch(other -> !account.equals(other.accountId())
-                        && isLentTo(other.value(), region, account)))
-                .toList();
-        if (records.size() < 2 || owners.size() != 1) {
-            owners = owners.stream()
-                    .filter(account -> getForOwner(subnets, account, key(region, subnetId))
-                            .filter(subnet -> records.size() < 2 || !subnet.isDefaultForAz()).isPresent())
-                    .toList();
+        List<String> owners = records.stream()
+                .filter(record -> !record.value().getPermissions().isEmpty() || records.stream().noneMatch(other ->
+                        !record.accountId().equals(other.accountId())
+                                && isLentTo(other.value(), region, record.accountId())))
+                .map(AccountAwareStorageBackend.AccountEntry::accountId).distinct().toList();
+        if (records.size() > 1 && owners.size() == 1) {
+            return Optional.of(owners.getFirst());
         }
-        return owners.size() == 1 ? Optional.of(owners.getFirst()) : Optional.empty();
+        List<String> withSubnet = owners.stream()
+                .filter(account -> getForOwner(subnets, account, key(region, subnetId))
+                        .filter(subnet -> records.size() < 2 || !subnet.isDefaultForAz()).isPresent())
+                .toList();
+        boolean proven = withSubnet.size() == 1 && (records.size() < 2
+                || withSubnet.contains(defaultAccountId)
+                || records.stream().noneMatch(record -> defaultAccountId.equals(record.accountId())));
+        return proven ? Optional.of(withSubnet.getFirst()) : Optional.empty();
     }
 
     /**
