@@ -149,6 +149,20 @@ class IamConditionContextResolverTest {
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
     }
 
+    /** CloudWatch takes PutInsightRule as a Query request too, its rule's definition a JSON document in a parameter. */
+    @Test
+    void aFormParameterHoldingADocumentIsReadAtThePathInIt() {
+        Map<String, String> form = Map.of("Other", "{\"LogGroupNames\": [", "RuleDefinition", """
+                {"LogGroupNames": ["a", "b*"], "LogFormat": "JSON"}""");
+
+        assertEquals(List.of("a", "b*"),
+                IamConditionContextResolver.formValues(form, "RuleDefinition#LogGroupNames.*"));
+        assertEquals(List.of("JSON"), IamConditionContextResolver.formValues(form, "RuleDefinition#LogFormat"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "RuleDefinition#LogGroupARNs.*"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "Other#LogGroupNames.*"));
+        assertEquals(List.of(), IamConditionContextResolver.formValues(form, "Absent#LogGroupNames.*"));
+    }
+
     /** A path through a list of structures is read in each of its members, in order, each list as above. */
     @Test
     void aFormPathThroughAListOfStructuresIsReadInEachMember() {

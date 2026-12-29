@@ -6683,6 +6683,16 @@ floci populates:
   not override from its job definition. A vendored source, `tools/aws/sources/batch-condition-keys.json`, written by
   `tools/aws/fetch_batch_conditions.py`, pairs each key's row with the member of its name of the API reference's data
   types.
+- `cloudwatch:requestInsightRuleLogGroups` and `cloudwatch:requestInsightRuleLogGroupARNs`: the log groups the rule in a
+  `PutInsightRule` request's `RuleDefinition` names in `LogGroupNames`, and those it names in `LogGroupARNs`, "as written
+  in the rule definition", a wildcard included. A rule gives one of the lists, and the other's key has no value on it, so
+  `ForAllValues` on `requestInsightRuleLogGroups` alone allows a rule that names its log groups by ARN; a `Null` check on
+  the key beside it refuses that. `cloudwatch:requestManagedResourceARNs` is the `ResourceARN` of each of a
+  `PutManagedInsightRules` request's rules and of a `ListManagedInsightRules` request. The Service Reference does not
+  define the key of the ARNs, which the
+  [CloudWatch user guide](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/iam-cw-condition-keys-contributor.html)
+  gives beside the other; `tools/aws/fetch_cloudwatch_insight_rule_conditions.py` vendors both from that page. A stack's
+  `AWS::CloudWatch::InsightRule` is checked with the log groups its `RuleBody` names.
 - `events:source`, `events:detail-type`, `events:detail.service`, `events:detail.eventTypeCode` and
   `events:detail.userIdentity.principalId`: each literal string a `PutRule` request's event pattern gives the
   event's field of that name, and `events:TargetArn`: the `Arn` of each target a `PutTargets` request adds, not its

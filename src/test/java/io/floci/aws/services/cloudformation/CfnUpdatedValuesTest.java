@@ -97,6 +97,7 @@ class CfnUpdatedValuesTest {
             case "Listeners" -> "[{\"Protocol\": \"%s\"}]";
             case "Targets" -> "[{\"Arn\": \"arn:aws:sqs:us-east-1:000000000000:%s\"}]";
             case "EventPattern#" -> "{\"source\": [\"%s\"]}";
+            case "RuleDefinition#" -> "{\"LogGroupNames\": [\"%s\"], \"LogGroupARNs\": [\"%<s\"]}";
             case "taskDefinition" -> "\"arn:aws:ecs:us-east-1:000000000000:task-definition/a:%s\"";
             case "serviceConnectConfiguration.namespace" ->
                     "\"arn:aws:servicediscovery:us-east-1:000000000000:namespace/ns-%s\"";

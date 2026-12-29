@@ -2964,9 +2964,18 @@ public class IamConditionContextResolver {
      * {@code member}, the name the table gives, or a bare number. A path through a list of structures
      * ({@code Destinations.member.*.Destination.ToAddresses.member.*}) is read in each of its members, in order. A path
      * ending in {@link #COUNT_STEP} gives how many entries the list has, each a structure to its Query handler, and one
-     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none.
+     * ending in {@link #DISTINCT_STEP} how many different values, each nothing for none. The path after {@code #} is
+     * read in the JSON document each value before it holds, as in a JSON body ({@link #memberValues}).
      */
     static List<String> formValues(Map<String, String> form, String member) {
+        int document = member.indexOf('#');
+        if (document >= 0) {
+            List<String> found = new ArrayList<>();
+            for (String text : formValues(form, member.substring(0, document))) {
+                jsonValues(jsonDocument(text), member.substring(document + 1).split("\\."), 0, found, false);
+            }
+            return found;
+        }
         int nested = member.indexOf(".*.");
         if (nested >= 0) {
             // A list of structures: each of its members in order, read for the rest of the path under the prefix its

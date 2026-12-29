@@ -45,7 +45,9 @@ import java.util.stream.Stream;
 public final class CfnHandlerRequests {
 
     static final String RESOURCE_NAME = "aws/cfn-handler-requests.json";
-    private static final Set<String> PROJECT_CALLS = Set.of("codebuild:CreateProject", "codebuild:UpdateProject");
+    /** The calls whose requests have, of what their condition keys read, only what the template gives. */
+    private static final Set<String> TOLD_CALLS = Set.of("cloudwatch:PutInsightRule", "codebuild:CreateProject",
+            "codebuild:UpdateProject");
     private static final String LIST_MEMBER = "[]";
     /** What ends a member that a request sends a JSON document in, as text. */
     private static final String DOCUMENT_MEMBER = "#";
@@ -517,13 +519,13 @@ public final class CfnHandlerRequests {
     /**
      * The condition keys that a request for {@code call} does not have, as {@link IamPolicyEvaluator#OPEN_KEYS} names
      * them, because {@code given}, the template, has nothing for the {@code members} they read. They are told of a
-     * CodeBuild project alone, of which a policy may ask that a setting is there: "The policy enforces the VPC
-     * requirement when creating or updating projects."
+     * CodeBuild project, of which a policy may ask that a setting is there ("The policy enforces the VPC requirement
+     * when creating or updating projects."), and of a Contributor Insights rule, whose definition a template has whole.
      *
      * @param call the operation, or null where none is known
      */
     static List<String> leftOut(String call, Map<String, String> members, Function<String, JsonNode> given) {
-        if (call == null || !PROJECT_CALLS.contains(call)) {
+        if (call == null || !TOLD_CALLS.contains(call)) {
             return List.of();
         }
         ObjectNode body = JacksonConfig.jsonMapper().createObjectNode();

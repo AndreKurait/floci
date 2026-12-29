@@ -1516,6 +1516,8 @@ class CfnHandlerAccessTest {
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.environmentVariables/MODE.value | {"Name": "p", "Environment": {"EnvironmentVariables": [{"Name": "OTHER", "Value": "other"}, {"Name": "MODE", "Value": "%s"}]}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.image | {"Name": "p", "Environment": {"Image": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:secondarySources.location | {"Name": "p", "SecondarySources": [{"Location": "other"}, {"Location": "%s"}]}
+            AWS::CloudWatch::InsightRule | cloudwatch:PutInsightRule | cloudwatch:requestInsightRuleLogGroups | {"RuleName": "r", "RuleBody": "{\\"LogGroupNames\\": [\\"a\\", \\"%s\\"]}"}
+            AWS::CloudWatch::InsightRule | cloudwatch:PutInsightRule | cloudwatch:requestInsightRuleLogGroupARNs | {"RuleName": "r", "RuleBody": "{\\"LogGroupARNs\\": [\\"%s\\"]}"}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:serviceRole | {"Name": "p", "ServiceRole": "%s"}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:source.location | {"Name": "p", "Source": {"Type": "S3", "BuildSpec": "b", "Location": "%s"}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:vpcConfig.subnets | {"Name": "p", "VpcConfig": {"Subnets": ["other", "%s"]}}
@@ -1588,6 +1590,20 @@ class CfnHandlerAccessTest {
         String deny = statement("Allow", "codebuild:CreateProject") + "," + statement.formatted("Deny");
         assertRefused(() -> create(deny, type, "{" + given + "}"));
         assertDoesNotThrow(() -> create(deny, type, "{" + left + "}"));
+    }
+
+    /** A template has the whole definition of a rule, so one that names its log groups by ARN names none by name. */
+    @Test
+    void aRuleOfAStackHasTheKeyOfTheListItsDefinitionGivesAlone() {
+        String byName = """
+                {"Effect":"Allow","Action":"cloudwatch:PutInsightRule","Resource":"*",
+                 "Condition":{"ForAllValues:StringLike":{"cloudwatch:requestInsightRuleLogGroups":"app-*"},
+                   "Null":{"cloudwatch:requestInsightRuleLogGroups":"false"}}}""";
+        String type = "AWS::CloudWatch::InsightRule";
+        String rule = "{\"RuleName\": \"r\", \"RuleBody\": \"{\\\"%s\\\": [\\\"%s\\\"]}\"}";
+        assertDoesNotThrow(() -> create(byName, type, rule.formatted("LogGroupNames", "app-1")));
+        assertRefused(() -> create(byName, type, rule.formatted("LogGroupNames", "audit")));
+        assertRefused(() -> create(byName, type, rule.formatted("LogGroupARNs", "app-1")));
     }
 
     /** A switch the template leaves out is off, whether AWS's handler says so in its request or not. */

@@ -370,6 +370,12 @@ def test_a_counted_list_is_the_list():
     assert r.entry_members("source.buildspec.given()") == ["source.buildspec"]
 
 
+def test_a_document_is_given_by_the_property_a_page_says_is_it():
+    assert "RuleDefinition#" in r.members_read({"svc:Groups": ["RuleDefinition#Groups.*"]}, None)
+    needs = json.loads(r.OUTPUT.read_text())["types"]["AWS::CloudWatch::InsightRule"]["needs"]
+    assert needs["create"][0]["conditions"] == needs["update"][0]["changed"] == {"RuleDefinition#": "RuleBody"}
+
+
 @pytest.mark.parametrize("resource_type, member, given", [
     ("AWS::ElastiCache::ReplicationGroup", "NodeGroupConfiguration", "NodeGroupConfiguration"),
     ("AWS::ElastiCache::ReplicationGroup", "PreferredCacheClusterAZs[]", "PreferredCacheClusterAZs"),
