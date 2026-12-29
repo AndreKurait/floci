@@ -363,7 +363,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -607,6 +607,12 @@ identity-center-guide-fetch: ## Read what the IAM Identity Center User Guide say
 
 identity-center-guide-verify: ## Fail when the IAM Identity Center User Guide no longer says what src/main/resources/aws/identity-center-guide.json does (network)
 	$(PYTHON) tools/aws/fetch_identity_center_guide.py --verify
+
+cross-account-pass-role-fetch: ## Read what each API answers a role of another account passed to it, as AWS's evaluation suite and the published measurements record it, into src/main/resources/aws/cross-account-pass-role.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_cross_account_pass_role.py
+
+cross-account-pass-role-verify: ## Fail when AWS's evaluation suite or a published measurement no longer says what src/main/resources/aws/cross-account-pass-role.json does (network)
+	$(PYTHON) tools/aws/fetch_cross_account_pass_role.py --verify
 
 resource-policy-requirements-fetch: ## Read which resources' own policy must allow a request and which services' policies give nothing or only listed actions, as AWS's documentation says, into src/main/resources/aws/resource-policy-requirements.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_resource_policy_requirements.py
@@ -2280,6 +2286,14 @@ IDENTITY_CENTER_GUIDE_PATHS := src/main/resources/aws/identity-center-guide.json
 	tools/aws/fetch_secretsmanager_required_permissions.py tools/aws/fetch_sns_source_keys.py \
 	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt \
 	tools/aws/fetch_access_denied_forms.py src/main/resources/iam/managed-policy-documents.json
+# The fetcher reads a refusal for the operations and members the tables of passed roles and passed network connectors
+# give, the checks as the access denied forms fetcher reads them, and the codes and statuses from botocore's models, so
+# those are its sources too.
+CROSS_ACCOUNT_PASS_ROLE_PATHS := src/main/resources/aws/cross-account-pass-role.json \
+	tools/aws/fetch_cross_account_pass_role.py tools/aws/test_fetch_cross_account_pass_role.py \
+	src/main/resources/aws/iam-passed-roles.json src/main/resources/aws/iam-passed-network-connectors.json \
+	tools/aws/fetch_access_denied_forms.py tools/aws/vendored_sources.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/regen_partitions.py tools/aws/requirements.txt
 # The fetcher grants a resource type only where the request resources table gives it an ARN format, so that table is
 # its source too, and reads the actions a workspace policy gives through the documented routes, so are they.
 RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-requirements.json \
@@ -2434,6 +2448,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check slr-docs-verify "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; \
 	check slr-refusals-verify "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; \
 	check identity-center-guide-verify "$(IDENTITY_CENTER_GUIDE_PATHS)" "what the IAM Identity Center User Guide says of IAM"; \
+	check cross-account-pass-role-verify "$(CROSS_ACCOUNT_PASS_ROLE_PATHS)" "what each API answers a role of another account passed to it"; \
 	check lambda-source-refusals-verify "$(LAMBDA_SOURCE_REFUSALS_PATHS)" "the refusals of a Lambda event source AWS's evaluation suite records"; \
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
