@@ -548,20 +548,20 @@ final class RequestResourceMembers {
                     List.of());
         }
 
-        /** A documented owner account names only that account's resource. */
-        Resource withAccountOnly(boolean only) {
-            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
-                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, inItsAccount, unqualified, route, oneOf, elseAny,
-                    region, separated);
-        }
-
         /** This resource as one of the types given, read as it is otherwise. */
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
                     names, path, renames, signer, apis, accountOnly, catalog, used, described, inItsAccount,
                     unqualified, route, oneOf, elseAny, region, separated);
+        }
+
+        /** A documented owner account names only that account's resource. */
+        Resource withAccountOnly(boolean only) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, only, catalog, used, described, inItsAccount, unqualified, route, oneOf, elseAny,
+                    region, separated);
         }
 
         /** This resource, read for those APIs alone. */
@@ -577,17 +577,6 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, in, used, described, inItsAccount, unqualified, route, oneOf, elseAny,
-                    region, separated);
-        }
-
-        /**
-         * This resource, which its service acts on in the account and Region its ARN names, so an ARN of another
-         * account names it alone and never also the caller's resource of that name, or as it is.
-         */
-        Resource withInItsAccount(boolean itsOwn) {
-            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
-                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, itsOwn, unqualified, route, oneOf, elseAny,
                     region, separated);
         }
 
@@ -665,6 +654,17 @@ final class RequestResourceMembers {
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, catalog, used, described, inItsAccount, unqualified, route, oneOf,
                     elseAny, region, Map.copyOf(separators));
+        }
+
+        /**
+         * This resource, which its service acts on in the account and Region its ARN names, so an ARN of another
+         * account names it alone and never also the caller's resource of that name, or as it is.
+         */
+        Resource withInItsAccount(boolean itsOwn) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, itsOwn, unqualified, route, oneOf, elseAny,
+                    region, separated);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,

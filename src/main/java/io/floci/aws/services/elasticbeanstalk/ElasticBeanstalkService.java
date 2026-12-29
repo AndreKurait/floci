@@ -174,38 +174,6 @@ public class ElasticBeanstalkService implements Resettable {
         return app;
     }
 
-    /** Changes the parts of the lifecycle settings {@code changes} gives and answers all of them. */
-    public synchronized ResourceLifecycle updateResourceLifecycle(String region, String applicationName,
-                                                                  ResourceLifecycle changes) {
-        BeanstalkApplication app = requireApplication(region, applicationName);
-        ResourceLifecycle lifecycle = app.getResourceLifecycle() == null ? changes
-                : app.getResourceLifecycle().with(changes);
-        requireUsable(lifecycle);
-        app.setResourceLifecycle(lifecycle);
-        app.setDateUpdated(Instant.now());
-        applications.put(appKey(region, applicationName), app);
-        return lifecycle;
-    }
-
-    /**
-     * Refuses rules without the service role that deletes versions, a role that is no IAM role's ARN, and a rule that
-     * would keep nothing.
-     */
-    private static void requireUsable(ResourceLifecycle lifecycle) {
-        if (lifecycle == null) {
-            return;
-        }
-        if (!namesRole(lifecycle) && (lifecycle.serviceRole() != null || lifecycle.maxCount() != null
-                || lifecycle.maxAge() != null)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Parameter ServiceRole is invalid. Must be a valid IAM Role ARN.", 400);
-        }
-        if (keepsNothing(lifecycle.maxCount()) || keepsNothing(lifecycle.maxAge())) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxCount and MaxAgeInDays must be positive integers.", 400);
-        }
-    }
-
     private static boolean namesRole(ResourceLifecycle lifecycle) {
         String role = lifecycle.serviceRole();
         return role != null && AwsArnUtils.isArn(role) && AwsArnShapes.isIamRole(AwsArnUtils.parse(role));
@@ -213,10 +181,6 @@ public class ElasticBeanstalkService implements Resettable {
 
     private static boolean keepsNothing(ResourceLifecycle.Rule rule) {
         return rule != null && rule.limit() != null && rule.limit() < 1;
-    }
-
-    public String createStorageLocation(String region) {
-        return storage.createStorageLocation(region);
     }
 
     public synchronized void deleteApplication(String region, String name, boolean terminateEnvByForce) {
@@ -319,19 +283,6 @@ public class ElasticBeanstalkService implements Resettable {
                         && deleted.getSourceBundleKey().equals(version.getSourceBundleKey()));
     }
 
-    public Collection<BeanstalkApplicationVersion> describeApplicationVersions(String region,
-                                                                              String applicationName,
-                                                                              List<String> labels) {
-        return versions.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(region + "::"))
-                .map(Map.Entry::getValue)
-                .filter(version -> applicationName == null || applicationName.equals(version.getApplicationName()))
-                .filter(version -> labels == null || labels.isEmpty() || labels.contains(version.getVersionLabel()))
-                .sorted(Comparator.comparing(BeanstalkApplicationVersion::getApplicationName)
-                        .thenComparing(BeanstalkApplicationVersion::getVersionLabel))
-                .toList();
-    }
-
     public synchronized BeanstalkApplicationVersion updateApplicationVersion(String region, String applicationName,
                                                                              String versionLabel,
                                                                              String description) {
@@ -350,8 +301,46 @@ public class ElasticBeanstalkService implements Resettable {
         return version;
     }
 
-    public void deleteApplicationVersion(String region, String applicationName, String versionLabel) {
-        deleteApplicationVersion(region, applicationName, versionLabel, false);
+    /** The ARN of a version, which keeps none of its own. */
+    public String versionArn(String region, BeanstalkApplicationVersion version) {
+        return regionResolver.buildArn("elasticbeanstalk", region, ElasticBeanstalkResourceType.APPLICATION_VERSION
+                .resource(version.getApplicationName() + "/" + version.getVersionLabel()));
+    }
+
+    /** Changes the parts of the lifecycle settings {@code changes} gives and answers all of them. */
+    public synchronized ResourceLifecycle updateResourceLifecycle(String region, String applicationName,
+                                                                  ResourceLifecycle changes) {
+        BeanstalkApplication app = requireApplication(region, applicationName);
+        ResourceLifecycle lifecycle = app.getResourceLifecycle() == null ? changes
+                : app.getResourceLifecycle().with(changes);
+        requireUsable(lifecycle);
+        app.setResourceLifecycle(lifecycle);
+        app.setDateUpdated(Instant.now());
+        applications.put(appKey(region, applicationName), app);
+        return lifecycle;
+    }
+
+    /**
+     * Refuses rules without the service role that deletes versions, a role that is no IAM role's ARN, and a rule that
+     * would keep nothing.
+     */
+    private static void requireUsable(ResourceLifecycle lifecycle) {
+        if (lifecycle == null) {
+            return;
+        }
+        if (!namesRole(lifecycle) && (lifecycle.serviceRole() != null || lifecycle.maxCount() != null
+                || lifecycle.maxAge() != null)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Parameter ServiceRole is invalid. Must be a valid IAM Role ARN.", 400);
+        }
+        if (keepsNothing(lifecycle.maxCount()) || keepsNothing(lifecycle.maxAge())) {
+            throw new AwsException("InvalidParameterValue",
+                    "MaxCount and MaxAgeInDays must be positive integers.", 400);
+        }
+    }
+
+    public String createStorageLocation(String region) {
+        return storage.createStorageLocation(region);
     }
 
     /**
@@ -490,6 +479,23 @@ public class ElasticBeanstalkService implements Resettable {
                     + "/" + templateName + "' found.", 400);
         }
         return template;
+    }
+
+    public Collection<BeanstalkApplicationVersion> describeApplicationVersions(String region,
+                                                                              String applicationName,
+                                                                              List<String> labels) {
+        return versions.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::"))
+                .map(Map.Entry::getValue)
+                .filter(version -> applicationName == null || applicationName.equals(version.getApplicationName()))
+                .filter(version -> labels == null || labels.isEmpty() || labels.contains(version.getVersionLabel()))
+                .sorted(Comparator.comparing(BeanstalkApplicationVersion::getApplicationName)
+                        .thenComparing(BeanstalkApplicationVersion::getVersionLabel))
+                .toList();
+    }
+
+    public void deleteApplicationVersion(String region, String applicationName, String versionLabel) {
+        deleteApplicationVersion(region, applicationName, versionLabel, false);
     }
 
     /** The templates {@code names} of an application, or all it was given where there are none. */
@@ -910,12 +916,6 @@ public class ElasticBeanstalkService implements Resettable {
             case null, default -> Optional.empty();
         };
         return new LinkedHashMap<>(tags.orElse(Map.of()));
-    }
-
-    /** The ARN of a version, which keeps none of its own. */
-    public String versionArn(String region, BeanstalkApplicationVersion version) {
-        return regionResolver.buildArn("elasticbeanstalk", region, ElasticBeanstalkResourceType.APPLICATION_VERSION
-                .resource(version.getApplicationName() + "/" + version.getVersionLabel()));
     }
 
     /** The tags of the resource an ARN names, refused as AWS refuses an ARN it cannot tag or does not hold. */

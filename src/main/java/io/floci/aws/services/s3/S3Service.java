@@ -384,6 +384,12 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
+    record SignedPrincipalResourcePolicyEvaluation(
+            ResourcePolicyDecision decision,
+            String resourceOwnerAccountId
+    ) {
+    }
+
     private final StorageBackend<String, Bucket> bucketStore;
     private final StorageBackend<String, S3Object> objectStore;
     private final StorageBackend<String, ObjectAnnotation> annotationStore;
@@ -563,15 +569,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                      SqsService sqsService, SnsService snsService,
                      Instance<LambdaService> lambdaServiceProvider, EventBridgeService eventBridgeService,
                      Event<S3ObjectUpdatedEvent> s3UpdatedEvent, RegionResolver regionResolver,
-                     ObjectMapper objectMapper, IamService iamService, Clock clock) {
-        this(storageFactory, config, sqsService, snsService, lambdaServiceProvider,
-                eventBridgeService, s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null);
-    }
-
-    public S3Service(StorageFactory storageFactory, EmulatorConfig config,
-                     SqsService sqsService, SnsService snsService,
-                     Instance<LambdaService> lambdaServiceProvider, EventBridgeService eventBridgeService,
-                     Event<S3ObjectUpdatedEvent> s3UpdatedEvent, RegionResolver regionResolver,
                      ObjectMapper objectMapper, IamService iamService, S3KmsEncryption kmsEncryption) {
         this(storageFactory, config, sqsService, snsService, lambdaServiceProvider,
                 eventBridgeService, s3UpdatedEvent, regionResolver, objectMapper, iamService, Clock.systemUTC(), kmsEncryption);
@@ -585,6 +582,15 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     @Inject
     Instance<CloudFrontService> cloudFrontServiceInstance;
+
+    public S3Service(StorageFactory storageFactory, EmulatorConfig config,
+                     SqsService sqsService, SnsService snsService,
+                     Instance<LambdaService> lambdaServiceProvider, EventBridgeService eventBridgeService,
+                     Event<S3ObjectUpdatedEvent> s3UpdatedEvent, RegionResolver regionResolver,
+                     ObjectMapper objectMapper, IamService iamService, Clock clock) {
+        this(storageFactory, config, sqsService, snsService, lambdaServiceProvider,
+                eventBridgeService, s3UpdatedEvent, regionResolver, objectMapper, iamService, clock, null);
+    }
 
     @Inject
     public S3Service(StorageFactory storageFactory, EmulatorConfig config,
@@ -3238,12 +3244,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public static AwsException accessDeniedException(String bucketName, String key) {
         String resourcePath = key != null ? "/" + bucketName + "/" + key : "/" + bucketName;
         return new AwsException("AccessDenied", "Access Denied", 403, Map.of("Resource", resourcePath));
-    }
-
-    record SignedPrincipalResourcePolicyEvaluation(
-            ResourcePolicyDecision decision,
-            String resourceOwnerAccountId
-    ) {
     }
 
     SignedPrincipalResourcePolicyEvaluation signedPrincipalResourcePolicyDecision(

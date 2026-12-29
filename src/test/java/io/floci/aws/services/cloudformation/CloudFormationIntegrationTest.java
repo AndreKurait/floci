@@ -2407,6 +2407,15 @@ class CloudFormationIntegrationTest {
             .body(containsString("does not exist"));
     }
 
+    private ValidatableResponse readStackResources(String action, String stackArn) {
+        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action).formParam("StackName", stackArn);
+        if ("DescribeStackResource".equals(action)) {
+            request.formParam("LogicalResourceId", "MyBucket");
+        }
+        return request.when().post("/").then();
+    }
+
     @Test
     void describeDeletedStack_byArn_reportsItsDeletionTime() {
         String stackArn = createAndDeleteStack("deleted-deletion-time-stack",
@@ -2495,15 +2504,6 @@ class CloudFormationIntegrationTest {
         clock.advance(Duration.ofSeconds(31));
 
         assertThat(listStacksXml(null), not(containsString("<StackId>" + stackArn + "</StackId>")));
-    }
-
-    private ValidatableResponse readStackResources(String action, String stackArn) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action).formParam("StackName", stackArn);
-        if ("DescribeStackResource".equals(action)) {
-            request.formParam("LogicalResourceId", "MyBucket");
-        }
-        return request.when().post("/").then();
     }
 
     /** Returns the stack ID after deletion has removed the stack from lookups by name. */

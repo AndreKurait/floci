@@ -257,26 +257,6 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager, times(adopt ? 0 : 1)).createAndStart(any(), any(Consumer.class));
     }
 
-    /**
-     * A registry that takes the credential but also answers a request without it, as an image that ignores the
-     * authentication settings would, ends the wait at once and is not used.
-     */
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void aRegistryThatAnswersWithoutTheCredentialIsNotUsed(boolean adopt) {
-        configureStartup(adopt);
-        RegistryHttpClient registry = Mockito.mock(RegistryHttpClient.class);
-        Mockito.doReturn(registry).when(manager).httpClient();
-        when(registry.ready(any(Duration.class))).thenThrow(new IllegalStateException("answers without its credential"));
-        long started = System.nanoTime();
-
-        assertThrows(RuntimeException.class, manager::ensureStarted);
-
-        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5), "the wait for it ends at once");
-        assertFalse(manager.isStarted());
-        verify(registry, times(1)).ready(any(Duration.class));
-    }
-
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void interruptedStartupPreservesCancellationAndOwnedCleanup(boolean adopt) {
@@ -567,118 +547,6 @@ class EcrRegistryManagerTest {
 
         verify(backendNetworks).network("ecr", Optional.of("net-b"));
         verify(builder).withNetworkMode("net-b");
-    }
-
-    /**
-     * The registry authenticates every request with a password only this process holds: it is told so in its
-     * environment, and its htpasswd entry, which holds only the password's bcrypt hash, is copied in before it starts.
-     */
-    @Test
-    void theRegistryTakesOnlyACredentialThisProcessHolds() throws Exception {
-        ArgumentCaptor<Consumer<String>> beforeStart = ArgumentCaptor.forClass(Consumer.class);
-        when(lifecycleManager.createAndStart(any(), beforeStart.capture())).thenReturn(
-                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
-
-        manager.ensureStarted();
-
-        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
-        verify(builder).withEnv(env.capture());
-        assertTrue(env.getValue().containsAll(List.of("REGISTRY_AUTH=htpasswd",
-                "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd")), env.getValue().toString());
-        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
-        beforeStart.getValue().accept("container-id");
-        verify(dockerClient).copyArchiveToContainerCmd("container-id");
-        verify(copyArchive).withRemotePath("/");
-        String entry = htpasswdCopied();
-        String secret = secretOf(manager.httpClient().authorization().orElseThrow());
-        assertTrue(entry.startsWith("floci:$2y$"), entry);
-        assertFalse(entry.contains(secret), "the htpasswd entry holds the password itself");
-        assertTrue(OpenBSDBCrypt.checkPassword(entry.substring("floci:".length()).strip(), secret.toCharArray()));
-    }
-
-    @Test
-    void eachProcessMintsACredentialOfItsOwn() {
-        EcrRegistryManager other = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
-                containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver,
-                backendNetworks);
-
-        assertNotEquals(manager.httpClient().authorization(), other.httpClient().authorization());
-    }
-
-    /** A survivor's credential went with the process that minted it: it is given this one's before it is adopted. */
-    @Test
-    void aSurvivorIsGivenThisProcessesCredentialBeforeItIsAdopted() {
-        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
-        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
-        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
-                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
-
-        manager.ensureStarted();
-
-        InOrder order = Mockito.inOrder(lifecycleManager, dockerClient);
-        order.verify(lifecycleManager).stop(eq("0123456789abcdef"), anyInt());
-        order.verify(dockerClient).copyArchiveToContainerCmd("0123456789abcdef");
-        order.verify(lifecycleManager).adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK));
-        assertTrue(manager.isStarted());
-    }
-
-    /** A survivor that cannot be given this process's credential is never used: no request would authenticate. */
-    @Test
-    void aSurvivorThatCannotBeGivenTheCredentialIsNotAdopted() {
-        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
-        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
-        when(lifecycleManager.stop(anyString(), anyInt())).thenReturn(false);
-
-        assertThrows(RuntimeException.class, manager::ensureStarted);
-
-        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
-        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
-        assertFalse(manager.isStarted());
-    }
-
-    /** A survivor from before the registry authenticated is recreated with authentication, keeping its data. */
-    @Test
-    void aSurvivorThatDoesNotAuthenticateIsRecreated() {
-        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
-        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
-        InspectContainerCmd inspectContainer = Mockito.mock(InspectContainerCmd.class);
-        InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
-        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspectContainer);
-        when(inspectContainer.exec()).thenReturn(response);
-        when(response.getHostConfig()).thenReturn(new HostConfig().withInit(true));
-        when(response.getConfig()).thenReturn(new ContainerConfig().withEnv(new String[] {"REGISTRY_HTTP_RELATIVEURLS=true"}));
-        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
-                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
-
-        manager.ensureStarted();
-
-        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
-        verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
-        verify(builder).withNamedVolume(anyString(), eq("/var/lib/registry"));
-        assertTrue(manager.isStarted());
-    }
-
-    /** The htpasswd file of the tar copied into the registry, as text, after the directory it goes in. */
-    private String htpasswdCopied() throws IOException {
-        ArgumentCaptor<InputStream> tar = ArgumentCaptor.forClass(InputStream.class);
-        verify(copyArchive).withTarInputStream(tar.capture());
-        try (TarArchiveInputStream entries = new TarArchiveInputStream(tar.getValue())) {
-            TarArchiveEntry directory = entries.getNextEntry();
-            assertEquals("auth/", directory.getName());
-            assertTrue(directory.isDirectory());
-            TarArchiveEntry entry = entries.getNextEntry();
-            assertEquals("auth/htpasswd", entry.getName());
-            assertEquals(0444, entry.getMode() & 0777);
-            return new String(entries.readAllBytes(), StandardCharsets.UTF_8);
-        }
-    }
-
-    /** The password in a Basic {@code Authorization} value. */
-    private static String secretOf(String authorization) {
-        String pair = new String(Base64.getDecoder().decode(authorization.substring("Basic ".length())),
-                StandardCharsets.UTF_8);
-        assertTrue(pair.startsWith("floci:"), pair);
-        return pair.substring("floci:".length());
     }
 
     @Test
@@ -1099,6 +967,138 @@ class EcrRegistryManagerTest {
 
         verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
         verify(builder).withLoopbackPortBinding(eq(5000), anyInt());
+    }
+
+    /**
+     * The registry authenticates every request with a password only this process holds: it is told so in its
+     * environment, and its htpasswd entry, which holds only the password's bcrypt hash, is copied in before it starts.
+     */
+    @Test
+    void theRegistryTakesOnlyACredentialThisProcessHolds() throws Exception {
+        ArgumentCaptor<Consumer<String>> beforeStart = ArgumentCaptor.forClass(Consumer.class);
+        when(lifecycleManager.createAndStart(any(), beforeStart.capture())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder).withEnv(env.capture());
+        assertTrue(env.getValue().containsAll(List.of("REGISTRY_AUTH=htpasswd",
+                "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd")), env.getValue().toString());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        beforeStart.getValue().accept("container-id");
+        verify(dockerClient).copyArchiveToContainerCmd("container-id");
+        verify(copyArchive).withRemotePath("/");
+        String entry = htpasswdCopied();
+        String secret = secretOf(manager.httpClient().authorization().orElseThrow());
+        assertTrue(entry.startsWith("floci:$2y$"), entry);
+        assertFalse(entry.contains(secret), "the htpasswd entry holds the password itself");
+        assertTrue(OpenBSDBCrypt.checkPassword(entry.substring("floci:".length()).strip(), secret.toCharArray()));
+    }
+
+    @Test
+    void eachProcessMintsACredentialOfItsOwn() {
+        EcrRegistryManager other = new EcrRegistryManager(containerBuilder, lifecycleManager, logStreamer,
+                containerDetector, currentContainerNetworkResolver, portAllocator, config, regionResolver,
+                backendNetworks);
+
+        assertNotEquals(manager.httpClient().authorization(), other.httpClient().authorization());
+    }
+
+    /** A survivor's credential went with the process that minted it: it is given this one's before it is adopted. */
+    @Test
+    void aSurvivorIsGivenThisProcessesCredentialBeforeItIsAdopted() {
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK)))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("0123456789abcdef", Map.of()));
+
+        manager.ensureStarted();
+
+        InOrder order = Mockito.inOrder(lifecycleManager, dockerClient);
+        order.verify(lifecycleManager).stop(eq("0123456789abcdef"), anyInt());
+        order.verify(dockerClient).copyArchiveToContainerCmd("0123456789abcdef");
+        order.verify(lifecycleManager).adopt("0123456789abcdef", List.of(5000), Optional.of(BACKEND_NETWORK));
+        assertTrue(manager.isStarted());
+    }
+
+    /** A survivor that cannot be given this process's credential is never used: no request would authenticate. */
+    @Test
+    void aSurvivorThatCannotBeGivenTheCredentialIsNotAdopted() {
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        when(lifecycleManager.stop(anyString(), anyInt())).thenReturn(false);
+
+        assertThrows(RuntimeException.class, manager::ensureStarted);
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        assertFalse(manager.isStarted());
+    }
+
+    /** A survivor from before the registry authenticated is recreated with authentication, keeping its data. */
+    @Test
+    void aSurvivorThatDoesNotAuthenticateIsRecreated() {
+        Container survivor = loopbackSurvivorOn(BACKEND_NETWORK);
+        when(lifecycleManager.findByName(REGISTRY_NAME)).thenReturn(Optional.of(survivor));
+        InspectContainerCmd inspectContainer = Mockito.mock(InspectContainerCmd.class);
+        InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+        when(dockerClient.inspectContainerCmd(anyString())).thenReturn(inspectContainer);
+        when(inspectContainer.exec()).thenReturn(response);
+        when(response.getHostConfig()).thenReturn(new HostConfig().withInit(true));
+        when(response.getConfig()).thenReturn(new ContainerConfig().withEnv(new String[] {"REGISTRY_HTTP_RELATIVEURLS=true"}));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(lifecycleManager).stopAndRemove("0123456789abcdef", null);
+        verify(builder).withNamedVolume(anyString(), eq("/var/lib/registry"));
+        assertTrue(manager.isStarted());
+    }
+
+    /**
+     * A registry that takes the credential but also answers a request without it, as an image that ignores the
+     * authentication settings would, ends the wait at once and is not used.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRegistryThatAnswersWithoutTheCredentialIsNotUsed(boolean adopt) {
+        configureStartup(adopt);
+        RegistryHttpClient registry = Mockito.mock(RegistryHttpClient.class);
+        Mockito.doReturn(registry).when(manager).httpClient();
+        when(registry.ready(any(Duration.class))).thenThrow(new IllegalStateException("answers without its credential"));
+        long started = System.nanoTime();
+
+        assertThrows(RuntimeException.class, manager::ensureStarted);
+
+        assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5), "the wait for it ends at once");
+        assertFalse(manager.isStarted());
+        verify(registry, times(1)).ready(any(Duration.class));
+    }
+
+    /** The htpasswd file of the tar copied into the registry, as text, after the directory it goes in. */
+    private String htpasswdCopied() throws IOException {
+        ArgumentCaptor<InputStream> tar = ArgumentCaptor.forClass(InputStream.class);
+        verify(copyArchive).withTarInputStream(tar.capture());
+        try (TarArchiveInputStream entries = new TarArchiveInputStream(tar.getValue())) {
+            TarArchiveEntry directory = entries.getNextEntry();
+            assertEquals("auth/", directory.getName());
+            assertTrue(directory.isDirectory());
+            TarArchiveEntry entry = entries.getNextEntry();
+            assertEquals("auth/htpasswd", entry.getName());
+            assertEquals(0444, entry.getMode() & 0777);
+            return new String(entries.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The password in a Basic {@code Authorization} value. */
+    private static String secretOf(String authorization) {
+        String pair = new String(Base64.getDecoder().decode(authorization.substring("Basic ".length())),
+                StandardCharsets.UTF_8);
+        assertTrue(pair.startsWith("floci:"), pair);
+        return pair.substring("floci:".length());
     }
 
     @Test

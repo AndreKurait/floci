@@ -3909,6 +3909,66 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 .orElseThrow(() -> ApiGatewayErrors.notFound("Documentation part"));
     }
 
+    public PaginatedResult<DocumentationPart> getDocumentationParts(String region, String apiId, String type, String name,
+                                                        String path, String locationStatus, Integer limit,
+                                                        String position) {
+        getRestApi(region, apiId);
+        ObjectNode modeledRequest = JSON.createObjectNode().put("restApiId", apiId);
+        if (type != null) {
+            modeledRequest.put("type", type);
+        }
+        if (name != null) {
+            modeledRequest.put("nameQuery", name);
+        }
+        if (path != null) {
+            modeledRequest.put("path", path);
+        }
+        if (locationStatus != null) {
+            modeledRequest.put("locationStatus", locationStatus);
+        }
+        if (limit != null) {
+            modeledRequest.put("limit", limit);
+        }
+        if (position != null) {
+            modeledRequest.put("position", position);
+        }
+        ApiGatewayDocumentationRequestShapes.check("GetDocumentationParts", modeledRequest);
+        String prefix = region + "::" + apiId + "::";
+        List<DocumentationPart> parts = documentationPartStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(part -> type == null || type.equals(part.getLocation().get("type")))
+                .filter(part -> name == null || name.equals(part.getLocation().get("name")))
+                .filter(part -> path == null || path.equals(part.getLocation().get("path")))
+                .filter(part -> !"UNDOCUMENTED".equals(locationStatus))
+                .toList();
+
+        return pageById(parts, DocumentationPart::getId, limit, position);
+    }
+
+    public synchronized DocumentationPart updateDocumentationPart(String region, String apiId, String partId,
+                                                                   List<Map<String, String>> patchOperations) {
+        DocumentationPart part = getDocumentationPart(region, apiId, partId);
+        String properties = part.getProperties();
+        if (patchOperations != null) {
+            for (Map<String, String> operation : patchOperations) {
+                if (!"replace".equals(operation.get("op")) || !"/properties".equals(operation.get("path"))) {
+                    throw new AwsException("BadRequestException", "Unsupported documentation part patch operation", 400);
+                }
+                properties = documentationPartProperties(operation.get("value"));
+            }
+        }
+        DocumentationPart updated = new DocumentationPart();
+        updated.setId(part.getId());
+        updated.setLocation(part.getLocation());
+        updated.setProperties(properties);
+        documentationPartStore.putAllAtomically(Map.of(documentationPartKey(region, apiId, partId), updated));
+        return updated;
+    }
+
+    public synchronized void deleteDocumentationPart(String region, String apiId, String partId) {
+        getDocumentationPart(region, apiId, partId);
+        documentationPartStore.deleteAllAtomically(Set.of(documentationPartKey(region, apiId, partId)));
+    }
+
     public synchronized DocumentationVersion createDocumentationVersion(String region, String apiId,
                                                                          Map<String, Object> request) {
         ObjectNode modeled = request == null ? JSON.createObjectNode() : JSON.valueToTree(request);
@@ -4060,66 +4120,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         Optional<Deployment> result = scoped.isPresent() ? scoped : deploymentStore.getLegacyForAccount(account, key);
         return result.filter(deployment -> id.equals(deployment.id()))
                 .orElseThrow(() -> new AwsException("NotFoundException", "Invalid deployment identifier specified", 404));
-    }
-
-    public PaginatedResult<DocumentationPart> getDocumentationParts(String region, String apiId, String type, String name,
-                                                        String path, String locationStatus, Integer limit,
-                                                        String position) {
-        getRestApi(region, apiId);
-        ObjectNode modeledRequest = JSON.createObjectNode().put("restApiId", apiId);
-        if (type != null) {
-            modeledRequest.put("type", type);
-        }
-        if (name != null) {
-            modeledRequest.put("nameQuery", name);
-        }
-        if (path != null) {
-            modeledRequest.put("path", path);
-        }
-        if (locationStatus != null) {
-            modeledRequest.put("locationStatus", locationStatus);
-        }
-        if (limit != null) {
-            modeledRequest.put("limit", limit);
-        }
-        if (position != null) {
-            modeledRequest.put("position", position);
-        }
-        ApiGatewayDocumentationRequestShapes.check("GetDocumentationParts", modeledRequest);
-        String prefix = region + "::" + apiId + "::";
-        List<DocumentationPart> parts = documentationPartStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(part -> type == null || type.equals(part.getLocation().get("type")))
-                .filter(part -> name == null || name.equals(part.getLocation().get("name")))
-                .filter(part -> path == null || path.equals(part.getLocation().get("path")))
-                .filter(part -> !"UNDOCUMENTED".equals(locationStatus))
-                .toList();
-
-        return pageById(parts, DocumentationPart::getId, limit, position);
-    }
-
-    public synchronized DocumentationPart updateDocumentationPart(String region, String apiId, String partId,
-                                                                   List<Map<String, String>> patchOperations) {
-        DocumentationPart part = getDocumentationPart(region, apiId, partId);
-        String properties = part.getProperties();
-        if (patchOperations != null) {
-            for (Map<String, String> operation : patchOperations) {
-                if (!"replace".equals(operation.get("op")) || !"/properties".equals(operation.get("path"))) {
-                    throw new AwsException("BadRequestException", "Unsupported documentation part patch operation", 400);
-                }
-                properties = documentationPartProperties(operation.get("value"));
-            }
-        }
-        DocumentationPart updated = new DocumentationPart();
-        updated.setId(part.getId());
-        updated.setLocation(part.getLocation());
-        updated.setProperties(properties);
-        documentationPartStore.putAllAtomically(Map.of(documentationPartKey(region, apiId, partId), updated));
-        return updated;
-    }
-
-    public synchronized void deleteDocumentationPart(String region, String apiId, String partId) {
-        getDocumentationPart(region, apiId, partId);
-        documentationPartStore.deleteAllAtomically(Set.of(documentationPartKey(region, apiId, partId)));
     }
 
     /** The API that has the documentation part, which a stack knows by its id alone. */

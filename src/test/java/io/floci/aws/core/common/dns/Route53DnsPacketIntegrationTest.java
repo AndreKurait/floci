@@ -289,6 +289,32 @@ class Route53DnsPacketIntegrationTest {
         }
     }
 
+    @Test
+    void apiChangesAndDeletesReachAuthoritativeTxtDespiteAwsEndpointSpoofing() throws Exception {
+        String name = uniqueName() + ".amazonaws.com";
+        String id = createZone(name);
+        String endpoint = "version." + name;
+        for (String value : List.of("first", "second")) {
+            given().contentType("application/xml").body("""
+                    <ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
+                      <ChangeBatch><Changes><Change><Action>UPSERT</Action><ResourceRecordSet>
+                        <Name>%s</Name><Type>TXT</Type><TTL>17</TTL>
+                        <ResourceRecords><ResourceRecord><Value>"%s"</Value></ResourceRecord></ResourceRecords>
+                      </ResourceRecordSet></Change></Changes></ChangeBatch>
+                    </ChangeResourceRecordSetsRequest>
+                    """.formatted(endpoint, value))
+                    .post("/2013-04-01/hostedzone/" + id + "/rrset").then().statusCode(200);
+            byte[] request = DnsTestQuery.query(endpoint, 16, 0x1234);
+            byte[] response = query(request);
+            assertHeader(response, 0, true, 1, 0);
+            assertEquals(17, ByteBuffer.wrap(response).getInt(request.length + 6));
+            assertArrayEquals(new TxtRecord("\"" + value + "\"").data(),
+                    Arrays.copyOfRange(response, request.length + 12, response.length));
+        }
+        change(id, "DELETE", record(endpoint, "TXT", 17, "\"second\""));
+        assertNegative(query(DnsTestQuery.query(endpoint, 16, 0x1234)), name, 3, 900);
+    }
+
     @ParameterizedTest
     @CsvSource({"TXT,16,\"first\",\"second\"", "A,1,192.0.2.10,192.0.2.11", "AAAA,28,2001:db8::10,2001:db8::11"})
     void apiChangesAndDeletesReachOrdinaryAuthoritativeRecordsWithAwsEndpointSpoofing(
@@ -1022,32 +1048,6 @@ class Route53DnsPacketIntegrationTest {
     }
     private static byte[] request(String name, int type) {
         return DnsTestQuery.query(name, type, 0x1234);
-    }
-
-    @Test
-    void apiChangesAndDeletesReachAuthoritativeTxtDespiteAwsEndpointSpoofing() throws Exception {
-        String name = uniqueName() + ".amazonaws.com";
-        String id = createZone(name);
-        String endpoint = "version." + name;
-        for (String value : List.of("first", "second")) {
-            given().contentType("application/xml").body("""
-                    <ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
-                      <ChangeBatch><Changes><Change><Action>UPSERT</Action><ResourceRecordSet>
-                        <Name>%s</Name><Type>TXT</Type><TTL>17</TTL>
-                        <ResourceRecords><ResourceRecord><Value>"%s"</Value></ResourceRecord></ResourceRecords>
-                      </ResourceRecordSet></Change></Changes></ChangeBatch>
-                    </ChangeResourceRecordSetsRequest>
-                    """.formatted(endpoint, value))
-                    .post("/2013-04-01/hostedzone/" + id + "/rrset").then().statusCode(200);
-            byte[] request = DnsTestQuery.query(endpoint, 16, 0x1234);
-            byte[] response = query(request);
-            assertHeader(response, 0, true, 1, 0);
-            assertEquals(17, ByteBuffer.wrap(response).getInt(request.length + 6));
-            assertArrayEquals(new TxtRecord("\"" + value + "\"").data(),
-                    Arrays.copyOfRange(response, request.length + 12, response.length));
-        }
-        change(id, "DELETE", record(endpoint, "TXT", 17, "\"second\""));
-        assertNegative(query(DnsTestQuery.query(endpoint, 16, 0x1234)), name, 3, 900);
     }
 
     @Test

@@ -1513,7 +1513,7 @@ final class CfnProvisionerFixture {
             return this;
         }
 
-    
+
 
         public Builder iam(IamService v) {
             this.iamService = v;
@@ -1672,11 +1672,6 @@ final class CfnProvisionerFixture {
 
         public Builder scheduler(SchedulerService v) {
             this.schedulerService = v;
-            return this;
-        }
-
-        public Builder ssoAdmin(SsoAdminService v) {
-            this.ssoAdminService = v;
             return this;
         }
 
@@ -1852,6 +1847,11 @@ final class CfnProvisionerFixture {
 
         public Builder dsql(DsqlService v) {
             this.dsqlService = v;
+            return this;
+        }
+
+        public Builder ssoAdmin(SsoAdminService v) {
+            this.ssoAdminService = v;
             return this;
         }
 

@@ -542,6 +542,46 @@ public class TlsProxyServer {
         }
     }
 
+    private synchronized void configureEndpointNames() {
+        if (endpointNamesConfigured) {
+            return;
+        }
+        endpointHosts.addAll(TlsConfigSource.defaultEndpointHostnames());
+        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config, suffixSources));
+        suffixes.add("localhost");
+        try {
+            String baseHost = URI.create(config.baseUrl()).getHost();
+            if (baseHost != null) {
+                suffixes.add(baseHost);
+            }
+        } catch (IllegalArgumentException e) {
+            LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
+        }
+        config.docker().hostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
+        for (TlsHostnameContributor contributor : TlsHostnameContributor.discover()) {
+            contributor.endpointHosts(configLookup).stream().map(TlsProxyServer::normalizeHost)
+                    .forEach(endpointHosts::add);
+        }
+        suffixes.stream().map(TlsProxyServer::normalizeHost).filter(suffix -> !suffix.isEmpty())
+                .forEach(endpointSuffixes::add);
+        endpointHosts.addAll(endpointSuffixes);
+        endpointNamesConfigured = true;
+    }
+
+    private static String normalizeHost(String host) {
+        String name = host.strip().toLowerCase(Locale.ROOT);
+        return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+    }
+
+    public Future<Integer> boundAwsHttpsPort() {
+        if (awsHttpsBind == null) {
+            return Future.failedFuture("TLS proxy did not attempt a separate AWS-HTTPS bind (tls.enabled="
+                    + config.tls().enabled() + ", tls.https-port=" + config.tls().httpsPort()
+                    + ", public port=" + config.port() + ")");
+        }
+        return awsHttpsBind.map(NetServer::actualPort);
+    }
+
     private NetServer newServer(int listenPort, int bindPort) {
         NetServer server = vertx.createNetServer(new NetServerOptions().setHost(host).setPort(bindPort));
         server.connectHandler(buildConnectHandler(listenPort));
@@ -948,61 +988,6 @@ public class TlsProxyServer {
         shutdownBegun = true;
     }
 
-    @PreDestroy
-    void stop() {
-        stopped.set(true);
-        connections.values().forEach(ProxyConnection::close);
-        localApiUri = null;
-        sharedTlsRoutes.clear();
-        for (NetServer server : proxyServers) {
-            server.close();
-        }
-        if (client != null) {
-            client.close();
-        }
-        LOG.info("TLS proxy: stopped");
-    }
-
-    private synchronized void configureEndpointNames() {
-        if (endpointNamesConfigured) {
-            return;
-        }
-        endpointHosts.addAll(TlsConfigSource.defaultEndpointHostnames());
-        Set<String> suffixes = new LinkedHashSet<>(EmbeddedDnsServer.emulatorSuffixes(config, suffixSources));
-        suffixes.add("localhost");
-        try {
-            String baseHost = URI.create(config.baseUrl()).getHost();
-            if (baseHost != null) {
-                suffixes.add(baseHost);
-            }
-        } catch (IllegalArgumentException e) {
-            LOG.debugv(e, "TLS proxy: cannot read the hostname from floci.base-url");
-        }
-        config.docker().hostOverride().map(TlsProxyServer::normalizeHost).ifPresent(endpointHosts::add);
-        for (TlsHostnameContributor contributor : TlsHostnameContributor.discover()) {
-            contributor.endpointHosts(configLookup).stream().map(TlsProxyServer::normalizeHost)
-                    .forEach(endpointHosts::add);
-        }
-        suffixes.stream().map(TlsProxyServer::normalizeHost).filter(suffix -> !suffix.isEmpty())
-                .forEach(endpointSuffixes::add);
-        endpointHosts.addAll(endpointSuffixes);
-        endpointNamesConfigured = true;
-    }
-
-    private static String normalizeHost(String host) {
-        String name = host.strip().toLowerCase(Locale.ROOT);
-        return name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
-    }
-
-    public Future<Integer> boundAwsHttpsPort() {
-        if (awsHttpsBind == null) {
-            return Future.failedFuture("TLS proxy did not attempt a separate AWS-HTTPS bind (tls.enabled="
-                    + config.tls().enabled() + ", tls.https-port=" + config.tls().httpsPort()
-                    + ", public port=" + config.port() + ")");
-        }
-        return awsHttpsBind.map(NetServer::actualPort);
-    }
-
     /**
      * The route for a connection on {@code listenPort}: the routes that claim names there, asked in turn. Null when
      * none can claim it by name.
@@ -1180,6 +1165,21 @@ public class TlsProxyServer {
                 backSocket.close();
             }
         }
+    }
+
+    @PreDestroy
+    void stop() {
+        stopped.set(true);
+        connections.values().forEach(ProxyConnection::close);
+        localApiUri = null;
+        sharedTlsRoutes.clear();
+        for (NetServer server : proxyServers) {
+            server.close();
+        }
+        if (client != null) {
+            client.close();
+        }
+        LOG.info("TLS proxy: stopped");
     }
 
     private void readServerNameFirst(NetSocket frontSocket, int listenPort) {

@@ -628,33 +628,6 @@ public class AutoScalingQueryHandler {
                 .end("CreateOrUpdateTagsResponse").build());
     }
 
-    private Response handleEnableMetricsCollection(MultivaluedMap<String, String> p, String region) {
-        service.enableMetricsCollection(region, p.getFirst("AutoScalingGroupName"),
-                memberList(p, "Metrics"), p.getFirst("Granularity"));
-        return ok(new XmlBuilder()
-                .start("EnableMetricsCollectionResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("EnableMetricsCollectionResponse").build());
-    }
-
-    private Response handleDisableMetricsCollection(MultivaluedMap<String, String> p, String region) {
-        service.disableMetricsCollection(region, p.getFirst("AutoScalingGroupName"), memberList(p, "Metrics"));
-        return ok(new XmlBuilder()
-                .start("DisableMetricsCollectionResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DisableMetricsCollectionResponse").build());
-    }
-
-    private Response handleDeleteTags(MultivaluedMap<String, String> p, String region) {
-        for (TagRequest tag : parseTagRequests(p)) {
-            service.deleteTags(region, tag.resourceId(), tag.resourceType(), List.of(tag.key()));
-        }
-        return ok(new XmlBuilder()
-                .start("DeleteTagsResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DeleteTagsResponse").build());
-    }
-
     private List<Map.Entry<String, List<String>>> parseFilters(MultivaluedMap<String, String> p) {
         List<Map.Entry<String, List<String>>> filters = new ArrayList<>();
         for (int i = 1; ; i++) {
@@ -702,6 +675,33 @@ public class AutoScalingQueryHandler {
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeTagsResponse");
         return ok(xml.build());
+    }
+
+    private Response handleEnableMetricsCollection(MultivaluedMap<String, String> p, String region) {
+        service.enableMetricsCollection(region, p.getFirst("AutoScalingGroupName"),
+                memberList(p, "Metrics"), p.getFirst("Granularity"));
+        return ok(new XmlBuilder()
+                .start("EnableMetricsCollectionResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("EnableMetricsCollectionResponse").build());
+    }
+
+    private Response handleDisableMetricsCollection(MultivaluedMap<String, String> p, String region) {
+        service.disableMetricsCollection(region, p.getFirst("AutoScalingGroupName"), memberList(p, "Metrics"));
+        return ok(new XmlBuilder()
+                .start("DisableMetricsCollectionResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DisableMetricsCollectionResponse").build());
+    }
+
+    private Response handleDeleteTags(MultivaluedMap<String, String> p, String region) {
+        for (TagRequest tag : parseTagRequests(p)) {
+            service.deleteTags(region, tag.resourceId(), tag.resourceType(), List.of(tag.key()));
+        }
+        return ok(new XmlBuilder()
+                .start("DeleteTagsResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DeleteTagsResponse").build());
     }
 
     // ── Instances ─────────────────────────────────────────────────────────────
@@ -1242,51 +1242,6 @@ public class AutoScalingQueryHandler {
     }
 
     // ── Notification configurations ────────────────────────────────────────────
-
-    private Response handlePutNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
-        AutoScalingRequestShapes.check("PutNotificationConfiguration", p);
-        service.putNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
-                p.getFirst("TopicARN"), memberList(p, "NotificationTypes"));
-        return ok(new XmlBuilder()
-                .start("PutNotificationConfigurationResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("PutNotificationConfigurationResponse").build());
-    }
-
-    private Response handleDeleteNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
-        AutoScalingRequestShapes.check("DeleteNotificationConfiguration", p);
-        service.deleteNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
-                p.getFirst("TopicARN"));
-        return ok(new XmlBuilder()
-                .start("DeleteNotificationConfigurationResponse", NS)
-                  .raw(AwsQueryResponse.responseMetadata())
-                .end("DeleteNotificationConfigurationResponse").build());
-    }
-
-    private Response handleDescribeNotificationConfigurations(MultivaluedMap<String, String> p, String region) {
-        AutoScalingRequestShapes.check("DescribeNotificationConfigurations", p);
-        PaginatedResult<NotificationConfiguration> page = service.describeNotificationConfigurations(region,
-                memberList(p, "AutoScalingGroupNames"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
-        XmlBuilder xml = new XmlBuilder()
-                .start("DescribeNotificationConfigurationsResponse", NS)
-                  .start("DescribeNotificationConfigurationsResult")
-                    .start("NotificationConfigurations");
-        for (NotificationConfiguration configuration : page.items()) {
-            xml.start("member")
-               .elem("AutoScalingGroupName", configuration.getAutoScalingGroupName())
-               .elem("TopicARN", configuration.getTopicArn())
-               .elem("NotificationType", configuration.getNotificationType())
-               .end("member");
-        }
-        xml.end("NotificationConfigurations");
-        if (page.nextToken() != null) {
-            xml.elem("NextToken", page.nextToken());
-        }
-        xml.end("DescribeNotificationConfigurationsResult")
-           .raw(AwsQueryResponse.responseMetadata())
-           .end("DescribeNotificationConfigurationsResponse");
-        return ok(xml.build());
-    }
 
     private Response handleCompleteLifecycleAction(MultivaluedMap<String, String> p, String region) {
         service.completeLifecycleAction(region,
@@ -1857,6 +1812,51 @@ public class AutoScalingQueryHandler {
             xml.elem("member", type);
         }
         return xml.build();
+    }
+
+    private Response handlePutNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("PutNotificationConfiguration", p);
+        service.putNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
+                p.getFirst("TopicARN"), memberList(p, "NotificationTypes"));
+        return ok(new XmlBuilder()
+                .start("PutNotificationConfigurationResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("PutNotificationConfigurationResponse").build());
+    }
+
+    private Response handleDeleteNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("DeleteNotificationConfiguration", p);
+        service.deleteNotificationConfiguration(region, p.getFirst("AutoScalingGroupName"),
+                p.getFirst("TopicARN"));
+        return ok(new XmlBuilder()
+                .start("DeleteNotificationConfigurationResponse", NS)
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DeleteNotificationConfigurationResponse").build());
+    }
+
+    private Response handleDescribeNotificationConfigurations(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("DescribeNotificationConfigurations", p);
+        PaginatedResult<NotificationConfiguration> page = service.describeNotificationConfigurations(region,
+                memberList(p, "AutoScalingGroupNames"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeNotificationConfigurationsResponse", NS)
+                  .start("DescribeNotificationConfigurationsResult")
+                    .start("NotificationConfigurations");
+        for (NotificationConfiguration configuration : page.items()) {
+            xml.start("member")
+               .elem("AutoScalingGroupName", configuration.getAutoScalingGroupName())
+               .elem("TopicARN", configuration.getTopicArn())
+               .elem("NotificationType", configuration.getNotificationType())
+               .end("member");
+        }
+        xml.end("NotificationConfigurations");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        xml.end("DescribeNotificationConfigurationsResult")
+           .raw(AwsQueryResponse.responseMetadata())
+           .end("DescribeNotificationConfigurationsResponse");
+        return ok(xml.build());
     }
 
     private Response handleDescribeScalingProcessTypes() {

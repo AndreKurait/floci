@@ -2470,6 +2470,22 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
                         + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
     }
 
+    public EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId,
+                                                                 String policy, String region) {
+        return startLifecyclePolicyPreview(name, registryId, policy, region, Instant.now());
+    }
+
+    EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId, String policy,
+                                                          String region, Instant now) {
+        return previews.start(name, registryId, policy, region, now);
+    }
+
+    public EcrLifecyclePreviews.View getLifecyclePolicyPreview(String name, String registryId,
+                                                               List<ImageIdentifier> ids, String tagStatus,
+                                                               Integer maxResults, String token, String region) {
+        return previews.get(name, registryId, ids, tagStatus, maxResults, token, region);
+    }
+
     static AwsException invalidPreviewNextToken() {
         return new AwsException("InvalidParameterException",
                 "Invalid parameter at 'NextToken' failed to satisfy constraint: 'Invalid next token provided'", 400);
@@ -3003,22 +3019,6 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             }
             return preview;
         }
-    }
-
-    public EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId,
-                                                                 String policy, String region) {
-        return startLifecyclePolicyPreview(name, registryId, policy, region, Instant.now());
-    }
-
-    EcrLifecyclePreviews.View startLifecyclePolicyPreview(String name, String registryId, String policy,
-                                                          String region, Instant now) {
-        return previews.start(name, registryId, policy, region, now);
-    }
-
-    public EcrLifecyclePreviews.View getLifecyclePolicyPreview(String name, String registryId,
-                                                               List<ImageIdentifier> ids, String tagStatus,
-                                                               Integer maxResults, String token, String region) {
-        return previews.get(name, registryId, ids, tagStatus, maxResults, token, region);
     }
 
     private Repository currentRepository(Repository captured, String region, boolean physical) {

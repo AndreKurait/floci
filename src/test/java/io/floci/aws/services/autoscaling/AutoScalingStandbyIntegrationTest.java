@@ -280,22 +280,6 @@ class AutoScalingStandbyIntegrationTest {
         }
     }
 
-    private static List<String> classicInstances(String loadBalancer) {
-        return given().header("Authorization", ELB_AUTH).formParam("Action", "DescribeLoadBalancers")
-                .formParam("Version", "2012-06-01").formParam("LoadBalancerNames.member.1", loadBalancer)
-                .post("/").then().statusCode(200).extract().xmlPath()
-                .getList("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancerDescriptions"
-                        + ".member.Instances.member.InstanceId", String.class);
-    }
-
-    private static String activity(String group, String activityId, String field) {
-        return given().header("Authorization", AUTH).formParam("Action", "DescribeScalingActivities")
-                .formParam("AutoScalingGroupName", group)
-                .post("/").then().statusCode(200).extract().xmlPath()
-                .getString("DescribeScalingActivitiesResponse.DescribeScalingActivitiesResult.Activities.member"
-                        + ".find { it.ActivityId == '" + activityId + "' }." + field);
-    }
-
     private interface Cleanup extends AutoCloseable {
         @Override
         void close();
@@ -304,17 +288,6 @@ class AutoScalingStandbyIntegrationTest {
     private static AutoScalingGroup group(AutoScalingClient client, String name) {
         return client.describeAutoScalingGroups(r -> r.autoScalingGroupNames(name)).autoScalingGroups().getFirst();
     }
-    private static XmlPath group(String name) {
-        return given().header("Authorization", AUTH).formParam("Action", "DescribeAutoScalingGroups")
-                .formParam("AutoScalingGroupNames.member.1", name)
-                .post("/").then().statusCode(200).extract().xmlPath();
-    }
-
-    private static String member(XmlPath group, String instanceId, String field) {
-        return group.getString(GROUP_PATH + ".Instances.member.find { it.InstanceId == '" + instanceId + "' }."
-                + field);
-    }
-
 
     @Test
     void errorsUseTheQueryErrorShape() {
@@ -331,5 +304,32 @@ class AutoScalingStandbyIntegrationTest {
                 .post("/").then().statusCode(400).extract().xmlPath();
         assertEquals("1 validation error detected: Value null at 'shouldDecrementDesiredCapacity' failed to"
                 + " satisfy constraint: Member must not be null", noDecrement.getString("ErrorResponse.Error.Message"));
+    }
+
+    private static XmlPath group(String name) {
+        return given().header("Authorization", AUTH).formParam("Action", "DescribeAutoScalingGroups")
+                .formParam("AutoScalingGroupNames.member.1", name)
+                .post("/").then().statusCode(200).extract().xmlPath();
+    }
+
+    private static String member(XmlPath group, String instanceId, String field) {
+        return group.getString(GROUP_PATH + ".Instances.member.find { it.InstanceId == '" + instanceId + "' }."
+                + field);
+    }
+
+    private static List<String> classicInstances(String loadBalancer) {
+        return given().header("Authorization", ELB_AUTH).formParam("Action", "DescribeLoadBalancers")
+                .formParam("Version", "2012-06-01").formParam("LoadBalancerNames.member.1", loadBalancer)
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getList("DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancerDescriptions"
+                        + ".member.Instances.member.InstanceId", String.class);
+    }
+
+    private static String activity(String group, String activityId, String field) {
+        return given().header("Authorization", AUTH).formParam("Action", "DescribeScalingActivities")
+                .formParam("AutoScalingGroupName", group)
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getString("DescribeScalingActivitiesResponse.DescribeScalingActivitiesResult.Activities.member"
+                        + ".find { it.ActivityId == '" + activityId + "' }." + field);
     }
 }

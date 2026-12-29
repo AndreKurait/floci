@@ -29,6 +29,7 @@ import java.util.stream.Collectors;
 /** CodeDeploy applications and configurations, with the legacy group entry point retained for rollback compatibility. */
 @ApplicationScoped
 public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
+
     private static final String TYPE = "AWS::CodeDeploy::Application";
     private static final String APPLICATION = "AWS::CodeDeploy::Application";
     private static final String GROUP = "AWS::CodeDeploy::DeploymentGroup";
@@ -78,6 +79,66 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(APPLICATION, CONFIG);
+    }
+
+    @Override
+    public boolean hasReplacementUpdate(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public String updateCleanupPhysicalId(StackResource resource) {
+        return ReplacementCleanup.cleanupPhysicalId(resource);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return ReplacementCleanup.complete(resource, (type, id, region) -> delete(resource, type, id, region));
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
+        resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+        if (GROUP.equals(resource.getResourceType())) {
+            Set<String> retained = new HashSet<>(ReplacementCleanup.owedPhysicalIds(resource));
+            retained.add(resource.getPhysicalId());
+            ObjectNode saved = applications(resource);
+            saved.retain(retained);
+            resource.getAttributes().put(CfnRollback.CODEDEPLOY_GROUP_APPLICATIONS_ATTR, saved.toString());
+        }
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        if (APPLICATION.equals(resource.getResourceType())) {
+            if (ReplacementCleanup.rollback(resource, (type, id, region) -> delete(resource, type, id, region))) {
+                return true;
+            }
+            JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+            if (snapshot == null) {
+                return false;
+            }
+            if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null,
+                    (createdId, region) -> delete(resource, APPLICATION, createdId, region))) {
+                return true;
+            }
+            restoreTags(snapshot);
+            Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
+            return true;
+        }
+        if (!ReplacementCleanup.rollback(resource, (type, id, region) -> delete(resource, type, id, region))) {
+            if (CONFIG.equals(resource.getResourceType())) {
+                return resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR) != null;
+            }
+            restore(resource);
+        }
+        return true;
     }
 
     @Override
@@ -458,66 +519,6 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
-    }
-
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, (type, id, region) -> delete(resource, type, id, region));
-    }
-
-    @Override
-    public boolean rollbackUpdate(StackResource resource) {
-        if (APPLICATION.equals(resource.getResourceType())) {
-            if (ReplacementCleanup.rollback(resource, (type, id, region) -> delete(resource, type, id, region))) {
-                return true;
-            }
-            JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-            if (snapshot == null) {
-                return false;
-            }
-            if (CfnRollback.undoCreatedByUpdate(resource, snapshot, SNAPSHOT_ATTR, null,
-                    (createdId, region) -> delete(resource, APPLICATION, createdId, region))) {
-                return true;
-            }
-            restoreTags(snapshot);
-            Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
-            resource.getAttributes().remove(SNAPSHOT_ATTR);
-            return true;
-        }
-        if (!ReplacementCleanup.rollback(resource, (type, id, region) -> delete(resource, type, id, region))) {
-            if (CONFIG.equals(resource.getResourceType())) {
-                return resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR) != null;
-            }
-            restore(resource);
-        }
-        return true;
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(UNCHANGED_CONFIG_ATTR);
-        resource.getAttributes().remove(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-        if (GROUP.equals(resource.getResourceType())) {
-            Set<String> retained = new HashSet<>(ReplacementCleanup.owedPhysicalIds(resource));
-            retained.add(resource.getPhysicalId());
-            ObjectNode saved = applications(resource);
-            saved.retain(retained);
-            resource.getAttributes().put(CfnRollback.CODEDEPLOY_GROUP_APPLICATIONS_ATTR, saved.toString());
-        }
-    }
-
-    @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
         String snapshot = attempted.getAttributes().get(CfnRollback.CODEDEPLOY_UPDATE_SNAPSHOT_ATTR);
@@ -536,13 +537,13 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
     }
 
 
-private static final int APPLICATION_NAME_MAX_LENGTH = 100;
+    private static final int APPLICATION_NAME_MAX_LENGTH = 100;
 
-static final String SNAPSHOT_ATTR = "__FlociCodeDeployApplicationUpdateSnapshot";
+    static final String SNAPSHOT_ATTR = "__FlociCodeDeployApplicationUpdateSnapshot";
 
-static final String TAG_KEYS_ATTR = "__FlociCodeDeployTagKeys";
+    static final String TAG_KEYS_ATTR = "__FlociCodeDeployTagKeys";
 
-private void updateTagsInPlace(StackResource r, ProvisionContext ctx, String name, Map<String, String> desired) {
+    private void updateTagsInPlace(StackResource r, ProvisionContext ctx, String name, Map<String, String> desired) {
         String arn = service.applicationArn(ctx.region(), name);
         Map<String, String> current = new HashMap<>();
         service.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));
@@ -556,7 +557,7 @@ private void updateTagsInPlace(StackResource r, ProvisionContext ctx, String nam
                 () -> reconcileTags(arn, MovedTags.dropped(owned, desired), ctx.givenTags(r, desired)));
     }
 
-private boolean applicationExists(String region, String name) {
+    private boolean applicationExists(String region, String name) {
         try {
             service.getApplication(region, name);
             return true;
@@ -573,12 +574,12 @@ private boolean applicationExists(String region, String name) {
         reconcileTags(arn, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
     }
 
-private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired, dropped -> service.untagResource(arn, dropped),
                 added -> service.tagResource(arn, toTagList(added)));
     }
 
-private static List<Map<String, String>> toTagList(Map<String, String> tags) {
+    private static List<Map<String, String>> toTagList(Map<String, String> tags) {
         return tags.entrySet().stream().map(e -> Map.of("Key", e.getKey(), "Value", e.getValue())).toList();
     }
     @Override

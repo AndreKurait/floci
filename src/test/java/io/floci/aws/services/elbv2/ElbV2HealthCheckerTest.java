@@ -516,6 +516,69 @@ class ElbV2HealthCheckerTest {
     }
 
     @Test
+    void timedOutLookupsRetainTheirSharedProbeSlotsUntilTheyFinish() throws Exception {
+        HttpServer server = startServer(200);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        AtomicInteger lookups = new AtomicInteger();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Instance instance = new Instance();
+        instance.setContainerBridgeIp("127.0.0.1");
+        when(ec2.findInstanceById(eq("000000000000"), any())).thenAnswer(invocation -> {
+            if (invocation.<String>getArgument(1).startsWith("i-held-")) {
+                lookups.incrementAndGet();
+                release.join();
+            }
+            return instance;
+        });
+        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
+        ElbV2HealthChecker checker = timelineDeadlineChecker(ec2, waits);
+        TargetGroup group = targetGroup(server.actualPort(), "200", 1, 1);
+        group.setTargetType("instance");
+        List<TargetDescription> held = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            held.add(target("i-held-" + i, server.actualPort()));
+        }
+        try {
+            checker.addTargets(group.getTargetGroupArn(), held, group);
+            await().atMost(Duration.ofSeconds(3))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .until(() -> lookups.get() == 32);
+            waits.awaitWaiting(32);
+            time.advance(PROBE_TIMEOUT.minusNanos(1));
+            for (TargetDescription target : held) {
+                assertEquals("Elb.RegistrationInProgress", checker.getHealth(
+                        group.getTargetGroupArn(), target.getId(), target.getPort()).reason());
+            }
+            time.advance(Duration.ofNanos(1));
+            awaitCompletedProbes(checker, 32);
+            for (TargetDescription target : held) {
+                assertEquals("Target.Timeout", checker.getHealth(
+                        group.getTargetGroupArn(), target.getId(), target.getPort()).reason());
+            }
+            // The registration probe of the reachable target, then one more pass, both find no free slot.
+            checker.addTargets(group.getTargetGroupArn(), List.of(target("127.0.0.1", server.actualPort())), group);
+            awaitCompletedProbes(checker, 33);
+            checker.probeAll(group.getTargetGroupArn(), group);
+            awaitCompletedProbes(checker, 34);
+            assertEquals(32, lookups.get());
+            assertEquals("initial", checker.getState(
+                    group.getTargetGroupArn(), "127.0.0.1", server.actualPort()),
+                    "An expired caller deadline must not release a still-running worker's slot");
+            release.complete(null);
+            await().atMost(Duration.ofSeconds(3))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .untilAsserted(() -> {
+                        checker.probeAll(group.getTargetGroupArn(), group);
+                        assertEquals("healthy",
+                                checker.getState(group.getTargetGroupArn(), "127.0.0.1", server.actualPort()));
+                    });
+        } finally {
+            release.complete(null);
+            close(server);
+        }
+    }
+
+    @Test
     void firstSuccessfulProbeMakesNewTargetHealthyRegardlessOfRecoveryThreshold() throws Exception {
         HttpServer server = startServer(200);
         try {
@@ -911,69 +974,6 @@ class ElbV2HealthCheckerTest {
                     .until(() -> targets.stream().allMatch(target ->
                             "healthy".equals(checker.getState(group.getTargetGroupArn(), target.getId(), target.getPort()))));
         } finally {
-            close(server);
-        }
-    }
-
-    @Test
-    void timedOutLookupsRetainTheirSharedProbeSlotsUntilTheyFinish() throws Exception {
-        HttpServer server = startServer(200);
-        CompletableFuture<Void> release = new CompletableFuture<>();
-        AtomicInteger lookups = new AtomicInteger();
-        Ec2Service ec2 = mock(Ec2Service.class);
-        Instance instance = new Instance();
-        instance.setContainerBridgeIp("127.0.0.1");
-        when(ec2.findInstanceById(eq("000000000000"), any())).thenAnswer(invocation -> {
-            if (invocation.<String>getArgument(1).startsWith("i-held-")) {
-                lookups.incrementAndGet();
-                release.join();
-            }
-            return instance;
-        });
-        TimelineDeadlineWaits waits = new TimelineDeadlineWaits(time);
-        ElbV2HealthChecker checker = timelineDeadlineChecker(ec2, waits);
-        TargetGroup group = targetGroup(server.actualPort(), "200", 1, 1);
-        group.setTargetType("instance");
-        List<TargetDescription> held = new ArrayList<>();
-        for (int i = 0; i < 32; i++) {
-            held.add(target("i-held-" + i, server.actualPort()));
-        }
-        try {
-            checker.addTargets(group.getTargetGroupArn(), held, group);
-            await().atMost(Duration.ofSeconds(3))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .until(() -> lookups.get() == 32);
-            waits.awaitWaiting(32);
-            time.advance(PROBE_TIMEOUT.minusNanos(1));
-            for (TargetDescription target : held) {
-                assertEquals("Elb.RegistrationInProgress", checker.getHealth(
-                        group.getTargetGroupArn(), target.getId(), target.getPort()).reason());
-            }
-            time.advance(Duration.ofNanos(1));
-            awaitCompletedProbes(checker, 32);
-            for (TargetDescription target : held) {
-                assertEquals("Target.Timeout", checker.getHealth(
-                        group.getTargetGroupArn(), target.getId(), target.getPort()).reason());
-            }
-            // The registration probe of the reachable target, then one more pass, both find no free slot.
-            checker.addTargets(group.getTargetGroupArn(), List.of(target("127.0.0.1", server.actualPort())), group);
-            awaitCompletedProbes(checker, 33);
-            checker.probeAll(group.getTargetGroupArn(), group);
-            awaitCompletedProbes(checker, 34);
-            assertEquals(32, lookups.get());
-            assertEquals("initial", checker.getState(
-                    group.getTargetGroupArn(), "127.0.0.1", server.actualPort()),
-                    "An expired caller deadline must not release a still-running worker's slot");
-            release.complete(null);
-            await().atMost(Duration.ofSeconds(3))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .untilAsserted(() -> {
-                        checker.probeAll(group.getTargetGroupArn(), group);
-                        assertEquals("healthy",
-                                checker.getState(group.getTargetGroupArn(), "127.0.0.1", server.actualPort()));
-                    });
-        } finally {
-            release.complete(null);
             close(server);
         }
     }

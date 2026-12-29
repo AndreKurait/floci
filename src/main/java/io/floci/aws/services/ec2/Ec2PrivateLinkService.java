@@ -747,11 +747,6 @@ public class Ec2PrivateLinkService {
         return serviceName(region, "vpce-svc-" + hex(17));
     }
 
-    static String serviceName(String region, String serviceId) {
-        String prefix = AwsRegionFacts.vpcEndpointServiceNamePrefix(AwsRegions.partitionFor(region)).orElseThrow();
-        return prefix + "." + region + "." + serviceId;
-    }
-
     private String newServiceId() {
         Set<String> taken = services.scanAllAccounts().stream()
                 .map(VpcEndpointServiceConfiguration::getServiceId).collect(Collectors.toSet());
@@ -760,6 +755,32 @@ public class Ec2PrivateLinkService {
             id = "vpce-svc-" + hex(17);
         } while (taken.contains(id));
         return id;
+    }
+
+    static String serviceName(String region, String serviceId) {
+        String prefix = AwsRegionFacts.vpcEndpointServiceNamePrefix(AwsRegions.partitionFor(region)).orElseThrow();
+        return prefix + "." + region + "." + serviceId;
+    }
+
+    static String baseEndpointDnsName(String region, String serviceId) {
+        return serviceId + "." + region + ".vpce." + AwsRegions.dnsSuffixFor(region);
+    }
+
+    List<String> availabilityZones(String region, VpcEndpointServiceConfiguration configuration) {
+        ElbV2Service loadBalancing = configuredLoadBalancing();
+        if (loadBalancing == null) {
+            return List.copyOf(configuration.getAvailabilityZones());
+        }
+        Set<String> arns = new LinkedHashSet<>(configuration.getNetworkLoadBalancerArns());
+        arns.addAll(configuration.getGatewayLoadBalancerArns());
+        Set<String> zones = new TreeSet<>();
+        for (LoadBalancer balancer : loadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null)) {
+            if (arns.contains(balancer.getLoadBalancerArn()) && balancer.getAvailabilityZones() != null) {
+                balancer.getAvailabilityZones().stream().map(AvailabilityZone::getZoneName)
+                        .filter(Objects::nonNull).forEach(zones::add);
+            }
+        }
+        return List.copyOf(zones);
     }
 
     private static String hex(int length) {
@@ -834,27 +855,6 @@ public class Ec2PrivateLinkService {
     private ElbV2Service configuredLoadBalancing() {
         return directLoadBalancing != null ? directLoadBalancing
                 : elbV2Services == null || elbV2Services.isUnsatisfied() ? null : elbV2Services.get();
-    }
-
-    List<String> availabilityZones(String region, VpcEndpointServiceConfiguration configuration) {
-        ElbV2Service loadBalancing = configuredLoadBalancing();
-        if (loadBalancing == null) {
-            return List.copyOf(configuration.getAvailabilityZones());
-        }
-        Set<String> arns = new LinkedHashSet<>(configuration.getNetworkLoadBalancerArns());
-        arns.addAll(configuration.getGatewayLoadBalancerArns());
-        Set<String> zones = new TreeSet<>();
-        for (LoadBalancer balancer : loadBalancing.describeLoadBalancers(region, List.of(), List.of(), null, null)) {
-            if (arns.contains(balancer.getLoadBalancerArn()) && balancer.getAvailabilityZones() != null) {
-                balancer.getAvailabilityZones().stream().map(AvailabilityZone::getZoneName)
-                        .filter(Objects::nonNull).forEach(zones::add);
-            }
-        }
-        return List.copyOf(zones);
-    }
-
-    static String baseEndpointDnsName(String region, String serviceId) {
-        return serviceId + "." + region + ".vpce." + AwsRegions.dnsSuffixFor(region);
     }
 
     private static void validateIpAddressTypes(List<String> ipTypes) {

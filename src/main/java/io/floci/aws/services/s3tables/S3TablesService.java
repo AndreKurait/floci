@@ -248,6 +248,31 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         return storageClassConfiguration(getTableBucket(tableBucketArn, region).getStorageClassConfiguration());
     }
 
+    public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, true);
+    }
+
+    public synchronized Map<String, String> getTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
+        if (!bucket.isMetricsConfigurationEnabled()) {
+            throw notFound("No such metric configuration exists");
+        }
+        return Map.of("tableBucketARN", bucket.getArn(), "id", "EntireBucket");
+    }
+
+    public synchronized void deleteTableBucketMetricsConfiguration(String tableBucketArn, String region) {
+        setTableBucketMetricsConfiguration(tableBucketArn, region, false);
+    }
+
+    private void setTableBucketMetricsConfiguration(String tableBucketArn, String region, boolean enabled) {
+        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
+        if (bucket.isMetricsConfigurationEnabled() == enabled) {
+            return;
+        }
+        TableBucket replacement = bucket.withMetricsConfigurationEnabled(enabled);
+        store.putAllAtomically(Map.of(storageKey(region, bucket.getName()), replacement));
+    }
+
     public synchronized void putTableBucketStorageClass(String tableBucketArn, Object configuration, String region) {
         if (configuration == null) {
             throw badRequest("storageClassConfiguration is required.");
@@ -807,31 +832,6 @@ public class S3TablesService implements Resettable, AccountPurgeable {
             throw conflict("The table bucket already has a policy.");
         }
         putTableBucketPolicy(tableBucketArn, resourcePolicy, region);
-    }
-
-    public synchronized void putTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        setTableBucketMetricsConfiguration(tableBucketArn, region, true);
-    }
-
-    public synchronized Map<String, String> getTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
-        if (!bucket.isMetricsConfigurationEnabled()) {
-            throw notFound("No such metric configuration exists");
-        }
-        return Map.of("tableBucketARN", bucket.getArn(), "id", "EntireBucket");
-    }
-
-    public synchronized void deleteTableBucketMetricsConfiguration(String tableBucketArn, String region) {
-        setTableBucketMetricsConfiguration(tableBucketArn, region, false);
-    }
-
-    private void setTableBucketMetricsConfiguration(String tableBucketArn, String region, boolean enabled) {
-        TableBucket bucket = getMetricsTableBucket(tableBucketArn, region);
-        if (bucket.isMetricsConfigurationEnabled() == enabled) {
-            return;
-        }
-        TableBucket replacement = bucket.withMetricsConfigurationEnabled(enabled);
-        store.putAllAtomically(Map.of(storageKey(region, bucket.getName()), replacement));
     }
 
     private TableBucket getMetricsTableBucket(String tableBucketArn, String region) {

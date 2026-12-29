@@ -138,16 +138,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     private final ElbV2VpcNetworkManager vpcNetworks;
 
-    public ElbV2Service() {
-        this(null, null);
-    }
-
     public ElbV2Service(ElbV2VpcNetworkManager vpcNetworks) {
         this(vpcNetworks, null);
-    }
-
-    public ElbV2Service(ElbV2LoadBalancerAddresses addresses) {
-        this(null, addresses);
     }
 
     @Inject
@@ -248,6 +240,31 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     /** The accounts of {@code floci.services.elbv2.single-zone-alb-accounts}; see {@link #minimumAlbZones}. */
     private Set<String> singleZoneAlbAccounts = Set.of();
 
+    public ElbV2Service() {
+        this(null, null);
+    }
+
+    public ElbV2Service(ElbV2LoadBalancerAddresses addresses) {
+        this(null, addresses);
+    }
+
+    /** DNS selects the resource owner independently of a management request's account. */
+    List<LoadBalancer> findByDnsName(String name) {
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        String normalized = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        if (normalized.regionMatches(true, 0, "dualstack.", 0, "dualstack.".length())) {
+            normalized = normalized.substring("dualstack.".length());
+        }
+        String target = normalized;
+        Collection<Map<String, LoadBalancer>> regions =
+                loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : loadBalancers.values();
+        return regions.stream().flatMap(region -> region.values().stream())
+                .filter(lb -> target.equalsIgnoreCase(lb.getDnsName()))
+                .toList();
+    }
+
     /**
      * Reads {@code floci.services.elbv2.single-zone-alb-accounts} and refuses, at startup, a value that
      * is not a 12-digit account id, so a typo cannot silently leave the exception off.
@@ -294,29 +311,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         Map<String, EmulatorConfig.AlbZoneRule> regions = config.services().elbv2().albZoneRuleByRegion();
         return regions == null ? null : regions.get(region);
-    }
-
-    /**
-     * The regional ALB zone policy: {@code floci.services.elbv2.alb-zone-rule-by-region} for the
-     * region, then {@code floci.services.elbv2.alb-zone-rule}, then the default requirement for two Availability Zones.
-     */
-    public boolean requiresTwoAlbZones(String region) {
-        EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
-        if (config != null) {
-            EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
-            if (settings.albZoneRule() != null) {
-                rule = settings.albZoneRule();
-            }
-            EmulatorConfig.AlbZoneRule regional = regionalAlbZoneRule(region);
-            if (regional != null) {
-                rule = regional;
-            }
-        }
-        return switch (rule) {
-            case AWS -> true;
-            case ALLOW_SINGLE_ZONE -> false;
-            case REQUIRE_TWO_ZONES -> true;
-        };
     }
 
     @PostConstruct
@@ -914,7 +908,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-
+    /**
+     * The regional ALB zone policy: {@code floci.services.elbv2.alb-zone-rule-by-region} for the
+     * region, then {@code floci.services.elbv2.alb-zone-rule}, then the default requirement for two Availability Zones.
+     */
+    public boolean requiresTwoAlbZones(String region) {
+        EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
+        if (config != null) {
+            EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
+            if (settings.albZoneRule() != null) {
+                rule = settings.albZoneRule();
+            }
+            EmulatorConfig.AlbZoneRule regional = regionalAlbZoneRule(region);
+            if (regional != null) {
+                rule = regional;
+            }
+        }
+        return switch (rule) {
+            case AWS -> true;
+            case ALLOW_SINGLE_ZONE -> false;
+            case REQUIRE_TWO_ZONES -> true;
+        };
+    }
 
     /** Checks a replacement ALB subnet set before its existing load balancer is removed. */
     public void validateAlbSubnets(String region, List<String> subnetIds) {
@@ -1055,23 +1070,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             return false;
         }
         return config.services().elbv2().dnsNameStrategy() == EmulatorConfig.ElbV2ServiceConfig.DnsNameStrategy.AWS;
-    }
-
-    /** DNS selects the resource owner independently of a management request's account. */
-    List<LoadBalancer> findByDnsName(String name) {
-        if (name == null || name.isBlank()) {
-            return List.of();
-        }
-        String normalized = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
-        if (normalized.regionMatches(true, 0, "dualstack.", 0, "dualstack.".length())) {
-            normalized = normalized.substring("dualstack.".length());
-        }
-        String target = normalized;
-        Collection<Map<String, LoadBalancer>> regions =
-                loadBalancerStore != null ? loadBalancerStore.scanAllAccounts() : loadBalancers.values();
-        return regions.stream().flatMap(region -> region.values().stream())
-                .filter(lb -> target.equalsIgnoreCase(lb.getDnsName()))
-                .toList();
     }
 
     /** DNS inspects the selected load balancer's listeners across management accounts. */

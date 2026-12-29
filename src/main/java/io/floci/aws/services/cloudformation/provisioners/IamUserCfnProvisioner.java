@@ -482,6 +482,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return byName;
     }
 
+    private void applyPermissionsBoundary(String userName, String boundaryArn, String userId) {
+        if (boundaryArn == null) {
+            iam.deleteUserPermissionsBoundary(userName, userId);
+        } else {
+            iam.putUserPermissionsBoundary(userName, boundaryArn, userId);
+        }
+    }
+
     private static void recordLoginProfile(ObjectNode snapshot, LoginProfileChange change) {
         ObjectNode profile = snapshot.putObject("loginProfile");
         profile.put("created", change.created());
@@ -574,23 +582,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
         return resource.getAttributes().containsKey(SNAPSHOT);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
-    }
-
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
     /**
@@ -900,12 +891,21 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         return restored;
     }
 
-    private void applyPermissionsBoundary(String userName, String boundaryArn, String userId) {
-        if (boundaryArn == null) {
-            iam.deleteUserPermissionsBoundary(userName, userId);
-        } else {
-            iam.putUserPermissionsBoundary(userName, boundaryArn, userId);
-        }
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT);
+        ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
     private void restorePermissionsBoundary(String userName, String boundaryArn, String userId) {

@@ -1565,26 +1565,6 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** A route's {@code RequestParameters} as CreateRoute takes them, empty when the template declares none. */
-    private static Map<String, Object> routeParameters(JsonNode props, CloudFormationTemplateEngine engine) {
-        Map<String, Object> parameters = new LinkedHashMap<>();
-        JsonNode declared = objectOrNull(props, "RequestParameters", engine);
-        if (declared == null) {
-            return parameters;
-        }
-        for (Map.Entry<String, JsonNode> parameter : declared.properties()) {
-            Map<String, Object> constraints = new HashMap<>();
-            JsonNode required = parameter.getValue().path("Required");
-            if (!required.isMissingNode() && !required.isNull()) {
-                String text = JsonNodes.asText(required);
-                // CloudFormation takes a boolean written as a string, and API Gateway refuses anything else.
-                constraints.put("required", "true".equals(text) || "false".equals(text) ? Boolean.valueOf(text) : text);
-            }
-            parameters.put(parameter.getKey(), constraints);
-        }
-        return parameters;
-    }
-
     private void rememberRoute(StackResource resource, String region, String apiId, String routeId) {
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
@@ -1742,6 +1722,26 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     // ── Stage ────────────────────────────────────────────────────────────────
+
+    /** A route's {@code RequestParameters} as CreateRoute takes them, empty when the template declares none. */
+    private static Map<String, Object> routeParameters(JsonNode props, CloudFormationTemplateEngine engine) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        JsonNode declared = objectOrNull(props, "RequestParameters", engine);
+        if (declared == null) {
+            return parameters;
+        }
+        for (Map.Entry<String, JsonNode> parameter : declared.properties()) {
+            Map<String, Object> constraints = new HashMap<>();
+            JsonNode required = parameter.getValue().path("Required");
+            if (!required.isMissingNode() && !required.isNull()) {
+                String text = JsonNodes.asText(required);
+                // CloudFormation takes a boolean written as a string, and API Gateway refuses anything else.
+                constraints.put("required", "true".equals(text) || "false".equals(text) ? Boolean.valueOf(text) : text);
+            }
+            parameters.put(parameter.getKey(), constraints);
+        }
+        return parameters;
+    }
 
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();

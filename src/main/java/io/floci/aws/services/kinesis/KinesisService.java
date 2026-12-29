@@ -402,33 +402,6 @@ public class KinesisService implements ResourceProvider {
                 .filter(keyId -> keyId != null && !keyId.isBlank());
     }
 
-    /**
-     * The ARN of the stream a shard iterator reads, in the caller's account and {@code region}, for a check of the
-     * caller on the stream before the records are read.
-     */
-    public String streamArnOfIterator(String shardIterator, String region) {
-        String[] parts = decodeShardIterator(shardIterator);
-        // An invalid iterator is refused as one before its stream is looked up, as GetRecords does.
-        parseIteratorIndex(parts[4]);
-        parseIteratorTimestamp(parts);
-        return resolveStream(parts[0], region).getStreamArn();
-    }
-
-    public String getResourcePolicy(String resourceArn, String region) {
-        refuseOtherRegion(resourceArn, region);
-        return resourcePolicies.get(resourceArn, region);
-    }
-
-    public void putResourcePolicy(String resourceArn, String policy, String region) {
-        refuseOtherRegion(resourceArn, region);
-        resourcePolicies.put(resourceArn, policy, region);
-    }
-
-    public void deleteResourcePolicy(String resourceArn, String region) {
-        refuseOtherRegion(resourceArn, region);
-        resourcePolicies.delete(resourceArn, region);
-    }
-
     /** Read-only ownership-checked context for the three resource-policy IAM actions. */
     public Map<String, String> resourcePolicyTags(String resourceArn, String region) {
         return resourcePolicies.tags(resourceArn, region);
@@ -670,6 +643,18 @@ public class KinesisService implements ResourceProvider {
                 .map(KinesisStream::getKeyId);
     }
 
+    /**
+     * The ARN of the stream a shard iterator reads, in the caller's account and {@code region}, for a check of the
+     * caller on the stream before the records are read.
+     */
+    public String streamArnOfIterator(String shardIterator, String region) {
+        String[] parts = decodeShardIterator(shardIterator);
+        // An invalid iterator is refused as one before its stream is looked up, as GetRecords does.
+        parseIteratorIndex(parts[4]);
+        parseIteratorTimestamp(parts);
+        return resolveStream(parts[0], region).getStreamArn();
+    }
+
     /** The ARN of the stream {@code shardIterator} reads, where {@link #getRecords} finds it; none if malformed. */
     Optional<String> optionalStreamArnOfIterator(String shardIterator, String region) {
         String streamName;
@@ -712,6 +697,21 @@ public class KinesisService implements ResourceProvider {
         synchronized (lockFor(regionKey(region, streamName))) {
             return new HashMap<>(describeStreamByArn(resourceArn, region).getTags());
         }
+    }
+
+    public void putResourcePolicy(String resourceArn, String policy, String region) {
+        refuseOtherRegion(resourceArn, region);
+        resourcePolicies.put(resourceArn, policy, region);
+    }
+
+    public String getResourcePolicy(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
+        return resourcePolicies.get(resourceArn, region);
+    }
+
+    public void deleteResourcePolicy(String resourceArn, String region) {
+        refuseOtherRegion(resourceArn, region);
+        resourcePolicies.delete(resourceArn, region);
     }
 
     /** Refuses the ARN of another Region than the request's, with the message Kinesis gives. */

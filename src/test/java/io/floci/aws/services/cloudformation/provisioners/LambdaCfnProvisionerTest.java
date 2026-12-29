@@ -145,6 +145,28 @@ class LambdaCfnProvisionerTest {
     }
 
     @Test
+    void createAppliesRecursiveLoopThroughTheLambdaRecursionApi() {
+        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
+        provisioner.provision(function(null), props("my-fn").put("RecursiveLoop", "Allow"), ctx());
+
+        assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
+        verify(lambda).putFunctionRecursionConfig(REGION, "my-fn", "Allow");
+    }
+
+    @Test
+    void invalidRecursiveLoopLeavesTheExistingFunctionInPlace() {
+        stubInPlaceUpdate("my-fn", Map.of());
+        ObjectNode replacement = props("replacement").put("RecursiveLoop", "allow");
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(function("my-fn"), replacement, updateCtx("my-fn")));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).deleteFunction(anyString(), anyString());
+        verify(lambda, never()).putFunctionRecursionConfig(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void aLayerWhoeverRunsTheStackMayNotReadIsRefusedBeforeTheFunctionIsCreated() {
         AwsException denied = new AwsException("AccessDenied", "no lambda:GetLayerVersion", 403);
         doThrow(denied).when(resourceAccess).requireAction("lambda:GetLayerVersion", "lambda:CreateFunction",
@@ -719,14 +741,6 @@ class LambdaCfnProvisionerTest {
         verify(lambda).createFunction(eq(REGION), request.capture(), eq(CALLER));
         return request.getValue();
     }
-    @Test
-    void createAppliesRecursiveLoopThroughTheLambdaRecursionApi() {
-        when(lambda.createFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(lambdaFunction("my-fn"));
-        provisioner.provision(function(null), props("my-fn").put("RecursiveLoop", "Allow"), ctx());
-
-        assertFalse(capturedCreateRequest().containsKey("RecursiveLoop"));
-        verify(lambda).putFunctionRecursionConfig(REGION, "my-fn", "Allow");
-    }
 
     @Test
     void createAppliesTheRuntimeManagementConfigThroughItsDedicatedApi() {
@@ -793,18 +807,5 @@ class LambdaCfnProvisionerTest {
         provisioner.provision(function("my-fn"), props("my-fn"), prior);
 
         verify(lambda).putRuntimeManagementConfig(REGION, "my-fn", null, "Auto", null);
-    }
-
-    @Test
-    void invalidRecursiveLoopLeavesTheExistingFunctionInPlace() {
-        stubInPlaceUpdate("my-fn", Map.of());
-        ObjectNode replacement = props("replacement").put("RecursiveLoop", "allow");
-        AwsException error = assertThrows(AwsException.class,
-                () -> provisioner.provision(function("my-fn"), replacement, updateCtx("my-fn")));
-
-        assertEquals("ValidationException", error.getErrorCode());
-        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
-        verify(lambda, never()).deleteFunction(anyString(), anyString());
-        verify(lambda, never()).putFunctionRecursionConfig(anyString(), anyString(), anyString());
     }
 }

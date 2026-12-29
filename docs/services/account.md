@@ -16,11 +16,11 @@ Floci supports alternate contacts, primary contact information with phone number
 | `DeleteAlternateContact` | - |
 | `PutContactInformation` | Creates or replaces the primary contact information of an account (`POST /putContactInformation`) |
 | `GetContactInformation` | Returns the primary contact information of an account and its phone verification status (`POST /getContactInformation`) |
-| `ListRegions` | Lists the Regions of the partition and their opt-in status for an account (`POST /listRegions`) |
 | `SendPhoneNumberVerification` | Texts a one-time passcode to the phone number of the primary contact (`POST /sendPhoneNumberVerification`) |
 | `VerifyPhoneNumber` | Verifies the phone number of the primary contact with that passcode (`POST /verifyPhoneNumber`) |
 | `GetAccountInformation` | Returns the ID, name, creation date and state of an account (`POST /getAccountInformation`) |
 | `PutAccountName` | Renames an account (`POST /putAccountName`) |
+| `ListRegions` | Lists the Regions of the partition and their opt-in status for an account (`POST /listRegions`) |
 | `GetRegionOptStatus` | Returns the opt-in status of a Region (`POST /getRegionOptStatus`) |
 | `EnableRegion` | Enables an opt-in Region (`POST /enableRegion`) |
 | `DisableRegion` | Disables an opt-in Region (`POST /disableRegion`) |

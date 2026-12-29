@@ -84,18 +84,6 @@ public class AccountController {
     }
 
     @POST
-    @Path("/listRegions")
-    public Response listRegions(String body) {
-        PaginatedResult<AccountRegion> page = regionService.listRegions(requestContext.getAccountId(), readTree(body));
-        ObjectNode response = objectMapper.createObjectNode();
-        response.set("Regions", objectMapper.valueToTree(page.items()));
-        if (page.nextToken() != null) {
-            response.put("NextToken", page.nextToken());
-        }
-        return Response.ok(response).build();
-    }
-
-    @POST
     @Path("/sendPhoneNumberVerification")
     public Response sendPhoneNumberVerification(String body) {
         String status = accountService.sendPhoneNumberVerification(
@@ -133,6 +121,18 @@ public class AccountController {
     public Response putAccountName(String body) {
         accountService.putAccountName(requestContext.getAccountId(), readTree(body));
         return Response.ok().build();
+    }
+
+    @POST
+    @Path("/listRegions")
+    public Response listRegions(String body) {
+        PaginatedResult<AccountRegion> page = regionService.listRegions(requestContext.getAccountId(), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("Regions", objectMapper.valueToTree(page.items()));
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
     }
 
     @POST

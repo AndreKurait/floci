@@ -542,19 +542,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        if (!"AWS::Events::Rule".equals(attempted.getResourceType())) {
-            return;
-        }
-        ReplacementCleanup.mergeDisplaced(previous, attempted);
-        String snapshot = attempted.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
-        previous.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
-        if (snapshot != null && attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
-            previous.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot);
-        }
-    }
-
     /**
      * An event bus update that failed after its tag snapshot may already have changed tags, so the
      * engine keeps that attempt for {@link #rollbackUpdate} instead of putting the previous resource
@@ -567,6 +554,19 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 || ("AWS::Events::Rule".equals(resource.getResourceType())
                 && (resource.getAttributes().containsKey(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR)
                     || ReplacementCleanup.hasRollbackState(resource)));
+    }
+
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        if (!"AWS::Events::Rule".equals(attempted.getResourceType())) {
+            return;
+        }
+        ReplacementCleanup.mergeDisplaced(previous, attempted);
+        String snapshot = attempted.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
+        previous.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
+        if (snapshot != null && attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            previous.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot);
+        }
     }
 
     @Override

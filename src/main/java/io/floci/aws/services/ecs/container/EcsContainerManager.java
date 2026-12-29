@@ -201,6 +201,30 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** The metadata id of the container each launch in progress starts first, by task ARN. */
     private final Map<String, String> firstLaunchingMetadataIds = new ConcurrentHashMap<>();
 
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses,
+                efsService, null, null);
+    }
+
     @Inject
     public EcsContainerManager(ContainerBuilder containerBuilder,
                                ContainerLifecycleManager lifecycleManager,
@@ -330,30 +354,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
                 ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
                 null, null, serviceConnectProxy, null);
-    }
-
-    public EcsContainerManager(ContainerBuilder containerBuilder,
-                               ContainerLifecycleManager lifecycleManager,
-                               ContainerLogStreamer logStreamer,
-                               ContainerDetector containerDetector,
-                               EmulatorConfig config,
-                               RegionResolver regionResolver,
-                               LaunchedContainerAwsEnv awsEnv,
-                               SsmService ssmService,
-                               SecretsManagerService secretsManagerService,
-                               S3Service s3Service,
-                               EcrRegistryManager ecrRegistryManager,
-                               HostVolumePolicy hostVolumePolicy,
-                               Ec2Service ec2Service,
-                               SecurityGroupFirewallManager firewallManager,
-                               EcsTaskRoleCredentials taskRoleCredentials,
-                               EcsCredentialsProxy credentialsProxy,
-                               EcsTaskLinkLocalAddresses linkLocalAddresses,
-                               EfsService efsService) {
-        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
-                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
-                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses,
-                efsService, null, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,

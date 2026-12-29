@@ -582,24 +582,6 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         }
     }
 
-    /**
-     * Removes leading and trailing ASCII spaces. Other whitespace is preserved for the operation's validation.
-     */
-    public static String withoutSurroundingSpaces(String name) {
-        if (name == null) {
-            return null;
-        }
-        int start = 0;
-        int end = name.length();
-        while (start < end && name.charAt(start) == ' ') {
-            start++;
-        }
-        while (end > start && name.charAt(end - 1) == ' ') {
-            end--;
-        }
-        return name.substring(start, end);
-    }
-
     /** The encryption context AWS encrypts and decrypts the SecureString values of a parameter with. */
     static Map<String, String> encryptionContext(String parameterArn) {
         return Map.of("PARAMETER_ARN", parameterArn);
@@ -1469,6 +1451,23 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         LOG.debugv("Added tags to parameter: {0}", resourceId);
     }
 
+    /**
+     * Removes leading and trailing ASCII spaces. Other whitespace is preserved for the operation's validation.
+     */
+    public static String withoutSurroundingSpaces(String name) {
+        if (name == null) {
+            return null;
+        }
+        int start = 0;
+        int end = name.length();
+        while (start < end && name.charAt(start) == ' ') {
+            start++;
+        }
+        while (end > start && name.charAt(end - 1) == ' ') {
+            end--;
+        }
+        return name.substring(start, end);
+    }
 
     /**
      * The key constraint AWS checks before any lookup, naming the offending key by its 1-based

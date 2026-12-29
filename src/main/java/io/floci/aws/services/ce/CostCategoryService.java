@@ -96,22 +96,6 @@ public class CostCategoryService implements Resettable {
         return changed(arn).put("EffectiveStart", definition.start().toString());
     }
 
-    public synchronized ObjectNode update(JsonNode request) {
-        CostExplorerRequestShapes.check("UpdateCostCategoryDefinition", request);
-        CostCategory category = current(request.path("CostCategoryArn"));
-        CostCategory.Definition definition = definition(request);
-        store(categories.accountId(), category.with(definition));
-        return changed(category.arn()).put("EffectiveStart", definition.start().toString());
-    }
-
-    public synchronized ObjectNode delete(JsonNode request) {
-        CostExplorerRequestShapes.check("DeleteCostCategoryDefinition", request);
-        CostCategory category = current(request.path("CostCategoryArn"));
-        Instant end = startOf(currentMonth());
-        store(categories.accountId(), category.endedAt(end));
-        return changed(category.arn()).put("EffectiveEnd", lastSecondBefore(end).toString());
-    }
-
     public ObjectNode describe(JsonNode request) {
         CostExplorerRequestShapes.check("DescribeCostCategoryDefinition", request);
         Instant on = effectiveOn(request);
@@ -126,6 +110,22 @@ public class CostCategoryService implements Resettable {
             described.set("SplitChargeRules", definition.splitChargeRules().deepCopy());
         }
         return response;
+    }
+
+    public synchronized ObjectNode update(JsonNode request) {
+        CostExplorerRequestShapes.check("UpdateCostCategoryDefinition", request);
+        CostCategory category = current(request.path("CostCategoryArn"));
+        CostCategory.Definition definition = definition(request);
+        store(categories.accountId(), category.with(definition));
+        return changed(category.arn()).put("EffectiveStart", definition.start().toString());
+    }
+
+    public synchronized ObjectNode delete(JsonNode request) {
+        CostExplorerRequestShapes.check("DeleteCostCategoryDefinition", request);
+        CostCategory category = current(request.path("CostCategoryArn"));
+        Instant end = startOf(currentMonth());
+        store(categories.accountId(), category.endedAt(end));
+        return changed(category.arn()).put("EffectiveEnd", lastSecondBefore(end).toString());
     }
 
     public ObjectNode list(JsonNode request) {

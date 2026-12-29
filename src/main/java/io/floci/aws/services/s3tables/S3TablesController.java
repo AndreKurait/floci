@@ -129,14 +129,6 @@ public class S3TablesController {
     }
 
     @PUT
-    @Path("/buckets/{tableBucketARN}/policy")
-    public Response putTableBucketPolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                         Map<String, Object> request) {
-        service.putTableBucketPolicy(decode(tableBucketArn), string(request, "resourcePolicy"), region(headers));
-        return Response.ok().build();
-    }
-
-    @PUT
     @Path("/buckets/{tableBucketARN}/metrics")
     public Response putTableBucketMetricsConfiguration(@Context HttpHeaders headers,
             @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
@@ -157,6 +149,14 @@ public class S3TablesController {
             @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
         service.deleteTableBucketMetricsConfiguration(decode(tableBucketArn), region(headers));
         return Response.noContent().build();
+    }
+
+    @PUT
+    @Path("/buckets/{tableBucketARN}/policy")
+    public Response putTableBucketPolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                         Map<String, Object> request) {
+        service.putTableBucketPolicy(decode(tableBucketArn), string(request, "resourcePolicy"), region(headers));
+        return Response.ok().build();
     }
 
     @GET
