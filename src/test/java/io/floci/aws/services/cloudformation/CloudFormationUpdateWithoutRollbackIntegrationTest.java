@@ -16,12 +16,15 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.Parameter;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +85,24 @@ class CloudFormationUpdateWithoutRollbackIntegrationTest {
         assertEquals(List.of("CREATE_IN_PROGRESS", "CREATE_COMPLETE", "UPDATE_IN_PROGRESS", "UPDATE_COMPLETE"),
                 events("Good"));
         assertFalse(stack.update(template(parameter("Good", "c")), "UPDATE_COMPLETE").disableRollback());
+    }
+
+    // Catches: an answer on the resources of a stack that has their status without the reason.
+    @Test
+    void everyAnswerOnAResourceSaysWhyItFailed() {
+        stack.create(template(parameter("Good", "a"), parameter("Bad", "a", "Good")));
+        update(template(parameter("Good", "b"), parameter("Bad", "b" + MISMATCH, "Good")), "UPDATE_FAILED");
+
+        String reason = resource("Bad").resourceStatusReason();
+        assertFalse(reason.isBlank());
+        assertEquals(Arrays.asList(null, reason), cloudFormation()
+                .describeStackResources(request -> request.stackName(stack.name())).stackResources().stream()
+                .sorted(Comparator.comparing(StackResource::logicalResourceId).reversed())
+                .map(StackResource::resourceStatusReason).toList());
+        assertEquals(Arrays.asList(null, reason), cloudFormation()
+                .listStackResources(request -> request.stackName(stack.name())).stackResourceSummaries().stream()
+                .sorted(Comparator.comparing(StackResourceSummary::logicalResourceId).reversed())
+                .map(StackResourceSummary::resourceStatusReason).toList());
     }
 
     /** What reads a value the failed update moved is still to be updated, though its own definition did not change. */
