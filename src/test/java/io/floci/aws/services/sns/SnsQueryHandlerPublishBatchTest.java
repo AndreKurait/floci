@@ -33,7 +33,8 @@ class SnsQueryHandlerPublishBatchTest {
 
     @BeforeEach
     void setUp() {
-        handler = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class));
+        handler = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+                mock(SnsCallerArns.class));
     }
 
     @Test

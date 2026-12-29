@@ -178,8 +178,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             "aws-controltower-AggregateSecurityNotifications";
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
             List.of("http", "https", "email", "email-json");
+    private static final String SUBSCRIPTION_PRINCIPAL = "SubscriptionPrincipal";
     private static final Set<String> SUBSCRIPTION_STATE_ATTRIBUTES = Set.of("PendingConfirmation",
-            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, SnsMessageArchive.REPLAY_STATUS);
+            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, SUBSCRIPTION_PRINCIPAL,
+            SnsMessageArchive.REPLAY_STATUS);
     /** Mobile-push platforms Floci mocks. iOS and Android only — anything else is rejected. */
     private static final Set<String> SUPPORTED_PUSH_PLATFORMS = Set.of(
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
@@ -1443,7 +1445,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Subscription subscribe(String topicArn, String protocol, String endpoint, String region,
                                   Map<String, String> attributes) {
-        return subscribeWithStatus(topicArn, protocol, endpoint, region, attributes).subscription();
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null);
+    }
+
+    /** As above, for the identity {@code principal}, which a new subscription reports; null for one not known. */
+    public Subscription subscribe(String topicArn, String protocol, String endpoint, String region,
+                                  Map<String, String> attributes, String principal) {
+        SnsSubscriptionChecks.requireProtocol(protocol);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, principal, false).subscription();
     }
 
     public record SubscriptionCreation(Subscription subscription, boolean created) {
@@ -1453,7 +1462,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
         SnsSubscriptionChecks.requireProtocol(protocol);
-        return subscribe(topicArn, protocol, endpoint, region, attributes, false);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null, false);
     }
 
     /**
@@ -1462,11 +1471,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     public SubscriptionCreation restoreSubscription(String topicArn, String protocol, String endpoint, String region,
                                                     Map<String, String> attributes) {
-        return subscribe(topicArn, protocol, endpoint, region, attributes, true);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null, true);
     }
 
     private SubscriptionCreation subscribe(String topicArn, String givenProtocol, String endpoint, String region,
-                                           Map<String, String> attributes, boolean restoring) {
+                                           Map<String, String> attributes, String principal, boolean restoring) {
         String protocol = SnsSubscriptionChecks.protocol(givenProtocol);
         if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
             throw new AwsException("NotFound", "Topic does not exist", 404);
@@ -1482,14 +1491,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         // topic's own fan-out looks for it, whichever account asked to subscribe.
         return asTopicOwner(topicArn, () -> {
             if (attributes == null || !attributes.containsKey(SnsMessageArchive.REPLAY_POLICY)) {
-                return subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber);
+                return subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber, principal);
             }
             SnsSubscriptionChecks.inSubscribe(() ->
                     requireReplayPolicy(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region));
             requireArchiveToReplay(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region);
             return archive.inOrder(topicArn, () -> {
                 SubscriptionCreation made =
-                        subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber);
+                        subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber, principal);
                 if (made.created()) {
                     replayArchive(made.subscription(), region);
                 }
@@ -1555,7 +1564,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
-                                                  Map<String, String> attributes, String subscriber) {
+                                                  Map<String, String> attributes, String subscriber,
+                                                  String principal) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
         }
@@ -1612,6 +1622,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
                         subscriber);
                 subscription.setAccountId(regionResolver.getAccountId());
+                subscription.setSubscriptionPrincipal(principal);
                 if (attributes != null) {
                     subscription.getAttributes().putAll(attributes);
                 }
@@ -2444,6 +2455,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         attrs.put("Protocol", sub.getProtocol());
         attrs.put("Endpoint", sub.getEndpoint() != null ? sub.getEndpoint() : "");
         attrs.put("Owner", sub.getOwner() != null ? sub.getOwner() : "");
+        if (sub.getSubscriptionPrincipal() != null) {
+            attrs.put(SUBSCRIPTION_PRINCIPAL, sub.getSubscriptionPrincipal());
+        }
         attrs.put("RawMessageDelivery", attrs.getOrDefault("RawMessageDelivery", "false"));
         attrs.put("PendingConfirmation", String.valueOf(isPending(sub)));
         // One that needed no confirmation counts as confirmed by the request that made it, which was signed.

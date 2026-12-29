@@ -317,7 +317,9 @@ signed one removes it. Other subscriptions are removed by either.
 `ReturnSubscriptionArn=true`, and `ListSubscriptions` and `ListSubscriptionsByTopic` show
 `PendingConfirmation` in place of its ARN. HTTP, HTTPS and email endpoints have to confirm; a phone
 number does not. A subscription that needed no confirmation reports
-`ConfirmationWasAuthenticated=true`, since the request that made it was signed. Confirmation state and tokens cannot be changed through subscription
+`ConfirmationWasAuthenticated=true`, since the request that made it was signed. `SubscriptionPrincipal` is the ARN
+of the identity that sent the `Subscribe`, the one `GetCallerIdentity` answers; a subscription made by a stack, or
+before Floci kept the identity, has none. Confirmation state, tokens and the principal cannot be changed through subscription
 attributes, and `GetSubscriptionAttributes` never returns the token. A repeated `Subscribe` resends
 the confirmation, allowing recovery after the recipient fixes its queue policy.
 

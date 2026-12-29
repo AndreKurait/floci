@@ -35,8 +35,10 @@ class SnsUnsignedUnsubscribeTest {
 
     private final SnsBatchFixture fixture = new SnsBatchFixture();
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final SnsQueryHandler query = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class));
-    private final SnsJsonHandler json = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class), mapper);
+    private final SnsQueryHandler query = new SnsQueryHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+            mock(SnsCallerArns.class));
+    private final SnsJsonHandler json = new SnsJsonHandler(fixture.snsService, mock(SnsKeyAuthorizer.class),
+            mock(SnsCallerArns.class), mapper);
 
     // Catches: the flag dropped at the confirmation, and a header that is no signature for SNS taken as one.
     @ParameterizedTest

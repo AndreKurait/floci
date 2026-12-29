@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -27,6 +28,11 @@ public class Subscription {
     private String owner;
 
     private String accountId;
+
+    /** The ARN of the identity whose Subscribe made it, or null for one of a stack or from before Floci kept it. */
+    @JsonProperty("SubscriptionPrincipal")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String subscriptionPrincipal;
 
     @JsonProperty("Attributes")
     private volatile Map<String, String> attributes = new HashMap<>();
@@ -55,6 +61,11 @@ public class Subscription {
 
     public String getAccountId() { return accountId; }
     public void setAccountId(String accountId) { this.accountId = accountId; }
+
+    public String getSubscriptionPrincipal() { return subscriptionPrincipal; }
+    public void setSubscriptionPrincipal(String subscriptionPrincipal) {
+        this.subscriptionPrincipal = subscriptionPrincipal;
+    }
 
     public String getOwner() { return owner; }
     public void setOwner(String owner) { this.owner = owner; }

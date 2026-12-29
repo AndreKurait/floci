@@ -35,12 +35,15 @@ public class SnsJsonHandler {
 
     private final SnsService snsService;
     private final SnsKeyAuthorizer keyAuthorizer;
+    private final SnsCallerArns callerArns;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, ObjectMapper objectMapper) {
+    public SnsJsonHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, SnsCallerArns callerArns,
+                          ObjectMapper objectMapper) {
         this.snsService = snsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.callerArns = callerArns;
         this.objectMapper = objectMapper;
     }
 
@@ -80,7 +83,7 @@ public class SnsJsonHandler {
             case "ListOriginationNumbers" -> handleListOriginationNumbers(request);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(request);
-            case "Subscribe" -> handleSubscribe(request, region);
+            case "Subscribe" -> handleSubscribe(request, region, caller);
             case "Unsubscribe" -> handleUnsubscribe(request, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(request, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(request, region);
@@ -284,12 +287,13 @@ public class SnsJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handleSubscribe(JsonNode request, String region) {
+    private Response handleSubscribe(JsonNode request, String region, Caller caller) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         String protocol = JsonNodes.asText(request.path("Protocol"), null);
         String endpoint = JsonNodes.asText(request.path("Endpoint"), null);
         Map<String, String> attributes = jsonNodeToMap(request.path("Attributes"));
-        Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
+        Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes,
+                callerArns.of(caller));
         ObjectNode response = objectMapper.createObjectNode();
         boolean pending = SnsService.isPending(sub);
         response.put("SubscriptionArn", pending && !request.path("ReturnSubscriptionArn").asBoolean(false)

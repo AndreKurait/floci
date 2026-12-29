@@ -72,9 +72,9 @@ class SnsKeyAuthorizerTest {
 
     @Test
     void aHandlerIsNotBuiltWithoutTheKeyCheck() {
-        assertThrows(NullPointerException.class, () -> new SnsQueryHandler(snsService, null));
+        assertThrows(NullPointerException.class, () -> new SnsQueryHandler(snsService, null, null));
         assertThrows(NullPointerException.class,
-                () -> new SnsJsonHandler(snsService, null, JacksonConfig.jsonMapper()));
+                () -> new SnsJsonHandler(snsService, null, null, JacksonConfig.jsonMapper()));
     }
 
     @Test

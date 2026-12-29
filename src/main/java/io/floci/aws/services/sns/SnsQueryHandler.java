@@ -42,11 +42,13 @@ public class SnsQueryHandler {
 
     private final SnsService snsService;
     private final SnsKeyAuthorizer keyAuthorizer;
+    private final SnsCallerArns callerArns;
 
     @Inject
-    public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer) {
+    public SnsQueryHandler(SnsService snsService, SnsKeyAuthorizer keyAuthorizer, SnsCallerArns callerArns) {
         this.snsService = snsService;
         this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
+        this.callerArns = callerArns;
     }
 
     /**
@@ -89,7 +91,7 @@ public class SnsQueryHandler {
             case "ListOriginationNumbers" -> handleListOriginationNumbers(params);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(params);
-            case "Subscribe" -> handleSubscribe(params, region);
+            case "Subscribe" -> handleSubscribe(params, region, caller);
             case "Unsubscribe" -> handleUnsubscribe(params, region, caller);
             case "ListSubscriptions" -> handleListSubscriptions(params, region);
             case "ListSubscriptionsByTopic" -> handleListSubscriptionsByTopic(params, region);
@@ -342,13 +344,14 @@ public class SnsQueryHandler {
         }
     }
 
-    private Response handleSubscribe(MultivaluedMap<String, String> params, String region) {
+    private Response handleSubscribe(MultivaluedMap<String, String> params, String region, Caller caller) {
         String topicArn = getParam(params, "TopicArn");
         String protocol = getParam(params, "Protocol");
         String endpoint = getParam(params, "Endpoint");
         Map<String, String> attributes = extractSnsAttributes(params, "Attributes");
         try {
-            Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes);
+            Subscription sub = snsService.subscribe(topicArn, protocol, endpoint, region, attributes,
+                    callerArns.of(caller));
 
             boolean pending = SnsService.isPending(sub);
             String arn = pending && !Boolean.parseBoolean(getParam(params, "ReturnSubscriptionArn"))
