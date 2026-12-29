@@ -16,6 +16,11 @@
 | `ListBackupVaults` | `GET` | `/backup-vaults/` | List all backup vaults; honours the `vaultType` filter |
 | `CreateLogicallyAirGappedBackupVault` | `PUT` | `/logically-air-gapped-backup-vaults/{backupVaultName}` | Create a logically air-gapped vault, `AVAILABLE` at once; `DescribeBackupVault` reports its `VaultType`, `VaultState`, retention and a compliance lock whose `LockDate` is the creation date |
 
+With IAM enforcement on, `CreateBackupVault` needs `backup-storage:MountCapsule` on `*` beside its own action, whatever
+the vault's key, as the developer guide's
+[table of permissions](https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html#backup-api-permissions-ref)
+lists it. The guide names no such action for a logically air-gapped vault, so none is asked there.
+
 #### KMS keys {#kms-keys}
 
 A vault is encrypted with the key its `EncryptionKeyArn` names: a key ARN, a key ID, an alias or an alias ARN. The ARN

@@ -6,6 +6,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -53,6 +54,25 @@ class CloudFormationBackupVaultKeyIamIntegrationTest extends CloudFormationEnfor
                 String.join(",", BACKUP, statement("Allow", needed, key))));
         assertEquals("CREATE_COMPLETE", terminal());
         assertEquals(List.of(key), vaults().stream().map(BackupVaultListMember::encryptionKeyArn).toList());
+        deleteStack(root);
+    }
+
+    // Catches: a stack that makes a vault for who may not use AWS Backup's storage.
+    @Test
+    void aStacksVaultNeedsTheActionOfItsStorage() {
+        String template = "{\"Resources\": {\"Vault\": {\"Type\": \"AWS::Backup::BackupVault\", \"Properties\": {"
+                + "\"BackupVaultName\": \"vault-" + suffix + "\"}}}}";
+        String refused = serviceRole(EnforcementFixtures.uniqueName("vaults"), allow("backup:*"));
+        createAs(root, template, refused);
+        assertEquals("ROLLBACK_COMPLETE", terminal());
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("backup-storage:MountCapsule"));
+        assertEquals(List.of(), vaults());
+        deleteStack(root);
+
+        createAs(root, template, serviceRole(EnforcementFixtures.uniqueName("vaults"),
+                allow("backup:*", "backup-storage:MountCapsule")));
+        assertEquals("CREATE_COMPLETE", terminal());
         deleteStack(root);
     }
 

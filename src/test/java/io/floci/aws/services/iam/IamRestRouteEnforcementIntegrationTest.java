@@ -2315,9 +2315,12 @@ class IamRestRouteEnforcementIntegrationTest {
         String made = "route-vault-" + suffix();
         cleanup.register(() -> adminOf("backup").delete("/backup-vaults/" + made));
         policy(user, allow("backup:CreateBackupVault", "*"));
+        refused(request(user, "backup", "PUT", "/backup-vaults/" + made, "{}"), "backup-storage:MountCapsule");
+        String create = allow("backup:CreateBackupVault", "*") + "," + allow("backup-storage:MountCapsule", "*");
+        policy(user, create);
         refused(request(user, "backup", "PUT", "/backup-vaults/" + made, "{\"BackupVaultTags\":{\"team\":\"data\"}}"),
                 "backup:TagResource");
-        policy(user, allow("backup:CreateBackupVault", "*") + "," + allow("backup:TagResource", "*"));
+        policy(user, create + "," + allow("backup:TagResource", "*"));
         request(user, "backup", "PUT", "/backup-vaults/" + made, "{\"BackupVaultTags\":{\"team\":\"data\"}}")
                 .statusCode(200);
     }

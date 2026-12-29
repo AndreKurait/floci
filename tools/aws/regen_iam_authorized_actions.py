@@ -238,6 +238,10 @@ grant on `*`. Its rows are copied into tools/aws/sources/data-exports-permission
 tools/aws/fetch_data_exports_permissions.py. A request of the operation checked on one of those tables then needs the
 other action (`companions`, `actingOn`, the resource part of each table's ARN), on `*` (`anyResource`).
 
+The AWS Backup developer guide's table of permissions gives CreateBackupVault `backup-storage:MountCapsule` beside its
+own action and those on the vault's key, in tools/aws/sources/backup-kms-permissions.json. Every request of the
+operation then needs it on `*`, as the reference gives it no resource type.
+
 The Amazon Bedrock user guide's reranking permissions page gives, for each use of a reranker model, the actions the user
 needs: "To use Rerank directly with a list of sources, the user role needs permissions to use both the bedrock:Rerank
 and bedrock:InvokeModel actions", and a RetrieveAndGenerate using one bedrock:Rerank and bedrock:InvokeModel beside its
@@ -8880,6 +8884,36 @@ def backup_forwarded(documents: list[dict], source: dict, via_services: dict[str
                        for name in sorted(needed)}}
 
 
+def backup_vault_companions(documents: list[dict], source: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """What every request that makes a vault needs beside its own action and those on the vault's key
+    (`backup_forwarded`), from the row the AWS Backup developer guide's permissions table gives CreateBackupVault
+    (`source`, `load_backup_kms_permissions`): backup-storage:MountCapsule. It is checked on `*`, as the reference gives
+    it no resource type. The guide names no such action for a logically air-gapped vault, so none is asked there.
+
+    A row without the operation's own action or with another one of AWS Backup's, an action the reference does not list,
+    or one it gives a resource type or a condition key, fails the generation, since what the request would then be
+    checked on is not read."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not source or "backup" not in by_name:
+        return {}
+    page, operation = source["_source"]["pages"][0], source["vault"]["operation"]
+    named = [action for action in source["vault"]["actions"] if not action.startswith("kms:")]
+    others = sorted(action for action in named if not action.startswith("backup:"))
+    if [action for action in named if action not in others] != [f"backup:{operation}"] or not others:
+        raise ValueError(f"{page} gives {operation} {source['vault']['actions']}, not its own action and one of what "
+                         f"a vault is stored in")
+    needed = []
+    for action in others:
+        namespace = action.split(":", 1)[0]
+        listed = _listed_action(by_name.get(namespace) or {}, namespace, action, page)
+        if listed.get("Resources") or listed.get("ActionConditionKeys"):
+            raise ValueError(f"{page} names {action}, which the reference gives a resource type or a condition key the "
+                             f"page does not say the request names")
+        needed.append({"action": f"{namespace}:{listed['Name']}", "always": True, "anyResource": True, "keys": {},
+                       "callerPolicyWhenChained": False})
+    return {"backup": {operation: needed}}
+
+
 def _members_at_any_depth(model: dict, operation: str) -> set[str]:
     """The members of `operation`'s request in botocore's `model`, those its structures, lists and maps hold too."""
     names, seen = set(), set()
@@ -10041,7 +10075,7 @@ def companions(documents: list[dict], page: dict | None,
                exports: dict | None = None,
                global_tables: dict | None = None, broker: dict | None = None,
                cross_account: dict | None = None, deployments: dict | None = None,
-               blue_green: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               blue_green: dict | None = None, vaults: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -10078,7 +10112,8 @@ def companions(documents: list[dict], page: dict | None,
     `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`). And what making an export of some of Data
     Exports' tables needs (`exports`, `DATA_EXPORTS_PERMISSIONS`, `data_exports_companions`), and creating a deployment
     of CodeDeploy (`deployments`, `CODEDEPLOY_DEPLOYMENT_PERMISSIONS`, `deployment_companions`), and each operation of
-    RDS's blue/green deployments (`blue_green`, `RDS_BLUE_GREEN_PERMISSIONS`, `blue_green_companions`).
+    RDS's blue/green deployments (`blue_green`, `RDS_BLUE_GREEN_PERMISSIONS`, `blue_green_companions`), and making a
+    vault of AWS Backup (`vaults`, `BACKUP_KMS_PERMISSIONS`, `backup_vault_companions`).
     And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
     `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
@@ -10118,6 +10153,7 @@ def companions(documents: list[dict], page: dict | None,
                                   *load_balancer_cognito_companions(documents, sign_in, models).items(),
                                   *deployment_companions(documents, deployments, models).items(),
                                   *blue_green_companions(documents, blue_green, models).items(),
+                                  *backup_vault_companions(documents, vaults).items(),
                                   *cross_account_replication(documents, cross_account,
                                                              (models or {}).get("secretsmanager"),
                                                              (models or {}).get("kms"))[0].items(),
@@ -11211,7 +11247,7 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         sign_in=load_elbv2_cognito_permissions(), exports=load_data_exports_permissions(),
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
         cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions(),
-        blue_green=load_rds_blue_green_permissions())
+        blue_green=load_rds_blue_green_permissions(), vaults=load_backup_kms_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,

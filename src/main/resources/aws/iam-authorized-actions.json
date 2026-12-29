@@ -5264,6 +5264,17 @@
         }
       ]
     },
+    "backup": {
+      "CreateBackupVault": [
+        {
+          "action": "backup-storage:MountCapsule",
+          "always": true,
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "bcm-data-exports": {
       "CreateExport": [
         {

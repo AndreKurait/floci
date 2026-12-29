@@ -5,8 +5,8 @@ tools/aws/sources/backup-kms-permissions.json, a source of the IAM tables.
 The Service Reference lists the actions of AWS Backup and backup:TagResource for the two operations and nothing of
 AWS KMS. Three pages of the guide do:
 
-- its table of the permissions each operation needs, whose row for CreateBackupVault names five AWS KMS actions beside
-  the operation's own;
+- its table of the permissions each operation needs, whose row for CreateBackupVault names five AWS KMS actions and
+  backup-storage:MountCapsule beside the operation's own;
 - its page on logically air-gapped vaults, whose key policy statement for the role that creates one ("Allow use of the
   key to create a logically air-gapped vault") names two, with the kms:ViaService of its requests;
 - its page on encryption, whose example key policy allows kms:CreateGrant with a Condition (KmsCreateGrantPermissions)

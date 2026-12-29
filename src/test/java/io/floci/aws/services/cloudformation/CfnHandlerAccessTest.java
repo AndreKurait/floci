@@ -1905,11 +1905,14 @@ class CfnHandlerAccessTest {
     @Test
     void aCreateNeedsTheActionThatSaysWhoMayUseWhatItMakes() {
         String vault = "AWS::Backup::BackupVault";
-        String create = statement("Allow", "backup:CreateBackupVault");
+        String own = statement("Allow", "backup:CreateBackupVault");
+        String storage = "backup-storage:MountCapsule";
+        String create = own + "," + statement("Allow", storage);
         String name = "{\"BackupVaultName\": \"kept\", \"AccessPolicy\": ";
         String arn = "arn:aws:backup:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":backup-vault:";
         String put = "backup:PutBackupVaultAccessPolicy";
 
+        assertTrue(assertRefused(() -> create(own, vault, name + "\"\"}")).getMessage().contains(storage));
         assertTrue(assertRefused(() -> create(create, vault, name + "{}}")).getMessage().contains(put));
         assertRefused(() -> create(create + "," + on("Allow", put, arn + "other"), vault, name + "{}}"));
         assertDoesNotThrow(() -> create(create + "," + on("Allow", put, arn + "kept"), vault, name + "{}}"));
