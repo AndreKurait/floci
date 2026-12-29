@@ -126,6 +126,7 @@ class CloudFormationUpdateAuditTest {
             + "taskscount|backingkeys|signingsecret|requesttags|delegationnameservers|route53-records\\[]\\.records|"
             + "certificatebody|privatekey|eks-oidc-keys\\.publickey|acm-certificates\\.serial|resourcerecord|"
             + "amplify-domains\\.verification\\.(name|target)|"
+            + "amplifygen3-domains\\.validation\\.(name|target)|"
             + "iam-saml-providers\\.uuid|"
             + "organizations-policies\\.attachmentorders|"
             + "availableipaddresscount|"

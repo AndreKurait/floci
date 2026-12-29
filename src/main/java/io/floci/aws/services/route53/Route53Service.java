@@ -1689,6 +1689,20 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         return authoritativePublicZone(name).isPresent();
     }
 
+    /**
+     * The name servers that the closest public hosted zone above {@code name} delegates it to, none when it does not.
+     * Empty when no public zone is authoritative there.
+     */
+    public Optional<List<String>> delegatedNameServers(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(normalized.substring(normalized.indexOf('.') + 1))
+                .map(zone -> zone.records().stream()
+                        .filter(record -> "NS".equals(record.getType())
+                                && normalizeName(record.getName()).equalsIgnoreCase(normalized))
+                        .flatMap(record -> Stream.ofNullable(record.getRecords()).flatMap(List::stream))
+                        .map(ResourceRecord::getValue).toList());
+    }
+
     private Optional<PublicDnsZone> authoritativePublicZone(String name) {
         List<PublicDnsZone> zones = publicDnsZones(name);
         if (zones.size() != 1 || isDelegated(zones.getFirst(), name)) {
