@@ -77,11 +77,6 @@ class CognitoFederatedSignInIntegrationTest {
         String domain = "google-" + System.nanoTime() + ".teos.localhost.floci.io";
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"GoogleFederationPool\"}")
                 .path("UserPool").path("Id").asString();
-        String clientId = cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"google-client","AllowedOAuthFlowsUserPoolClient":true,
-                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
-                 "SupportedIdentityProviders":["Google"],"CallbackURLs":["https://client.example/callback"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"Google","ProviderType":"Google",
                  "ProviderDetails":{"client_id":"google-client","client_secret":"google-secret",
@@ -89,6 +84,11 @@ class CognitoFederatedSignInIntegrationTest {
                  "AttributeMapping":{"email":"email","email_verified":"email_verified","name":"name",
                  "given_name":"given_name","family_name":"family_name","picture":"picture"}}
                 """.formatted(poolId));
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"google-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
+                 "SupportedIdentityProviders":["Google"],"CallbackURLs":["https://client.example/callback"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         assertEquals(0, googleProvider.discoveryRequests());
         cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
 

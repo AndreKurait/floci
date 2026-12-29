@@ -1534,6 +1534,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
+        requireExistingScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
+        requireExistingProviders(userPoolId, client.getSupportedIdentityProviders(), List.of());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1782,6 +1784,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
                     enableTokenRevocation, authSessionValidity, enablePropagateAdditionalUserContextData);
+            requireExistingScopes(userPoolId, settings.getAllowedOAuthScopes(),
+                    normalizeStringList(stored.getAllowedOAuthScopes()));
+            requireExistingProviders(userPoolId, settings.getSupportedIdentityProviders(),
+                    normalizeStringList(stored.getSupportedIdentityProviders()));
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -1789,6 +1795,46 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             clientStore.put(clientId, client);
             LOG.infov("Updated User Pool Client: {0} for pool {1}", clientId, userPoolId);
             return client;
+        }
+    }
+
+    /**
+     * Refuses a scope that no resource server of the pool defines. One the client {@code held} already is not asked
+     * again: a client keeps the scopes that its resource server drops.
+     */
+    private void requireExistingScopes(String userPoolId, List<String> scopes, List<String> held) {
+        Set<String> defined = null;
+        for (String scope : scopes) {
+            if (isBuiltInScope(scope) || held.contains(scope)) {
+                continue;
+            }
+            if (defined == null) {
+                defined = resourceServerScopes(userPoolId);
+            }
+            if (!defined.contains(scope)) {
+                throw new AwsException("ScopeDoesNotExistException", "Invalid scope requested: " + scope, 400);
+            }
+        }
+    }
+
+    private Set<String> resourceServerScopes(String userPoolId) {
+        Set<String> scopes = new HashSet<>();
+        for (ResourceServer server : listResourceServers(userPoolId)) {
+            for (ResourceServerScope scope : server.getScopes()) {
+                scopes.add(server.getIdentifier() + "/" + scope.getScopeName());
+            }
+        }
+        return scopes;
+    }
+
+    /** Refuses an identity provider that the pool does not have, but for one the client {@code held} already. */
+    private void requireExistingProviders(String userPoolId, List<String> providers, List<String> held) {
+        for (String provider : providers) {
+            if (!"COGNITO".equals(provider) && !held.contains(provider)
+                    && identityProviderStore.get(identityProviderKey(userPoolId, provider)).isEmpty()) {
+                throw new AwsException("InvalidParameterException",
+                        "The provider " + provider + " does not exist for User Pool " + userPoolId + ".", 400);
+            }
         }
     }
 
@@ -7342,13 +7388,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
         }
 
-        Set<String> validCustomScopes = new HashSet<>();
-        for (ResourceServer server : listResourceServers(userPoolId)) {
-            for (ResourceServerScope serverScope : server.getScopes()) {
-                validCustomScopes.add(server.getIdentifier() + "/" + serverScope.getScopeName());
-            }
-        }
-
+        Set<String> validCustomScopes = resourceServerScopes(userPoolId);
         for (String scope : effectiveScopes) {
             if (isBuiltInScope(scope)) {
                 continue;

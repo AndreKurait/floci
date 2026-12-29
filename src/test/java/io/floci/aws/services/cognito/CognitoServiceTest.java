@@ -1576,8 +1576,62 @@ class CognitoServiceTest {
     // =========================================================================
 
     @Test
+    void aUserPoolClientNamesScopesAndProvidersThatExist() {
+        String poolId = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1").getId();
+        service.createResourceServer(poolId, "notes", "notes", List.of(scope("read"), scope("write")));
+        service.createIdentityProvider(poolId, "MySSO", "OIDC", Map.of(), null, null);
+        List<String> scopes = List.of("openid", "aws.cognito.signin.user.admin", "notes/read", "notes/write");
+        List<String> providers = List.of("COGNITO", "MySSO");
+        UserPoolClient client = clientOf(poolId, null, scopes, providers);
+
+        for (String scope : List.of("notes/delete", "other/read", "notes", "OPENID")) {
+            for (String clientId : Arrays.asList(null, client.getClientId())) {
+                AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: " + scope,
+                        () -> clientOf(poolId, clientId, List.of("openid", scope), providers));
+            }
+        }
+        for (String clientId : Arrays.asList(null, client.getClientId())) {
+            AwsRefusals.assertRefused("InvalidParameterException", 400,
+                    "The provider NoSuchProvider does not exist for User Pool " + poolId + ".",
+                    () -> clientOf(poolId, clientId, scopes, List.of("COGNITO", "NoSuchProvider")));
+        }
+        assertEquals(1, service.listUserPoolClients(poolId).size());
+        assertEquals(scopes, service.describeUserPoolClient(poolId, client.getClientId()).getAllowedOAuthScopes());
+
+        // A client keeps the scopes and providers that are gone, and a new one cannot take them.
+        service.updateResourceServer(poolId, "notes", "notes", List.of(scope("read")));
+        service.deleteIdentityProvider(poolId, "MySSO");
+        assertEquals(scopes, clientOf(poolId, client.getClientId(), scopes, providers).getAllowedOAuthScopes());
+        AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/write",
+                () -> clientOf(poolId, null, scopes, List.of("COGNITO")));
+        AwsRefusals.assertRefused("InvalidParameterException", 400,
+                "The provider MySSO does not exist for User Pool " + poolId + ".",
+                () -> clientOf(poolId, null, List.of("openid"), providers));
+    }
+
+    /** Creates a client, or with a {@code clientId} updates it. */
+    private UserPoolClient clientOf(String poolId, String clientId, List<String> scopes, List<String> providers) {
+        List<String> flows = List.of("code");
+        List<String> callbacks = List.of("https://client.example/callback");
+        return clientId == null
+                ? service.createUserPoolClient(poolId, "client", false, true, flows, scopes, null, callbacks, null,
+                        null, null, null, null, null, null, null, providers, null, null, null, null, null, null)
+                : service.updateUserPoolClient(poolId, clientId, "client", true, flows, scopes, null, callbacks, null,
+                        null, null, null, null, null, null, null, providers, null, null, null, null, null, null);
+    }
+
+    private static ResourceServerScope scope(String name) {
+        ResourceServerScope scope = new ResourceServerScope();
+        scope.setScopeName(name);
+        scope.setScopeDescription(name);
+        return scope;
+    }
+
+    @Test
     void createUserPoolClientPersistsExtendedConfiguration() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "SignInWithApple", "SignInWithApple", Map.of(), null, null);
+        service.createIdentityProvider(pool.getId(), "MySSO", "SAML", Map.of(), null, null);
 
         Map<String, Object> analyticsConfiguration = Map.of(
                 "ApplicationId", "d70b2ba36a8c4dc5a04a0451a31a1e12",
@@ -1858,6 +1912,7 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolClientResetsEveryOmittedSettingToItsDefault() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "Google", "Google", Map.of(), null, null);
         UserPoolClient client = service.createUserPoolClient(pool.getId(), "configured", true, true,
                 List.of("code"), List.of("openid"), Map.of("ApplicationId", "app"), List.of("https://example.com"),
                 "https://example.com", List.of("ALLOW_USER_AUTH"), 15, 20, List.of("https://example.com/logout"),
@@ -2117,6 +2172,7 @@ class CognitoServiceTest {
     @Test
     void updateUserPoolClientAllowsClearingListFieldsWithEmptyArrays() {
         UserPool pool = service.createUserPool(Map.of("PoolName", "ClientPool"), "us-east-1");
+        service.createIdentityProvider(pool.getId(), "Google", "Google", Map.of(), null, null);
 
         UserPoolClient client = service.createUserPoolClient(
                 pool.getId(),
