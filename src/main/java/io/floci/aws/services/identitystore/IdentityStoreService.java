@@ -284,6 +284,29 @@ public class IdentityStoreService implements Resettable {
         return listUsersAll(storeId, userName).stream().findFirst();
     }
 
+    /**
+     * The user of the identity store {@code storeId} whose attribute at {@code path}, such as {@code userName} or
+     * {@code emails.value}, has the value; empty when none or several have it, as a trusted token issuer's attribute
+     * "must be unique for each user" (IAM Identity Center User Guide, "Trusted token issuer configuration settings").
+     */
+    public Optional<User> findOnlyUser(String storeId, String path, String value) {
+        List<User> found = scanUsers(storeId).stream()
+                .filter(user -> hasValue(user.attributes(), path.split("\\."), 0, value)).toList();
+        return found.size() == 1 ? Optional.of(found.getFirst()) : Optional.empty();
+    }
+
+    /** Whether the attribute the path names from its {@code at}th part on is the value, in any element of a list. */
+    private static boolean hasValue(JsonNode node, String[] path, int at, String value) {
+        if (node.isArray()) {
+            return node.valueStream().anyMatch(element -> hasValue(element, path, at, value));
+        }
+        if (at == path.length) {
+            return node.isString() && value.equals(node.stringValue());
+        }
+        String member = Character.toUpperCase(path[at].charAt(0)) + path[at].substring(1);
+        return hasValue(node.path(member), path, at + 1, value);
+    }
+
     /** The group {@code groupId} of the identity store {@code storeId}, if the store holds one. */
     public Optional<Group> findGroup(String storeId, String groupId) {
         if (storeId == null || groupId == null) {

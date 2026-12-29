@@ -1145,6 +1145,50 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
                 .orElseThrow(() -> notFound("Application grant not found: " + grantType));
     }
 
+    /**
+     * Whether the user may have the application's tokens: "If AssignmentsRequired is true (default value), users don't
+     * have access to the application unless an assignment is created using the CreateApplicationAssignment API. If
+     * false, all users have access to the application" ({@code PutApplicationAssignmentConfiguration}). An assignment
+     * of a group is one of each of its users. All users are those of the application's own IAM Identity Center
+     * instance: one another instance holds has no access.
+     */
+    public boolean mayUseApplication(String applicationArn, String userId) {
+        SsoApplication application = getApplication(applicationArn);
+        String storeId = requireInstance(application.instanceArn()).identityStoreId();
+        if (identityStoreService.findUser(userId).filter(user -> !storeId.equals(user.identityStoreId())).isPresent()) {
+            return false;
+        }
+        boolean assignmentRequired = applicationAssignmentConfigurations.get(applicationArn).orElse(true);
+        if (!assignmentRequired || isAssigned(applicationArn, userId, "USER")) {
+            return true;
+        }
+        return identityStoreService.findUser(storeId, userId).isPresent()
+                && identityStoreService.groupIdsForUser(storeId, userId).stream()
+                        .anyMatch(groupId -> isAssigned(applicationArn, groupId, "GROUP"));
+    }
+
+    private boolean isAssigned(String applicationArn, String principalId, String principalType) {
+        return applicationAssignments.get(applicationAssignmentKey(applicationArn, principalId, principalType))
+                .isPresent();
+    }
+
+    /**
+     * The ID of the user a trusted token issuer's token is of, by the issuer's attribute mapping: the one user of the
+     * identity store whose {@code IdentityStoreAttributePath} is the claim at {@code ClaimAttributePath}.
+     */
+    public Optional<String> userOfToken(TrustedTokenIssuer issuer, JsonNode claims) {
+        OidcJwtIssuerConfiguration mapping = issuer.oidcJwtConfiguration();
+        JsonNode claim = claims;
+        for (String name : mapping.claimAttributePath().split("\\.")) {
+            claim = claim.path(name);
+        }
+        if (!claim.isString()) {
+            return Optional.empty();
+        }
+        return identityStoreService.findOnlyUser(requireInstance(issuer.instanceArn()).identityStoreId(),
+                mapping.identityStoreAttributePath(), claim.stringValue()).map(user -> user.userId());
+    }
+
     public List<ApplicationAccessScope> applicationAccessScopesForOidc(String applicationArn) {
         validateApplicationArn(applicationArn);
         getApplication(applicationArn);
