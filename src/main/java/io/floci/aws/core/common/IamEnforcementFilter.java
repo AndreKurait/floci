@@ -2319,10 +2319,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // What it makes besides its targets (CreateFlowLogs' flow log) holds none of their keys.
                 resourceContexts = IamConditionContextResolver.withoutTargetKeys(operationAction, targetContexts);
             }
-            if ("ec2:TerminateInstances".equals(action)) {
-                resourceContexts = List.of(conditionContextResolver.ec2TerminationContext(
-                        resource, targetContexts.isEmpty() ? null : targetContexts.getFirst()));
-            } else if ("ec2".equals(credentialScope)) {
+            if ("ec2".equals(credentialScope)) {
                 // Each EC2 resource is checked with its own aws:ResourceTag keys, as on AWS, rather
                 // than the first target's (ModifyVpcEndpoint, DeleteVpcEndpoints and the rest).
                 Optional<Map<String, List<String>>> ownTags = conditionContextResolver.ec2ResourceTags(resource);

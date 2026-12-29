@@ -5391,19 +5391,6 @@ public class IamConditionContextResolver {
         return Optional.of(tags);
     }
 
-    /** A termination batch pairs each instance ARN with that instance's own tags. */
-    public Map<String, List<String>> ec2TerminationContext(String resource, Map<String, List<String>> base) {
-        Map<String, List<String>> conditions = base == null ? new LinkedHashMap<>() : new LinkedHashMap<>(base);
-        conditions.keySet().removeIf(key -> key.startsWith(RESOURCE_TAG_PREFIX));
-        if (AwsArnUtils.isArn(resource)) {
-            String id = AwsArnUtils.parse(resource).resource();
-            if (id.startsWith(Ec2ResourceType.INSTANCE.prefix())) {
-                addResourceTags(conditions, id.substring(Ec2ResourceType.INSTANCE.prefix().length()));
-            }
-        }
-        return conditions;
-    }
-
     /**
      * One condition context per target after the first, for the EC2 actions that accept several
      * resource ids in one request. An untagged target yields an empty context rather than none,
