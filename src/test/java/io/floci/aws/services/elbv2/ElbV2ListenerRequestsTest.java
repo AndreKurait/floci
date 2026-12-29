@@ -100,6 +100,82 @@ class ElbV2ListenerRequestsTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+            "application, HTTP, HTTP HTTPS", "application, HTTPS, HTTP HTTPS",
+            "network, TCP, TCP TCP_UDP TCP_QUIC", "network, TLS, TCP TLS", "network, UDP, UDP TCP_UDP",
+            "network, TCP_UDP, TCP_UDP", "network, QUIC, QUIC TCP_QUIC", "network, TCP_QUIC, TCP_QUIC"})
+    void aListenerForwardsToTheProtocolsThatGoWithItsOwn(String type, String protocol, String compatible) {
+        String loadBalancer = loadBalancer(type);
+        List<String> taken = List.of(compatible.split(" "));
+        int port = 1;
+        for (String group : List.of("HTTP", "HTTPS", "TCP", "TLS", "UDP", "TCP_UDP", "QUIC", "TCP_QUIC", "GENEVE")) {
+            String targetGroup = targetGroup(group.replace('_', '-'), group);
+            MultivaluedMap<String, String> request = request("LoadBalancerArn", loadBalancer);
+            request.putSingle("Protocol", protocol);
+            request.putSingle("Port", String.valueOf(port++));
+            request.putSingle("Certificates.member.1.CertificateArn", "certificate");
+            request.putSingle("DefaultActions.member.1.Type", "forward");
+            request.putSingle("DefaultActions.member.1.TargetGroupArn", targetGroup);
+
+            if (taken.contains(group)) {
+                created(request);
+            } else {
+                assertRefused("CreateListener", request, "IncompatibleProtocols",
+                        "The listener and the following target groups have incompatible protocols: " + targetGroup);
+            }
+        }
+        assertEquals(taken.size(), service.describeListeners(REGION, loadBalancer, null).size());
+    }
+
+    @Test
+    void aChangeKeepsTheProtocolsCompatible() {
+        String loadBalancer = loadBalancer("application");
+        String listener = created(create(loadBalancer, 80));
+        String tcp = targetGroup("tcp", "TCP");
+        String message = "The listener and the following target groups have incompatible protocols: " + tcp;
+        MultivaluedMap<String, String> change = request("ListenerArn", listener);
+        change.putSingle("DefaultActions.member.1.Type", "forward");
+        change.putSingle("DefaultActions.member.1.TargetGroupArn", tcp);
+        assertRefused("ModifyListener", change, "IncompatibleProtocols", message);
+
+        MultivaluedMap<String, String> rule = request("ListenerArn", listener);
+        rule.putSingle("Priority", "1");
+        rule.putSingle("Conditions.member.1.Field", "path-pattern");
+        rule.putSingle("Conditions.member.1.Values.member.1", "/a");
+        rule.putSingle("Actions.member.1.Type", "forward");
+        rule.putSingle("Actions.member.1.ForwardConfig.TargetGroups.member.1.TargetGroupArn", tcp);
+        assertRefused("CreateRule", rule, "IncompatibleProtocols", message);
+        rule.putSingle("Actions.member.1.ForwardConfig.TargetGroups.member.1.TargetGroupArn",
+                targetGroup("http", "HTTP"));
+        Response created = handler.handle("CreateRule", rule, REGION);
+        rule.remove("ListenerArn");
+        rule.remove("Priority");
+        rule.putSingle("RuleArn", XmlParser.extractFirst((String) created.getEntity(), "RuleArn", null));
+        rule.putSingle("Actions.member.1.ForwardConfig.TargetGroups.member.1.TargetGroupArn", tcp);
+        assertRefused("ModifyRule", rule, "IncompatibleProtocols", message);
+    }
+
+    @Test
+    void aListenerDoesNotTakeAProtocolItsTargetGroupIsNotFor() {
+        String loadBalancer = loadBalancer("network");
+        String tcp = targetGroup("tcp", "TCP");
+        MultivaluedMap<String, String> request = request("LoadBalancerArn", loadBalancer);
+        request.putSingle("Protocol", "TCP");
+        request.putSingle("Port", "53");
+        request.putSingle("DefaultActions.member.1.Type", "forward");
+        request.putSingle("DefaultActions.member.1.TargetGroupArn", tcp);
+        MultivaluedMap<String, String> change = request("ListenerArn", created(request));
+        change.putSingle("Protocol", "UDP");
+
+        assertRefused("ModifyListener", change, "IncompatibleProtocols",
+                "The listener and the following target groups have incompatible protocols: " + tcp);
+
+        change.putSingle("DefaultActions.member.1.Type", "forward");
+        change.putSingle("DefaultActions.member.1.TargetGroupArn", targetGroup("udp", "UDP"));
+        assertEquals(200, handler.handle("ModifyListener", change, REGION).getStatus());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"application", "network"})
     void anAttributeOfNoListenerIsRefused(String type) {
         String loadBalancer = loadBalancer(type);

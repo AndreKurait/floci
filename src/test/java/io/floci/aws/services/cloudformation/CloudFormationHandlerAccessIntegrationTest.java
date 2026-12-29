@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.codebuild.CodeBuildRequests;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
@@ -83,6 +84,9 @@ class CloudFormationHandlerAccessIntegrationTest {
 
     @Inject
     CloudFormationService cloudFormation;
+
+    @Inject
+    AcmService acm;
 
     private final String stack = uniqueName("cfn-handler-");
     private final String user = uniqueName("deployer-");
@@ -703,13 +707,19 @@ class CloudFormationHandlerAccessIntegrationTest {
         grantStatements(statement("Allow", "*", "*") + """
                 ,{"Effect": "Deny", "Action": "elasticloadbalancing:ModifyListener", "Resource": "*",
                   "Condition": {"ForAnyValue:StringEquals": {"elasticloadbalancing:ListenerProtocol": "HTTP"}}}""");
-        String tcp = listener("\"Protocol\": \"TCP\",");
-        CfnStackWaits.createStack(root, stack, tcp, "CREATE_COMPLETE");
-        CfnStackWaits.updateStack(deployer, stack, thenFailing(listener("\"Protocol\": \"TCP_UDP\",")),
-                "UPDATE_ROLLBACK_COMPLETE");
-        CfnStackWaits.updateStack(root, stack, listener(""), "UPDATE_COMPLETE");
+        String http = listener("").replace("\"Type\": \"network\", \"Subnets\": [", "\"Subnets\": [\"%s\", "
+                .formatted(Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT)))
+                .replace("\"Protocol\": \"TCP\"", "\"Protocol\": \"HTTP\"");
+        String https = http.replace("\"Port\": 81,", """
+                "Port": 81, "Protocol": "HTTPS", "Certificates": [{"CertificateArn": "%s"}],"""
+                .formatted(certificate()));
+        String withPolicy = https.replace("\"Port\": 81,",
+                "\"Port\": 81, \"SslPolicy\": \"ELBSecurityPolicy-TLS13-1-2-2021-06\",");
+        CfnStackWaits.createStack(root, stack, https, "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(withPolicy), "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(root, stack, http, "UPDATE_COMPLETE");
 
-        CfnStackWaits.updateStack(deployer, stack, thenFailing(tcp), "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.updateStack(deployer, stack, thenFailing(withPolicy), "UPDATE_ROLLBACK_FAILED");
         assertReason("UPDATE_FAILED", "elasticloadbalancing:ModifyListener");
     }
 
@@ -1319,6 +1329,14 @@ class CloudFormationHandlerAccessIntegrationTest {
                   "DefaultActions": [{"Type": "forward", "TargetGroupArn": {"Ref": "Group"}}]}}}}"""
                 .formatted(stack, Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT),
                         Ec2Service.defaultVpcId("us-east-1", ACCOUNT), more);
+    }
+
+    /** An ACM certificate, deleted after the test. */
+    private String certificate() {
+        String arn = acm.requestCertificate(stack + ".example.com", null, null, null, null, null, null, Map.of(),
+                "us-east-1").getArn();
+        cleanup.register(() -> acm.deleteCertificate(arn, "us-east-1"));
+        return arn;
     }
 
     private String scalingGroup(String version, int maxSize) {

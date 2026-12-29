@@ -479,6 +479,9 @@ no blank lines, and its comments start with `#` and hold no `-`.
   from HTTPS to HTTP or one that keeps protocol, host, port and path, a redirect or fixed response with an invalid
   port, path, status code or content type, more than five target groups, a weight outside 0 to 999, and target group
   stickiness without a duration. A listener or rule that has such actions from an earlier version keeps them.
+- A listener forwards to target groups of the protocols that go with its own: HTTP and HTTPS to either, and the others as
+  the [Network Load Balancers guide](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-target-groups.html)
+  lists them. Another target group is refused with `IncompatibleProtocols`.
 - An action answers with [AWS's default](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_RedirectActionConfig.html)
   for what the request left out: `#{protocol}`, `#{host}`, `#{port}`, `/#{path}` and `#{query}` of a redirect,
   `text/plain` of a fixed response, and weight `1` and stickiness off of a forward. `#{protocol}` is the listener's

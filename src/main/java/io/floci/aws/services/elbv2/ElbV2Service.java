@@ -2494,6 +2494,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireSslPolicy(protocol, sslPolicy);
         ElbV2ActionRules.require(defaultActions, protocol);
         requireForwardTargetGroups(region, defaultActions);
+        requireCompatibleTargetGroups(region, defaultActions, protocol);
         MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
 
         Map<String, Listener> regionListeners = listeners.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
@@ -2722,11 +2723,16 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             ElbV2ActionRules.requireModel(defaultActions, "defaultActions");
         }
         requireOneDefaultCertificate(certificates);
-        String presentProtocol = requireListener(region, listenerArn).getProtocol();
+        Listener present = requireListener(region, listenerArn);
+        String nextProtocol = protocol != null ? protocol : present.getProtocol();
         if (prior == null) {
-            ElbV2ActionRules.require(defaultActions, protocol != null ? protocol : presentProtocol);
+            ElbV2ActionRules.require(defaultActions, nextProtocol);
         }
         requireForwardTargetGroups(region, defaultActions);
+        if (prior == null && (protocol != null || defaultActions != null)) {
+            requireCompatibleTargetGroups(region,
+                    defaultActions != null ? defaultActions : present.getDefaultActions(), nextProtocol);
+        }
         while (true) {
             Listener initial = requireListener(region, listenerArn);
             LoadBalancer initialLb = requireLoadBalancer(region, initial.getLoadBalancerArn());
@@ -2877,6 +2883,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         ElbV2RuleTransforms.require(transforms);
         ElbV2ActionRules.require(actions, protocol);
         requireForwardTargetGroups(region, actions);
+        requireCompatibleTargetGroups(region, actions, protocol);
 
         Map<String, Rule> regionRules = rules.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
         List<String> existingRuleArns = listenerToRules.getOrDefault(listenerArn, List.of());
@@ -2982,7 +2989,10 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireConditions(conditions);
         ElbV2RuleTransforms.require(transforms);
         Listener listener = listeners.getOrDefault(region, Map.of()).get(rule.getListenerArn());
-        ElbV2ActionRules.require(actions, listener == null ? null : listener.getProtocol());
+        String protocol = listener == null ? null : listener.getProtocol();
+        ElbV2ActionRules.require(actions, protocol);
+        requireForwardTargetGroups(region, actions);
+        requireCompatibleTargetGroups(region, actions, protocol);
         return changeRule(region, rule, conditions, actions, transforms);
     }
 
@@ -4149,11 +4159,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             if (!"forward".equals(action.getType())) {
                 continue;
             }
-            List<String> arns = new ArrayList<>();
-            if (action.getTargetGroupArn() != null) {
-                arns.add(action.getTargetGroupArn());
-            }
-            action.getTargetGroups().forEach(tuple -> arns.add(tuple.getTargetGroupArn()));
+            List<String> arns = targetGroupArnsOf(action).toList();
             if (arns.isEmpty()) {
                 throw new AwsException("ValidationError", "A target group ARN must be specified", 400);
             }
@@ -4164,6 +4170,25 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
                 requireTargetGroup(region, arn);
             }
+        }
+    }
+
+    private static Stream<String> targetGroupArnsOf(Action action) {
+        return Stream.concat(Stream.ofNullable(action.getTargetGroupArn()),
+                action.getTargetGroups().stream().map(Action.TargetGroupTuple::getTargetGroupArn));
+    }
+
+    /** @param actions checked by {@link #requireForwardTargetGroups} */
+    private void requireCompatibleTargetGroups(String region, List<Action> actions, String listenerProtocol) {
+        String incompatible = (actions == null ? List.<Action>of() : actions).stream()
+                .filter(action -> "forward".equals(action.getType()))
+                .flatMap(ElbV2Service::targetGroupArnsOf).distinct()
+                .filter(arn -> !ElbV2ActionRules.forwards(listenerProtocol,
+                        requireTargetGroup(region, arn).getProtocol()))
+                .collect(Collectors.joining(", "));
+        if (!incompatible.isEmpty()) {
+            throw new AwsException("IncompatibleProtocols", "The listener and the following target groups have "
+                    + "incompatible protocols: " + incompatible, 400);
         }
     }
 

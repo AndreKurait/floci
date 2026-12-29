@@ -230,7 +230,7 @@ class ElbV2CertificatePublicationServiceTest {
         service.certificateResolver = deletedOnTheSecondLook();
 
         AwsException e = assertThrows(AwsException.class, () -> service.modifyListener(
-                REGION, listenerArn, "TLS", 8443, "ELBSecurityPolicy-TLS13-1-2-2021-06",
+                REGION, listenerArn, "HTTPS", 8443, "ELBSecurityPolicy-TLS13-1-2-2021-06",
                 List.of(OTHER_CERTIFICATE), null, null));
 
         assertEquals("CertificateNotFound", e.getErrorCode());
