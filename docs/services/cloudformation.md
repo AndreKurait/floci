@@ -2576,7 +2576,10 @@ with a `MasterUserPassword`, a `DBParameterGroupName` or a `BackupRetentionPerio
 for the request that AWS's handler makes then.
 
 The checks and limits are those of the [direct requests](rds.md#read-replicas). Engine, credentials, database and
-encryption come from the source, and the other settings the template declares are then changed on the new instance. When
+encryption come from the source, but a read replica is encrypted with the `KmsKeyId` of the template where it has one,
+which AWS's handler
+[sends for it](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L111-L166)
+and not for a restored instance. The other settings the template declares are then changed on the new instance. When
 one is refused, the new instance is deleted and the resource fails. A source that does not exist fails the resource.
 
 - An update that names another source replaces the instance. One that drops the source keeps it, and promotes a read

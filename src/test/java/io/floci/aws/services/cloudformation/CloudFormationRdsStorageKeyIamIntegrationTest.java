@@ -56,6 +56,38 @@ class CloudFormationRdsStorageKeyIamIntegrationTest extends CloudFormationEnforc
         }
     }
 
+    // Catches: a stack that makes a DB instance of another one, under the key of that one or, for a read replica, under
+    // the key it names, without the right to use the key.
+    @Test
+    void aStacksInstanceMadeOfAnotherNeedsItForTheKeyItGets() {
+        String key = key();
+        try (RdsClient rds = rds()) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("source").engine("postgres")
+                    .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
+                    .masterUserPassword("password123").storageEncrypted(true).kmsKeyId(key));
+            rds.createDBSnapshot(request -> request.dbInstanceIdentifier("source").dbSnapshotIdentifier("source"));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"source\""));
+            assertNeedsTheKey(key, copy("\"DBSnapshotIdentifier\": \"source\""));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"source\", "
+                    + "\"UseLatestRestorableTime\": true"));
+
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("plain").engine("postgres")
+                    .dbInstanceClass("db.t4g.small").allocatedStorage(20).masterUsername("dbadmin")
+                    .masterUserPassword("password123"));
+            assertNeedsTheKey(key, copy("\"SourceDBInstanceIdentifier\": \"plain\", \"StorageEncrypted\": true, "
+                    + "\"KmsKeyId\": \"" + key + "\""));
+            for (String source : List.of("source", "plain")) {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(source).skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    private static String copy(String source) {
+        return """
+                {"Resources": {"Database": {"Type": "AWS::RDS::DBInstance", "DeletionPolicy": "Delete", "Properties": {
+                  "DBInstanceClass": "db.t4g.small", %s}}}}""".formatted(source);
+    }
+
     private void assertNeedsTheKey(String key, String template) {
         List<String> before = keys();
         String describes = statement("Allow", "kms:DescribeKey", key);

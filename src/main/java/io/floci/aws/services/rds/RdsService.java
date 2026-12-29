@@ -1935,7 +1935,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String targetArn = regionResolver.buildArn("rds", targetRegion,
                 RdsResourceType.DB_SNAPSHOT.resource(targetIdentifier));
-        String targetKmsKeyId = storageKeyArn("CopyDBSnapshot", caller, kmsKeyId, targetArn, "The target");
+        String targetKmsKeyId = copyKeyArn("CopyDBSnapshot", caller, kmsKeyId, source.getKmsKeyId(), targetArn,
+                "The target");
         String sourceData = getSnapshotDataForScope(
                 sourceReference.accountId(), sourceReference.region(), source.getDbSnapshotIdentifier())
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound",
@@ -1950,8 +1951,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setSourceDbSnapshotIdentifier(crossRegion ? source.getDbSnapshotArn() : null);
         copy.setOptionGroupName(optionGroupName != null && !optionGroupName.isBlank()
                 ? optionGroupName : source.getOptionGroupName());
-        copy.setStorageEncrypted(source.isStorageEncrypted() || targetKmsKeyId != null);
-        copy.setKmsKeyId(firstNonBlank(targetKmsKeyId, source.getKmsKeyId()));
+        copy.setStorageEncrypted(source.isStorageEncrypted() || !isBlank(kmsKeyId));
+        copy.setKmsKeyId(targetKmsKeyId);
         copy.setRestoreAccountIds(new ArrayList<>());
         Map<String, String> copiedTags = new LinkedHashMap<>();
         if (copyTags) {
@@ -2136,16 +2137,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                        Integer requestedPort, Boolean iamEnabled, String storageType) {
         return restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass, availabilityZone,
                 multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region, requestedPort, iamEnabled,
-                RequestedStorage.ofType(storageType), null, null);
+                RequestedStorage.ofType(storageType), null, null, null, null);
     }
 
+    /**
+     * As above, under the key {@code kmsKeyId} names, otherwise the snapshot's, which {@code caller} uses; null where
+     * the request is made for none, who is checked for nothing.
+     */
     public DbInstance restoreDbInstanceFromDbSnapshot(String instanceId, String snapshotId, String dbInstanceClass,
                                                        String availabilityZone, boolean multiAz, String dbSubnetGroupName,
                                                        List<String> vpcSecurityGroupIds,
                                                        Map<String, String> tags, String region,
                                                        Integer requestedPort, Boolean iamEnabled,
                                                        RequestedStorage storage, String caCertificateIdentifier,
-                                                       Boolean publiclyAccessible) {
+                                                       Boolean publiclyAccessible, String kmsKeyId, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         DbSnapshot snapshot = Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404));
@@ -2154,7 +2159,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot data for " + snapshotId + " not found.", 404));
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
                 dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
-                caCertificateIdentifier, publiclyAccessible);
+                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller);
     }
 
     /**
@@ -2169,7 +2174,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                               Integer requestedPort, Boolean iamEnabled,
                                                               RequestedStorage storage,
                                                               String caCertificateIdentifier,
-                                                              Boolean publiclyAccessible) {
+                                                              Boolean publiclyAccessible, String kmsKeyId,
+                                                              Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         DbClusterSnapshot source = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
         String snapshotId = source.getDbClusterSnapshotIdentifier();
@@ -2192,7 +2198,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setPort(source.getPort());
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
                 dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
-                caCertificateIdentifier, publiclyAccessible);
+                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller);
     }
 
     /**
@@ -2271,14 +2277,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           String dbSubnetGroupName, List<String> vpcSecurityGroupIds,
                                           Map<String, String> tags, String effectiveRegion, Integer requestedPort,
                                           Boolean iamEnabled, RequestedStorage storage,
-                                          String caCertificateIdentifier, Boolean publiclyAccessible) {
+                                          String caCertificateIdentifier, Boolean publiclyAccessible,
+                                          String kmsKeyId, Caller caller) {
         String targetClass = (dbInstanceClass != null && !dbInstanceClass.isBlank()) ? dbInstanceClass : snapshot.getDbInstanceClass();
         if (targetClass == null || targetClass.isBlank()) {
             targetClass = "db.t3.micro";
         }
         // Use the parameters from the snapshot
         DbInstanceSettings restoreSettings = new DbInstanceSettings(
-                snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), null, null, null, null)
+                snapshot.isStorageEncrypted() || !isBlank(kmsKeyId),
+                copyKeyArn("RestoreDBInstanceFromDBSnapshot", caller, kmsKeyId, snapshot.getKmsKeyId(),
+                        instanceArn(effectiveRegion, instanceId)), null, null, null, null)
                 .withCopiedStorage(storage, snapshot.getStorageType(), snapshot.getIops(),
                         snapshot.getStorageThroughput(), snapshot.isDedicatedLogVolume())
                 .withMasterUserAuthenticationType(snapshot.getMasterUserAuthenticationType())
@@ -2339,6 +2348,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * use. The restored data is therefore the source's latest state for any time in the window.
      */
     public DbInstance restoreDbInstanceToPointInTime(PointInTimeRestoreRequest request, String region) {
+        return restoreDbInstanceToPointInTime(request, region, null, null);
+    }
+
+    /**
+     * As above, under the key {@code kmsKeyId} names, otherwise the source's, which {@code caller} uses; null where
+     * the request is made for none, who is checked for nothing.
+     */
+    public DbInstance restoreDbInstanceToPointInTime(PointInTimeRestoreRequest request, String region,
+                                                     String kmsKeyId, Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         String targetId = request.targetDbInstanceIdentifier();
         if (targetId == null || targetId.isBlank()) {
@@ -2385,11 +2403,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT);
-        // Encryption follows the source, as it does for a snapshot restore; backups and windows
-        // not in the request take the defaults a new instance gets.
+        String keyArn = copyKeyArn("RestoreDBInstanceToPointInTime", caller, kmsKeyId, pointInTimeSource.kmsKeyId(),
+                instanceArn(effectiveRegion, targetId));
+        // Encryption follows the source where the request names no key, as it does for a snapshot restore;
+        // backups and windows not in the request take the defaults a new instance gets.
         DbInstanceSettings settings = new DbInstanceSettings(
-                source.isStorageEncrypted() ? Boolean.TRUE : null,
-                source.isStorageEncrypted() ? source.getKmsKeyId() : null,
+                source.isStorageEncrypted() || keyArn != null ? Boolean.TRUE : null, keyArn,
                 request.backupRetentionPeriod(), request.preferredBackupWindow(), null,
                 request.copyTagsToSnapshot())
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
@@ -2456,9 +2475,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /**
      * What a point in time restore copies: a live instance, or the instance a retained backup
      * kept, with the window it can be restored to and, for a retained backup, its saved data.
+     *
+     * @param kmsKeyId the key what is restored has where the request names none, null for none
      */
     private record PointInTimeSource(DbInstance instance, boolean live, Instant earliest, Instant latest,
-                                     String savedData) {}
+                                     String savedData, String kmsKeyId) {}
 
     /**
      * The source of a point in time restore. A live instance can be named by identifier or by its
@@ -2500,13 +2521,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             // The live source's data, checked against the replica's own window.
             case DbInstanceAutomatedBackup.REPLICATING -> new PointInTimeSource(
                     getDbInstance(backup.getInstance().getDbInstanceIdentifier(), backup.getRegion()), true,
-                    backup.getEarliestTime(), backup.getLatestTime(), null);
+                    backup.getEarliestTime(), backup.getLatestTime(), null, backupKeyArn(backup, region));
             default -> new PointInTimeSource(backup.getInstance(), false, backup.getEarliestTime(),
                     backup.getLatestTime(), backup.isDataSaved()
                             ? snapshotData.get(instanceBackupDataKey(region, backup.getInstance().getDbiResourceId()))
                                     .orElse(null)
-                            : null);
+                            : null,
+                    backupKeyArn(backup, region));
         };
+    }
+
+    /**
+     * The key of an automated backup kept in {@code region}, null for none. One replicated there from another Region is
+     * encrypted "using an AWS KMS key in the destination Region"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/AutomatedBackups.Replicating.Enable.html), so its
+     * source's, which is no key of this Region, never stands for it: without one of its own it has the default one.
+     */
+    private String backupKeyArn(DbInstanceAutomatedBackup backup, String region) {
+        DbInstance source = backup.getInstance();
+        if (region.equals(regionResolver.regionOf(source.getDbInstanceArn()))) {
+            return ownKeyArn(source);
+        }
+        return isBlank(backup.getKmsKeyId()) && source.isStorageEncrypted()
+                ? resolveKmsKeyArn(DEFAULT_RDS_KMS_KEY_ALIAS, region) : backup.getKmsKeyId();
+    }
+
+    private static String ownKeyArn(DbInstance source) {
+        return source.isStorageEncrypted() ? source.getKmsKeyId() : null;
     }
 
     private PointInTimeSource pointInTimeSource(PointInTimeRestoreRequest request, String region, Instant now) {
@@ -2515,7 +2556,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     private static PointInTimeSource livePointInTimeSource(DbInstance instance, Instant now) {
-        return new PointInTimeSource(instance, true, earliestRestorableTime(instance, now), now, null);
+        return new PointInTimeSource(instance, true, earliestRestorableTime(instance, now), now, null,
+                ownKeyArn(instance));
     }
 
     /**
@@ -2994,6 +3036,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * the follow-up noted in the service docs.
      */
     public DbInstance createDbInstanceReadReplica(ReadReplicaRequest request, String region) {
+        return createDbInstanceReadReplica(request, region, null, null);
+    }
+
+    /**
+     * As above, under the key {@code kmsKeyId} names, otherwise the source's, which {@code caller} uses; null where
+     * the request is made for none, who is checked for nothing.
+     */
+    public DbInstance createDbInstanceReadReplica(ReadReplicaRequest request, String region, String kmsKeyId,
+                                                  Caller caller) {
         String effectiveRegion = effectiveRegion(region);
         String id = request.dbInstanceIdentifier();
         if (id == null || id.isBlank()) {
@@ -3050,6 +3101,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("DBInstanceAlreadyExists",
                     "DB instance " + id + " already exists.", 400);
         }
+        if (!sameRegion) {
+            requireReplicaKeyOfItsRegion(source, kmsKeyId);
+        } else if (ofCluster && !source.isStorageEncrypted() && !isBlank(kmsKeyId)) {
+            // CreateDBInstanceReadReplica: "You can't create an encrypted read replica from an unencrypted DB instance
+            // or Multi-AZ DB cluster." The user guide lifts that for DB instances of the same Region alone.
+            throw new AwsException("InvalidParameterCombination", "KmsKeyId can't be specified for a read replica of "
+                    + "an unencrypted Multi-AZ DB cluster.", 400);
+        }
 
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase();
@@ -3073,10 +3132,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         boolean autoMinorVersionUpgrade = request.autoMinorVersionUpgrade() != null
                 ? request.autoMinorVersionUpgrade() : source.isAutoMinorVersionUpgrade();
         // Backups stay off on a replica; the source's windows carry over, and encryption follows
-        // the source because AWS never lets a replica be less protected than what it copies.
+        // the source because AWS never lets a replica be less protected than what it copies. One in
+        // the source's Region may have a key of its own.
         DbInstanceSettings settings = new DbInstanceSettings(
-                source.isStorageEncrypted() ? Boolean.TRUE : null,
-                source.isStorageEncrypted() && sameRegion ? source.getKmsKeyId() : null,
+                source.isStorageEncrypted() || !isBlank(kmsKeyId) ? Boolean.TRUE : null,
+                copyKeyArn("CreateDBInstanceReadReplica", caller, kmsKeyId, ownKeyArn(source),
+                        instanceArn(effectiveRegion, id)),
                 0, source.getPreferredBackupWindow(), source.getPreferredMaintenanceWindow(),
                 copyTagsToSnapshot)
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
@@ -3135,6 +3196,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return replica;
     }
 
+    /**
+     * "To create an encrypted read replica in a different AWS Region from the source DB instance, the source DB
+     * instance must be encrypted" (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.XRgn.html),
+     * and the replica of an encrypted one needs a key of its own Region.
+     */
+    private static void requireReplicaKeyOfItsRegion(DbInstance source, String kmsKeyId) {
+        if (source.isStorageEncrypted() && isBlank(kmsKeyId)) {
+            throw replicaWithoutKeyOfItsRegion();
+        }
+        if (!source.isStorageEncrypted() && !isBlank(kmsKeyId)) {
+            throw new AwsException("InvalidParameterCombination", "KmsKeyId can't be specified for a read replica of "
+                    + "an unencrypted source in another Region.", 400);
+        }
+    }
+
+    private static AwsException replicaWithoutKeyOfItsRegion() {
+        return new AwsException("InvalidParameterCombination", "KmsKeyId must be specified for a read replica of an "
+                + "encrypted source in another Region.", 400);
+    }
+
     private static AwsException replicaOfClusterMember() {
         return new AwsException("InvalidParameterCombination",
                 "Cannot create a read replica for a DB Instance that belongs to a DB Cluster", 400);
@@ -3187,6 +3268,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             requireInstanceReplicableByCluster(source, sameRegion);
         }
         requireReplicaEncryption(request, source, sourceCluster != null, sameRegion);
+        // the key the request names is asked for already (newClusterKeyArn)
+        String keyArn = !isBlank(request.kmsKeyId()) ? request.kmsKeyId() : copyKeyArn("CreateDBCluster", caller, null,
+                sameRegion && source.isStorageEncrypted() ? source.getKmsKeyId() : null,
+                clusterArn(effectiveRegion, id));
 
         DbCluster replica = createDbClusterWithPort(id, request.engine(), version, source.getMasterUsername(),
                 source.getMasterPassword(), source.getDbName(), request.iamDatabaseAuthenticationEnabled(),
@@ -3196,8 +3281,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 request.engineMode(), request.storageEncrypted(), request.port(), request.deletionProtection(),
                 request.tags(), null, source.getEngineState().masterUserAuthenticationType(), false);
         try {
-            linkClusterReplica(replica, sourceArn, firstNonBlank(request.kmsKeyId(),
-                    sameRegion && source.isStorageEncrypted() ? source.getKmsKeyId() : null));
+            linkClusterReplica(replica, sourceArn, keyArn);
             if (!config.services().rds().mock() && source.getContainerId() != null) {
                 copyInstanceData(source, replicaSource(replica));
             }
@@ -3328,8 +3412,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     : "Migrating an encrypted instance to an unencrypted cluster is not supported", 400);
         }
         if (!sameRegion && isBlank(request.kmsKeyId())) {
-            throw new AwsException("InvalidParameterCombination", "KmsKeyId must be specified for a read replica of an "
-                    + "encrypted source in another Region.", 400);
+            throw replicaWithoutKeyOfItsRegion();
         }
     }
 
@@ -3871,10 +3954,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination", "KmsKeyId can't be specified because DB cluster "
                     + "snapshot " + sourceId + " isn't encrypted.", 400);
         }
-        String keyArn = storageKeyArn("CopyDBClusterSnapshot", caller, kmsKeyId, regionResolver.buildArn("rds",
-                effectiveRegion, RdsResourceType.DB_CLUSTER_SNAPSHOT.resource(targetSnapshotId)), "Specified");
+        String keyArn = copyKeyArn("CopyDBClusterSnapshot", caller, kmsKeyId, source.getKmsKeyId(),
+                regionResolver.buildArn("rds", effectiveRegion,
+                        RdsResourceType.DB_CLUSTER_SNAPSHOT.resource(targetSnapshotId)), "Specified");
         DbClusterSnapshot copy = copyOfClusterSnapshot(source, targetSnapshotId, effectiveRegion);
-        copy.setKmsKeyId(firstNonBlank(keyArn, source.getKmsKeyId()));
+        copy.setKmsKeyId(keyArn);
         copy.setSourceDbClusterSnapshotArn(source.getDbClusterSnapshotArn());
         Map<String, String> copiedTags = new LinkedHashMap<>();
         if (copyTags) {
@@ -3967,7 +4051,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 : resolvePlacement(dbSubnetGroupName, null, false, effectiveRegion).subnetAvailabilityZones().values();
         String writerZone = zones.stream().filter(groupZones::contains).findFirst().orElse(null);
 
-        String keyArn = clusterKeyArn("RestoreDBClusterFromSnapshot", caller, kmsKeyId, clusterId, effectiveRegion);
+        // "is encrypted using the KMS key that was used to encrypt the DB snapshot" without one of its own
+        String keyArn = copyKeyArn("RestoreDBClusterFromSnapshot", caller, kmsKeyId, snapshot.getKmsKeyId(),
+                clusterArn(effectiveRegion, clusterId));
         String restoredMode = engineMode != null && !engineMode.isBlank() ? engineMode : snapshot.getEngineMode();
         // Where its instances serve the port in its VPC, the API reference's default: "The same port as the original
         // DB cluster". A cluster on the proxy endpoint keeps a free proxy port, as the original may still hold its own.
@@ -3980,13 +4066,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
                 effectiveRegion, null, null, null, false, null, restoredMode,
-                snapshot.isStorageEncrypted() || keyArn != null, restoredPort, deletionProtection, tags, null,
+                snapshot.isStorageEncrypted() || !isBlank(kmsKeyId), restoredPort, deletionProtection, tags, null,
                 snapshot.getMasterUserAuthenticationType(), gateway);
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
         }
-        // "is encrypted using the KMS key that was used to encrypt the DB snapshot" without one of its own
-        cluster.setKmsKeyId(firstNonBlank(keyArn, snapshot.getKmsKeyId()));
+        cluster.setKmsKeyId(keyArn);
         putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
@@ -4096,7 +4181,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     + sourceId + " isn't encrypted.", 400);
         }
 
-        String keyArn = clusterKeyArn("RestoreDBClusterToPointInTime", caller, kmsKeyId, clusterId, effectiveRegion);
+        String keyArn = copyKeyArn("RestoreDBClusterToPointInTime", caller, kmsKeyId, source.getKmsKeyId(),
+                clusterArn(effectiveRegion, clusterId));
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT);
         DbCluster cluster = createDbClusterWithPort(clusterId, engineParam, source.getEngineVersion(),
@@ -4107,7 +4193,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
                 source.isStorageEncrypted(), port, deletionProtection, tags, null,
                 source.getMasterUserAuthenticationType(), gateway);
-        cluster.setKmsKeyId(firstNonBlank(keyArn, source.getKmsKeyId()));
+        cluster.setKmsKeyId(keyArn);
         putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
@@ -6313,12 +6399,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * @throws AwsException {@code KMSKeyNotAccessibleFault} for a key {@code caller} may not use, or RDS cannot
      */
     public String newClusterKeyArn(String clusterId, String kmsKeyId, String region, Caller caller) {
-        return clusterKeyArn("CreateDBCluster", caller, kmsKeyId, clusterId, effectiveRegion(region));
+        return storageKeyArn("CreateDBCluster", caller, kmsKeyId, clusterArn(effectiveRegion(region), clusterId));
     }
 
-    private String clusterKeyArn(String operation, Caller caller, String kmsKeyId, String clusterId, String region) {
-        return storageKeyArn(operation, caller, kmsKeyId,
-                regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER.resource(clusterId)));
+    private String clusterArn(String region, String clusterId) {
+        return regionResolver.buildArn("rds", region, RdsResourceType.DB_CLUSTER.resource(clusterId));
+    }
+
+    private String instanceArn(String region, String instanceId) {
+        return regionResolver.buildArn("rds", region, RdsResourceType.DB_INSTANCE.resource(instanceId));
+    }
+
+    private String copyKeyArn(String operation, Caller caller, String kmsKeyId, String sourceKey, String resourceArn) {
+        return copyKeyArn(operation, caller, kmsKeyId, sourceKey, resourceArn, SPECIFIED_KEY);
+    }
+
+    /**
+     * The key of the {@code resourceArn} that {@code operation} makes of another one: the key {@code kmsKeyId} names,
+     * otherwise {@code sourceKey}, its source's, null where that has none. RDS creates it "using a customer managed
+     * key" either way, so {@code caller} needs the same permissions on both. Without a caller the source's is kept as
+     * it is.
+     *
+     * @param words what the operation's fault calls the key
+     */
+    private String copyKeyArn(String operation, Caller caller, String kmsKeyId, String sourceKey, String resourceArn,
+                              String words) {
+        return caller == null && isBlank(kmsKeyId) ? sourceKey
+                : storageKeyArn(operation, caller, firstNonBlank(kmsKeyId, sourceKey), resourceArn, words);
     }
 
     private String storageKeyArn(String operation, Caller caller, String kmsKeyId, String resourceArn) {

@@ -152,7 +152,7 @@ public class RdsQueryHandler {
                 case "StopDBCluster" -> handleStopDbCluster(params, region);
                 case "StartDBCluster" -> handleStartDbCluster(params, region);
                 case "RebootDBCluster" -> handleRebootDbCluster(params, region);
-                case "CreateDBInstanceReadReplica" -> handleCreateDbInstanceReadReplica(params, region);
+                case "CreateDBInstanceReadReplica" -> handleCreateDbInstanceReadReplica(params, region, caller);
                 case "PromoteReadReplica" -> handlePromoteReadReplica(params, region);
                 case "SwitchoverReadReplica" -> handleSwitchoverReadReplica(params, region);
                 case "PromoteReadReplicaDBCluster" -> handlePromoteReadReplicaDbCluster(params, region);
@@ -217,8 +217,8 @@ public class RdsQueryHandler {
                 case "DeleteDBSnapshot" -> handleDeleteDbSnapshot(params, region);
                 case "CopyDBSnapshot" -> handleCopyDbSnapshot(params, region, caller);
                 case "ModifyDBSnapshot" -> handleModifyDbSnapshot(params, region);
-                case "RestoreDBInstanceFromDBSnapshot" -> handleRestoreDbInstanceFromDbSnapshot(params, region);
-                case "RestoreDBInstanceToPointInTime" -> handleRestoreDbInstanceToPointInTime(params, region);
+                case "RestoreDBInstanceFromDBSnapshot" -> handleRestoreDbInstanceFromDbSnapshot(params, region, caller);
+                case "RestoreDBInstanceToPointInTime" -> handleRestoreDbInstanceToPointInTime(params, region, caller);
                 case "DescribeDBInstanceAutomatedBackups" -> handleDescribeDbInstanceAutomatedBackups(params, region);
                 case "DeleteDBInstanceAutomatedBackup" -> handleDeleteDbInstanceAutomatedBackup(params, region);
                 case "StartDBInstanceAutomatedBackupsReplication" ->
@@ -1537,7 +1537,7 @@ public class RdsQueryHandler {
     // ── Read replicas ─────────────────────────────────────────────────────────
 
     private Response handleCreateDbInstanceReadReplica(
-            MultivaluedMap<String, String> params, String region) {
+            MultivaluedMap<String, String> params, String region, Caller caller) {
         String id = params.getFirst("DBInstanceIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBInstanceIdentifier is required.", AwsNamespaces.RDS, 400);
@@ -1564,7 +1564,8 @@ public class RdsQueryHandler {
                     parseIntegerParam(params, "Port"), parseIntegerParam(params, "Iops"),
                     parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"),
                     params.getFirst("SourceDBClusterIdentifier"));
-            DbInstance replica = service.createDbInstanceReadReplica(request, region);
+            DbInstance replica = service.createDbInstanceReadReplica(request, region,
+                    params.getFirst("KmsKeyId"), caller);
             return Response.ok(AwsQueryResponse.envelope(
                     "CreateDBInstanceReadReplica", AwsNamespaces.RDS, dbInstanceXml(replica))).build();
         } catch (AwsException e) {
@@ -2608,7 +2609,8 @@ public class RdsQueryHandler {
                 "ModifyDBSnapshot", AwsNamespaces.RDS, dbSnapshotXml(snapshot))).build();
     }
 
-    private Response handleRestoreDbInstanceFromDbSnapshot(MultivaluedMap<String, String> params, String region) {
+    private Response handleRestoreDbInstanceFromDbSnapshot(MultivaluedMap<String, String> params, String region,
+                                                           Caller caller) {
         String instanceId = params.getFirst("DBInstanceIdentifier");
         String snapshotId = params.getFirst("DBSnapshotIdentifier");
         String clusterSnapshotId = params.getFirst("DBClusterSnapshotIdentifier");
@@ -2643,14 +2645,15 @@ public class RdsQueryHandler {
                     parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
             Boolean publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
             String caCertificate = params.getFirst("CACertificateIdentifier");
+            String kmsKeyId = params.getFirst("KmsKeyId");
             service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
             DbInstance instance = ofCluster
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible)
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller)
                     : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible);
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller);
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -3543,7 +3546,8 @@ public class RdsQueryHandler {
                 dbClusterSnapshotXml(copy))).build();
     }
 
-    private Response handleRestoreDbInstanceToPointInTime(MultivaluedMap<String, String> params, String region) {
+    private Response handleRestoreDbInstanceToPointInTime(MultivaluedMap<String, String> params, String region,
+                                                          Caller caller) {
         try {
             RdsEngineOptions.refuseOnCopy(engineOptions(params, true));
             PointInTimeRestoreRequest request = new PointInTimeRestoreRequest(
@@ -3572,7 +3576,8 @@ public class RdsQueryHandler {
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
                     parseIntegerParam(params, "AllocatedStorage"), parseIntegerParam(params, "Iops"),
                     parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
-            DbInstance instance = service.restoreDbInstanceToPointInTime(request, region);
+            DbInstance instance = service.restoreDbInstanceToPointInTime(request, region,
+                    params.getFirst("KmsKeyId"), caller);
             return Response.ok(AwsQueryResponse.envelope(
                     "RestoreDBInstanceToPointInTime", AwsNamespaces.RDS, dbInstanceXml(instance))).build();
         } catch (AwsException e) {
