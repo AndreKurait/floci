@@ -87,9 +87,10 @@ public class RegionResolver {
 
     /**
      * The Region a request's {@code Authorization} header names: its SigV4 credential scope's, or its SigV4a region
-     * set's. A header carrying a credential of another kind names none, so the request is served in the Region the
-     * filter that read that credential gave it ({@link #getRegion}): an Amazon Bedrock API key's, for one (see
-     * {@link AccountContextFilter}), which works only in the Region it was generated in.
+     * set's. A request without the header, or with one carrying a credential of another kind, is served in the Region
+     * {@link AccountContextFilter} gave it ({@link #getRegion}), which is also the one IAM checks it in: the one a
+     * request signed in its query was signed for, the one an Amazon Bedrock API key was generated in, or the default
+     * Region for an unsigned request.
      */
     public String resolveRegion(HttpHeaders headers) {
         if (headers == null) {
@@ -100,7 +101,7 @@ public class RegionResolver {
                 && authorization.trim().startsWith(SigV4aSignature.ALGORITHM + " ")) {
             return resolveRegionFromRegionSet(headers.getHeaderString("X-Amz-Region-Set"));
         }
-        if (authorization != null && !authorization.isBlank() && !SigV4CredentialScope.hasCredential(authorization)) {
+        if (authorization == null || !SigV4CredentialScope.hasCredential(authorization)) {
             return getRegion();
         }
         return resolveRegionFromAuth(authorization);

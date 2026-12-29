@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
@@ -17,6 +18,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -88,12 +90,15 @@ public class IotDataController {
     @Path("/topics/{topic: .+}")
     @Consumes(MediaType.WILDCARD)
     public Response publish(@Context HttpHeaders headers,
+                            @Context UriInfo uriInfo,
                             @PathParam("topic") String topic,
                             @QueryParam("retain") Boolean retain,
                             @QueryParam("qos") Integer qos,
                             byte[] payload) {
         // Unsigned or non-SigV4 publishes carry no usable region; both count as unresolved
-        String region = regionResolver.resolveRegionFromAuthOrNull(headers.getHeaderString("Authorization"));
+        boolean signed = regionResolver.resolveRegionFromAuthOrNull(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString("Authorization"), uriInfo.getQueryParameters())) != null;
+        String region = signed ? regionResolver.getRegion() : null;
         iotService.publish(topic, payload == null ? new byte[0] : payload, Boolean.TRUE.equals(retain), qos == null ? 0 : qos, region, null);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

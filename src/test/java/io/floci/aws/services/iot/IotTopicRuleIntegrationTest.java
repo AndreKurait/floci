@@ -3,9 +3,12 @@ package io.floci.aws.services.iot;
 import io.floci.aws.testutil.UrlEncodedTagSets;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -412,18 +415,41 @@ class IotTopicRuleIntegrationTest {
         awaitPublishedEvent("devices/regional/bearer-republished", "bearer-payload".getBytes(StandardCharsets.UTF_8));
     }
 
-    @Test
-    void topicRuleActionTargetsTheRuleRegion() {
-        String queueUrl = createQueue("regional-iot-rule-queue", "eu-west-1");
-        createQueue("regional-iot-rule-queue", "us-east-1");
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void topicRuleActionTargetsTheRuleRegion(boolean signedInQuery) {
+        String topic = "devices/regional/sqs" + signedInQuery;
+        String queue = "regional-iot-rule-queue-" + signedInQuery;
+        String west = createQueue(queue, "eu-west-1");
+        String east = createQueue(queue, "us-east-1");
+        putSqsRule("eu-west-1", topic, west);
+        putSqsRule("us-east-1", topic, east);
 
+        String authorization = auth("eu-west-1", "iotdata");
+        RequestSpecification publish = signedInQuery
+                ? given().queryParam("X-Amz-Algorithm", "AWS4-HMAC-SHA256").queryParam("X-Amz-Credential",
+                        authorization.replaceAll(".*Credential=([^,]+).*", "$1"))
+                : given().header("Authorization", authorization);
+        publish
+            .contentType("text/plain")
+            .body("regional-sqs-payload")
+        .when()
+            .post("/topics/" + topic)
+        .then()
+            .statusCode(200);
+
+        receiveMessage(west, "eu-west-1").body(containsString("regional-sqs-payload"));
+        receiveMessage(east, "us-east-1").body(not(containsString("regional-sqs-payload")));
+    }
+
+    private static void putSqsRule(String region, String topic, String queueUrl) {
         given()
-            .header("Authorization", auth("eu-west-1", "iot"))
+            .header("Authorization", auth(region, "iot"))
             .contentType("application/json")
             .body("""
                 {
                   "topicRulePayload": {
-                    "sql": "SELECT * FROM 'devices/regional/sqs'",
+                    "sql": "SELECT * FROM '%s'",
                     "actions": [
                       {
                         "sqs": {
@@ -434,23 +460,11 @@ class IotTopicRuleIntegrationTest {
                     ]
                   }
                 }
-                """.formatted(queueUrl))
+                """.formatted(topic, queueUrl))
         .when()
-            .put("/rules/regionalSqsRule")
+            .put("/rules/regionalSqsRule" + topic.substring(topic.lastIndexOf('/') + 1))
         .then()
             .statusCode(200);
-
-        given()
-            .header("Authorization", auth("eu-west-1", "iotdata"))
-            .contentType("text/plain")
-            .body("regional-sqs-payload")
-        .when()
-            .post("/topics/devices/regional/sqs")
-        .then()
-            .statusCode(200);
-
-        receiveMessage(queueUrl, "eu-west-1").body(containsString("regional-sqs-payload"));
-        receiveMessage(queueUrl, "us-east-1").body(not(containsString("regional-sqs-payload")));
     }
 
     @Test

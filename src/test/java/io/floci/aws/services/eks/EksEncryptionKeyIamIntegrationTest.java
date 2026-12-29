@@ -7,6 +7,8 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -24,6 +26,7 @@ import software.amazon.awssdk.services.eks.model.InvalidRequestException;
 import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eks.model.Update;
 
+import java.net.URI;
 import java.util.List;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -56,6 +59,7 @@ class EksEncryptionKeyIamIntegrationTest {
     private EksClient root;
     private EksClient caller;
     private CloudFormationClient stacks;
+    private AwsRequestSigner signer;
     private String user;
     private String name;
 
@@ -68,6 +72,7 @@ class EksEncryptionKeyIamIntegrationTest {
                 EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(ACCOUNT, "iam"), user);
         caller = AwsTestClients.create(EksClient.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1);
+        signer = AwsRequestSigner.signedAs(credentials.accessKeyId(), credentials.secretAccessKey(), "eks");
         stacks = AwsTestClients.create(CloudFormationClient.builder(), credentials.accessKeyId(),
                 credentials.secretAccessKey(), Region.US_EAST_1);
     }
@@ -116,6 +121,22 @@ class EksEncryptionKeyIamIntegrationTest {
     }
 
     @Test
+    void aRequestSignedInItsQueryMayUseTheKeyItsSignerMayUse() throws Exception {
+        // Catches: a signer the KMS check does not see, so that a caller who may use the key is refused.
+        String key = key();
+        String encryption = """
+                "encryptionConfig":[{"resources":["secrets"],"provider":{"keyArn":"%s"}}]""".formatted(key);
+        allowKey(key);
+        root.createCluster(request -> request.name(name).roleArn(ROLE));
+        presigned("/clusters/" + name + "/encryption-config/associate", "{" + encryption + "}");
+        assertEquals(key, keyOf(name));
+
+        root.deleteCluster(request -> request.name(name));
+        presigned("/clusters", "{\"name\":\"" + name + "\",\"roleArn\":\"" + ROLE + "\"," + encryption + "}");
+        assertEquals(key, keyOf(name));
+    }
+
+    @Test
     void aStacksClusterNeedsTheKeyFromWhoRunsTheStack() {
         // Catches: a stack that gives a cluster a key its caller may not use.
         String key = key();
@@ -153,6 +174,11 @@ class EksEncryptionKeyIamIntegrationTest {
         ClientException refused = assertThrows(ClientException.class, call::run);
         assertEquals(400, refused.statusCode());
         assertTrue(refused.awsErrorDetails().errorMessage().contains(key), refused.getMessage());
+    }
+
+    private void presigned(String path, String body) throws Exception {
+        SignedRestRequests.sendPresigned(URI.create(RestAssured.baseURI + ":" + RestAssured.port), signer, "POST", path,
+                body, "application/json").then().statusCode(200);
     }
 
     private void create(String key) {

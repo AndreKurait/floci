@@ -128,15 +128,17 @@ class RegionResolverTest {
     }
 
     @Test
-    void aHeaderCarryingAnotherKindOfCredentialIsServedInTheRegionTheRequestWasRoutedIn() {
-        // A short-term Amazon Bedrock API key works only in the Region it was generated in, which the account
-        // filter reads from the key, since the header names none.
+    void aRequestWhoseHeaderNamesNoRegionIsServedInTheRegionItWasRoutedIn() {
+        // The account filter reads the Region from the request's query where that signs it, and from a short-term
+        // Amazon Bedrock API key, which works only in the Region it was generated in.
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion("eu-west-1");
         Instance<RequestContext> instance = mock();
         when(instance.get()).thenReturn(requestContext);
         resolver.requestContextInstance = instance;
 
+        assertEquals("eu-west-1", resolver.resolveRegion(stubHeaders(null)));
+        assertEquals("eu-west-1", resolver.resolveRegion(stubHeaders("")));
         assertEquals("eu-west-1", resolver.resolveRegion(stubHeaders("Bearer bedrock-api-key-token")));
         assertEquals("us-west-2", resolver.resolveRegion(stubHeaders(
                 "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-west-2/bedrock/aws4_request, SignedHeaders=host, "
