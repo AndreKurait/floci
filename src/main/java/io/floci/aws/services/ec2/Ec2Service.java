@@ -8601,19 +8601,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * A copy of {@code volume} as IAM reads its resource keys, never stored: ec2:VolumeIops is "the number of
-     * input/output operations per second (IOPS) provisioned for the volume" (Service Authorization Reference), which
-     * only the types that take {@code Iops} are, a gp3's 3000 baseline included, so a volume of another type is read
-     * with none, while DescribeVolumes keeps reporting a gp2 volume's baseline from the stored record.
+     * A copy of {@code volume} as IAM reads its resource keys, never stored. Its ec2:VolumeIops is what
+     * DescribeVolumes reports, a gp2 volume's baseline too: an authorization message AWS encoded for an AttachVolume
+     * of a gp2 volume of 4 GiB holds ec2:VolumeIOPS 100.
      */
     static Volume iamReadVolume(Volume volume) {
         IamReadVolume copy = new IamReadVolume(volume.getRegion() == null ? null
                 : AvailabilityZoneIds.forZoneName(volume.getRegion(), volume.getAvailabilityZone()));
         copyManagedVolume(volume, volume.getManagedFilesystem(), copy);
         copy.setGuestVmBacking(volume.isGuestVmBacking());
-        if (!takesIops(copy.getVolumeType())) {
-            copy.setIops(0);
-        }
         return copy;
     }
 
@@ -9566,9 +9562,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The volumes a launch of {@code imageId} applying {@code mappings} makes in {@code availabilityZone}, as EC2 will
      * hold them, without the ids they are given when made ({@link #planLaunchVolumes}): each encrypted where its
-     * mapping or its snapshot is, or the region encrypts new volumes by default. Read without changing what is held.
-     * None where the image's or the launch's mappings refuse the launch, which then makes none. The launch then makes
-     * its volumes with the region's EBS defaults read here ({@link #launchEbsDefaults}), whatever they become between.
+     * mapping or its snapshot is, or the region encrypts new volumes by default, and of the IOPS and throughput its
+     * type raises what it names to ({@link #withBaseline}). Read without changing what is held. None where the image's
+     * or the launch's mappings refuse the launch, which then makes none. The launch then makes its volumes with the
+     * region's EBS defaults read here ({@link #launchEbsDefaults}), whatever they become between.
      */
     List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
                                String availabilityZone) {
@@ -9610,7 +9607,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : AccountAwareStorageBackend.readInAccount(registeredImages, account, key(region, imageId))
                 .or(() -> imageCatalog.findByIdOrAlias(imageId).map(Ec2ImageCatalog.CatalogImage::toImage))
                 .orElse(null);
-        Ec2EbsEncryptionService.EbsDefaults defaults = pinnedHeldEbsDefaults(account, region);
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinnedEbsDefaults(account, region);
         List<LaunchVolume> planned;
         try {
             planned = planLaunchVolumes(region, image, rootDeviceName(image), mappings, snapshotId ->
@@ -9620,21 +9617,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return List.of();
         }
         return planned.stream().filter(volume -> device.test(volume.deviceName())).map(volume -> {
-            Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
-                    volume.keyId(defaults.encryptedByDefault()), volume.iops(), volume.throughput(), volume.snapshotId(),
-                    defaults.encryptedByDefault(), defaults::kmsKeyId);
+            Volume made = withBaseline(newVolume(region, availabilityZone, volume.volumeType(), volume.size(),
+                    volume.encrypted(), volume.keyId(defaults.encryptedByDefault()), volume.iops(), volume.throughput(),
+                    volume.snapshotId(), defaults.encryptedByDefault(), defaults::kmsKeyId));
             made.setVolumeId(null);
             return made;
         }).toList();
     }
 
     /**
-     * The account's EBS defaults in the Region as a check of the volumes a request makes reads them: those the request
-     * already pinned, else those held, read in place, without moving a setting stored before accounts; pinned for the
-     * rest of the request, so the request makes its volumes with the defaults its authorization read
-     * ({@link #launchEbsDefaults}), whatever they become between.
+     * The region's EBS defaults as held now, pinned for the rest of the request, so the volumes it makes take the ones
+     * its authorization read for them, whatever they become in between ({@link #launchEbsDefaults}); those already
+     * pinned where the request read them before.
      */
-    private Ec2EbsEncryptionService.EbsDefaults pinnedHeldEbsDefaults(String account, String region) {
+    private Ec2EbsEncryptionService.EbsDefaults pinnedEbsDefaults(String account, String region) {
         Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
                 selections.pinnedEbsDefaults(account, region));
         Ec2EbsEncryptionService.EbsDefaults defaults = pinned != null ? pinned : ebsEncryptionService == null
@@ -9647,8 +9643,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The EBS defaults the volumes a launch makes take: those its authorization read for them
-     * ({@link #launchVolumes}), else the region's.
+     * The volume a CreateVolume of {@code inputs} makes, as EC2 will hold it, without the id it is given when made
+     * ({@link #createVolume}), as a launch's planned volumes are ({@link #launchVolumes}): of the size, encryption and
+     * key the create's own checks give it ({@link #checkedVolume}), and of the IOPS and throughput its type raises what
+     * it names to ({@link #withBaseline}). Read without changing what is held, with the region's EBS defaults pinned
+     * for the create ({@link #pinnedEbsDefaults}). Empty where the create refuses the parameters, making none.
+     */
+    Optional<Volume> createdVolume(String region, Ec2CreateVolumeInputs inputs) {
+        String account = callerAccountId();
+        CheckedVolume checked;
+        try {
+            checked = checkedVolume(region, inputs.volumeType(), inputs.size(),
+                    Boolean.TRUE.equals(inputs.encrypted()) ? Boolean.TRUE : null, inputs.iops(), inputs.throughput(),
+                    inputs.snapshotId(), key -> AccountAwareStorageBackend.readInAccount(snapshots, account, key));
+        } catch (AwsException refused) {
+            return Optional.empty();
+        }
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinnedEbsDefaults(account, region);
+        Volume made = withBaseline(newVolume(region, inputs.availabilityZone(), inputs.volumeType(), checked.size(),
+                checked.encrypted(), volumeKeyId(inputs.kmsKeyId(), checked.snapshot(), defaults.encryptedByDefault()),
+                inputs.iops() != null ? inputs.iops() : 0, inputs.throughput(), inputs.snapshotId(),
+                defaults.encryptedByDefault(), defaults::kmsKeyId));
+        made.setVolumeId(null);
+        return Optional.of(made);
+    }
+
+    /**
+     * The EBS defaults the volumes a launch or a CreateVolume makes take: those its authorization read for them
+     * ({@link #pinnedEbsDefaults}), else the region's.
      */
     private Ec2EbsEncryptionService.EbsDefaults launchEbsDefaults(String region) {
         Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
@@ -30512,33 +30534,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The volume a CreateVolume of these parameters makes, as EC2 will hold it, read by the same checks and defaults
-     * the create applies ({@link #checkedVolume}, {@link #newVolume}) without its id or anything stored: no volume, no
-     * tags, no backing file and no default resources, its snapshot and the account's EBS defaults read in place
-     * without moving an entry stored before accounts. The defaults are pinned for the rest of the request
-     * ({@link #pinnedHeldEbsDefaults}), so the create makes the volume encrypted, and with the key, its authorization
-     * read. Empty where the create refuses the parameters, which then makes nothing.
-     */
-    Optional<Volume> plannedVolume(String region, String availabilityZone, String volumeType, int size,
-                                   boolean encrypted, String kmsKeyId, int iops, Integer throughput,
-                                   String snapshotId) {
-        String account = callerAccountId();
-        try {
-            CheckedVolume checked = checkedVolume(region, volumeType, size, encrypted ? Boolean.TRUE : null,
-                    iops != 0 ? iops : null, throughput, snapshotId,
-                    key -> AccountAwareStorageBackend.readInAccount(snapshots, account, key));
-            Ec2EbsEncryptionService.EbsDefaults defaults = pinnedHeldEbsDefaults(account, region);
-            Volume planned = newVolume(region, availabilityZone, volumeType, checked.size(), checked.encrypted(),
-                    volumeKeyId(kmsKeyId, checked.snapshot(), defaults.encryptedByDefault()), iops, throughput,
-                    snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId);
-            planned.setVolumeId(null);
-            return Optional.of(planned);
-        } catch (AwsException refused) {
-            return Optional.empty();
-        }
-    }
-
-    /**
      * Gives a volume CreateVolume just stored its data: the copy of its snapshot's data when it is {@code creating}
      * from one, else an empty backing file. Outside the image lock, as both are helper execs. One that was not
      * stored, {@code creating} from no snapshot, gets none.
@@ -30565,14 +30560,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                   Map<String, String> requestTags) {
         CheckedVolume checked = checkedVolume(region, volumeType, size, encrypted, iops, throughput, snapshotId,
                 snapshots::get);
-        // The EBS defaults the request's authorization read for the volume and pinned (plannedVolume), else the
-        // Region's as before.
-        Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
-                selections.pinnedEbsDefaults(callerAccountId(), region));
-        boolean encryptedByDefault = pinned == null ? ebsEncryptionByDefault(region) : pinned.encryptedByDefault();
+        // With the region's EBS defaults its authorization read for it (createdVolume), whatever they became since.
+        Ec2EbsEncryptionService.EbsDefaults defaults = launchEbsDefaults(region);
         Volume vol = withBaseline(newVolume(region, zone, volumeType, checked.size(), checked.encrypted(),
-                volumeKeyId(kmsKeyId, checked.snapshot(), encryptedByDefault), iops != null ? iops : 0, throughput,
-                snapshotId, encryptedByDefault, () -> pinned == null ? ebsDefaultKmsKeyId(region) : pinned.kmsKeyId()));
+                volumeKeyId(kmsKeyId, checked.snapshot(), defaults.encryptedByDefault()), iops != null ? iops : 0,
+                throughput, snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
         withKeyArn(vol, region);
         if (volumeTags != null) {
@@ -30956,9 +30948,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * one the baseline of 3000 IOPS and 125 MiB/s when it names less or none, as ModifyVolume gives a volume changed
      * to gp3. AWS raises rather than refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000,
      * {@code Throughput} 124 or 0 one with 125, {@code gp3a} included, from CreateVolume and from a launch's block
-     * device mapping alike), though the per-GiB limit still refuses more than the size takes. A {@code gp2}
-     * and a {@code gp3} volume just made have theirs already ({@link #newVolume}). The {@code gp3a} volumes an IAM
-     * check plans are left without it, so what a policy reads of them stays the request's.
+     * device mapping alike), though the per-GiB limit still refuses more than the size takes. The volumes a launch's
+     * and a CreateVolume's IAM checks plan take it too, so their {@code ec2:VolumeIops} and
+     * {@code ec2:VolumeThroughput} are what the volume will hold, as a volume EC2 holds gives them.
      */
     private static Volume withBaseline(Volume volume) {
         String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
