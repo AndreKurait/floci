@@ -53,6 +53,9 @@ public class UserPool {
     private Map<String, Object> accountRecoverySetting = new HashMap<>();
     private Map<String, Object> userAttributeUpdateSettings = new HashMap<>();
     private String userPoolTier = "ESSENTIALS";
+    /** The customer managed KMS key the user pool is encrypted at rest with, or null for an AWS owned key. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String atRestKeyArn;
 
     private String clientIdOverride = null;
     private String clientSecretOverride = null;
@@ -198,6 +201,9 @@ public class UserPool {
 
     public String getUserPoolTier() { return userPoolTier; }
     public void setUserPoolTier(String userPoolTier) { this.userPoolTier = userPoolTier; }
+
+    public String getAtRestKeyArn() { return atRestKeyArn; }
+    public void setAtRestKeyArn(String atRestKeyArn) { this.atRestKeyArn = atRestKeyArn; }
 
     public String getClientIdOverride() { return clientIdOverride; }
     public void setClientIdOverride(String clientIdOverride) { this.clientIdOverride = clientIdOverride;}

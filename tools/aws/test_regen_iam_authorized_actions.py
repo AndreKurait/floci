@@ -10493,6 +10493,95 @@ def test_a_cognito_guide_the_generator_cannot_read_fails_rather_than_dropping_a_
         cognito_forwarded(**changed)
 
 
+# The Amazon Cognito developer guide on the key a user pool is encrypted at rest with, as
+# tools/aws/fetch_cognito_kms_permissions.py copies it.
+POOL_PAIR = "aws:cognito-idp:userpool-arn"
+
+
+def pool_key_source(using=("kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKeyWithoutPlainText"),
+                    holds="arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_EXAMPLE",
+                    principals=("cognito-idp.amazonaws.com", "identitystore.amazonaws.com"),
+                    via="cognito-idp.us-east-1.amazonaws.com"):
+    return {"viaService": via, "atRest": {"principals": [*principals], "describing": ["kms:DescribeKey"],
+                                          "using": [*using], "context": {"key": POOL_PAIR, "holds": holds}}}
+
+
+POOL_KEY_ACTIONS = ["DescribeKey", "Encrypt", "ReEncryptFrom", "ReEncryptTo", "GenerateDataKeyWithoutPlaintext"]
+POOL_KEY_REFERENCE = [SENDER_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+    {"Name": name, "Resources": [{"Name": "key"}], "ActionConditionKeys": [
+        "kms:RequestAlias", "kms:ViaService", *([] if name == "DescribeKey" else [
+            "kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys"])]}
+    for name in (*POOL_KEY_ACTIONS, "GenerateDataKey")]}]
+POOL_KEY_KMS_MODEL = {
+    "operations": {name: {"input": {"shape": name}} for name in (
+        "DescribeKey", "Encrypt", "ReEncrypt", "GenerateDataKeyWithoutPlaintext")},
+    "shapes": {"DescribeKey": {"type": "structure", "members": {"KeyId": {"shape": "KeyId"}}},
+               **{name: {"type": "structure", "members": {"EncryptionContext": {"shape": "Context"}}}
+                  for name in ("Encrypt", "GenerateDataKeyWithoutPlaintext")},
+               "ReEncrypt": {"type": "structure", "members": {
+                   "SourceEncryptionContext": {"shape": "Context"}, "DestinationEncryptionContext": {
+                       "shape": "Context"}}}, "Context": {"type": "map"}, "KeyId": {"type": "string"}}}
+POOL_KEY_HANDLERS = {"AWS::Cognito::UserPool": {"handlers": dict.fromkeys(
+    ("create", "update"), [f"kms:{name}" for name in (*POOL_KEY_ACTIONS, "CreateGrant")])}}
+
+
+def pool_key_model(member="KeyConfiguration", endpoint="cognito-idp"):
+    model = sender_model(endpoint)
+    for name in ("CreateUserPool", "UpdateUserPool"):
+        model["shapes"][name]["members"] = {**model["shapes"][name]["members"], member: {"shape": "ArnType"}}
+    return model
+
+
+def cognito_at_rest_keys(documents=POOL_KEY_REFERENCE, source=None, model=None, handlers=POOL_KEY_HANDLERS):
+    return r.cognito_at_rest_keys(documents, source or pool_key_source(), model or pool_key_model(), POOL_KEY_KMS_MODEL,
+                                  handlers)
+
+
+def test_whoever_names_the_key_of_a_user_pool_uses_it_as_the_guides_key_policy_allows():
+    def use(action, member="EncryptionContext"):
+        return {"action": f"kms:{action}", "type": "key", "viaService": "kms:ViaService", "endpoint": "cognito-idp",
+                "context": {"member": member, "pairs": {POOL_PAIR: "arn"}}, "undocumented": ["kms:RequestAlias"]}
+    described = use("DescribeKey")
+    del described["context"]
+    # A pattern is every action it fits, and one in another case is the reference's.
+    uses = [described, use("Encrypt"), use("ReEncryptFrom", "SourceEncryptionContext"),
+            use("ReEncryptTo", "DestinationEncryptionContext"), use("GenerateDataKeyWithoutPlaintext")]
+    found = cognito_at_rest_keys()
+    assert found == {"cognito-idp": {"CreateUserPool": uses, "UpdateUserPool": uses}}
+    assert [each for each in r._section_problems({"atRestKeys": found}, {}) if each.startswith("atRestKeys")] == []
+    assert cognito_at_rest_keys(POOL_KEY_REFERENCE[1:]) == {}
+    assert cognito_at_rest_keys(POOL_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_cognito_gives_the_vendored_requests_on_a_user_pools_key():
+    vendored = json.loads(r.OUTPUT.read_text())["atRestKeys"]["cognito-idp"]
+    assert sorted(vendored) == ["CreateUserPool", "UpdateUserPool"]
+    assert vendored["CreateUserPool"] == vendored["UpdateUserPool"]
+    assert [each["action"] for each in vendored["CreateUserPool"]] == [
+        "kms:DescribeKey", "kms:Encrypt", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo",
+        "kms:GenerateDataKeyWithoutPlaintext"]
+    assert {json.dumps(each.get("context", {}).get("pairs")) for each in vendored["CreateUserPool"]} == {
+        "null", json.dumps({POOL_PAIR: "arn"})}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"source": pool_key_source(via="cognito-sync.us-east-1.amazonaws.com")}, "through cognito-idp"),
+    ({"source": pool_key_source(principals=["identitystore.amazonaws.com"])}, "not to cognito-idp"),
+    ({"model": pool_key_model(endpoint="cognito-sync")}, "through cognito-sync"),
+    ({"source": pool_key_source(holds="us-east-1_EXAMPLE")}, "which is no ARN"),
+    ({"source": pool_key_source(using=["kms:Sign*"])}, "is no action the Service Reference gives AWS KMS"),
+    ({"source": pool_key_source(using=["kms:GenerateDataKey"])}, r"do not need .*kms:GenerateDataKey"),
+    ({"model": pool_key_model(member="Key")}, r"name a KeyConfiguration are \[\]"),
+    ({"documents": [{**POOL_KEY_REFERENCE[0], "Operations": []}, POOL_KEY_REFERENCE[1]]},
+     "not some the Service Reference lists"),
+    ({"documents": [POOL_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        {"Name": name, "Resources": [{"Name": "alias"}]} for name in POOL_KEY_ACTIONS]}]}, "key alone"),
+])
+def test_a_guide_on_a_user_pools_key_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        cognito_at_rest_keys(**changed)
+
+
 # The Verified Permissions user guide on the key of a policy store, as
 # tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
 STORE_PAIR = "aws:verifiedpermissions:policy-store-arn"

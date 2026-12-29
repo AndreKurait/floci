@@ -181,7 +181,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<SettingHeaders>> settingHeaders,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
                  Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
-                 Map<String, List<Forwarded>> roleKeys,
+                 Map<String, List<Forwarded>> roleKeys, Map<String, List<Forwarded>> atRestKeys,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
@@ -2466,6 +2466,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The requests {@code operation}, as {@code cognito-idp:CreateUserPool}, has its service make as the caller on the
+     * customer managed key the resource is encrypted at rest with, for an operation whose request can name a key for
+     * something else too, whose requests are {@link #forwarded(String)}'s.
+     *
+     * @throws IllegalStateException when the file gives {@code operation} none: the key would be used unchecked
+     */
+    public static List<Forwarded> atRestKey(String operation) {
+        List<Forwarded> requests = Holder.TABLE.atRestKeys().getOrDefault(operation, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " no request on a key at rest");
+        }
+        return requests;
+    }
+
+    /**
      * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
      * caller, on what the records of the resources it acts on hold; none for an operation the file gives none.
      */
@@ -3118,7 +3133,7 @@ public final class IamAuthorizedActions {
                 settingHeaders(document.path("settingHeaders")),
                 forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
                 forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
-                forwarded(document.path("roleKeys")),
+                forwarded(document.path("roleKeys")), forwarded(document.path("atRestKeys")),
                 heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),

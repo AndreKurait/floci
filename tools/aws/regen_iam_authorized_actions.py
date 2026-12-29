@@ -571,8 +571,9 @@ AGENTCORE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/agentcore-kms-permiss
 # resources inside one, needs of AWS KMS, and the encryption context of the requests: the user guide's page, as
 # tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
 VERIFIEDPERMISSIONS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/verifiedpermissions-kms-permissions.json"
-# What whoever creates or updates an Amazon Cognito user pool with a custom sender trigger needs on its AWS KMS key: the
-# developer guide's pages, as tools/aws/fetch_cognito_kms_permissions.py copies them.
+# What whoever creates or updates an Amazon Cognito user pool needs on the AWS KMS key of its custom sender triggers and
+# on the one it is encrypted at rest with: the developer guide's pages, as
+# tools/aws/fetch_cognito_kms_permissions.py copies them.
 COGNITO_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cognito-kms-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
@@ -2473,9 +2474,9 @@ def load_agentcore_kms_permissions(source: Path = AGENTCORE_KMS_PERMISSIONS) -> 
 
 def load_cognito_kms_permissions(source: Path = COGNITO_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a user pool
-    with a custom sender trigger creates on its key, and the encryption context it holds
-    (`fetch_cognito_kms_permissions`). The file is required: without it a caller could have Amazon Cognito encrypt its
-    codes with a key that caller may not use, with nothing beside the operation's own action."""
+    with a custom sender trigger creates on its key, and on the key a user pool is encrypted at rest with, with what the
+    requests carry (`fetch_cognito_kms_permissions`). The file is required: without it a caller could have Amazon
+    Cognito encrypt with a key that caller may not use, with nothing beside the operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -9622,6 +9623,8 @@ COGNITO_USER_POOL = "AWS::Cognito::UserPool"
 # with, and of the shape of what the example of the grant's encryption context holds.
 COGNITO_SENDER_KEY_MEMBER = "KMSKeyID"
 COGNITO_USER_POOL_ID = "UserPoolIdType"
+# Botocore's name of what has a user pool encrypted at rest with a customer managed key.
+COGNITO_POOL_KEY_MEMBER = "KeyConfiguration"
 
 
 def cognito_forwarded(documents: list[dict], source: dict, model: dict | None = None, handlers: dict | None = None
@@ -9672,6 +9675,85 @@ def cognito_forwarded(documents: list[dict], source: dict, model: dict | None = 
                          f"some the Service Reference lists")
     return {COGNITO: {name: _undocumented_uses(by_name, [action], via.group("endpoint"), name, context["key"], "name")
                       for name in names}}
+
+
+def cognito_at_rest_keys(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None,
+                         handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Cognito operation that has a user pool encrypted at rest with a customer managed
+    key makes as the caller, on that key. They are apart from `forwarded`'s, as the operations' other key, a custom
+    sender trigger's, takes others (`cognito_forwarded`). The operations are those whose request names a
+    `KeyConfiguration` in botocore's `model`, CreateUserPool and UpdateUserPool.
+
+    The developer guide's example key policy (`source`, `load_cognito_kms_permissions`) allows the same actions to
+    everybody in the account through Amazon Cognito as to Amazon Cognito's own service principals, which "your key must
+    trust ... to perform encryption and decryption operations on the key", so those the service needs itself are these
+    too. AWS's create and update handlers of AWS::Cognito::UserPool (`handlers`, the vendored CloudFormation handler
+    permissions), which call Amazon Cognito as whom the stack acts as, need each of them.
+
+    An action the guide gives as a pattern is every one of the Service Reference's it fits, and is read without regard
+    to case, as IAM does. Each carries, as `forwarded`'s do, the one resource type the reference gives it, its
+    `ViaService` key and the guide's endpoint, botocore's, and those of an encryption context the guide's pair, the ARN
+    of the user pool under its key, where botocore's model of AWS KMS (`kms_model`) has the request take one.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint or service principal, a context of anything but a user pool's ARN, handlers without one of the
+    permissions, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(COGNITO)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(COGNITO)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint, rest = model["metadata"]["endpointPrefix"], source["atRest"]
+    via, context = REGION_VIA_RE.fullmatch(source["viaService"]), rest["context"]
+    if via is None or via.group("endpoint") != endpoint or f"{COGNITO}.amazonaws.com" not in rest["principals"]:
+        raise ValueError(f"the Amazon Cognito guide allows a user pool's key to {rest['principals']} and through "
+                         f"{source['viaService']}, not to {COGNITO} and through {endpoint}")
+    if not any(_fits(context["holds"], arn) for resource in reference.get("Resources") or []
+               if resource.get("Name") == "userpool" for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of a user pool holds {context['holds']}, which is no ARN the Service "
+                         f"Reference gives one")
+    actions = [action for pattern in [*rest["describing"], *rest["using"]] for action in _kms_actions(by_name, pattern)]
+    lacking = {handler: sorted(set(actions) - set(handlers[COGNITO_USER_POOL]["handlers"][handler]))
+               for handler in ("create", "update")}
+    if any(lacking.values()):
+        raise ValueError(f"the handlers of {COGNITO_USER_POOL} do not need {lacking}, which the Amazon Cognito guide "
+                         f"allows on a user pool's key")
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    names = sorted(name for name in model["operations"]
+                   if COGNITO_POOL_KEY_MEMBER in _members_at_any_depth(model, name))
+    if not names or not set(names) <= listed:
+        raise ValueError(f"the operations of Amazon Cognito that name a {COGNITO_POOL_KEY_MEMBER} are {names}, not "
+                         f"some the Service Reference lists")
+    uses = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {context["key"]: "arn"}}, "a user pool")
+            for action in actions]
+    return {COGNITO: {name: [dict(use) for use in uses] for name in names}}
+
+
+def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
+    """The actions the Service Reference gives AWS KMS that a policy's `pattern` allows, read without regard to case."""
+    found = sorted(action for action in (f"kms:{entry.get('Name')}" for entry in by_name["kms"].get("Actions") or [])
+                   if fnmatch.fnmatchcase(action.lower(), pattern.lower()))
+    if not found:
+        raise ValueError(f"{pattern} is no action the Service Reference gives AWS KMS")
+    return found
+
+
+def _context_use(by_name: dict[str, dict], kms_model: dict, action: str, endpoint: str, context: dict, holder: str
+                 ) -> dict:
+    """The request for `action` a service makes on the key of `holder`, with the encryption `context` where botocore's
+    model of AWS KMS (`kms_model`) has it take one."""
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"{action} is made for {holder}, an action the Service Reference does not give a key alone")
+    made, short = _forwarded_use(action, listed, kinds[0], endpoint), action.split(":", 1)[1]
+    operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
+    if operation not in _operations_taking(kms_model, member):
+        return {**made, **_undocumented(made, listed)}
+    return {**made, "context": {"member": member, **context}, **_undocumented(made, listed, KMS_CONTEXT_KEYS)}
 
 
 # The IAM namespace, and the CloudFormation type whose handlers make and change a policy store.
@@ -9742,16 +9824,8 @@ def verifiedpermissions_forwarded(documents: list[dict], source: dict, model: di
                          f"the handlers of {VERIFIEDPERMISSIONS_STORE} need {created} and {updated}")
 
     def use(action: str) -> dict:
-        listed, kinds = _action_and_types(by_name, action)
-        if listed is None or kinds != ["key"]:
-            raise ValueError(f"Verified Permissions makes {action} for a policy store, an action the Service Reference "
-                             f"does not give a key alone")
-        made, short = _forwarded_use(action, listed, kinds[0], endpoint), action.split(":", 1)[1]
-        operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
-        if operation not in _operations_taking(kms_model, member):
-            return {**made, **_undocumented(made, listed)}
-        return {**made, "context": {"member": member, "pairs": {context["key"]: "arn"}, "provided": True},
-                **_undocumented(made, listed, KMS_CONTEXT_KEYS)}
+        return _context_use(by_name, kms_model, action, endpoint,
+                            {"pairs": {context["key"]: "arn"}, "provided": True}, "a policy store")
 
     listed_operations = {operation.get("Name") for operation in reference.get("Operations") or []}
     creating = [name for name in model["operations"]
@@ -12676,6 +12750,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
         "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
         "roleKeys": resource_role_keys(documents),
+        "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -13075,7 +13150,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
     for section, namespace, operations in [(section, *each)
-                                           for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys")
+                                           for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
+                                                           "atRestKeys")
                                            for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -14949,6 +15025,7 @@ def main(argv: list[str] | None = None) -> int:
                     "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
                     "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
                     "roleKeys": resource_role_keys(documents),
+                    "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),
