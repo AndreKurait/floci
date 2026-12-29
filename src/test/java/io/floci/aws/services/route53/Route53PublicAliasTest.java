@@ -2,6 +2,7 @@ package io.floci.aws.services.route53;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -25,7 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -244,6 +247,37 @@ class Route53PublicAliasTest {
                 source.resolveAuthoritative("api.example.test.", 1, "192.0.2.20").orElseThrow().addresses());
         service.createHostedZone("cell.example.test.", "second", null, null);
         assertEquals(5, source.resolveAuthoritative("api.example.test.", 1, "192.0.2.20").orElseThrow().responseCode());
+    }
+
+    @Test
+    void aSharedPortFollowsAnAliasIntoAnotherZoneWithoutTheSettingThatDnsNeeds() {
+        String cell = service.createHostedZone("cell.example.test.", "cell", null, null).zone().getId();
+        service.changeResourceRecordSets(cell, List.of(change("UPSERT",
+                alias("api.cell.example.test.", "A", TARGET, TARGET_ZONE))), null);
+        put(alias("api.example.test.", "A", "api.cell.example.test.", cell));
+        Route53DnsRecordSource source = new Route53DnsRecordSource(service, config, mock(DnsLookupHelper.class),
+                mock(EmbeddedDnsServer.class));
+
+        assertEquals(TARGET, service.lookupPublicAlias("api.example.test.").dnsName());
+        assertEquals(5, source.resolveAuthoritative("api.example.test.", 1, "192.0.2.20").orElseThrow().responseCode());
+    }
+
+    @Test
+    void aliasesAreFollowedOverAsManyNamesAsInDns() {
+        EmbeddedDnsServer dns = mock(EmbeddedDnsServer.class);
+        when(dns.resolvePublicAliasTarget(any(), eq(TARGET), eq(TARGET_ZONE), anyInt(), any(), any()))
+                .thenReturn(Optional.of(DnsAnswer.records(List.of("192.0.2.9"), 60)));
+        put(alias("n1.example.test.", "A", TARGET, TARGET_ZONE));
+        for (int name = 2; name <= 9; name++) {
+            put(alias("n" + name + ".example.test.", "A", "n" + (name - 1) + ".example.test.", zone));
+        }
+        Route53DnsRecordSource source = new Route53DnsRecordSource(service, config, mock(DnsLookupHelper.class), dns);
+
+        assertEquals(List.of("192.0.2.9"),
+                source.resolveAuthoritative("n8.example.test.", 1, "192.0.2.20").orElseThrow().addresses());
+        assertEquals(TARGET, service.lookupPublicAlias("n8.example.test.").dnsName());
+        assertEquals(5, source.resolveAuthoritative("n9.example.test.", 1, "192.0.2.20").orElseThrow().responseCode());
+        assertUnresolved("n9.example.test.");
     }
 
     private static <V> void giveToAnotherAccount(AccountAwareStorageBackend<V> store, String zoneId) {
