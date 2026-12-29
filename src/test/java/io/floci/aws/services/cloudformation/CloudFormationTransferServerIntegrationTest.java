@@ -125,6 +125,7 @@ class CloudFormationTransferServerIntegrationTest {
                 .body("Server.Domain", equalTo("S3"))
                 .body("Server.EndpointType", equalTo("PUBLIC"))
                 .body("Server.IdentityProviderType", equalTo("SERVICE_MANAGED"))
+                .body("Server.SecurityPolicyName", equalTo("TransferSecurityPolicy-2018-11"))
                 .body("Server.Protocols", hasItem("SFTP"));
         tagServer(outputs.get("ServerArn"), "external", "keep");
 

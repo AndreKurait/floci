@@ -45,6 +45,12 @@ public class TransferService {
     private static final int MAX_USER_POLICY_LENGTH = 2048;
     private static final int MAX_SECONDARY_GIDS = 16;
     private static final long MAX_POSIX_ID = 4294967295L;
+    /**
+     * "TransferSecurityPolicy-2024-01 is the default security policy attached to your server when creating a server
+     * using the console, API, or CLI"
+     * (https://docs.aws.amazon.com/transfer/latest/userguide/security-policies.html).
+     */
+    private static final String DEFAULT_SECURITY_POLICY = "TransferSecurityPolicy-2024-01";
 
     private final AccountAwareStorageBackend<Server> serverStore;
     private final AccountAwareStorageBackend<User> userStore;
@@ -149,7 +155,7 @@ public class TransferService {
         server.setIdentityProviderType(identityProviderType != null ? identityProviderType : "SERVICE_MANAGED");
         server.setIdentityProviderDetails(identityProviderDetails);
         server.setLoggingRole(loggingRole);
-        server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : "TransferSecurityPolicy-2020-06");
+        server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : DEFAULT_SECURITY_POLICY);
         server.setSettings(settings);
         server.setHostKeyFingerprint("SHA256:AAAAflociemulatedkey" + serverId.substring(2, 10));
         server.setTags(tags != null ? tags : new HashMap<>());

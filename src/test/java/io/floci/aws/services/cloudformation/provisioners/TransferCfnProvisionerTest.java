@@ -50,7 +50,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
+                eq("TransferSecurityPolicy-2018-11"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         StackResource resource = resource();
 
         provisioner.provision(resource, mapper.readTree("{}"), context(null));
@@ -69,7 +69,7 @@ class TransferCfnProvisionerTest {
         when(transfer.getServer(server.getServerId())).thenReturn(server);
         when(transfer.replaceServerConfiguration(eq(server.getServerId()), eq(List.of("SFTP")),
                 eq("PUBLIC"), eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(ServerSettings.NONE))).thenReturn(server);
+                eq("TransferSecurityPolicy-2018-11"), eq(ServerSettings.NONE))).thenReturn(server);
         when(transfer.listTagsForResource(server.getArn())).thenReturn(Map.of("stale", "value"));
         StackResource resource = resource();
         resource.getAttributes().put("__FlociTransferServerTemplateTagKeys", "[\"stale\"]");
@@ -141,7 +141,7 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 any(), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
+                eq("TransferSecurityPolicy-2018-11"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
         JsonNode props = mapper.readTree("""
                 {"EndpointType":"VPC","EndpointDetails":{"SubnetIds":["subnet-1"],"AddressAllocationIds":[],"DualStack":true}}
                 """);
@@ -150,7 +150,7 @@ class TransferCfnProvisionerTest {
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("VPC"),
                 eq(Map.of("SubnetIds", List.of("subnet-1"), "AddressAllocationIds", List.of(), "DualStack", true)),
-                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2020-06"), eq(Map.of()),
+                eq("SERVICE_MANAGED"), eq(null), eq(null), eq("TransferSecurityPolicy-2018-11"), eq(Map.of()),
                 eq(ServerSettings.NONE));
     }
 
@@ -305,13 +305,13 @@ class TransferCfnProvisionerTest {
         Server server = server();
         when(transfer.createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
+                eq("TransferSecurityPolicy-2018-11"), eq(Map.of()), eq(ServerSettings.NONE))).thenReturn(server);
 
         provisioner.provision(resource(), mapper.readTree("{\"Protocols\":null}"), context(null));
 
         verify(transfer).createServer(eq("us-east-1"), eq("S3"), eq(List.of("SFTP")), eq("PUBLIC"),
                 eq(null), eq("SERVICE_MANAGED"), eq(null), eq(null),
-                eq("TransferSecurityPolicy-2020-06"), eq(Map.of()), eq(ServerSettings.NONE));
+                eq("TransferSecurityPolicy-2018-11"), eq(Map.of()), eq(ServerSettings.NONE));
     }
 
     @Test
