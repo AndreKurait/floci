@@ -618,7 +618,7 @@ MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
 	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
 
-control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
+control-catalog-fetch: ## Read the domains, objectives, controls and control mappings of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
 
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
@@ -2300,7 +2300,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check lambda-source-refusals-verify "$(LAMBDA_SOURCE_REFUSALS_PATHS)" "the refusals of a Lambda event source AWS's evaluation suite records"; \
 	check resource-policy-requirements-verify "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; \
 	check iam-access-denied-messages-verify "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; \
-	check control-catalog-verify "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; \
+	check control-catalog-verify "$(CONTROL_CATALOG_PATHS)" "the domains, objectives, controls and control mappings of AWS Control Catalog"; \
 	check amazonmq-configurations-verify "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; \
 	check memorydb-parameters-verify "$(MEMORYDB_PARAMETERS_PATHS)" "MemoryDB's engine versions and parameters"; \
 	check kinesisanalytics-maintenance-windows-verify "$(KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS)" "the maintenance windows of Managed Service for Apache Flink"; \
