@@ -1105,12 +1105,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         notifyPacketTopologyChanged(Collections.singleton(vpcId));
     }
 
-    /** One pass over the native routes once a target in these VPCs changed, unless none of them has a namespace. */
+    /**
+     * One pass over the native routes once a target in these VPCs changed, unless none of them has a namespace. A
+     * namespace that is closed for refusing its routes fails the call only if it is in one of them.
+     */
     private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
         VpcRoutingManager routing = packetRouting();
         if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
             routing.makeRoutedNats(vpcIds);
-            routing.reconcile();
+            try {
+                routing.reconcile();
+            } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+                if (closed.isIn(vpcIds)) {
+                    throw closed;
+                }
+            }
         }
     }
 
@@ -19355,8 +19364,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (vpcId == null || region == null || !hasRouteTableListeners()) {
             return;
         }
-        tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
-                "the targets of VPC " + vpcId, vpcId);
+        try {
+            tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
+                    "the targets of VPC " + vpcId, vpcId);
+        } catch (VpcRoutingManager.ClosedNamespaceException closed) {
+            // Not the fault of the instance that changed: its own namespace answers for itself where its device,
+            // its routes or its public address are made.
+            LOG.debugv("The targets of VPC {0} changed while a namespace is closed: {1}", vpcId, closed.getMessage());
+        }
     }
 
     @PreDestroy
@@ -23649,7 +23664,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             igw.setAttachments(new ArrayList<>(List.of(new InternetGatewayAttachment(vpcId, "available"))));
             internetGateways.put(key(region, igwId), igw);
         }
-        notifyPacketTopologyChanged(vpcId);
+        try {
+            notifyPacketTopologyChanged(vpcId);
+        } catch (RuntimeException failure) {
+            // The caller hears that the gateway is not attached, so it is not, and the same call can be repeated.
+            try {
+                detachInternetGateway(region, igwId, vpcId);
+            } catch (RuntimeException cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
+        }
     }
 
     public void detachInternetGateway(String region, String igwId, String vpcId) {
@@ -34908,12 +34935,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface attached = recordAttachment(held.account(), region, ni, inst, deviceIndex,
                     networkCardIndex, false, attachmentId);
             storeInstance(region, inst);
-            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            NetworkInterfaceAttachment made = ni.getAttachment();
+            try {
+                instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            } catch (RuntimeException failure) {
+                // The caller hears that the interface is not attached, so it is not.
+                try {
+                    boolean primaryIpv6 = ni.isPrimaryIpv6();
+                    releaseAttachment(held.account(), region, ni, made);
+                    ni.setPrimaryIpv6(primaryIpv6);
+                    putNetworkInterface(held.account(), region, ni);
+                    instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+                } catch (RuntimeException cleanup) {
+                    if (cleanup != failure) {
+                        failure.addSuppressed(cleanup);
+                    }
+                }
+                throw failure;
+            }
             // IMDS lists the interface under network/interfaces/macs/ from now on, as EC2 does.
             if (containerManager != null) {
                 containerManager.refreshInstanceMetadata(inst);
             }
-            return new NewAttachment(inst, attached, held.account(), ni.getAttachment());
+            return new NewAttachment(inst, attached, held.account(), made);
         }
         }
     }
@@ -35241,6 +35285,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Instance unpluggedInstance;
         InstanceNetworkInterface unpluggedInterface;
         NetworkInterfaceAttachment result;
+        RuntimeException refused = null;
         synchronized (attachmentTopologyLock(region)) {
         synchronized (privateIpAllocationLock) {
             AccountAwareStorageBackend.OwnedEntry<NetworkInterface> held = attachedNetworkInterface(region, attachmentId);
@@ -35260,14 +35305,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface device = holder == null ? null : holder.getNetworkInterfaces().stream()
                     .filter(e -> ni.getNetworkInterfaceId().equals(e.getNetworkInterfaceId()))
                     .findFirst().orElse(null);
-            markReleased(ni);
-            putNetworkInterface(held.account(), region, ni);
-            detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
-            releaseOtherRecords(held.account(), region, ni.getNetworkInterfaceId());
-            instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            releaseAttachment(held.account(), region, ni, detached);
             unpluggedInstance = holder;
             unpluggedInterface = device;
             result = detached;
+            try {
+                instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
+            } catch (RuntimeException failure) {
+                // The interface is no longer the instance's, so its device goes all the same.
+                refused = failure;
+            }
         }
         }
         // Outside the allocation lock: removing the device is a Docker call.
@@ -35275,7 +35322,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.unplugNetworkInterface(unpluggedInstance, unpluggedInterface);
         }
         notifyInstanceInterfacesChanged(unpluggedInstance, region);
+        if (refused != null) {
+            throw refused;
+        }
         return result;
+    }
+
+    /** Takes {@code attachment} from both records: {@code ni}, which {@code account} holds, and the instance. */
+    private void releaseAttachment(String account, String region, NetworkInterface ni,
+                                   NetworkInterfaceAttachment attachment) {
+        String hostAccount = attachment.getInstanceOwnerId() != null
+                ? attachment.getInstanceOwnerId() : callerAccountId();
+        markReleased(ni);
+        putNetworkInterface(account, region, ni);
+        detachFromInstance(hostAccount, region, attachment.getInstanceId(), ni.getNetworkInterfaceId());
+        releaseOtherRecords(account, region, ni.getNetworkInterfaceId());
     }
 
     // ─── Network interface permissions ───────────────────────────────────────────────
