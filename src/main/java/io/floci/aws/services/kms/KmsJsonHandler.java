@@ -1408,7 +1408,7 @@ public class KmsJsonHandler {
         keyMetadata.put("KeyId", k.getKeyId());
         keyMetadata.put("Arn", k.getArn());
         keyMetadata.put("CreationDate", k.getCreationDate());
-        keyMetadata.put("Enabled", k.isEnabled());
+        keyMetadata.put("Enabled", k.isEnabled() && !KmsService.isPendingDeletion(k));
         keyMetadata.put("Description", k.getDescription() == null ? "" : k.getDescription());
         keyMetadata.put("KeyUsage", k.getKeyUsage().name());
         keyMetadata.put("KeyState", k.getKeyState());

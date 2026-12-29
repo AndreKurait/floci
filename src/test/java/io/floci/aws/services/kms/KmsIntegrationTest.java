@@ -816,6 +816,32 @@ class KmsIntegrationTest {
         }
     }
 
+    // Catches: a key that reads as enabled while it waits for its deletion or after the deletion was cancelled, and a
+    // cancel accepted for a key that does not wait.
+    @Test
+    void aKeyWhoseDeletionIsCancelledIsDisabledUntilItIsEnabled() {
+        String keyArn = kms("us-east-1", "CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.Arn");
+        String key = "{\"KeyId\":\"" + keyArn + "\"}";
+        kms("us-east-1", "ScheduleKeyDeletion", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("PendingDeletion"))
+                .body("KeyMetadata.Enabled", equalTo(false));
+
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(200).body("KeyId", equalTo(keyArn));
+
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Disabled"))
+                .body("KeyMetadata.Enabled", equalTo(false))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(400)
+                .body("__type", equalTo("KMSInvalidStateException"))
+                .body("message", equalTo(keyArn + " is not pending deletion."));
+        kms("us-east-1", "EnableKey", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key).statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Enabled"))
+                .body("KeyMetadata.Enabled", equalTo(true));
+    }
+
     @Test
     void aPrimaryKeyWithAReplicaAnswersNoDeletionDate() {
         String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\":true}")
