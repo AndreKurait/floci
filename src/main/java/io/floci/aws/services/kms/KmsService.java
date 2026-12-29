@@ -769,7 +769,7 @@ public class KmsService implements ResourceProvider {
         if (blockAwsManagedKeyGrants || !regionResolver.getAccountId().equals(keyAccount)) {
             requireCustomerManaged(key, "kms:CreateGrant");
         }
-        requireNotPendingDeletion(key);
+        requireEnabledWithMaterial(key);
         if (dryRun) {
             throw dryRunOperation();
         }
