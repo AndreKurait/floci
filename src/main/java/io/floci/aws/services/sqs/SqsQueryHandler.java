@@ -69,7 +69,8 @@ public class SqsQueryHandler {
         // global JAX-RS mapper, which renders a JSON error body on this XML protocol.
         try {
             return dispatch(action, params, region, caller);
-        } catch (AwsException e) {
+        } catch (AwsException refused) {
+            AwsException e = SqsService.addressed(refused, getParam(params, "QueueUrl"));
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.SQS, e.getHttpStatus());
         } catch (Exception e) {
             LOG.errorv(e, "Unexpected error in SQS {0}", action);

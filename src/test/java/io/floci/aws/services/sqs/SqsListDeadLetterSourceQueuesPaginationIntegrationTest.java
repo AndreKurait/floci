@@ -130,6 +130,10 @@ class SqsListDeadLetterSourceQueuesPaginationIntegrationTest {
     void jsonProtocolRejectsOutOfRangeMaxResults() {
         jsonList("{\"QueueUrl\":\"" + dlqUrl + "\",\"MaxResults\":0}")
                 .then()
+                .statusCode(200)
+                .body("$", not(hasKey("NextToken")));
+        jsonList("{\"QueueUrl\":\"" + dlqUrl + "\",\"MaxResults\":1001}")
+                .then()
                 .statusCode(400)
                 .body("__type", equalTo("com.amazon.coral.service#InvalidParameterValueException"));
     }

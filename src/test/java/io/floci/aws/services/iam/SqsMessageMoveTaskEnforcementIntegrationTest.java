@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -119,7 +120,7 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
     @Test
     void theGuidesGrantOnTheTasksDeadLetterQueueCancelsIt() {
         Queues queues = queues();
-        String handle = startedTask(queues);
+        String handle = runningTask(queues);
         String caller = userWithPolicy(redriveGrant(queues.deadLetter()));
 
         cancel(caller, handle).statusCode(200);
@@ -147,6 +148,21 @@ class SqsMessageMoveTaskEnforcementIntegrationTest {
 
     private String startedTask(Queues queues) {
         return startMessageMoveTask(ACCOUNT_ID, queues).statusCode(200).extract().path("TaskHandle");
+    }
+
+    /** A task that moves one message a second, so that it still runs when it is cancelled. */
+    private String runningTask(Queues queues) {
+        String url = sqs(ACCOUNT_ID, "GetQueueUrl", """
+                {"QueueName": "%s"}""".formatted(AwsArnUtils.parse(queues.deadLetter()).resource()))
+                .statusCode(200).extract().path("QueueUrl");
+        for (int message = 0; message < 10; message++) {
+            sqs(ACCOUNT_ID, "SendMessage", """
+                    {"QueueUrl": "%s", "MessageBody": "%d"}""".formatted(url, message)).statusCode(200);
+        }
+        return sqs(ACCOUNT_ID, "StartMessageMoveTask", """
+                {"SourceArn": "%s", "DestinationArn": "%s", "MaxNumberOfMessagesPerSecond": 1}"""
+                .formatted(queues.deadLetter(), queues.destination()))
+                .statusCode(200).extract().path("TaskHandle");
     }
 
     private static String redriveGrant(String queue) {
