@@ -11,8 +11,10 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -218,6 +220,90 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
         assertEquals(List.of(), interfaces(client, eni));
     }
 
+    /**
+     * A freed interface still has its security group, so the group is refused. Deleting the interface, as a client does
+     * that finds it available, ends that before the instance is terminated.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFreedInterfaceThatIsDeletedLetsGoOfItsSecurityGroup(boolean madeByTheLaunch) {
+        Ec2Client client = client(madeByTheLaunch ? "935000000004" : "935000000005", "us-east-1");
+        String vpc = client.createVpc(request -> request.cidrBlock("10.238.0.0/16")).vpc().vpcId();
+        String subnet = client.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.238.0.0/24")).subnet().subnetId();
+        String group = client.createSecurityGroup(request -> request.vpcId(vpc).groupName("freed").description("freed"))
+                .groupId();
+        InstanceNetworkInterfaceSpecification.Builder wanted = InstanceNetworkInterfaceSpecification.builder().deviceIndex(0);
+        if (madeByTheLaunch) {
+            wanted.subnetId(subnet).groups(group);
+        } else {
+            wanted.networkInterfaceId(client.createNetworkInterface(request -> request.subnetId(subnet).groups(group))
+                    .networkInterface().networkInterfaceId());
+        }
+        software.amazon.awssdk.services.ec2.model.Instance launched = client.runInstances(request -> request
+                .imageId("ami-amazonlinux2023").instanceType("t3.micro").minCount(1).maxCount(1)
+                .networkInterfaces(wanted.build())).instances().getFirst();
+        String instance = launched.instanceId();
+        String eni = launched.networkInterfaces().getFirst().networkInterfaceId();
+        String attachment = interfaces(client, eni).getFirst().attachment().attachmentId();
+        client.modifyNetworkInterfaceAttribute(request -> request.networkInterfaceId(eni)
+                .attachment(change -> change.attachmentId(attachment).deleteOnTermination(true)));
+
+        client.terminateInstances(request -> request.instanceIds(instance));
+        assertRefused("InvalidParameterValue", () -> client.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        assertDependency(client, group);
+
+        ending.get(instance).setInterfacesFreed(true);
+        assertEquals("available", interfaces(client, eni).getFirst().statusAsString());
+        assertDependency(client, group);
+        client.deleteNetworkInterface(request -> request.networkInterfaceId(eni));
+
+        assertEquals(List.of(), interfaces(client, eni));
+        assertRefused("InvalidNetworkInterfaceID.NotFound",
+                () -> client.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        assertRefused("InvalidIPAddress.InUse", () -> client.createNetworkInterface(request -> request.subnetId(subnet)
+                .privateIpAddress(launched.privateIpAddress())));
+        client.deleteSecurityGroup(request -> request.groupId(group));
+        assertEquals("shutting-down", client.describeInstances(request -> request.instanceIds(instance))
+                .reservations().getFirst().instances().getFirst().state().nameAsString());
+
+        pending.remove(instance).run();
+        assertEquals(List.of(), interfaces(client, eni));
+        client.deleteSubnet(request -> request.subnetId(subnet));
+        client.deleteVpc(request -> request.vpcId(vpc));
+    }
+
+    /** The account whose instance uses another account's interface can't delete that, not even once it is free. */
+    @Test
+    void onlyItsOwnerDeletesAFreedInterface() {
+        Ec2Client owner = client("935000000006", "us-east-1");
+        Ec2Client borrower = client("935000000007", "us-east-1");
+        var subnet = owner.describeSubnets().subnets().getFirst();
+        String eni = owner.createNetworkInterface(request -> request.subnetId(subnet.subnetId())).networkInterface()
+                .networkInterfaceId();
+        owner.createNetworkInterfacePermission(request -> request.networkInterfaceId(eni).awsAccountId("935000000007")
+                .permission("INSTANCE-ATTACH"));
+        String instance = borrower.runInstances(request -> request.imageId("ami-amazonlinux2023").instanceType("t3.micro")
+                .minCount(1).maxCount(1).placement(place -> place.availabilityZone(subnet.availabilityZone())))
+                .instances().getFirst().instanceId();
+        String attachment = borrower.attachNetworkInterface(request -> request.networkInterfaceId(eni).instanceId(instance)
+                .deviceIndex(1)).attachmentId();
+        owner.modifyNetworkInterfaceAttribute(request -> request.networkInterfaceId(eni)
+                .attachment(change -> change.attachmentId(attachment).deleteOnTermination(true)));
+
+        borrower.terminateInstances(request -> request.instanceIds(instance));
+        assertRefused("InvalidNetworkInterfaceID.NotFound",
+                () -> borrower.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        ending.get(instance).setInterfacesFreed(true);
+        assertRefused("InvalidNetworkInterfaceID.NotFound",
+                () -> borrower.deleteNetworkInterface(request -> request.networkInterfaceId(eni)));
+        assertEquals(1, interfaces(owner, eni).size());
+
+        owner.deleteNetworkInterface(request -> request.networkInterfaceId(eni));
+        assertEquals(List.of(), interfaces(owner, eni));
+        pending.remove(instance).run();
+        assertEquals(List.of(), interfaces(owner, eni));
+    }
+
     private Ec2Client client(String account, String region) {
         Ec2Client client = Ec2Client.builder().endpointOverride(endpoint).region(Region.of(region))
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
@@ -232,8 +318,10 @@ class Ec2TerminationNetworkInterfaceIntegrationTest {
     }
 
     private static void assertDependency(Ec2Client client, String group) {
-        Ec2Exception error = assertThrows(Ec2Exception.class,
-                () -> client.deleteSecurityGroup(request -> request.groupId(group)));
-        assertEquals("DependencyViolation", error.awsErrorDetails().errorCode());
+        assertRefused("DependencyViolation", () -> client.deleteSecurityGroup(request -> request.groupId(group)));
+    }
+
+    private static void assertRefused(String code, Executable call) {
+        assertEquals(code, assertThrows(Ec2Exception.class, call).awsErrorDetails().errorCode());
     }
 }

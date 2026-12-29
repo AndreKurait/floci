@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
@@ -160,6 +162,9 @@ public class Instance {
     // stored: it says what a teardown under way has done.
     @JsonIgnore
     private volatile boolean interfacesFreed;
+    // The freed interfaces a caller has deleted before this instance's end did. Not stored either.
+    @JsonIgnore
+    private final Set<String> deletedInterfaces = ConcurrentHashMap.newKeySet();
 
     // What the console showed last, once the instance's container is removed. Not stored.
     @JsonIgnore
@@ -371,6 +376,9 @@ public class Instance {
 
     public boolean isInterfacesFreed() { return interfacesFreed; }
     public void setInterfacesFreed(boolean interfacesFreed) { this.interfacesFreed = interfacesFreed; }
+
+    public boolean hasDeletedInterface(String networkInterfaceId) { return deletedInterfaces.contains(networkInterfaceId); }
+    public void addDeletedInterface(String networkInterfaceId) { deletedInterfaces.add(networkInterfaceId); }
 
     public String getLastConsoleOutput() { return lastConsoleOutput; }
     public void setLastConsoleOutput(String lastConsoleOutput) { this.lastConsoleOutput = lastConsoleOutput; }
