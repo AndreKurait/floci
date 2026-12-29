@@ -8780,13 +8780,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         while (true) {
             synchronized (instance) {
                 String state = instance.getState() != null ? instance.getState().getName() : null;
-                if ("running".equals(state)) {
+                long remaining = deadline - launchDeadline.nanoTime();
+                // One whose guest is still to start may yet fail.
+                if ("running".equals(state) && (remaining <= 0 || !containerManager.isBooting(instance))) {
                     return;
                 }
                 if ("terminated".equals(state)) {
                     throw launchFailure(instance, "its container terminated during launch");
                 }
-                long remaining = deadline - launchDeadline.nanoTime();
                 if (remaining > 0) {
                     try {
                         launchDeadline.waitOn(instance, remaining);
@@ -19202,8 +19203,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return Ec2ContainerManager.isRunningOrThrow(liveness, containerId);
     }
 
+    /** Whether the instance's guest runs, UNKNOWN too while it is still to start: such a guest has not exited. */
     public ContainerLiveness instanceContainerLiveness(String instanceId) {
-        return instanceContainerLiveness(findInstanceById(callerAccountId(), instanceId));
+        Instance instance = findInstanceById(callerAccountId(), instanceId);
+        if (instance != null && instance.getDockerContainerId() != null && containerManager.isBooting(instance)) {
+            return ContainerLiveness.UNKNOWN;
+        }
+        return instanceContainerLiveness(instance);
     }
 
     private ContainerLiveness instanceContainerLiveness(Instance instance) {
