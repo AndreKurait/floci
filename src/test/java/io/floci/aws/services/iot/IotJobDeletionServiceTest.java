@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.model.IotJob;
@@ -463,7 +464,8 @@ class IotJobDeletionServiceTest {
                 mock(DynamoDbFacade.class), mock(LambdaService.class), mock(FirehoseService.class),
                 mock(CloudWatchLogsService.class), null, new IamPolicyEvaluator(MAPPER), null,
                 AllowingAuthorizers::allowQueueKeys, () -> mock(SnsKeyAuthorizer.class),
-                AllowingAuthorizers::allowStreamKeys, AllowingAuthorizers.allowing(IotRuleActionAccess.class));
+                AllowingAuthorizers::allowStreamKeys, () -> mock(FirehoseKeyAuthorizer.class),
+                AllowingAuthorizers.allowing(IotRuleActionAccess.class));
         return new Fixture(service, things, jobs, executions);
     }
 

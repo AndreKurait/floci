@@ -3,9 +3,11 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.firehose.FirehoseDestinations;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.S3DestinationValidator;
 import io.floci.aws.services.firehose.StreamEncryption;
@@ -15,6 +17,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStr
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -50,9 +53,15 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
     private static final Set<String> NUMBER_MEMBERS = Set.of("SizeInMBs", "IntervalInSeconds", "DurationInSeconds");
 
     private final FirehoseService firehoseService;
+    private final FirehoseKeyAuthorizer keys;
+    private final CfnOperationCaller operationCaller;
 
-    public FirehoseCfnProvisioner(FirehoseService firehoseService) {
+    @Inject
+    public FirehoseCfnProvisioner(FirehoseService firehoseService, FirehoseKeyAuthorizer keys,
+                                  CfnOperationCaller operationCaller) {
         this.firehoseService = firehoseService;
+        this.keys = keys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -216,6 +225,8 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
         String type = blankToNull(ctx.resolveOptional(props, "DeliveryStreamType"));
         DeliveryStreamEncryptionConfiguration encryption =
                 StreamEncryption.requested(resolved(props, ENCRYPTION, ctx)).orElse(null);
+        keys.requireGrant(operationCaller.caller(ctx.region()), "CreateDeliveryStream", encryption,
+                firehoseService.streamArn(ctx.region(), name));
         return http != null
                 ? firehoseService.createHttpEndpointDeliveryStream(ctx.region(), name, http, tags, type, source,
                         encryption)
@@ -246,6 +257,8 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
         Optional<DeliveryStreamEncryptionConfiguration> encryption =
                 StreamEncryption.requested(resolved(props, ENCRYPTION, ctx));
         if (encryption.isPresent()) {
+            keys.requireGrant(operationCaller.caller(ctx.region()), "StartDeliveryStreamEncryption", encryption.get(),
+                    firehoseService.streamArn(ctx.region(), name));
             firehoseService.startDeliveryStreamEncryption(name, encryption.get());
         } else if (ctx.previouslyDeclared(ENCRYPTION)) {
             firehoseService.stopDeliveryStreamEncryption(name);

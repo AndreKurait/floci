@@ -450,6 +450,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.fis.FisService;
 import io.floci.aws.services.globalaccelerator.GlobalAcceleratorService;
@@ -887,7 +888,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudFrontCfnProvisioner(cloudFrontService));
             }
             if (firehoseService != null) {
-                discovered.add(new FirehoseCfnProvisioner(firehoseService));
+                discovered.add(new FirehoseCfnProvisioner(firehoseService, mock(FirehoseKeyAuthorizer.class),
+                        mock(CfnOperationCaller.class)));
             }
             discovered.add(new AthenaCfnProvisioner(mock(AthenaService.class), mock(AthenaPreparedStatementService.class),
                     mock(AthenaJsonHandler.class)));

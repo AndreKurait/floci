@@ -604,6 +604,9 @@ BACKUP_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/backup-kms-permissions.j
 # What an S3 vector bucket or index encrypted with a KMS key needs of AWS KMS, S3 Vectors' own and the caller's: the S3
 # user guide's page, as tools/aws/fetch_s3vectors_kms_permissions.py copies it.
 S3VECTORS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3vectors-kms-permissions.json"
+# What the caller of a delivery stream encrypted with a customer managed key needs of AWS KMS: the Amazon Data Firehose
+# developer guide's page, as tools/aws/fetch_firehose_kms_permissions.py copies it.
+FIREHOSE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/firehose-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2624,6 +2627,13 @@ def load_s3vectors_kms_permissions(source: Path = S3VECTORS_KMS_PERMISSIONS) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_firehose_kms_permissions(source: Path = FIREHOSE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Data Firehose developer guide's sentences on the AWS KMS permissions the caller of a stream
+    encrypted with a customer managed key needs. The file is required: without it a caller could encrypt a stream with a
+    key that caller may not use, and put records into it, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3169,6 +3179,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **backup_forwarded(documents, load_backup_kms_permissions(), via_services,
                                load_managed_policy_documents()),
             **s3vectors_forwarded(documents, load_s3vectors_kms_permissions()),
+            **firehose_forwarded(documents, load_firehose_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8999,6 +9010,52 @@ def s3vectors_forwarded(documents: list[dict], source: dict, model: dict | None 
     return {"s3vectors": {name: [use(action) for action in needed[name]] for name in sorted(needed)}}
 
 
+FIREHOSE_VIA_SERVICE_NAME = "Amazon Data Firehose"
+# botocore's name of the key a request names for a stream, and of the error an operation answers where AWS KMS refuses
+# it.
+FIREHOSE_KEY_MEMBER = "KeyARN"
+FIREHOSE_KEY_ERROR = "InvalidKMSResourceException"
+
+
+def firehose_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                       ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Data Firehose operation has Firehose make as the caller on the customer managed
+    key of a delivery stream, from the developer guide (`source`, `load_firehose_kms_permissions`): kms:GenerateDataKey
+    and kms:Decrypt for the operations that put records, and kms:CreateGrant for the two that turn the encryption on,
+    which are the ones whose request holds a `KeyARN` in botocore's `model` of Firehose.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of Firehose's row in the AWS KMS guide (`via_services`, `load_via_services`). The guide gives nothing
+    of the requests, and of their encryption context that an application should assume nothing, so the rest is undecided
+    (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than Firehose's, an operation the reference does not list or whose model has not the error of AWS
+    KMS's refusal, one naming a key that the guide gives nothing for, or an action the reference does not give a key
+    alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    firehose = by_name.get("firehose")
+    if firehose is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("firehose")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(FIREHOSE_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {FIREHOSE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(FIREHOSE_VIA_SERVICE_NAME)}, not the endpoint of its operations in the "
+                         f"Region, {model['metadata']['endpointPrefix']}")
+    needed = {name: each["actions"] for each in (source["records"], source["encryption"])
+              for name in each["operations"]}
+    listed = {operation.get("Name") for operation in firehose.get("Operations") or []}
+    refusing = {name for name, operation in model["operations"].items()
+                if FIREHOSE_KEY_ERROR in [error["shape"] for error in operation.get("errors") or []]}
+    naming = {name for name in listed if FIREHOSE_KEY_MEMBER in _members_at_any_depth(model, name)}
+    if naming != set(source["encryption"]["operations"]) or not needed.keys() <= listed & refusing:
+        raise ValueError(f"the Firehose guide gives {sorted(needed)} what a key needs, and the Service Reference and "
+                         f"botocore have {sorted(naming)} naming a {FIREHOSE_KEY_MEMBER} and {sorted(refusing)} "
+                         f"answering {FIREHOSE_KEY_ERROR}")
+    return {"firehose": {name: _undocumented_uses(by_name, needed[name], via.group("endpoint"), name)
+                         for name in sorted(needed)}}
+
+
 def _members_at_any_depth(model: dict, operation: str) -> set[str]:
     """The members of `operation`'s request in botocore's `model`, those its structures, lists and maps hold too."""
     names, seen = set(), set()
@@ -13545,6 +13602,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
                 import fetch_efs_kms_permissions
+                import fetch_firehose_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
@@ -13605,6 +13663,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_backup_kms_permissions.fetch_all, "AWS Backup developer guide"),
                     (S3VECTORS_KMS_PERMISSIONS, load_s3vectors_kms_permissions(), fetch_s3vectors_kms_permissions,
                      fetch_s3vectors_kms_permissions.fetch_all, "Amazon S3 user guide"),
+                    (FIREHOSE_KMS_PERMISSIONS, load_firehose_kms_permissions(), fetch_firehose_kms_permissions,
+                     fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),

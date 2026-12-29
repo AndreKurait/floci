@@ -10,6 +10,7 @@ import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destinat
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -25,11 +26,13 @@ import java.util.UUID;
 public class FirehoseJsonHandler {
 
     private final FirehoseService firehoseService;
+    private final FirehoseKeyAuthorizer keys;
     private final ObjectMapper mapper;
 
     @Inject
-    public FirehoseJsonHandler(FirehoseService firehoseService, ObjectMapper mapper) {
+    public FirehoseJsonHandler(FirehoseService firehoseService, FirehoseKeyAuthorizer keys, ObjectMapper mapper) {
         this.firehoseService = firehoseService;
+        this.keys = keys;
         this.mapper = mapper;
     }
 
@@ -45,7 +48,8 @@ public class FirehoseJsonHandler {
         return name;
     }
 
-    public Response handle(String action, JsonNode request, String region) throws Exception {
+    /** Answers {@code action} for {@code caller}, whose use of a stream's customer managed KMS key is checked. */
+    public Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
         return switch (action) {
             case "CreateDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
@@ -97,6 +101,7 @@ public class FirehoseJsonHandler {
                 }
                 DeliveryStreamEncryptionConfiguration encryption = StreamEncryption.requested(
                         request.get(StreamEncryption.INPUT)).orElse(null);
+                keys.requireGrant(caller, action, encryption, firehoseService.streamArn(region, name));
                 String arn = httpEndpoint != null
                         ? firehoseService.createHttpEndpointDeliveryStream(
                                 region, name, httpEndpoint, tags, deliveryStreamType, source, encryption)
@@ -143,9 +148,11 @@ public class FirehoseJsonHandler {
                 // omitting it is the documented way to enable SSE with the service-owned
                 // key (KeyType defaults to AWS_OWNED_CMK). KeyType is only required when
                 // the input object itself is present.
-                firehoseService.describeDeliveryStream(name);
-                firehoseService.startDeliveryStreamEncryption(name, StreamEncryption.requested(
-                        request.get(StreamEncryption.INPUT)).orElseGet(StreamEncryption::byDefault));
+                String arn = firehoseService.describeDeliveryStream(name).getDeliveryStreamARN();
+                DeliveryStreamEncryptionConfiguration encryption = StreamEncryption.requested(
+                        request.get(StreamEncryption.INPUT)).orElseGet(StreamEncryption::byDefault);
+                keys.requireGrant(caller, action, encryption, arn);
+                firehoseService.startDeliveryStreamEncryption(name, encryption);
                 yield Response.ok(Map.of()).build();
             }
             case "StopDeliveryStreamEncryption" -> {
@@ -188,6 +195,7 @@ public class FirehoseJsonHandler {
             case "PutRecord" -> {
                 String name = getDeliveryStreamName(request);
                 Record record = mapper.treeToValue(request.get("Record"), Record.class);
+                keys.requirePut(caller, action, firehoseService.streamArn(region, name));
                 firehoseService.putRecord(name, record);
                 yield Response.ok(Map.of("RecordId", UUID.randomUUID().toString(), "Encrypted", encrypts(name)))
                         .build();
@@ -199,6 +207,7 @@ public class FirehoseJsonHandler {
                 for (JsonNode recordNode : request.get("Records")) {
                     records.add(mapper.treeToValue(recordNode, Record.class));
                 }
+                keys.requirePut(caller, action, firehoseService.streamArn(region, name));
                 firehoseService.putRecordBatch(name, records);
                 List<Map<String, String>> responses = records.stream()
                         .map(r -> Map.of("RecordId", UUID.randomUUID().toString()))

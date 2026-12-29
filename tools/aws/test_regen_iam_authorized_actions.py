@@ -10472,6 +10472,95 @@ def test_an_s3_guide_on_vectors_the_generator_cannot_read_fails_rather_than_drop
         s3vectors_forwarded(**changed)
 
 
+# The Firehose developer guide on the key of a delivery stream, as tools/aws/fetch_firehose_kms_permissions.py copies
+# it.
+FIREHOSE_KEY_SOURCE = {
+    "records": {"actions": ["kms:GenerateDataKey", "kms:Decrypt"], "operations": ["PutRecord", "PutRecordBatch"]},
+    "encryption": {"actions": ["kms:CreateGrant"],
+                   "operations": ["CreateDeliveryStream", "StartDeliveryStreamEncryption"]}}
+FIREHOSE_VIA = {"Amazon Data Firehose": "firehose.AWS_region.amazonaws.com"}
+FIREHOSE_OPERATIONS = ("CreateDeliveryStream", "DescribeDeliveryStream", "PutRecord", "PutRecordBatch",
+                       "StartDeliveryStreamEncryption")
+FIREHOSE_KEY_REFERENCE = [
+    service("firehose", {name: [f"firehose:{name}"] for name in FIREHOSE_OPERATIONS}),
+    {"Name": "kms", "Actions": [
+        *({"Name": name, "Resources": [{"Name": "key"}],
+           "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionContext:${EncryptionContextKey}",
+                                   "kms:EncryptionContextKeys", "kms:ViaService"]}
+          for name in ("Decrypt", "GenerateDataKey")),
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]}]}]
+FIREHOSE_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "firehose"},
+    "operations": {name: {"input": {"shape": "Encrypting" if name in FIREHOSE_KEY_SOURCE["encryption"]["operations"]
+                                    else "Named"},
+                          "errors": [] if name == "DescribeDeliveryStream" else [
+                              {"shape": "InvalidArgumentException"}, {"shape": "InvalidKMSResourceException"}]}
+                   for name in FIREHOSE_OPERATIONS},
+    "shapes": {"Encrypting": {"type": "structure", "members": {"Name": {"shape": "Text"},
+                                                               "Input": {"shape": "EncryptionInput"}}},
+               "Named": {"type": "structure", "members": {"Name": {"shape": "Text"}}},
+               "EncryptionInput": {"type": "structure", "members": {"KeyARN": {"shape": "Text"}}},
+               "Text": {"type": "string"}}}
+
+
+def firehose_forwarded(documents=FIREHOSE_KEY_REFERENCE, source=FIREHOSE_KEY_SOURCE, via=None, model=None):
+    return r.firehose_forwarded(documents, source, FIREHOSE_VIA if via is None else via, model or FIREHOSE_KEY_MODEL)
+
+
+def test_records_and_the_encryption_of_a_stream_need_what_the_firehose_guide_gives_them():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "firehose"}
+    unsaid = {"undocumented": ["kms:EncryptionContext:*", "kms:EncryptionContextKeys"]}
+    records = [{"action": action, **use, **unsaid} for action in ("kms:GenerateDataKey", "kms:Decrypt")]
+    grant = [{"action": "kms:CreateGrant", **use, "request": dict.fromkeys(
+        ("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal", "RetiringServicePrincipal", "Constraints",
+         "Operations"))}]
+    found = firehose_forwarded()
+    assert found == {"firehose": {"CreateDeliveryStream": grant, "PutRecord": records, "PutRecordBatch": records,
+                                  "StartDeliveryStreamEncryption": grant}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert firehose_forwarded(FIREHOSE_KEY_REFERENCE[1:]) == firehose_forwarded(FIREHOSE_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_firehose_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["firehose"]
+    keys = {use["action"]: use.get("undocumented", []) for uses in vendored.values() for use in uses}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService",
+                                 *(key.replace("*", "${Key}") for key in named)]} for action, named in keys.items()]}
+    reference = [service("firehose", {name: [f"firehose:{name}"] for name in vendored}), kms]
+    assert r.firehose_forwarded(reference, r.load_firehose_kms_permissions(),
+                                r.load_via_services())["firehose"] == vendored
+
+
+def test_the_vendored_firehose_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_firehose_kms_permissions(tmp_path / "firehose-kms-permissions.json")
+
+
+def firehose_source(name, **changed):
+    return {"source": {**FIREHOSE_KEY_SOURCE, name: {**FIREHOSE_KEY_SOURCE[name], **changed}}}
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Data Firehose": "kinesis.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
+    (firehose_source("encryption", operations=["StartDeliveryStreamEncryption"]), "naming a KeyARN"),
+    (firehose_source("records", operations=["PutRecord", "PutRecords"]), "answering InvalidKMSResourceException"),
+    (firehose_source("records", operations=["PutRecord", "DescribeDeliveryStream"]),
+     "answering InvalidKMSResourceException"),
+    ({"documents": [service("firehose", {"PutRecord": [], "PutRecordBatch": []}), FIREHOSE_KEY_REFERENCE[1]]},
+     "naming a KeyARN"),
+    ({"documents": [FIREHOSE_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "a key alone"),
+])
+def test_a_firehose_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        firehose_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

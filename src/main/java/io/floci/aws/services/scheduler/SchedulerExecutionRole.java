@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.VendoredResources;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -47,17 +48,20 @@ public class SchedulerExecutionRole {
     private final ServiceRoleAuthorizer serviceRoles;
     private final SqsKeyAuthorizer queueKeys;
     private final SnsKeyAuthorizer topicKeys;
+    private final FirehoseKeyAuthorizer deliveryStreamKeys;
     private final KmsService kms;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
                                   ServiceRoleAuthorizer serviceRoles, SqsKeyAuthorizer queueKeys,
-                                  SnsKeyAuthorizer topicKeys, KmsService kms) {
+                                  SnsKeyAuthorizer topicKeys, FirehoseKeyAuthorizer deliveryStreamKeys,
+                                  KmsService kms) {
         this.config = config;
         this.roleAccess = roleAccess;
         this.serviceRoles = serviceRoles;
         this.queueKeys = queueKeys;
         this.topicKeys = topicKeys;
+        this.deliveryStreamKeys = deliveryStreamKeys;
         this.kms = kms;
     }
 
@@ -69,6 +73,9 @@ public class SchedulerExecutionRole {
 
     /** Why a topic's key cannot be checked: under IAM enforcement a missing authorizer refuses, never allows. */
     private static final String NO_TOPIC_KEY_AUTHORIZER = "no topic key authorizer";
+
+    /** Why a delivery stream's key cannot be checked: under IAM enforcement a missing authorizer refuses. */
+    private static final String NO_DELIVERY_STREAM_KEY_AUTHORIZER = "no delivery stream key authorizer";
 
     /** The call {@link #invokeRefusal} checks: a Lambda function's, templated or universal. */
     private static final String LAMBDA_INVOKE = "lambda:Invoke";
@@ -179,6 +186,21 @@ public class SchedulerExecutionRole {
             return Optional.of(NO_TOPIC_KEY_AUTHORIZER);
         }
         return topicKeys.roleProducerRefusal(schedule.getTarget().getRoleArn(), topicArn);
+    }
+
+    /**
+     * Why the role may not use the customer managed KMS key of the Firehose stream {@code streamArn} names for the
+     * record Scheduler puts, or nothing when the stream has no such key or the role may: Firehose's developer guide
+     * asks it of who puts a record. It is asked after {@link #refusal} allowed the PutRecord request itself.
+     */
+    Optional<String> deliveryStreamKeyRefusal(Schedule schedule, String streamArn) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        if (deliveryStreamKeys == null) {
+            return Optional.of(NO_DELIVERY_STREAM_KEY_AUTHORIZER);
+        }
+        return deliveryStreamKeys.roleRefusal(schedule.getTarget().getRoleArn(), "PutRecord", streamArn);
     }
 
     /**

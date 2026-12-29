@@ -435,6 +435,7 @@ public class EventBridgeInvoker {
                 putRecord.putObject("Record").put("Data", Base64.getEncoder().encodeToString(record.getData()));
                 targetAccess.requireAllowed(ruleArn, ruleAccount, arn, target.getRoleArn(), "firehose:PutRecord",
                         putRecord, streamArn.region());
+                targetAccess.requireStreamKey(ruleArn, ruleAccount, arn, target.getRoleArn());
                 if (regionResolver == null || regionResolver.getRegion() == null) {
                     // Preserve the standalone/test mode where no request ownership context exists.
                     firehoseService.putRecord(streamName, record);

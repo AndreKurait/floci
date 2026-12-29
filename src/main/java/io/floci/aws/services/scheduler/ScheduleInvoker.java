@@ -34,6 +34,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service.PutEventsResult;
 import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.fis.FisService;
@@ -171,7 +172,7 @@ public class ScheduleInvoker {
                 new EcsJsonHandler(ecsService, objectMapper, new HostVolumePolicy(config)), stepFunctionsService,
                 null, null, redshiftDataService, null, null, null, null, null, objectMapper, config, regionResolver,
                 serviceRegistry,
-                new SchedulerExecutionRole(config, null, null, null, null, null), null);
+                new SchedulerExecutionRole(config, null, null, null, null, null, null), null);
     }
 
     @Inject
@@ -326,7 +327,11 @@ public class ScheduleInvoker {
             }
             case FIREHOSE -> {
                 requireEnabled("firehose");
-                firehoseService.putRecord(schedule.getAccountId(), targetRegion, deliveryStreamName(arn),
+                String name = deliveryStreamName(arn);
+                // PutRecord names no account, so the record goes to a stream of the schedule's.
+                requireDeliveryStreamKey(schedule, AwsArnUtils.Arn.of("firehose", targetRegion, schedule.getAccountId(),
+                        FirehoseResourceType.DELIVERY_STREAM.resource(name)).toString());
+                firehoseService.putRecord(schedule.getAccountId(), targetRegion, name,
                         new Record(payload.getBytes(StandardCharsets.UTF_8)));
                 LOG.debugv("Scheduler delivered to Firehose: {0}", arn);
             }
@@ -1108,6 +1113,13 @@ public class ScheduleInvoker {
         if (result.failedCount() > 0) {
             LOG.warnv("Schedule {0}: event bus {1} rejected the event: {2}", schedule.getArn(), busArn,
                     result.entries());
+        }
+    }
+
+    private void requireDeliveryStreamKey(Schedule schedule, String streamArn) {
+        Optional<String> refusal = executionRole.deliveryStreamKeyRefusal(schedule, streamArn);
+        if (refusal.isPresent()) {
+            throw new AwsException("AccessDeniedException", refusal.get(), 400);
         }
     }
 
