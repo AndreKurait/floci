@@ -4,6 +4,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -33,6 +34,7 @@ public final class CfnUpdatedValues {
     private final boolean again;
     /** The property whose change is asked for, or null where that is not told. */
     private final String asked;
+    private final Function<Need, CfnRequestTags.Keys> tags;
 
     /**
      * @param before the value the resource has of a property, or of the part of one, that the update writes
@@ -40,25 +42,36 @@ public final class CfnUpdatedValues {
      * @param again  whether those are written again that did not change
      */
     public CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again) {
-        this(before, after, again, null);
+        this(before, after, again, null, need -> CfnRequestTags.Keys.UNKNOWN);
     }
 
     private CfnUpdatedValues(Function<String, JsonNode> before, Function<String, JsonNode> after, boolean again,
-                             String asked) {
+                             String asked, Function<Need, CfnRequestTags.Keys> tags) {
         this.before = before;
         this.after = after;
         this.again = again;
         this.asked = asked;
+        this.tags = tags;
+    }
+
+    /** What an update gives the requests that do {@code work}, giving tags or taking some, which are {@code tags}. */
+    static CfnUpdatedValues of(CfnRequestTags tags, Work work) {
+        return new CfnUpdatedValues(NONE.before, NONE.after, false, null, need -> tags.of(need, work));
+    }
+
+    /** The condition keys of the tags in the request of {@code need}. */
+    CfnRequestTags.Keys tags(Need need) {
+        return tags.apply(need);
     }
 
     /** The same for the requests that change {@code property}: one that takes one attribute has no other's. */
     CfnUpdatedValues of(String property) {
-        return new CfnUpdatedValues(before, after, again, property);
+        return new CfnUpdatedValues(before, after, again, property, tags);
     }
 
     /** The same for a request that makes what the resource did not have, which is given all its values. */
     CfnUpdatedValues ofFirst() {
-        return new CfnUpdatedValues(name -> null, after, again, asked);
+        return new CfnUpdatedValues(name -> null, after, again, asked, tags);
     }
 
     /** What the rollback of an update gives, of which {@link #undo} kept {@code kept}, or null for nothing. */

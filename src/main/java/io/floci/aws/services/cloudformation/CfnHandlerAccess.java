@@ -53,7 +53,8 @@ import java.util.stream.Stream;
  * resources, including tags with the aws: prefix, varies by resource type"
  * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html">
  * CloudFormation resource tagging</a>). So such a tag asks for nothing and may be in the request or not, and one that
- * neither the template nor the stack has is not in it.
+ * neither the template nor the stack has is not in it. The request that gives tags in an update has those that are new
+ * or have another value, and the one that takes some away names those ({@link CfnRequestTags}).
  *
  * <p>An update needs an action that writes each property it changes, and one that it does not change needs none. A
  * property that says who may use the resource, as a key's policy does, takes an action of its own beside what the rest
@@ -75,8 +76,8 @@ public final class CfnHandlerAccess {
     /** What a request names a resource by that may be any one. */
     private static final String OPEN = "*";
     private static final String TAG_KEYS = CfnResourceAccess.TAG_KEYS;
-    private static final String REQUEST_TAG = "aws:RequestTag/";
-    private static final List<String> ANY_TAGS = List.of(REQUEST_TAG + "*", TAG_KEYS);
+    private static final String REQUEST_TAG = CfnRequestTags.REQUEST_TAG;
+    private static final List<String> ANY_TAGS = CfnRequestTags.ANY;
     /** The properties of an API with its OpenAPI definition. */
     private static final List<String> API_DOCUMENT = List.of("Body", "BodyS3Location");
     /** The properties of an Auto Scaling group that name a launch template. */
@@ -274,7 +275,7 @@ public final class CfnHandlerAccess {
             return refusal(own, named, region);
         }
         List<ObjectNode> naming = named.stream().filter(body -> !body.isEmpty()).toList();
-        return refusal(further(create, need, call), bodies(create, need, given), region)
+        return refusal(further(create, need, call, CfnRequestTags.Keys.UNKNOWN), bodies(create, need, given), region)
                 .or(() -> refusal(own, naming, region));
     }
 
@@ -311,9 +312,20 @@ public final class CfnHandlerAccess {
     public void requireChange(String resourceType, List<Work> works, JsonNode properties,
                               UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
                               String region) {
+        requireChange(resourceType, works, CfnRequestTags.UNKNOWN, properties, resolve, physicalId, attributes, region);
+    }
+
+    /** @param tags those that the works among {@code works} give or take whose requests are about tags */
+    public void requireChange(String resourceType, List<Work> works, CfnRequestTags tags, JsonNode properties,
+                              UnaryOperator<JsonNode> resolve, String physicalId, Map<String, String> attributes,
+                              String region) {
         for (Work work : works) {
+            // One action that does both takes tags away by a request of which no table says what it has.
+            boolean tagging = (work == Work.TAG || work == Work.UNTAG)
+                    && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
             refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
-                    CfnPropertyValues.given(properties, resolve), CfnUpdatedValues.NONE, region));
+                    CfnPropertyValues.given(properties, resolve),
+                    tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
     }
 
@@ -443,12 +455,12 @@ public final class CfnHandlerAccess {
                 && arns.stream().noneMatch(arn -> AwsArnUtils.isArnFor(arn, service(need.action())))) {
             // The request deleting the resource takes the name it is known by.
             Need delete = deletes.getFirst();
-            return refusal(further(delete, need, delete.call()), bodiesOfHeld(delete, known).stream()
-                    .flatMap(body -> updated.requests(body, resourceType, need)), region);
+            return refusal(further(delete, need, delete.call(), updated.tags(need)), bodiesOfHeld(delete, known)
+                    .stream().flatMap(body -> updated.requests(body, resourceType, need)), region);
         }
         List<ObjectNode> bodies = bodiesOfHeld(need, known);
-        return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns, Map.of(),
-                leftOpen(need, updated)), bodies.stream()
+        return refusal(new Needed(need.action(), need.call(), null, on, need.apart() ? List.of() : arns,
+                updated.tags(need).known(), leftOpen(need, updated)), bodies.stream()
                 .flatMap(body -> updated.requests(body, resourceType, need)), region)
                 .or(() -> heldRefusal(need, bodies, region));
     }
@@ -473,7 +485,7 @@ public final class CfnHandlerAccess {
      * the handler of an Auto Scaling group deletes it by force.
      */
     private static List<String> leftOpen(Need need, CfnUpdatedValues updated) {
-        List<String> open = new ArrayList<>(ANY_TAGS);
+        List<String> open = new ArrayList<>(updated.tags(need).open());
         open.addAll(updated.unchangedDefaults(need));
         if ("autoscaling:DeleteAutoScalingGroup".equals(need.call())) {
             open.add("autoscaling:ForceDelete");
@@ -615,9 +627,9 @@ public final class CfnHandlerAccess {
     }
 
     /** What {@code need}, a request of its own, needs on the resource that {@code call}, that of {@code named}, names. */
-    private static Needed further(Need named, Need need, String call) {
-        return new Needed(named.action(), need.apart() ? null : call, need.action(), null, List.of(), Map.of(),
-                ANY_TAGS, need.call(), false);
+    private static Needed further(Need named, Need need, String call, CfnRequestTags.Keys tags) {
+        return new Needed(named.action(), need.apart() ? null : call, need.action(), null, List.of(), tags.known(),
+                tags.open(), need.call(), false);
     }
 
     private Optional<String> refusal(Needed needed, List<ObjectNode> bodies, String region) {

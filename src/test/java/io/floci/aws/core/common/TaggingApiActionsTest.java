@@ -12,6 +12,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -154,6 +155,19 @@ class TaggingApiActionsTest {
         Needed bucket = TaggingApiActions.needed(BUCKET, Side.TAG);
         assertEquals(List.of("s3:GetBucketTagging"), bucket.also());
         assertEquals(bucket.checkedOn(), bucket.alsoOn());
+    }
+
+    /** The Service Reference gives {@code s3:UntagResource} the values of tags for some of its types alone. */
+    @Test
+    void anActionTakesTheKeysTheServiceReferenceListsForIt() {
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, true, true)),
+                TaggingApiActions.requestKeys("sqs:TagQueue"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(false, false, true)),
+                TaggingApiActions.requestKeys("sqs:UntagQueue"));
+        assertEquals(Optional.of(new TaggingApiActions.RequestKeys(true, false, true)),
+                TaggingApiActions.requestKeys("s3:UntagResource"));
+        assertEquals(Optional.empty(), TaggingApiActions.requestKeys("s3:PutBucketTagging"));
+        assertEquals(Optional.empty(), TaggingApiActions.requestKeys("nothing:TagResource"));
     }
 
     /** Cloud Map's tagging actions name no resource type, so they are checked on {@code *} for any of its ARNs. */
