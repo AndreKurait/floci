@@ -339,6 +339,16 @@ class JsonPutObjectTest {
     }
 
     @Test
+    void aRetentionDateThatHasPassedIsRefused() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> put(LOCK_BUCKET, members("ObjectLockMode", "GOVERNANCE",
+                        "ObjectLockRetainUntilDate", "2020-01-01T00:00:00Z")));
+
+        assertEquals("The retain until date must be in the future!", refused.getMessage());
+        assertNothingStored(LOCK_BUCKET);
+    }
+
+    @Test
     void ifNoneMatchStarFailsWhereTheKeyAlreadyHoldsAnObject() {
         put(members());
 

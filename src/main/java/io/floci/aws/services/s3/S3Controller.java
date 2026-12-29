@@ -3680,6 +3680,9 @@ public class S3Controller {
                                                boolean bypass) {
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         Instant retainUntil = retentionRetainUntil(xml);
+        // A bucket without Object Lock and a missing object are reported first.
+        s3Service.getObjectLockState(bucket, key, versionId);
+        S3ObjectLockSettings.requireRetentionThatHolds(xml, mode, retainUntil, clock.instant());
         s3Service.putObjectRetention(bucket, key, versionId, mode, retainUntil, bypass);
         return Response.ok().build();
     }
@@ -5404,10 +5407,9 @@ public class S3Controller {
      * Reads the Object Lock headers of a PutObject, CopyObject or CreateMultipartUpload, refusing
      * them as S3 was recorded refusing them, with InvalidArgument naming the header: a mode and a
      * retain-until date come together or not at all, checked first, the mode is GOVERNANCE or
-     * COMPLIANCE, and a legal hold is ON or OFF. A date that is not an ISO 8601 timestamp is refused
-     * the same way; its message is floci's.
+     * COMPLIANCE, a legal hold is ON or OFF, and the date is an ISO 8601 timestamp in the future.
      */
-    private static ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
+    private ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
         String retainUntil = httpHeaders.getHeaderString("x-amz-object-lock-retain-until-date");
         if ((mode == null) != (retainUntil == null)) {
@@ -5422,17 +5424,8 @@ public class S3Controller {
         }
         String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
         S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
-        Instant retainUntilDate = null;
-        if (retainUntil != null) {
-            try {
-                retainUntilDate = Instant.parse(retainUntil);
-            } catch (DateTimeParseException e) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.", 400,
-                        Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
-            }
-        }
-        return new ObjectLockHeaders(mode, retainUntilDate, legalHold);
+        return new ObjectLockHeaders(mode, S3ObjectLockSettings.retainUntilHeader(retainUntil, clock.instant()),
+                legalHold);
     }
 
     /**
