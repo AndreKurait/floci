@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -52,6 +53,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * CloudFormation StackSets — manages stack sets and provisions their instances across target
@@ -77,6 +79,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String STACKSETS_SERVICE_PRINCIPAL = ServicePrincipals.of("stacksets.cloudformation");
     private static final String INSTANCE_CHANGE_SET = "stackset-instance";
     private static final String UPDATE_CHANGE_SET = "stackset-update";
+    private static final List<String> ACCOUNT_FILTER_TYPES = List.of("NONE", "INTERSECTION", "DIFFERENCE", "UNION");
     private static final String ORGANIZATIONS_ACCESS_KEY = "organizations-access";
     private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
@@ -360,7 +363,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                          String administrationRoleArn, String executionRoleName) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, false, null, keys -> { });
+                executionRoleName, false, null, keys -> { }, InstanceTargets.ALL);
     }
 
     /**
@@ -381,7 +384,23 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                          Consumer<Set<String>> untagged) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, false, preferences, untagged);
+                executionRoleName, preferences, untagged, InstanceTargets.ALL);
+    }
+
+    /** As above, updating of the stack instances only those {@code targets} names. */
+    public synchronized StackSetOperation updateStackSet(String name, String templateBody,
+                                                         Map<String, String> parameters,
+                                                         List<String> capabilities, Map<String, String> tags,
+                                                         String description, String requestedOperationId,
+                                                         Boolean autoDeploymentEnabled,
+                                                         Boolean retainStacksOnAccountRemoval,
+                                                         Boolean managedExecutionActive,
+                                                         String administrationRoleArn, String executionRoleName,
+                                                         StackSetOperationPreferences preferences,
+                                                         Consumer<Set<String>> untagged, InstanceTargets targets) {
+        return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
+                autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
+                executionRoleName, false, preferences, untagged, targets);
     }
 
     public StackSetOperation updateStackSetResource(String name, String templateBody,
@@ -419,7 +438,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                  StackSetOperationPreferences preferences) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, null,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, true, preferences, keys -> { });
+                executionRoleName, true, preferences, keys -> { }, InstanceTargets.ALL);
     }
 
     /**
@@ -453,10 +472,18 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                              Boolean retainStacksOnAccountRemoval, Boolean managedExecutionActive,
                                              String administrationRoleArn, String executionRoleName,
                                              boolean replaceSettings, StackSetOperationPreferences preferences,
-                                             Consumer<Set<String>> untagged) {
+                                             Consumer<Set<String>> untagged, InstanceTargets targets) {
         StackSet ss = getStackSetOrThrow(name);
         requireValidRoles(administrationRoleArn, executionRoleName);
         requireValidPreferences(preferences);
+        Set<String> accountsOfUnits = new LinkedHashSet<>();
+        if (!targets.all()) {
+            requireTargets(ss, targets);
+        }
+        if (!targets.organizationalUnits().isEmpty()) {
+            resolveOrganizationTargets(targets.organizationalUnits(), targets.regions(), name, false)
+                    .forEach(target -> accountsOfUnits.add(target.accountId()));
+        }
         if (!replaceSettings && tags != null) {
             tags = new LinkedHashMap<>(tags);
             Set<String> dropped = new LinkedHashSet<>(ss.getTags().keySet());
@@ -522,28 +549,21 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
         List<StackInstance> deployed = new ArrayList<>();
         try {
-            for (StackInstance inst : listStackInstances(name, null, null)) {
-                // An instance whose stack is terminal - a delete that failed, or a phase
-                // some earlier operation abandoned - is one the single-stack engine refuses to update.
-                // That is one instance failing, not a malformed request: AWS leaves such an instance
-                // INOPERABLE, updates the rest, and reports the operation FAILED. Deploying into it
-                // anyway would raise the refusal out of here and fail the whole UpdateStackSet call
-                // with a 400, updating no instance at all.
-                String stackStatus = cfnService.stackStatus(
-                        inst.getStackName(), inst.getRegion(), inst.getAccount());
-                if (CloudFormationService.refusesUpdate(stackStatus)) {
-                    inst.setStatus("INOPERABLE");
-                    inst.setDetailedStatus("FAILED");
-                    inst.setStatusReason("Stack instance is in " + stackStatus
-                            + " state and can not be updated");
-                    instances.put(instanceKey(name, inst.getAccount(), inst.getRegion()), inst);
-                    deployed.add(inst);
-                    continue;
+            Map<Boolean, List<StackInstance>> named = listStackInstances(name, null, null).stream()
+                    .collect(Collectors.partitioningBy(inst -> targets.all() || targets.names(inst, accountsOfUnits)));
+            // "If the StackSet update includes changes to the template [...], or the Parameters property,
+            // CloudFormation marks all stack instances with a status of OUTDATED prior to updating the stack instances
+            // in the specified accounts and Amazon Web Services Regions": those not named keep their stacks.
+            if (templateBody != null && !templateBody.isBlank() || parameters != null && !parameters.isEmpty()) {
+                for (StackInstance inst : named.get(false)) {
+                    if (!"INOPERABLE".equals(inst.getStatus())) {
+                        inst.setStatus("OUTDATED");
+                        instances.put(instanceKey(name, inst.getAccount(), inst.getRegion()), inst);
+                    }
                 }
-                // An instance whose stack failed to create has none: that stack was deleted.
-                StackInstance updated = stackStatus == null
-                        ? deployInstance(ss, inst.getAccount(), inst.getRegion(), INSTANCE_CHANGE_SET, "CREATE")
-                        : deployInstance(ss, inst.getAccount(), inst.getRegion(), UPDATE_CHANGE_SET, "UPDATE");
+            }
+            for (StackInstance inst : named.get(true)) {
+                StackInstance updated = updateInstance(ss, inst);
                 applyDeploymentTargets(updated, deploymentTargetsFor(inst));
                 instances.put(instanceKey(name, updated.getAccount(), updated.getRegion()), updated);
                 deployed.add(updated);
@@ -634,6 +654,19 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                List<String> organizationalUnits,
                                                                String requestedOperationId,
                                                                StackSetOperationPreferences preferences) {
+        return createStackInstances(name, accounts, regions, organizationalUnits, requestedOperationId, preferences,
+                false);
+    }
+
+    /**
+     * As above. Of the instances already there, one that an update of the stack set left {@code OUTDATED} is updated
+     * where {@code updatesOutdated}, and every other is passed over.
+     */
+    public synchronized StackSetOperation createStackInstances(String name, List<String> accounts, List<String> regions,
+                                                               List<String> organizationalUnits,
+                                                               String requestedOperationId,
+                                                               StackSetOperationPreferences preferences,
+                                                               boolean updatesOutdated) {
         StackSet ss = getStackSetOrThrow(name);
         requireValidPreferences(preferences);
         validateRegions(regions);
@@ -675,7 +708,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 for (String region : regions) {
                     String instanceKey = instanceKey(name, target.accountId(), region);
                     StackInstance existing = instances.get(instanceKey).orElse(null);
-                    if (existing != null && !"OUTDATED".equals(existing.getStatus())) {
+                    if (existing != null && !(updatesOutdated && "OUTDATED".equals(existing.getStatus()))) {
                         if (!target.organizationalUnitIds().isEmpty()) {
                             Set<String> associations = deploymentTargetsFor(existing);
                             if (associations.addAll(target.organizationalUnitIds())) {
@@ -685,7 +718,9 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                         }
                         continue;
                     }
-                    StackInstance inst = deployInstance(ss, target.accountId(), region, INSTANCE_CHANGE_SET, "CREATE");
+                    StackInstance inst = existing == null
+                            ? deployInstance(ss, target.accountId(), region, INSTANCE_CHANGE_SET, "CREATE")
+                            : updateInstance(ss, existing);
                     Set<String> associations = existing == null
                             ? new LinkedHashSet<>() : deploymentTargetsFor(existing);
                     associations.addAll(target.organizationalUnitIds());
@@ -819,7 +854,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         targetsByRegion.forEach((region, targets) -> {
             String key = instanceKey(name, accountId, region);
             StackInstance existing = instances.get(key).orElse(null);
-            if (existing != null && !"OUTDATED".equals(existing.getStatus())) {
+            if (existing != null) {
                 applyDeploymentTargets(existing, targets);
                 instances.put(key, existing);
             } else {
@@ -912,42 +947,13 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                   StackSetOperationPreferences preferences) {
         StackSet stackSet = getStackSetOrThrow(name);
         requireValidPreferences(preferences);
-        validateRegions(regions);
-        requireKnownRegions(regions);
-        List<String> directAccounts = accounts == null ? List.of() : accounts;
-        List<String> targetOus = organizationalUnits == null ? List.of() : organizationalUnits;
-        if (!directAccounts.isEmpty() && !targetOus.isEmpty()) {
-            throw new AwsException("InvalidOperationException",
-                    "Specify Accounts or DeploymentTargets, but not both.", 400);
-        }
-        if (directAccounts.isEmpty() && targetOus.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "Accounts or DeploymentTargets must contain at least one value.", 400);
-        }
-        if (!targetOus.isEmpty() && !"SERVICE_MANAGED".equals(stackSet.getPermissionModel())) {
-            throw new AwsException("InvalidOperationException",
-                    "DeploymentTargets can be used only with SERVICE_MANAGED StackSets.", 400);
-        }
-        if (!directAccounts.isEmpty() && "SERVICE_MANAGED".equals(stackSet.getPermissionModel())) {
-            throw new AwsException("InvalidOperationException",
-                    "Accounts can be used only with SELF_MANAGED StackSets. Use DeploymentTargets for SERVICE_MANAGED StackSets.", 400);
-        }
-        for (String account : directAccounts) {
-            validateAccountId(account);
-        }
-        for (String ou : targetOus) {
-            validateOuOrRoot(ou);
-        }
+        InstanceTargets targets = new InstanceTargets(accounts, organizationalUnits, regions);
+        requireTargets(stackSet, targets);
 
-        Set<String> requestedRegions = Set.copyOf(regions);
-        Set<String> requestedAccounts = Set.copyOf(directAccounts);
-        Set<String> requestedDeploymentTargets = Set.copyOf(targetOus);
+        Set<String> requestedRegions = Set.copyOf(targets.regions());
+        Set<String> requestedDeploymentTargets = Set.copyOf(targets.organizationalUnits());
         List<StackInstance> targetInstances = listStackInstances(name, null, null).stream()
-                .filter(inst -> requestedRegions.contains(inst.getRegion()))
-                .filter(inst -> !requestedAccounts.isEmpty()
-                        ? requestedAccounts.contains(inst.getAccount())
-                        : deploymentTargetsFor(inst).stream().anyMatch(requestedDeploymentTargets::contains))
-                .toList();
+                .filter(instance -> targets.names(instance, Set.of())).toList();
 
         List<StackInstance> results = new ArrayList<>();
         for (StackInstance inst : targetInstances) {
@@ -1142,6 +1148,86 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
+    /**
+     * The stack instances a request names: those of its accounts, or of its deployment targets, in its Regions. An
+     * update of a stack set that names none is one of all.
+     *
+     * @param accounts            the accounts of a stack set with self-managed permissions
+     * @param organizationalUnits the organizational units, or the root, of one with service-managed permissions
+     * @param unitAccounts        the {@code Accounts} beside these units
+     * @param accountFilterType   how the two are used together, by default a {@code UNION}
+     */
+    public record InstanceTargets(List<String> accounts, List<String> organizationalUnits, List<String> regions,
+                                  List<String> unitAccounts, String accountFilterType) {
+
+        static final InstanceTargets ALL = new InstanceTargets(null, null, null);
+
+        public InstanceTargets {
+            accounts = accounts == null ? List.of() : accounts;
+            organizationalUnits = organizationalUnits == null ? List.of() : organizationalUnits;
+            regions = regions == null ? List.of() : regions;
+            unitAccounts = unitAccounts == null ? List.of() : unitAccounts;
+        }
+
+        InstanceTargets(List<String> accounts, List<String> organizationalUnits, List<String> regions) {
+            this(accounts, organizationalUnits, regions, null, null);
+        }
+
+        boolean all() {
+            return accounts.isEmpty() && organizationalUnits.isEmpty() && regions.isEmpty() && unitAccounts.isEmpty()
+                    && accountFilterType == null;
+        }
+
+        /** @param accountsOfUnits the accounts within the units and the units below them */
+        boolean names(StackInstance instance, Set<String> accountsOfUnits) {
+            if (!regions.contains(instance.getRegion())) {
+                return false;
+            }
+            if (!accounts.isEmpty()) {
+                return accounts.contains(instance.getAccount());
+            }
+            boolean ofUnits = accountsOfUnits.contains(instance.getAccount())
+                    || deploymentTargetsFor(instance).stream().anyMatch(organizationalUnits::contains);
+            boolean listed = unitAccounts.contains(instance.getAccount());
+            return switch (Objects.requireNonNullElse(accountFilterType, "UNION")) {
+                case "NONE" -> ofUnits;
+                case "INTERSECTION" -> ofUnits && listed;
+                case "DIFFERENCE" -> ofUnits && !listed;
+                default -> ofUnits || listed;
+            };
+        }
+    }
+
+    private void requireTargets(StackSet stackSet, InstanceTargets targets) {
+        validateRegions(targets.regions());
+        requireKnownRegions(targets.regions());
+        boolean deploymentTargets = !targets.organizationalUnits().isEmpty() || !targets.unitAccounts().isEmpty();
+        if (!targets.accounts().isEmpty() && deploymentTargets) {
+            throw new AwsException("InvalidOperationException",
+                    "Specify Accounts or DeploymentTargets, but not both.", 400);
+        }
+        if (targets.accounts().isEmpty() && !deploymentTargets) {
+            throw new AwsException("ValidationError",
+                    "Accounts or DeploymentTargets must contain at least one value.", 400);
+        }
+        if (deploymentTargets && !isServiceManaged(stackSet)) {
+            throw new AwsException("InvalidOperationException",
+                    "DeploymentTargets can be used only with SERVICE_MANAGED StackSets.", 400);
+        }
+        if (!targets.accounts().isEmpty() && isServiceManaged(stackSet)) {
+            throw new AwsException("InvalidOperationException",
+                    "Accounts can be used only with SELF_MANAGED StackSets. "
+                            + "Use DeploymentTargets for SERVICE_MANAGED StackSets.", 400);
+        }
+        if (targets.accountFilterType() != null && !ACCOUNT_FILTER_TYPES.contains(targets.accountFilterType())) {
+            throw new AwsException("ValidationError",
+                    "AccountFilterType must be one of " + String.join(", ", ACCOUNT_FILTER_TYPES) + ".", 400);
+        }
+        targets.accounts().forEach(StackSetService::validateAccountId);
+        targets.unitAccounts().forEach(StackSetService::validateAccountId);
+        targets.organizationalUnits().forEach(StackSetService::validateOuOrRoot);
+    }
+
     private void validateRegions(List<String> regions) {
         if (regions == null || regions.isEmpty()) {
             throw new AwsException("ValidationError", "Regions must contain at least one value.", 400);
@@ -1182,6 +1268,28 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     }
 
     private record TargetAccount(String accountId, Set<String> organizationalUnitIds) {}
+
+    /**
+     * Deploys what the stack set describes now to an instance it has. An instance whose stack is terminal, by a
+     * delete that failed or a phase some earlier operation abandoned, is one the single-stack engine refuses to update.
+     * That is one instance failing, not a malformed request: AWS leaves such an instance INOPERABLE, updates the rest,
+     * and reports the operation FAILED. Deploying into it anyway would raise the refusal and fail the whole call with a
+     * 400.
+     */
+    private StackInstance updateInstance(StackSet ss, StackInstance instance) {
+        String stackStatus = cfnService.stackStatus(instance.getStackName(), instance.getRegion(),
+                instance.getAccount());
+        if (CloudFormationService.refusesUpdate(stackStatus)) {
+            instance.setStatus("INOPERABLE");
+            instance.setDetailedStatus("FAILED");
+            instance.setStatusReason("Stack instance is in " + stackStatus + " state and can not be updated");
+            return instance;
+        }
+        // An instance whose stack failed to create has none: that stack was deleted.
+        return stackStatus == null
+                ? deployInstance(ss, instance.getAccount(), instance.getRegion(), INSTANCE_CHANGE_SET, "CREATE")
+                : deployInstance(ss, instance.getAccount(), instance.getRegion(), UPDATE_CHANGE_SET, "UPDATE");
+    }
 
     /**
      * Drives the single-stack engine to materialize one instance's resources into the target

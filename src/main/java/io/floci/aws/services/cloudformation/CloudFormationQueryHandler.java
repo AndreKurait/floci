@@ -156,7 +156,7 @@ public class CloudFormationQueryHandler {
             case "ListStackSets" -> listStackSets();
             case "UpdateStackSet" -> updateStackSet(params, region);
             case "DeleteStackSet" -> deleteStackSet(params);
-            case "CreateStackInstances" -> createStackInstances(params, region);
+            case "CreateStackInstances" -> createStackInstances(params);
             case "ListStackInstances" -> listStackInstances(params);
             case "DescribeStackInstance" -> describeStackInstance(params);
             case "DeleteStackInstances" -> deleteStackInstances(params);
@@ -1461,7 +1461,8 @@ public class CloudFormationQueryHandler {
                             ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null,
                     params.getFirst("AdministrationRoleARN"),
                     params.getFirst("ExecutionRoleName"),
-                    operationPreferences(params), keys -> requireUntag(current, keys, region));
+                    operationPreferences(params), keys -> requireUntag(current, keys, region),
+                    instanceTargets(params));
             return operationResponse("UpdateStackSet", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1477,15 +1478,27 @@ public class CloudFormationQueryHandler {
         }
     }
 
-    private Response createStackInstances(MultivaluedMap<String, String> params, String region) {
+    /** The instances a request names, each list read as IAM reads the Regions of a request, past a gap too. */
+    private static StackSetService.InstanceTargets instanceTargets(MultivaluedMap<String, String> params) {
+        if (params.containsKey("DeploymentTargets.AccountsUrl")) {
+            throw new AwsException("ValidationError",
+                    "DeploymentTargets.AccountsUrl is not supported. Give the accounts as Accounts.", 400);
+        }
+        return new StackSetService.InstanceTargets(AwsQueryLists.sentValues(params, "Accounts", null),
+                AwsQueryLists.sentValues(params, "DeploymentTargets.OrganizationalUnitIds", null),
+                AwsQueryLists.sentValues(params, "Regions", null),
+                AwsQueryLists.sentValues(params, "DeploymentTargets.Accounts", null),
+                params.getFirst("DeploymentTargets.AccountFilterType"));
+    }
+
+    private Response createStackInstances(MultivaluedMap<String, String> params) {
         try {
+            StackSetService.InstanceTargets targets = instanceTargets(params);
             StackSetOperation op = stackSetService.createStackInstances(
                     params.getFirst("StackSetName"),
-                    extractList(params, "Accounts.member."),
-                    resolveRegions(params, region),
-                    extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
+                    targets.accounts(), targets.regions(), targets.organizationalUnits(),
                     params.getFirst("OperationId"),
-                    operationPreferences(params));
+                    operationPreferences(params), true);
             return operationResponse("CreateStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -1557,11 +1570,10 @@ public class CloudFormationQueryHandler {
 
     private Response deleteStackInstances(MultivaluedMap<String, String> params) {
         try {
+            StackSetService.InstanceTargets targets = instanceTargets(params);
             StackSetOperation op = stackSetService.deleteStackInstances(
                     params.getFirst("StackSetName"),
-                    extractList(params, "Accounts.member."),
-                    extractList(params, "Regions.member."),
-                    extractList(params, "DeploymentTargets.OrganizationalUnitIds.member."),
+                    targets.accounts(), targets.regions(), targets.organizationalUnits(),
                     Boolean.parseBoolean(params.getFirst("RetainStacks")),
                     operationPreferences(params));
             return operationResponse("DeleteStackInstances", op.getOperationId());
@@ -1688,12 +1700,6 @@ public class CloudFormationQueryHandler {
                 .end(action + "Response")
                 .build();
         return Response.ok(xml).type("text/xml").build();
-    }
-
-    /** Falls back to the request region when no explicit Regions are supplied. */
-    private List<String> resolveRegions(MultivaluedMap<String, String> params, String region) {
-        List<String> regions = extractList(params, "Regions.member.");
-        return regions.isEmpty() ? List.of(region) : regions;
     }
 
     private void appendCapabilities(XmlBuilder xml, List<String> capabilities) {

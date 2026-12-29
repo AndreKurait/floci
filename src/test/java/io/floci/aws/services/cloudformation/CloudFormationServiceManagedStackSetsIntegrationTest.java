@@ -5,6 +5,7 @@ import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -29,6 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 class CloudFormationServiceManagedStackSetsIntegrationTest {
     private static final String MANAGEMENT = "555555555555";
     private static final String REGION = "us-east-1";
+    private static final String UNIT = "DeploymentTargets.OrganizationalUnitIds.member.1";
+    private static final String ACCOUNT = "DeploymentTargets.Accounts.member.1";
+    private static final String FILTER = "DeploymentTargets.AccountFilterType";
 
     private final OrganizationsFixture organizationsFixture = new OrganizationsFixture();
 
@@ -629,6 +635,65 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
                 .post("/").then().statusCode(200)
                 .body(containsString("<Region>" + REGION + "</Region>"))
                 .body(not(containsString("<Region>us-west-2</Region>")));
+    }
+
+    @Test
+    void anUpdateWithDeploymentTargetsUpdatesTheAccountsTheyName() {
+        String management = "454545454545";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "ou-update-" + suffix;
+        createAutoDeployingStackSet(management, stackSet, stackSet, "false");
+        String parent = organizationsFixture.createOu(management, rootId, "Parent");
+        String child = organizationsFixture.createOu(management, parent, "Child");
+        String beside = organizationsFixture.createOu(management, rootId, "Beside");
+        String below = accountWithInstance(management, stackSet, rootId, child, "below-" + suffix);
+        String other = accountWithInstance(management, stackSet, rootId, beside, "other-" + suffix);
+
+        assertEquals(Set.of(below), updated(management, stackSet, Map.of(UNIT, parent)));
+        assertEquals(Set.of(other), updated(management, stackSet, Map.of(UNIT, beside)));
+        assertEquals(Set.of(below, other), updated(management, stackSet, Map.of(UNIT, rootId)));
+        assertEquals(Set.of(below, other), updated(management, stackSet, Map.of(UNIT, child, ACCOUNT, other)));
+        assertEquals(Set.of(other), updated(management, stackSet, Map.of(ACCOUNT, other)));
+        assertEquals(Set.of(below), updated(management, stackSet, Map.of(UNIT, child, ACCOUNT, other, FILTER, "NONE")));
+        assertEquals(Set.of(other),
+                updated(management, stackSet, Map.of(UNIT, rootId, ACCOUNT, other, FILTER, "INTERSECTION")));
+        assertEquals(Set.of(below),
+                updated(management, stackSet, Map.of(UNIT, rootId, ACCOUNT, other, FILTER, "DIFFERENCE")));
+
+        for (Map<String, String> refused : List.of(Map.of(UNIT, rootId, FILTER, "EXCEPT"), Map.of(FILTER, "NONE"),
+                Map.of(UNIT, rootId, "DeploymentTargets.AccountsUrl", "https://s3.example.com/accounts.csv"))) {
+            updateTo(management, stackSet, refused).statusCode(400).body(containsString("ValidationError"));
+        }
+        assertEquals(Set.of(below), current(management, stackSet));
+    }
+
+    private String accountWithInstance(String management, String stackSet, String rootId, String unit, String name) {
+        String account = organizationsFixture.createAccount(management, name + "@example.com", name);
+        organizationsFixture.moveAccount(management, account, rootId, unit);
+        createStackInstances(management, stackSet, unit, REGION);
+        return account;
+    }
+
+    /** The accounts with an instance that is up to date after an update to another template with {@code targets}. */
+    private Set<String> updated(String management, String stackSet, Map<String, String> targets) {
+        updateTo(management, stackSet, targets).statusCode(200);
+        return current(management, stackSet);
+    }
+
+    private ValidatableResponse updateTo(String management, String stackSet, Map<String, String> targets) {
+        return cloudFormation(management, "UpdateStackSet")
+                .formParam("StackSetName", stackSet)
+                .formParam("TemplateBody", queueTemplate("q-" + UUID.randomUUID()))
+                .formParams(targets)
+                .formParam("Regions.member.1", REGION)
+                .post("/").then();
+    }
+
+    private Set<String> current(String management, String stackSet) {
+        return Set.copyOf(cloudFormation(management, "ListStackInstances").formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'member' && it.Status == 'CURRENT' }.Account", String.class));
     }
 
     @Test
