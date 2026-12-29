@@ -412,15 +412,15 @@ you can check for MFA in individual API operations made by the credentials". A c
 either one is a claim of MFA and has to make it good, a code naming no device and a device with no
 code both proving nothing, and the code is spent once it authenticates: RFC 6238 has a verifier
 "MUST NOT accept the second attempt of the OTP generated for the same time step", so one code mints
-one session rather than every session its window allows. A key IAM holds nowhere is the one caller
-whose claim is taken as made, there being no identity behind it whose devices could be checked,
-which is the reading Floci already takes of such a key everywhere else. A claim that fails is
-refused with `AccessDenied` (403),
+one session rather than every session its window allows. A key IAM does not hold, such as `test` or
+an account's ID, acts as the account root, whose devices Floci does not keep: with
+[IAM enforcement](iam.md#iam-enforcement-mode) on its claim is refused as one of a device that isn't the
+caller's, and with it off the claim is taken as made, so that an MFA profile works with the default
+credentials. A claim that fails is refused with `AccessDenied` (403),
 which is the outcome AWS documents ("an incorrect MFA code causes the API to return an access denied
 error", and for `AssumeRole` "if the role being assumed requires MFA and if the TokenCode value is
-missing or expired, the AssumeRole call returns an access denied error"). The sentence Floci writes
-with it is its own, the one the IAM actions already write for a code that does not match, since AWS
-publishes no message for this refusal.
+missing or expired, the AssumeRole call returns an access denied error"), in the sentences AWS is recorded
+answering, which [IAM](iam.md#multi-factor-authentication) lists.
 
 What the authentication then buys differs by operation, and AWS draws the line itself. A
 `GetSessionToken` session carries it onward: a request signed with it has

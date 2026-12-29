@@ -199,6 +199,14 @@ class StsMfaRefusalWordingIntegrationTest {
                 + " device"), logged);
     }
 
+    /** Without IAM enforcement an MFA profile works with the default credentials, which have no device. */
+    @Test
+    void aClaimOfTheDefaultCredentialsIsTakenAsMadeWithoutEnforcement() throws Exception {
+        request(ROOT, "sts", "GetSessionToken",
+                Map.of("SerialNumber", "arn:aws:iam::" + ACCOUNT + ":mfa/root", "TokenCode", "123456"))
+                .then().statusCode(200);
+    }
+
     /** The control: the device's own code still mints a session. */
     @Test
     void aRealCodeStillMintsASession() throws Exception {
