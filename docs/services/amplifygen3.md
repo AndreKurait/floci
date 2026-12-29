@@ -175,6 +175,8 @@ curl -H "Host: www.shop.test" http://localhost:4566/
 - A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.
 - `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
 - With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
+- Floci's own host names (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` and the host of
+  `FLOCI_BASE_URL`) always lead to its API, also when a domain has one of them. Names under them can serve a site.
 
 ## CloudFormation
 
