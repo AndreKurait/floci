@@ -3,6 +3,7 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -78,6 +79,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -97,6 +99,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final int MAX_VISIBILITY_TIMEOUT_SECONDS = 43_200;
     private static final int MAX_BATCH_ENTRY_ID_LENGTH = 80;
     private static final Pattern BATCH_ENTRY_ID = Pattern.compile("[A-Za-z0-9_-]+");
+    private static final Pattern HANDLE_CHARACTERS = Pattern.compile("[A-Za-z0-9+/=]+");
+    /** A queue URL's address and account. */
+    private static final Pattern QUEUE_URL = Pattern.compile("(https?://[^/]+/)([^/]+)/[^/]+");
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
@@ -1173,20 +1178,21 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static <T> PaginatedResult<T> pageByName(List<T> items, Function<T, String> name, int limit,
                                                      Integer maxResults, String nextToken, String namespace) {
         PaginatedResult<T> page = Pagination.paginate(items, name, limit, nextToken, namespace,
-                token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
-        if (maxResults == null) {
+                token -> new AwsException("InvalidParameterValue", "Invalid or expired next token.", 400));
+        if (maxResults == null || maxResults == 0) {
             return new PaginatedResult<>(page.items(), null);
         }
         return page;
     }
 
+    // SQS takes a MaxResults of 0 as none.
     private static int listLimit(Integer maxResults) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
+        if (maxResults != null && (maxResults < 0 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
             throw new AwsException("InvalidParameterValue",
                     "Value for parameter MaxResults is invalid. Reason: MaxResults must be an integer between 1 and "
                             + MAX_LIST_QUEUES_RESULTS + ".", 400);
         }
-        return maxResults != null ? maxResults : MAX_LIST_QUEUES_RESULTS;
+        return maxResults != null && maxResults > 0 ? maxResults : MAX_LIST_QUEUES_RESULTS;
     }
 
     public String getQueueUrl(String queueName, String region) {
@@ -2627,7 +2633,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         ReceiptHandle parsed = ReceiptHandle.parse(receiptHandle);
         if (parsed == null) {
-            throw new AwsException("ReceiptHandleIsInvalid", "The input receipt handle is invalid.", 400);
+            // Outside a batch SQS repeats a handle of the characters it writes its own handles in.
+            boolean repeated = !inBatch && HANDLE_CHARACTERS.matcher(receiptHandle).matches();
+            throw new AwsException("ReceiptHandleIsInvalid", repeated
+                    ? "The input receipt handle \"" + receiptHandle + "\" is not a valid receipt handle."
+                    : "The input receipt handle is invalid.", 404);
         }
         if (!parsed.isSignedWith(receiptHandleSecret) || !parsed.belongsTo(storageKey)) {
             throw handleNotValidForQueue(receiptHandle);
@@ -2637,7 +2647,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static AwsException handleNotValidForQueue(String receiptHandle) {
         return new AwsException("ReceiptHandleIsInvalid",
-                "The receipt handle \"" + receiptHandle + "\" is not valid for this queue.", 400);
+                "The receipt handle \"" + receiptHandle + "\" is not valid for this queue.", 404);
     }
 
     public void purgeQueue(String queueUrl, String region) {
@@ -2762,19 +2772,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             String sourceUrl = queueUrlFromArn(sourceArn, region);
             if (sourceUrl == null) {
-                throw new AwsException("InvalidParameterValue",
-                        "Invalid source ARN: " + sourceArn, 400);
+                throw noMoveTaskQueue("SourceArn", sourceArn);
             }
             String srcKey = regionKey(region, sourceUrl);
             Optional<Queue> srcQueue = queueStore.get(srcKey);
             if (srcQueue.isEmpty()) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The resource that you specified for the SourceArn parameter does not exist.", 404);
+                throw noMoveTaskQueue("SourceArn", sourceArn);
             }
             // Source must be referenced as a DLQ by some other queue's RedrivePolicy.
             if (!isDeadLetterQueue(sourceArn, region)) {
                 throw new AwsException("InvalidParameterValue",
-                        "Source queue is not configured as a dead-letter queue.", 400);
+                        "Source queue must be configured as a Dead Letter Queue.", 400);
             }
             // Reject a second task that races against a still-active one for the same source.
             // The move runs on a background worker, so RUNNING is the canonical "active" check;
@@ -2798,13 +2806,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (destinationArn != null) {
                 destUrl = queueUrlFromArn(destinationArn, region);
                 if (destUrl == null) {
-                    throw new AwsException("ResourceNotFoundException",
-                            "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                    throw noMoveTaskQueue("DestinationArn", destinationArn);
                 }
                 String destKey = regionKey(region, destUrl);
                 if (queueStore.get(destKey).isEmpty()) {
-                    throw new AwsException("ResourceNotFoundException",
-                            "The resource that you specified for the DestinationArn parameter does not exist.", 404);
+                    throw noMoveTaskQueue("DestinationArn", destinationArn);
                 }
             }
 
@@ -3021,6 +3027,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (sourceArn == null) {
             return List.of();
         }
+        String sourceUrl = queueUrlFromArn(sourceArn, region);
+        if (sourceUrl == null || queueStore.get(regionKey(region, sourceUrl)).isEmpty()) {
+            throw noMoveTaskQueue("SourceArn", sourceArn);
+        }
         List<MoveTask> matching = new ArrayList<>();
         for (MoveTask t : moveTasksByHandle.values()) {
             if (sourceArn.equals(t.sourceArn())) {
@@ -3043,8 +3053,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             MoveTask task = moveTasksByHandle.get(taskHandle);
             if (task == null) {
-                throw new AwsException("ResourceNotFoundException",
-                        "The task you specified does not exist.", 404);
+                throw new AwsException("InvalidParameterValue", "Value for parameter TaskHandle is invalid.", 400);
+            }
+            if (!MoveTaskStore.isActive(task.status())) {
+                throw new AwsException("InvalidParameterValue", "Only active tasks can be cancelled.", 400);
             }
             // As on AWS the task reports CANCELLING at once and CANCELLED when the worker has
             // stopped: the worker is woken out of its throttle wait rather than left to notice the
@@ -3056,6 +3068,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             return moveTasksByHandle.getCurrentOrDefault(taskHandle, task).approximateNumberOfMessagesMoved();
         }
+    }
+
+    /** Why {@code arn}, given as {@code parameter} of a message move task's request, names no queue here. */
+    private static AwsException noMoveTaskQueue(String parameter, String arn) {
+        return AwsArnUtils.isArnFor(arn, "sqs") ? noSuchResource(parameter) : new AwsException("InvalidParameterValue",
+                "You must use this format to specify the " + parameter
+                        + ": arn:<partition>:<service>:<region>:<account-id>:<resource-id>", 400);
+    }
+
+    private static AwsException noSuchResource(String parameter) {
+        return new AwsException("ResourceNotFoundException",
+                "The resource that you specified for the " + parameter + " parameter doesn't exist.", 404);
     }
 
     private boolean isDeadLetterQueue(String queueArn, String region) {
@@ -3712,7 +3736,20 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static AwsException nonExistentQueue() {
+    /**
+     * {@code refused}, or AWS's answer for an address instead when it says that {@code queueUrl} names no queue and the
+     * account in the URL is no account ID.
+     */
+    static AwsException addressed(AwsException refused, String queueUrl) {
+        if (queueUrl == null || !"AWS.SimpleQueueService.NonExistentQueue".equals(refused.getErrorCode())) {
+            return refused;
+        }
+        Matcher url = QUEUE_URL.matcher(queueUrl);
+        return !url.matches() || AccountResolver.isAccountId(url.group(2)) ? refused : new AwsException("InvalidAddress",
+                "The address " + url.group(1) + " is not valid for this endpoint.", 404);
+    }
+
+    static AwsException nonExistentQueue() {
         return new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                 "The specified queue does not exist.", 400);
     }

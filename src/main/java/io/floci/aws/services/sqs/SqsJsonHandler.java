@@ -61,6 +61,17 @@ public class SqsJsonHandler {
     }
 
     private Response handle(String action, JsonNode request, String region, Caller caller) throws Exception {
+        try {
+            return dispatch(action, request, region, caller);
+        } catch (AwsException e) {
+            // The words the service has for GetQueueUrl are the Query protocol's.
+            AwsException refused = "GetQueueUrl".equals(action)
+                    && "AWS.SimpleQueueService.NonExistentQueue".equals(e.getErrorCode()) ? SqsService.nonExistentQueue() : e;
+            throw SqsService.addressed(refused, JsonNodes.asText(request.path("QueueUrl"), null));
+        }
+    }
+
+    private Response dispatch(String action, JsonNode request, String region, Caller caller) throws Exception {
         return switch (action) {
             case "CreateQueue" -> handleCreateQueue(request, region);
             case "DeleteQueue" -> handleDeleteQueue(request, region);
