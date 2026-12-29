@@ -190,8 +190,9 @@ class AssumeRoleTrustConditionsIntegrationTest {
         assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, conditionOnPathlessRole));
     }
 
+    /** The replacement is another role, and the session of the one it replaces ended with that role. */
     @Test
-    void sessionStillNamesItsRoleAfterASameNamedRoleReplacesIt() {
+    void aReplacedRolesSessionDoesNotCountAsTheRoleOfItsName() {
         String callerRole = "trust-swap-" + UUID.randomUUID().toString().substring(0, 8);
         createCallerRole(callerRole, "/team/");
         Session oldSession = assumeCallerRole(callerRole, "/team/");
@@ -203,7 +204,8 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String namesReplacement = createRole(
                 trustPrincipal("arn:aws:iam::" + TRUSTED_ACCOUNT + ":role/other/" + callerRole));
 
-        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(oldSession, namesReplacement));
+        assumeRoleWithSession(oldSession, namesReplacement).then().statusCode(403)
+                .body(containsString("<Code>InvalidClientTokenId</Code>"));
         assumeRoleWithSession(assumeCallerRole(callerRole, "/other/"), namesReplacement).then().statusCode(200);
     }
 

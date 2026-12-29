@@ -1,9 +1,11 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.S3IamEnforcementProfile;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -13,6 +15,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Under IAM enforcement, credentials from GetSessionToken and GetFederationToken carry the
@@ -213,6 +216,56 @@ class StsIssuedSessionEnforcementIntegrationTest {
 
         given().when().get("/" + bucket + "/o.txt").then().statusCode(200);
         readObject(session, bucket, 403);
+    }
+
+    @Test
+    void aSessionWhoseRoleWasDeletedIsNoCredential() {
+        // A role's session goes with its role, whatever a bucket policy naming the role says, and is not one of a role
+        // made again under the name: the AWS evaluation suite's session-of-a-deleted-role-against-resource-policies
+        // records an invalid token for each of its requests.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = bucketWithObject("sts-role-gone-" + suffix);
+        String roleName = "gone-" + suffix;
+        String roleArn = createWriter(roleName);
+        S3RequestSigner session = assume(roleArn);
+        given().filter(userWithPolicy("policy-" + suffix, ALL_S3)).contentType("application/json").body("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                  "Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}""".formatted(roleArn, bucket))
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+        readObject(session, bucket, 200);
+        writeObject(session, bucket, 200);
+
+        iam("DeleteRolePolicy", "RoleName", roleName, "PolicyName", "p");
+        iam("DeleteRole", "RoleName", roleName);
+        requireNoCredential(session, bucket);
+
+        assertEquals(roleArn, createWriter(roleName));
+        requireNoCredential(session, bucket);
+        writeObject(assume(roleArn), bucket, 200);
+    }
+
+    private static void requireNoCredential(S3RequestSigner session, String bucket) {
+        given().filter(session).when().get("/" + bucket + "/o.txt").then().statusCode(403)
+                .body("Error.Code", equalTo("InvalidAccessKeyId"));
+        writeObject(session, bucket, 403);
+        given().filter(session).formParam("Action", "GetCallerIdentity").when().post("/").then().statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidClientTokenId"))
+                .body("ErrorResponse.Error.Message", equalTo("The security token included in the request is invalid."));
+    }
+
+    /** A role of the account that may write objects and that the account's root may assume. */
+    private static String createWriter(String roleName) {
+        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument",
+                EnforcementFixtures.trustPolicy("{\"AWS\":\"" + ACCOUNT + "\"}"));
+        iam("PutRolePolicy", "RoleName", roleName, "PolicyName", "p", "PolicyDocument",
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "s3:PutObject", "*")));
+        return "arn:aws:iam::" + ACCOUNT + ":role/" + roleName;
+    }
+
+    private static S3RequestSigner assume(String roleArn) {
+        EnforcementFixtures.SignedSession session = EnforcementFixtures.assumeRoleForSigning(
+                RestAssured.port, roleArn, "worker");
+        return S3RequestSigner.signedAs(session.accessKeyId(), session.secretAccessKey(), session.sessionToken());
     }
 
     @Test

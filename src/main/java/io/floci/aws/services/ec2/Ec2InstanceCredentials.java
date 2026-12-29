@@ -25,7 +25,6 @@ import java.util.Optional;
 
 /** Owns credentials for the lifetime of each registered EC2 guest. */
 final class Ec2InstanceCredentials {
-    private static final String IDENTITY_ROLE_NAME = "aws:ec2-instance";
     private static final String BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     private static final String EC2 = ServicePrincipals.of("ec2");
 
@@ -114,13 +113,14 @@ final class Ec2InstanceCredentials {
             return Optional.of(history.getLast());
         }
         String partition = AwsRegions.partitionFor(instance.getRegion());
-        String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROLE.prefix() + IDENTITY_ROLE_NAME).toString();
+        String roleArn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROLE.prefix()
+                + IamService.INSTANCE_IDENTITY_ROLE).toString();
         SessionCredential session = new SessionCredential(newAccessKey(accountId), randomString(30), randomString(48),
                 roleArn, now.plus(VALIDITY), null, accountId);
         session.setRoleSessionName(instance.getInstanceId());
         session.setEc2InstanceId(instance.getInstanceId());
         session.setEc2InstanceArn(instanceArn(instance, accountId));
-        session.setAssumedRoleId(accountId + ":" + IDENTITY_ROLE_NAME + ":" + instance.getInstanceId());
+        session.setAssumedRoleId(accountId + ":" + IamService.INSTANCE_IDENTITY_ROLE + ":" + instance.getInstanceId());
         iam.registerEc2InstanceSession(session);
         history.add(session);
         return Optional.of(session);
