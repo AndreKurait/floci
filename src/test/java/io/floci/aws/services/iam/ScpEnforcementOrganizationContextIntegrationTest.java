@@ -2,12 +2,14 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamSimulationRequests;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -20,6 +22,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The organization context a real request carries, which is what the policies keyed on it decide
@@ -48,6 +51,10 @@ class ScpEnforcementOrganizationContextIntegrationTest {
 
     private static final String GUARDED = "organizations:DescribeOrganization";
     private static final String DENIED_CODE = "AccessDeniedException";
+
+    private static final String SIMULATED =
+            "SimulatePrincipalPolicyResponse.SimulatePrincipalPolicyResult.EvaluationResults.member";
+    private static final String ALLOWED_BY_ORGANIZATIONS = ".OrganizationsDecisionDetail.AllowedByOrganizations";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -117,6 +124,45 @@ class ScpEnforcementOrganizationContextIntegrationTest {
         attachDeny(organization, "aws:PrincipalOrgPaths", organization.path());
         describeOrganization(organization.accountId()).then().statusCode(400)
                 .body(containsString(DENIED_CODE));
+    }
+
+    /**
+     * A simulation of a principal's own policies runs under the SCPs its account is under, as the request it stands
+     * for does, and says what they decided. An account in no organization has no such answer.
+     */
+    @Test
+    void aSimulationOfAPrincipalRunsUnderTheScpsOfItsAccount() {
+        Hierarchy organization = hierarchy();
+        String member = simulatedUser(organization.accountId());
+
+        XmlPath allowed = simulateGuarded(organization.accountId(), member);
+        assertEquals("allowed", allowed.getString(SIMULATED + ".EvalDecision"));
+        assertEquals("true", allowed.getString(SIMULATED + ALLOWED_BY_ORGANIZATIONS));
+
+        attachDeny(organization, "aws:PrincipalOrgID", organization.organizationId());
+        XmlPath denied = simulateGuarded(organization.accountId(), member);
+        assertEquals("explicitDeny", denied.getString(SIMULATED + ".EvalDecision"));
+        assertEquals("false", denied.getString(SIMULATED + ALLOWED_BY_ORGANIZATIONS));
+
+        XmlPath outside = simulateGuarded(OUTSIDE, simulatedUser(OUTSIDE));
+        assertEquals("allowed", outside.getString(SIMULATED + ".EvalDecision"));
+        assertEquals(List.of(), outside.getList(SIMULATED + ".OrganizationsDecisionDetail"));
+    }
+
+    private String simulatedUser(String accountId) {
+        String userName = "simulated-" + System.nanoTime();
+        String authorization = EnforcementFixtures.auth(accountId, "iam");
+        EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, userName);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, userName, "guarded",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + GUARDED
+                        + "\",\"Resource\":\"*\"}]}");
+        return userName;
+    }
+
+    private static XmlPath simulateGuarded(String accountId, String userName) {
+        return IamSimulationRequests.answer(IamSimulationRequests.iam(accountId, "SimulatePrincipalPolicy")
+                .formParam("PolicySourceArn", "arn:aws:iam::" + accountId + ":user/" + userName)
+                .formParam("ActionNames.member.1", GUARDED));
     }
 
     /**

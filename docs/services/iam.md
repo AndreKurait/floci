@@ -1519,16 +1519,12 @@ not on the `ResourceArns` it evaluates or the policies it leaves out. Floci also
 page does not mention.
 
 `PolicySourceArn` on `SimulatePrincipalPolicy` and `GetContextKeysForPrincipalPolicy` resolves an
-IAM user or role only, not a group. It is held to the 20 characters `arnType` declares before it
+IAM user, group or role. It is held to the 20 characters `arnType` declares before it
 is resolved, so a value too short to be any ARN is a `ValidationError` with status 400 naming the
-length rather than an entity resolved out of whatever follows its last slash. A value that clears
-20 characters and still parses as no ARN is refused too, with `InvalidInput` and "Invalid ARN
-provided in the request: <value>", captured from a real account on 2026-10-31 for
-`arn:aws:iam:user/bob`, which this emulator used to simulate against a user named `bob`. Parsing
-means the six colon-delimited segments every ARN carries, so a valid ARN naming something that is
-neither a user nor a role still answers the `InvalidInput` about the entity type rather than about
-the shape. The length wording follows the captures of real IAM length violations, naming only the
-bound the value broke and leaving the value itself out of the message. Either simulation action
+length. A value that clears 20 characters and names none of the three is an `InvalidInput`, "Invalid ARN
+provided in the request: <value>": one that parses as no ARN, a policy's or an instance profile's ARN, and one with a
+name longer than any can be. One that isn't there is a 404 `NoSuchEntity`, "Unable to retrieve specified IAM entity."
+Both are recorded in AWS's evaluation suite. Either simulation action
 accepts only one `PermissionsBoundaryPolicyInputList` document, matching AWS's own documented
 limit. Extra documents beyond the first are ignored. `SimulatePrincipalPolicy` evaluates
 `ResourcePolicy` for an IAM user source and ignores it for a role source. It reads `CallerArn`
@@ -1540,7 +1536,10 @@ owner account when present. Otherwise the simulator reads `ResourceOwner` as an 
 account ARN, defaulting to the caller's account. Across accounts, both the identity policies and
 the resource policy must allow access. Identity-only simulations use same-account rules.
 Resource policy condition keys count toward `MissingContextValues`.
-`SimulateCustomPolicy` ignores `ResourcePolicy`.
+`SimulateCustomPolicy` evaluates `ResourcePolicy` in the same way for the IAM user its `CallerArn` names. Without a
+`CallerArn`, which the reference requires beside one, or with a role's, it leaves the policy out.
+A `ResourcePolicy` that is no policy document is an `InvalidInput`, "Invalid Resource Policy.", and so is one beside
+no `ResourceArns` or `*`: "Invalid Entity Arn: * does not clearly define entity type and name."
 AWS returns a decision per policy type in `EvalDecisionDetails` for cross-account simulations.
 For each named resource that passes the SCP walk, a cross-account simulation reports `IAM Policy`
 and `Resource Policy` decisions, plus `Permissions Boundary Policy` when a boundary is supplied.
@@ -1554,10 +1553,11 @@ resource.
 A result names the statements that decided it. `MatchedStatements` reports each one by the policy
 it came from and the place it sits in that policy's text. A `PolicyInputList` document is
 `PolicyInputList.N`, the identifier AWS's own example reports and the position the member arrived
-under, and a policy the principal holds is named by its own name with the type the published list
-gives it, `user`, `group` or `role` for a policy embedded in the entity holding it and
-`user-managed` or `aws-managed` for a managed one. A grant the account applies without attaching
-anything, such as the password self-service grant, is named by neither: no policy names it and AWS
+under. A managed policy the principal holds is named by its own name, and an embedded one by the kind and the name of
+who holds it before its own, `user_alice_read-logs` or `role_deployer_read-logs`. The `SourcePolicyType` of each is
+`IAM Policy`. AWS's evaluation suite records these, where the published list of types has `user`, `role`,
+`user-managed` and others; a group's embedded policy is named in the same form. A grant the account applies
+without attaching anything, such as the password self-service grant, is named by neither: no policy names it and AWS
 publishes no spelling for one, so only its position is reported. The positions are the published
 convention, which AWS's own example fixes to the character: its document opens the statement with a
 brace in column 15 of line 3 and the response reports column 16, so each position is the character
@@ -1594,10 +1594,11 @@ without a value is not one the policy requires, and is not named: an `...IfExist
 "if the key is not present, evaluate the condition element as true", a `Null` asking for absence is
 satisfied by the absence itself, a `ForAllValues` quantifier holds over no values, and a negated
 operator holds against a key that matches nothing. A `Null` asking for presence does require the
-key, and names it.
+key, and names it. A resource's own result leaves `MatchedStatements` and `MissingContextValues` out when they are
+empty, while the top always carries both.
 
 `OrganizationsDecisionDetail` reports whether the organization levels allowed the action, for a
-simulation that was handed any, and `PermissionsBoundaryDecisionDetail` whether the boundary allowed
+simulation that ran under any, and `PermissionsBoundaryDecisionDetail` whether the boundary allowed
 it, for one that carries a boundary; the boundary's is reported for each resource as well, as AWS's
 same-account example shows. Each top-level flag is the most restrictive of the resources' answers,
 as every other top-level field is.
@@ -1616,11 +1617,11 @@ decisions from `ResourceSpecificResults` rather than from the top-level result".
 resource is `*`, "either explicitly, or when the `ResourceArns` parameter blank", carries no
 per-resource section at all, which is the case the reference answers at the top level alone.
 
-`EvalResourceName` names no resource at the top. It carries "the ARN template for the simulated
+`EvalResourceName` at the top depends on how many resources the call named, as AWS's evaluation suite records it: the
+ARN of the one it named, `*` where it named none, and for several "the ARN template for the simulated
 resource type (for example, `arn:${Partition}:s3:::${BucketName}/${KeyName}`), or `*` if no ARN
-format is defined for the action. This is not a specific customer-provided resource ARN", so it
-describes the action rather than anything the call named. The templates come from the generated
-tables built from AWS's Service Reference, which publishes the resource types each action acts on
+format is defined for the action. This is not a specific customer-provided resource ARN". The templates come from the
+generated tables built from AWS's Service Reference, which publishes the resource types each action acts on
 and each type's ARN formats: `iam:GetUser` answers
 `arn:${Partition}:iam::${Account}:user/${UserNameWithPath}`, and `ssm:GetParameter` its parameter
 template. Where an action's published types carry more than one format, floci answers `*`, the
@@ -1634,7 +1635,9 @@ too: `lambda:InvokeFunction` is the action of the `Invoke` operation, and what j
 is published in no machine-readable source either. An action is read whatever case it is written
 in, policy action names being case-insensitive.
 
-`ContextEntries.member.N.ContextKeyType` is accepted but not read; the comparison is driven
+`ContextEntries.member.N.ContextKeyType` is what a value is held to for the types `date`, `numeric`, `ip` and `binary`:
+one that doesn't read as its type is an `InvalidInput`, such as "Invalid context value for key s3:max-keys: expected
+numeric format." A value of another type, a list's among them, is taken as it is. The comparison is driven
 entirely by the policy's own condition operator (`Bool`, `NumericEquals`, `DateEquals`, and so on),
 not by the declared type.
 
@@ -1643,9 +1646,9 @@ Organizations hierarchy from the root to the account, and the levels gate the si
 they gate the call it stands for: an action no level allows answers `implicitDeny`, a level that
 denies it answers `explicitDeny` whatever the levels below it allow, and a level carrying no
 statements is `FullAWSAccess` semantics and is skipped. A level whose document does not read as a
-policy is an `InvalidInput` naming the item's position. The levels a call hands in are the whole of
-the organization a simulation runs against: the SCPs the principal's own account sits under are not
-applied, matching the console, which includes SCPs only when "AWS Organizations SCPs" is ticked.
+policy is an `InvalidInput` naming the item's position. AWS's model has the member on `SimulateCustomPolicy` alone; on
+`SimulatePrincipalPolicy` it is Floci's. Without it a principal's simulation runs under the SCPs its own account
+is under, where [SCP enforcement](#service-control-policies-scps) is on and the account is a member of an organization.
 A condition in a level is evaluated exactly as the live evaluation reads it, which is
 what AWS documents of its own simulator: "the policy simulator evaluates SCPs, including condition
 keys and resource scoping in deny statements", and where an identity-based policy's global keys are
@@ -7666,12 +7669,8 @@ A level containing an SCP document that fails to parse denies every action at th
 ceiling cannot tell what an unreadable guardrail would have said, and every target also carries
 `FullAWSAccess`, so dropping the bad document would leave the level allowing everything.
 
-The ceiling is attached by the request filter, which is the only producer of SCP levels. Two
-evaluation paths therefore run without one and are **not** SCP-bounded: `SimulatePrincipalPolicy`,
-and the field-level authorization check on the AppSync GraphQL IAM-auth path (the coarse AppSync
-request itself still passes through the filter). Both are deliberate non-goals — bounding them
-would require IAM to resolve the caller's organization directly, which is the dependency the
-lazily-resolved `ScpProvider` exists to avoid.
+`SimulatePrincipalPolicy` evaluates its principal under the same ceiling. The field-level authorization check on the
+AppSync GraphQL IAM-auth path runs without one, while the AppSync request itself is bounded by it.
 
 ## Unsigned requests
 

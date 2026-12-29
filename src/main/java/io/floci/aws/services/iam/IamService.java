@@ -10006,17 +10006,35 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         sessions.delete(accessKeyId);
     }
 
+    /** The policies and the permissions boundary an IAM user or role is evaluated with, and its account's grants. */
     public CallerContext resolvePrincipalContext(String principalArn) {
-        return principalContext(principalArn, true, PolicyExclusions.NONE);
+        if (principalArn == null || principalArn.isBlank()) {
+            throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
+        }
+        // A value that parses as no ARN is refused rather than resolved out of whatever follows its last slash.
+        if (!AwsArnUtils.isArn(principalArn)) {
+            throw IamArnShapes.invalidPolicySource(principalArn);
+        }
+        if (principalArn.contains(":" + IamResourceType.USER.prefix())) {
+            return principalContext(IamResourceType.USER, principalArn, true, PolicyExclusions.NONE)
+                    .orElseThrow(() -> new AwsException("NoSuchEntity",
+                            "User " + AwsArnUtils.afterLastSlash(principalArn) + " cannot be found.", 404));
+        }
+        if (principalArn.contains(":" + IamResourceType.ROLE.prefix())) {
+            return principalContext(IamResourceType.ROLE, principalArn, true, PolicyExclusions.NONE)
+                    .orElseThrow(() -> new AwsException("NoSuchEntity",
+                            "Role " + AwsArnUtils.afterLastSlash(principalArn) + " cannot be found.", 404));
+        }
+        throw new AwsException("InvalidInput", "PolicySourceArn must identify an IAM user or role.", 400);
     }
 
     /**
-     * The same context with a simulation's {@code PolicyExclusionList} applied, which is what
-     * {@code SimulatePrincipalPolicy} evaluates: the policies the principal holds less the ones the
-     * request asked to leave out, and its permissions boundary unless that was left out too.
+     * What {@code SimulatePrincipalPolicy} evaluates for its {@code PolicySourceArn}: the policies the user, group or
+     * role holds less the ones the request asked to leave out, and its permissions boundary unless that was left out
+     * too.
      */
-    public CallerContext resolvePrincipalContext(String principalArn, PolicyExclusions exclusions) {
-        return principalContext(principalArn, true, exclusions);
+    public CallerContext resolvePolicySource(String policySourceArn, PolicyExclusions exclusions) {
+        return policySource(policySourceArn, true, exclusions);
     }
 
     /**
@@ -10025,43 +10043,39 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * identity-based policies attached to the specified entity, and any additional policies that
      * you provide", so the key {@link #CHANGE_OWN_PASSWORD_POLICY} references is not one the
      * caller has to supply. A simulation does evaluate with the grant, the way the request path
-     * does, and stays on {@link #resolvePrincipalContext}.
+     * does, and stays on {@link #resolvePolicySource}.
      */
-    public CallerContext resolveAttachedPrincipalContext(String principalArn) {
-        return principalContext(principalArn, false, PolicyExclusions.NONE);
+    public CallerContext resolveAttachedPrincipalContext(String policySourceArn) {
+        return policySource(policySourceArn, false, PolicyExclusions.NONE);
     }
 
-    private CallerContext principalContext(String principalArn, boolean withAccountGrants,
-                                           PolicyExclusions exclusions) {
-        if (principalArn == null || principalArn.isBlank()) {
+    private CallerContext policySource(String policySourceArn, boolean withAccountGrants,
+                                       PolicyExclusions exclusions) {
+        if (policySourceArn == null || policySourceArn.isBlank()) {
             throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
         }
-        // Captured from a real account: a value that clears the member's 20-character minimum and
-        // parses as no ARN is refused rather than resolved out of whatever follows its last slash,
-        // which used to simulate `arn:aws:iam:user/bob` as the user `bob`.
-        if (!AwsArnUtils.isArn(principalArn)) {
-            throw new AwsException("InvalidInput",
-                    "Invalid ARN provided in the request: " + principalArn, 400);
+        return principalContext(IamArnShapes.policySourceType(policySourceArn), policySourceArn, withAccountGrants,
+                exclusions).orElseThrow(() -> new AwsException("NoSuchEntity",
+                        "Unable to retrieve specified IAM entity.", 404));
+    }
+
+    /** The policies of the user, group or role {@code arn} names, or empty when it isn't there. */
+    private Optional<CallerContext> principalContext(IamResourceType type, String arn, boolean withAccountGrants,
+                                                     PolicyExclusions exclusions) {
+        NamedPolicies held = switch (type) {
+            case USER -> namedUserPolicies(arn, exclusions, withAccountGrants);
+            case ROLE -> namedRolePolicies(arn, exclusions);
+            default -> namedGroupPolicies(arn, exclusions);
+        };
+        if (held == null) {
+            return Optional.empty();
         }
-        if (principalArn.contains(":" + IamResourceType.USER.prefix())) {
-            String userName = AwsArnUtils.afterLastSlash(principalArn);
-            NamedPolicies held = namedUserPolicies(principalArn, exclusions, withAccountGrants);
-            if (held == null) {
-                throw new AwsException("NoSuchEntity", "User " + userName + " cannot be found.", 404);
-            }
-            return CallerContext.named(held.documents(), held.sources(),
-                    resolveUserBoundaryDocument(principalArn, exclusions));
-        }
-        if (principalArn.contains(":" + IamResourceType.ROLE.prefix())) {
-            String roleName = AwsArnUtils.afterLastSlash(principalArn);
-            NamedPolicies held = namedRolePolicies(principalArn, exclusions);
-            if (held == null) {
-                throw new AwsException("NoSuchEntity", "Role " + roleName + " cannot be found.", 404);
-            }
-            return CallerContext.named(held.documents(), held.sources(),
-                    resolveRoleBoundaryDocument(principalArn, exclusions));
-        }
-        throw new AwsException("InvalidInput", "PolicySourceArn must identify an IAM user or role.", 400);
+        String boundary = switch (type) {
+            case USER -> resolveUserBoundaryDocument(arn, exclusions);
+            case ROLE -> resolveRoleBoundaryDocument(arn, exclusions);
+            default -> null;
+        };
+        return Optional.of(CallerContext.named(held.documents(), held.sources(), boundary));
     }
 
     private String resolveUserBoundaryDocument(String userArnOrName) {
@@ -10326,10 +10340,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .orElse(null);
     }
 
+    /** The policies a group holds, each named by where it came from. */
+    private NamedPolicies namedGroupPolicies(String groupArn, PolicyExclusions exclusions) {
+        return findGroup(AwsArnUtils.accountOrDefault(groupArn, regionResolver.getAccountId()),
+                AwsArnUtils.afterLastSlash(groupArn))
+                .map(group -> named(exclusions.retained(groupPolicies(group))))
+                .orElse(null);
+    }
+
     /**
      * Each held policy's document beside the identifier a result reports for it: an inline policy
-     * by its own name and the type of entity holding it, a managed policy by its name and whether
-     * AWS owns it, which is what the published {@code SourcePolicyType} values distinguish.
+     * by its own name and the entity holding it, a managed policy by its name.
      */
     private static NamedPolicies named(List<HeldPolicy> held) {
         List<String> documents = new ArrayList<>(held.size());
@@ -10337,9 +10358,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         for (HeldPolicy policy : held) {
             documents.add(policy.document());
             sources.add(policy.policyName() != null
-                    ? PolicySource.inline(policy.policyName(), policy.attachmentType())
-                    : PolicySource.managed(policyNameOf(policy.arn()),
-                            AwsManagedPolicies.isManagedPolicyArn(policy.arn())));
+                    ? PolicySource.inline(policy.policyName(), policy.attachmentType(), policy.attachmentName())
+                    : PolicySource.managed(policyNameOf(policy.arn())));
         }
         return new NamedPolicies(documents, sources);
     }
@@ -10518,11 +10538,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         List<HeldPolicy> held = inlineThenManaged(user.getInlinePolicies(), user.getAttachedPolicyArns(),
                 IamResourceType.USER.stem(), user.getUserName());
         for (String groupName : user.getGroupNames()) {
-            groups.get(groupName).ifPresent(group ->
-                    held.addAll(inlineThenManaged(group.getInlinePolicies(), group.getAttachedPolicyArns(),
-                            IamResourceType.GROUP.stem(), group.getGroupName())));
+            groups.get(groupName).ifPresent(group -> held.addAll(groupPolicies(group)));
         }
         return held;
+    }
+
+    private List<HeldPolicy> groupPolicies(IamGroup group) {
+        return inlineThenManaged(group.getInlinePolicies(), group.getAttachedPolicyArns(),
+                IamResourceType.GROUP.stem(), group.getGroupName());
     }
 
     private List<HeldPolicy> rolePolicies(IamRole role) {

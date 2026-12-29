@@ -2417,26 +2417,20 @@ public class IamQueryHandler {
      */
     private Response handleSimulatePrincipalPolicy(MultivaluedMap<String, String> params) {
         String policySourceArn = validatedPolicySourceArn(params);
-        String suppliedCallerArn = getParam(params, "CallerArn");
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
         // Read for every source and applied to a user's only: the reference says simulation of
         // resource-based policies "isn't supported for IAM roles" and names no error for one.
-        String suppliedResourcePolicy = readableSinglePolicyDocument(getParam(params, "ResourcePolicy"));
-        // SCPs enter a simulation only when the call asks for them, the way the console includes
-        // them only when "AWS Organizations SCPs" is ticked, so the levels the call handed in are
-        // the whole of the organization the simulation runs against. They are read where the other
-        // handed-in documents are, ahead of the lookup, so a principal that does not exist cannot
-        // answer for an input this operation refuses: that is the rule above, and these two inputs
-        // live under it as well.
+        String suppliedResourcePolicy = readableResourcePolicy(params);
+        // Read where the other handed-in documents are, ahead of the lookup, so a principal that
+        // does not exist cannot answer for an input this operation refuses.
         List<List<String>> scpLevels = organizationPolicyLevels(params);
         List<String> resourceArns = extractResourceArnsOrWildcard(params);
         SimulationScenarios.requireScenarioResources(params.getFirst("ResourceHandlingOption"),
                 resourceArns);
         CallerContext caller = withInputDocuments(
-                iamService.resolvePrincipalContext(policySourceArn, exclusions), inputDocuments, inputBoundary)
-                .withScpLevels(scpLevels);
+                iamService.resolvePolicySource(policySourceArn, exclusions), inputDocuments, inputBoundary);
         List<String> actionNames = requireActionNames(params);
         // Keyed without regard to case, as the evaluator compares condition key names: a value
         // the call supplied has to shadow a populated one however the call spelled the key.
@@ -2464,25 +2458,55 @@ public class IamQueryHandler {
                     .ifPresent(organization -> organization.putOrganizationKeys(populated));
         }
         populated.forEach(context::putIfAbsent);
-        SimulatedResourcePolicy resourcePolicy = null;
-        if (suppliedResourcePolicy != null && userArn != null) {
-            // CallerArn simulates calling as that user with the source user's policies. It defaults
-            // to the source user. ResourceOwner supplies the owner when a resource ARN omits it,
-            // and defaults to the caller's account.
-            String callerArn = suppliedCallerArn == null ? userArn : suppliedCallerArn;
-            String callerAccount = AwsArnUtils.accountOrDefault(callerArn, sourceAccount);
-            String resourceOwner = getParam(params, "ResourceOwner");
-            String defaultOwnerAccount = AccountResolver.isAccountId(resourceOwner)
-                    ? resourceOwner : AwsArnUtils.accountOrDefault(resourceOwner, callerAccount);
-            resourcePolicy = new SimulatedResourcePolicy(suppliedResourcePolicy, callerArn, callerAccount,
-                    defaultOwnerAccount);
-        }
-        return simulationResults("SimulatePrincipalPolicy", params, caller,
+        // The guide has the simulator evaluate "any SCPs in scope", which for an attached policy are the
+        // ones the source's own account is under. Levels the call hands in stand for them.
+        List<List<String>> levels = scpLevels == null && sourceAccount != null
+                ? iamService.effectiveScpLevels(sourceAccount) : scpLevels;
+        // CallerArn simulates calling as that user with the source user's policies, and defaults to the source user.
+        String callerArn = Optional.ofNullable(getParam(params, "CallerArn")).orElse(userArn);
+        SimulatedResourcePolicy resourcePolicy = userArn == null ? null
+                : simulatedResourcePolicy(params, suppliedResourcePolicy, callerArn, sourceAccount, resourceArns);
+        return simulationResults("SimulatePrincipalPolicy", params, caller.withScpLevels(levels),
                 resourcePolicy, actionNames, resourceArns, context);
+    }
+
+    /**
+     * The resource policy a simulation evaluates for {@code callerArn}, or null when the call hands none in.
+     * {@code ResourceOwner} supplies the owner of a resource whose ARN omits it, and defaults to the caller's account.
+     * A resource policy is attached to a resource, so AWS refuses one beside {@code *}, which is also what a call
+     * without {@code ResourceArns} names.
+     */
+    private SimulatedResourcePolicy simulatedResourcePolicy(MultivaluedMap<String, String> params, String document,
+                                                            String callerArn, String defaultAccount,
+                                                            List<String> resourceArns) {
+        if (document == null) {
+            return null;
+        }
+        if (ALL_RESOURCES.equals(resourceArns)) {
+            throw IamArnShapes.anyEntity();
+        }
+        String callerAccount = AwsArnUtils.accountOrDefault(callerArn, defaultAccount);
+        String resourceOwner = getParam(params, "ResourceOwner");
+        String defaultOwnerAccount = AccountResolver.isAccountId(resourceOwner)
+                ? resourceOwner : AwsArnUtils.accountOrDefault(resourceOwner, callerAccount);
+        return new SimulatedResourcePolicy(document, callerArn, callerAccount, defaultOwnerAccount);
+    }
+
+    private String readableResourcePolicy(MultivaluedMap<String, String> params) {
+        String document = getParam(params, "ResourcePolicy");
+        if (document != null && !policyEvaluator.readsAsPolicyDocument(document)) {
+            throw new AwsException("InvalidInput", "Invalid Resource Policy.", 400);
+        }
+        return document;
     }
 
     private Response handleSimulateCustomPolicy(MultivaluedMap<String, String> params) {
         SuppliedPolicies policyInputList = requirePolicyInputList(params);
+        // The reference requires a CallerArn beside a ResourcePolicy and supports no role's, and names no error
+        // for either: a resource policy without a user to evaluate it for is left out.
+        String callerArn = getParam(params, "CallerArn");
+        String resourcePolicy = callerArn != null && callerArn.contains(":" + IamResourceType.USER.prefix())
+                ? readableResourcePolicy(params) : null;
         List<String> actionNames = requireActionNames(params);
         // Read before the scenario, as the principal simulation reads them, so a bad level and a
         // bad scenario are answered in the same order whichever operation was called.
@@ -2494,7 +2518,9 @@ public class IamQueryHandler {
         CallerContext caller = CallerContext.named(policyInputList.documents(), policyInputList.sources(),
                         inputBoundaryDocument(params))
                 .withScpLevels(scpLevels);
-        return simulationResults("SimulateCustomPolicy", params, caller, null, actionNames, resourceArns, context);
+        return simulationResults("SimulateCustomPolicy", params, caller,
+                simulatedResourcePolicy(params, resourcePolicy, callerArn, regionResolver.getAccountId(), resourceArns),
+                actionNames, resourceArns, context);
     }
 
     /**
@@ -2565,10 +2591,7 @@ public class IamQueryHandler {
      */
     private String inputBoundaryDocument(MultivaluedMap<String, String> params) {
         List<String> boundaryInputList = getMemberList(params, "PermissionsBoundaryPolicyInputList");
-        return readableSinglePolicyDocument(boundaryInputList.isEmpty() ? null : boundaryInputList.getFirst());
-    }
-
-    private String readableSinglePolicyDocument(String document) {
+        String document = boundaryInputList.isEmpty() ? null : boundaryInputList.getFirst();
         if (document != null && !policyEvaluator.readsAsPolicyDocument(document)) {
             throw new AwsException("InvalidInput", "Syntax errors in policy.", 400);
         }
@@ -2635,8 +2658,11 @@ public class IamQueryHandler {
 
     private List<String> extractResourceArnsOrWildcard(MultivaluedMap<String, String> params) {
         List<String> resourceArns = getMemberList(params, "ResourceArns");
-        return resourceArns.isEmpty() ? List.of("*") : resourceArns;
+        return resourceArns.isEmpty() ? ALL_RESOURCES : resourceArns;
     }
+
+    /** What a simulation evaluates when the call names no resource. */
+    private static final List<String> ALL_RESOURCES = List.of("*");
 
     /** One action a simulation was asked about, keyed by its position so a page resumes in request order. */
     private record SimulatedAction(String key, String name) {
@@ -2668,10 +2694,10 @@ public class IamQueryHandler {
      * <p>The top-level decision is the aggregate, "the most restrictive decision across all
      * resources (for example, if any resource produces {@code explicitDeny}, the top-level
      * decision is {@code explicitDeny})", so a call naming resources that answer differently is
-     * told the worst of them and reads the rest below. {@code EvalResourceName} names the action's
-     * own ARN template rather than a resource, which {@link SimulatedResourceTemplates} reads, and
-     * the resources the call named carry their ARNs under {@code ResourceSpecificResults}, where
-     * the reference sends a client that parsed them off the top-level result before.
+     * told the worst of them and reads the rest below. {@code EvalResourceName} is the resource where
+     * the call named one, {@code *} where it named none, and the action's own ARN template, which
+     * {@link SimulatedResourceTemplates} reads, where it named several: AWS's evaluation suite records
+     * the three. The resources the call named carry their ARNs under {@code ResourceSpecificResults}.
      *
      * <p>A simulation that named no resource, or named {@code *}, carries no per-resource section:
      * the resource "is '*', either explicitly, or when the {@code ResourceArns} parameter blank" is
@@ -2704,7 +2730,8 @@ public class IamQueryHandler {
                 reports.stream().map(IamPolicyEvaluator.SimulationReport::decision).toList());
         xml.start("member")
                 .elem("EvalActionName", actionName)
-                .elem("EvalResourceName", SimulatedResourceTemplates.of(actionName))
+                .elem("EvalResourceName", resourceArns.size() == 1
+                        ? resourceArns.getFirst() : SimulatedResourceTemplates.of(actionName))
                 .elem("EvalDecision", decision.awsValue());
         matchedStatements(xml, reportedStatements(reports, decision));
         missingContextValues(xml, reportedMissingValues(reports));
@@ -2712,7 +2739,7 @@ public class IamQueryHandler {
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByOrganizations));
         decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByPermissionsBoundary));
-        if (!List.of("*").equals(resourceArns)) {
+        if (!ALL_RESOURCES.equals(resourceArns)) {
             if (reports.stream().anyMatch(report -> !Boolean.FALSE.equals(report.allowedByOrganizations()))) {
                 evalDecisionDetails(xml, reportedDecisionDetails(reports));
             }
@@ -2722,8 +2749,13 @@ public class IamQueryHandler {
                 xml.start("member")
                         .elem("EvalResourceName", resourceArns.get(resource))
                         .elem("EvalResourceDecision", report.decision().awsValue());
-                matchedStatements(xml, report.matchedStatements());
-                missingContextValues(xml, report.missingContextValues());
+                // AWS leaves the two lists out of a resource's own result when they are empty, and not at the top.
+                if (!report.matchedStatements().isEmpty()) {
+                    matchedStatements(xml, report.matchedStatements());
+                }
+                if (!report.missingContextValues().isEmpty()) {
+                    missingContextValues(xml, report.missingContextValues());
+                }
                 decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                         report.allowedByPermissionsBoundary());
                 if (report.decisionDetails() != null) {
@@ -2834,8 +2866,7 @@ public class IamQueryHandler {
 
     /**
      * One statement per entry, each naming the policy it came from and where in that policy it
-     * sits. Both identifiers are optional, and a document nothing names carries neither: AWS's own
-     * example reports a supplied document as {@code PolicyInputList.1} with no type beside it.
+     * sits. Both identifiers are optional, and a document nothing names carries neither.
      */
     private static void matchedStatements(XmlBuilder xml,
                                           List<IamPolicyEvaluator.MatchedStatement> matched) {
@@ -4258,6 +4289,24 @@ public class IamQueryHandler {
     }
 
     /**
+     * Holds a value to the type its entry declares. AWS's evaluation suite records the refusal for these four types;
+     * a value of another type, a list's among them, is left to the condition operators, as one without a type is.
+     */
+    private static void requireContextValue(String key, String type, String value) {
+        String expected = switch (type) {
+            case "date" -> IamPolicyEvaluator.readsAsDate(value) ? null : "DateTime format";
+            case "numeric" -> IamPolicyEvaluator.readsAsNumber(value) ? null : "numeric format";
+            case "ip" -> IamPolicyEvaluator.readsAsIpAddress(value) ? null : "IP address";
+            case "binary" -> IamPolicyEvaluator.readsAsBinary(value) ? null : "base-64 encoded binary format";
+            case null, default -> null;
+        };
+        if (expected != null) {
+            throw new AwsException("InvalidInput",
+                    "Invalid context value for key " + key + ": expected " + expected + ".", 400);
+        }
+    }
+
+    /**
      * Reads every {@code ContextEntries.member.N.ContextKeyValues.member.M}. AWS context keys
      * are set-typed, and the evaluator's set operators quantify over the whole set, so reading
      * only {@code member.1} silently dropped the values a ForAnyValue:/ForAllValues: condition
@@ -4275,6 +4324,8 @@ public class IamQueryHandler {
                 continue;
             }
             List<String> values = getMemberList(params, entry.prefix() + ".ContextKeyValues");
+            String type = params.getFirst(entry.prefix() + ".ContextKeyType");
+            values.forEach(value -> requireContextValue(name, type, value));
             if (!values.isEmpty()) {
                 context.put(name, values);
             }
