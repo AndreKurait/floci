@@ -3173,8 +3173,9 @@ Floci answers `OperationNotPermitted`.
 
 AWS documents nothing else about an interface attached across accounts (how the instance's account
 describes, detaches, tags or deletes it), so Floci keeps its account isolation there: to the
-instance's account it is still another account's interface, and `DescribeNetworkInterfaces` does
-not list it. The owner detaches it as any attachment of its interface, and terminating the
+instance's account it is still another account's interface: `DescribeNetworkInterfaces` does not list
+it, and a request to change, lend or delete it, or to give it an address, is
+`InvalidNetworkInterfaceID.NotFound`. The owner detaches it as any attachment of its interface, and terminating the
 instance returns it to `available`. Under IAM enforcement, until `INSTANCE-ATTACH` is modelled as
 the resource-side grant, an interface owner cannot detach its interface from another account's
 instance: the request is checked on that instance in the instance's account, which grants the
