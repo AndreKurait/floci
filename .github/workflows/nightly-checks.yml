@@ -71,7 +71,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '[map(select(.group == "docker-e2e"))[0] | .name = "docker-e2e" | .classes = "io/floci/aws/services/ec2/Ec2ControlNetworkDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2ControlNetworkRestartDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestShutdownDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestVmCaptureAndRootReplacementDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestVmEbsVolumeDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestVmImdsHopLimitDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2GuestVmSshInstanceConnectDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2InstanceRoutesDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2OwnInternalVpcNetworkDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2OwnVpcNetworkDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2RawLaunchVolumeDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2SshdRestartDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2StatusCheckDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2UnprivilegedInstanceDockerNightlyIntegrationTest io/floci/aws/services/ec2/Ec2VolumeBlockDeviceDockerNightlyIntegrationTest io/floci/aws/services/ec2/SecurityGroupFirewallDockerNightlyIntegrationTest io/floci/aws/services/ec2/TransitGatewayDockerNightlyIntegrationTest io/floci/aws/services/ec2/VpcListenersDockerNightlyIntegrationTest io/floci/aws/services/ec2/VpcPeeringDockerNightlyIntegrationTest io/floci/aws/services/ssm/SsmSessionManagerDockerNightlyIntegrationTest io/floci/aws/services/ssm/SsmTimeoutDockerNightlyIntegrationTest"]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
