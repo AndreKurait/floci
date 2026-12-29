@@ -168,9 +168,9 @@ that allows another account any action lets that account call it. See
 
 | Action | Method | Path | Description |
 |---|---|---|---|
-| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a vault, backup plan, framework, report plan or restore testing plan |
-| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, framework, report plan or restore testing plan |
-| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, framework, report plan or restore testing plan |
+| `ListTags` | `GET` | `/tags/{resourceArn}` | List tags on a vault, backup plan, recovery point, framework, report plan or restore testing plan |
+| `TagResource` | `POST` | `/tags/{resourceArn}` | Add tags to a vault, backup plan, recovery point, framework, report plan or restore testing plan |
+| `UntagResource` | `POST` | `/untag/{resourceArn}` | Remove tags from a vault, backup plan, recovery point, framework, report plan or restore testing plan |
 
 A successful `TagResource` or `UntagResource` answers `200` with an empty body on every Backup
 resource, as AWS was probed to. AWS also sends `Content-Type: application/json` with that empty
@@ -223,7 +223,7 @@ CREATED → RUNNING (after ~1 s) → COMPLETED (after job-completion-delay-secon
 ```
 
 When a job reaches `COMPLETED`:
-- A recovery point is created in the target vault
+- A recovery point is created in the target vault, with the tags described below
 - The vault's `NumberOfRecoveryPoints` counter is incremented
 - `StopBackupJob` on a `CREATED` or `RUNNING` job transitions it to `ABORTING → ABORTED`
 
@@ -234,6 +234,17 @@ FLOCI_SERVICES_BACKUP_JOB_COMPLETION_DELAY_SECONDS=3
 ```
 
 Use a shorter delay (e.g. `1`) in test environments to speed up job-completion assertions.
+
+A recovery point gets the tags its resource has when the job completes and those `StartBackupJob` gave in
+`RecoveryPointTags`, which win where both have a key. IAM conditions on `aws:ResourceTag/<key>` read them, and
+`ListTags`, `TagResource` and `UntagResource` work on the recovery point's ARN. As in AWS's API, `DescribeBackupJob`,
+`DescribeRecoveryPoint` and `ListRecoveryPointsByBackupVault` have no member for them.
+
+- A resource Floci does not hold, or one of another account or Region, gives no tags.
+- A resource's tags whose keys begin with `aws:` stay with the resource, and `StartBackupJob` refuses such a key.
+- With more than 50 tags in all the job ends `FAILED` and makes no recovery point, as the
+  [developer guide](https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html#copy-tags) says.
+- The job's role is not checked for the permission to read the resource's tags.
 
 On startup, persisted `CREATED`, `RUNNING` and `ABORTING` jobs resume in their owning
 account and original region. Existing completion deadlines are retained; older jobs without

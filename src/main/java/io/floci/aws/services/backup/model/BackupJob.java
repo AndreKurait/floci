@@ -5,10 +5,14 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.Map;
+
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class BackupJob {
+
+    public static final String RECOVERY_POINT_TAGS_FIELD = "RecoveryPointTags";
 
     @JsonProperty("BackupJobId")
     private String backupJobId;
@@ -63,6 +67,11 @@ public class BackupJob {
 
     @JsonProperty("AccountId")
     private String accountId;
+
+    // The tags StartBackupJob gave for the recovery point, kept until it is made. No answer about a job shows them, so
+    // BackupController strips them. Null on jobs stored before they were kept.
+    @JsonProperty(RECOVERY_POINT_TAGS_FIELD)
+    private Map<String, String> recoveryPointTags;
 
     public BackupJob() {}
 
@@ -119,4 +128,7 @@ public class BackupJob {
 
     public String getAccountId() { return accountId; }
     public void setAccountId(String accountId) { this.accountId = accountId; }
+
+    public Map<String, String> getRecoveryPointTags() { return recoveryPointTags; }
+    public void setRecoveryPointTags(Map<String, String> recoveryPointTags) { this.recoveryPointTags = recoveryPointTags; }
 }

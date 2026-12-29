@@ -18,16 +18,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.backup.BackupClient;
+import software.amazon.awssdk.services.backup.model.BackupJobState;
 import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.config.model.Owner;
 import software.amazon.awssdk.services.efs.EfsClient;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.Locale;
+import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,9 +43,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
  * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
- * model, a BCM Data Exports export, a Textract adapter and a Rekognition collection. A caller allowed an action only on
- * resources tagged {@code team=blue} may act on the blue one and is refused the red one. A DMS endpoint's tags also
- * fill the key the DMS User Guide names after its resource type, {@code dms:endpoint-tag/}.
+ * model, a BCM Data Exports export, a Textract adapter, a Rekognition collection and an AWS Backup recovery point. A
+ * caller allowed an action only on resources tagged {@code team=blue} may act on the blue one and is refused the red
+ * one. A DMS endpoint's tags also fill the key the DMS User Guide names after its resource type,
+ * {@code dms:endpoint-tag/}.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -411,6 +417,39 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(400).body(containsString("not authorized to perform: bcm-data-exports:GetExport"));
         json("AWSBillingAndCostManagementDataExports.GetExport", "{\"ExportArn\":\"" + arns[0] + "\"}", caller)
                 .statusCode(200);
+    }
+
+    @Test
+    void aBackupRecoveryPointIsCheckedWithItsTags() {
+        String vault = "tags-" + suffix();
+        try (BackupClient admin = AwsTestClients.create(BackupClient.builder(), ACCOUNT, REGION, endpoint)) {
+            admin.createBackupVault(r -> r.backupVaultName(vault));
+            cleanup.register(() -> {
+                try (BackupClient owner = AwsTestClients.create(BackupClient.builder(), ACCOUNT, REGION, endpoint)) {
+                    owner.deleteBackupVault(r -> r.backupVaultName(vault));
+                }
+            });
+            String blue = recoveryPoint(admin, vault, "blue");
+            String red = recoveryPoint(admin, vault, "red");
+            UserCredentials user = user("backup:DeleteRecoveryPoint");
+            try (BackupClient caller = AwsTestClients.create(BackupClient.builder(), user.accessKeyId(),
+                    user.secretAccessKey(), REGION, endpoint)) {
+                denied(() -> caller.deleteRecoveryPoint(r -> r.backupVaultName(vault).recoveryPointArn(red)));
+                caller.deleteRecoveryPoint(r -> r.backupVaultName(vault).recoveryPointArn(blue));
+            }
+            assertEquals(red, admin.listRecoveryPointsByBackupVault(r -> r.backupVaultName(vault)).recoveryPoints()
+                    .getFirst().recoveryPointArn());
+            admin.deleteRecoveryPoint(r -> r.backupVaultName(vault).recoveryPointArn(red));
+        }
+    }
+
+    private static String recoveryPoint(BackupClient admin, String vault, String team) {
+        String job = admin.startBackupJob(r -> r.backupVaultName(vault).recoveryPointTags(Map.of("team", team))
+                .resourceArn("arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/tags")
+                .iamRoleArn("arn:aws:iam::" + ACCOUNT + ":role/backup")).backupJobId();
+        await().atMost(Duration.ofSeconds(30)).until(() ->
+                admin.describeBackupJob(r -> r.backupJobId(job)).state() == BackupJobState.COMPLETED);
+        return admin.describeBackupJob(r -> r.backupJobId(job)).recoveryPointArn();
     }
 
     /**
