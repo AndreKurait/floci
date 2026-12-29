@@ -1753,6 +1753,12 @@ public class CloudFormationService implements ResourceProvider {
                 dynamicReferences.plainParameters(value, region).forEach(plainParameters::putIfAbsent);
                 return digest;
             });
+            // One that Fn::Base64 encodes is no difference by itself, so the compared form does not show it.
+            String definitions = resolvedDefinitions(template, deployedParameters(stack), stack, region).toString();
+            CfnDynamicReferences.referencesIn(definitions).stream()
+                    .filter(reference -> !plainParameters.containsKey(reference))
+                    .forEach(reference -> plainParameters.putAll(
+                            dynamicReferences.plainParameters(reference, region)));
         } catch (AwsException e) {
             // Nothing recorded compares as a change, which the next update converges and records.
             LOG.warnv("Stack {0}: recording no dynamic reference digests; the template did not resolve: {1}",
@@ -6542,6 +6548,7 @@ public class CloudFormationService implements ResourceProvider {
     private void skipRollback(Stack stack, String logicalId) {
         StackResource resource = stack.getResources().get(logicalId);
         dispatcher.oweAsBefore(resource);
+        CfnResolvedChanges.skip(resource);
         resource.setStatus("UPDATE_COMPLETE");
         resource.setStatusReason(SKIPPED_RESOURCE_REASON);
         addEvent(stack, logicalId, resource.getPhysicalId(), resource.getResourceType(),
@@ -7037,8 +7044,8 @@ public class CloudFormationService implements ResourceProvider {
      * properties reads. A non-literal map name checks all of Mappings, a non-literal later key the level
      * reached so far, and a {@code Fn::FindInMap} inside the arguments or in the entry reached checks all of Mappings.
      * Also a dynamic reference anywhere in the properties once intrinsics are resolved (a parameter, mapping or
-     * {@code Fn::Sub} can carry one), but for one to Parameter Store that the stack kept the value of the previous
-     * deployment for, which is what the replay writes. Such a resource, or one whose properties no longer resolve, is
+     * {@code Fn::Sub} can carry one) that has another value by now, or may have
+     * ({@link CfnResolvedChanges#resolvesAsWritten}). Such a resource, or one whose properties no longer resolve, is
      * not replayed.
      * AWS forbids intrinsic functions in Mappings (CloudFormation User Guide, Mappings syntax). Floci resolves
      * them, so replaying a {@code Fn::FindInMap} against a mapping with an external lookup could read a new value.
@@ -7058,15 +7065,24 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         try {
-            CloudFormationTemplateEngine engine = deployment.previous().deployedEngine();
-            return CfnDynamicReferences.holdsOnlyKept(
-                    engine.resolveNodeWithoutDynamicReferences(previousProperties).toString(),
-                    engine.deployedReferences());
+            JsonNode written = previousProperties(previous, deployment);
+            return written == null || CfnResolvedChanges.resolvesAsWritten(written,
+                    deployment.previous().deployedEngine(), previous,
+                    SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason()));
         } catch (RuntimeException e) {
             LOG.warnv("Could not resolve the previous properties of {0} for rollback: {1}",
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
+    }
+
+    /** The properties {@code previous} was last written with, the tags of its stack among them, or null for none. */
+    private static JsonNode previousProperties(StackResource previous, RollbackDeployment deployment) {
+        CloudFormationTemplateEngine engine = deployment.previous().deployedEngine();
+        JsonNode props = engine.omitNoValue(
+                deployment.previous().resources().path(previous.getLogicalId()).path("Properties"));
+        return CfnStackTags.merged(previous.getResourceType(), props.isMissingNode() ? null : props,
+                CfnStackTags.given(previous), engine);
     }
 
     private static boolean findInMapReadsExternalLookup(JsonNode properties, JsonNode mappings) {
@@ -7099,19 +7115,30 @@ public class CloudFormationService implements ResourceProvider {
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
                                                 RollbackDeployment deployment, String region) {
-        if (!canRestorePreviousProperties(previous, resource, deployment)) {
+        if (deployment == null || deployment.previous().deployedEngine() == null) {
             return false;
         }
+        AtomicBoolean restored = new AtomicBoolean();
+        deployment.previous().deployedEngine().readingOnce(() -> {
+            if (canRestorePreviousProperties(previous, resource, deployment)) {
+                writePreviousProperties(stack, resource, previous, deployment, region);
+                restored.set(true);
+            }
+        });
+        return restored.get();
+    }
+
+    private void writePreviousProperties(Stack stack, StackResource resource, StackResource previous,
+                                         RollbackDeployment deployment, String region) {
         String id = resource.getLogicalId();
         String type = resource.getResourceType();
         PreviousDeployment prior = deployment.previous();
         CloudFormationTemplateEngine engine = prior.deployedEngine();
-        JsonNode props = engine.omitNoValue(prior.resources().path(id).path("Properties"));
+        JsonNode props = previousProperties(previous, deployment);
         JsonNode attempted = deployment.attemptedResources() == null ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
         Map<String, String> stackTags = CfnStackTags.given(previous);
         Map<String, String> attemptedStackTags = CfnStackTags.attempted(resource);
-        props = CfnStackTags.merged(type, props.isMissingNode() ? null : props, stackTags, engine);
         attempted = attempted == null ? null : CfnStackTags.merged(type, attempted.isMissingNode() ? null : attempted,
                 attemptedStackTags, deployment.attemptedEngine());
         JsonNode[] compared = deployment.comparedProperties().get(id);
@@ -7144,7 +7171,6 @@ public class CloudFormationService implements ResourceProvider {
             throw failure;
         }
         resource.setAttributes(result.getAttributes());
-        return true;
     }
 
     private static String unsupportedRollbackReason(StackResource resource) {

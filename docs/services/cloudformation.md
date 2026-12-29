@@ -2035,7 +2035,8 @@ compared with the one the stack was deployed with. A literal written as `Fn::Joi
 written as `Fn::Sub`, or an `Fn::If` whose other branch changed is therefore no change, while a used
 mapping value, a used `AWS::SSM::Parameter::Value` parameter whose stored value moved, or a dynamic
 reference whose value moved is. A `Ref` or `Fn::GetAtt` of a resource, `Fn::ImportValue` and
-`Fn::GetStackOutput` are compared as written. A new `Description`, template `Metadata` or `Rules`,
+`Fn::GetStackOutput` are compared as written, and so is a dynamic reference in an `Fn::Base64` that
+has none of these. A new `Description`, template `Metadata` or `Rules`,
 an unused parameter, mapping or condition, a valid `DependsOn`, a `CreationPolicy`, or an output whose
 condition is false is not an update; tags that differ from the stack's are, and a template with a
 nested stack is always updated, since its child template is read again. Each new stack update or
@@ -2049,8 +2050,9 @@ is and succeeds, and the change set that found it so is not kept.
 
 ### Kept parameter values
 
-The value of a `{{resolve:ssm:...}}` reference is kept as it is too, so that an update still knows what the
-previous template resolved to once the parameter has another value, or once it or its version is deleted.
+The value of a `{{resolve:ssm:...}}` reference is kept as it is too, also of one inside `Fn::Base64`, so that an
+update still knows what the previous template resolved to once the parameter has another value, or once it or its
+version is deleted.
 CloudFormation [uses the latest version](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references-ssm.html)
 of a parameter whenever you update the stack. So an update sends a property whose parameter moved, though the
 template is as it was, and takes away what only the kept value named, such as a rule or a tag. With IAM
@@ -2067,9 +2069,10 @@ CloudFormation keeps here, so this is Floci's choice.
 
 A parameter that the update's own template reads has to exist. A plain value stays readable in Floci's stored
 stack, also after the parameter is deleted, until the next update of the stack completes. No value of an
-`ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed by a version of Floci without
-these values has none until its next update completes, and there is never one for a reference whose text contains
-an attribute or the ID of a resource.
+`ssm-secure` or `secretsmanager` reference is kept, only a SHA-256 digest of the property that reads it. A rollback
+reads such a reference again, and writes the property if the digest is the same and no earlier rollback skipped the
+resource. A stack that was last deployed by a version of Floci without these values has none until its next update
+completes, and there is never one for a reference whose text contains an attribute or the ID of a resource.
 
 For a resource type in the create-only table, the `Replacement` of a modified resource comes from
 the resolved values, not the template text. A dynamic reference on either side is compared through
@@ -4053,9 +4056,11 @@ new resource and for one whose `Bucket` changes. Delete the policy, or drop it f
 When an update fails, Floci rolls back the resources it changed, the one that failed too, as its own update can fail
 half way: a queue has its settings back when its tags were refused. This takes the permissions any rollback takes, and
 none where Floci can tell that the failed update changed nothing. Some types are rolled back by writing their previous
-properties again. When these cannot be written again, because another stack's output or a dynamic reference without a
-[kept value](#kept-parameter-values) is in them, such a resource stays as its own failed update left
-it.
+properties again. When these cannot be written again, because another stack's output is in them, or a dynamic
+reference that has another value by now and no [kept one](#kept-parameter-values), such a resource stays as its own
+failed update left it. An earlier Floci did not record what a reference inside `Fn::Base64` had: until the next update
+that writes the resource, its rollback writes what the reference reads now. So does one after a rollback that skipped
+the resource.
 
 A resource an update had replaced is the original again, and the next update compares the template with what the stack
 gave that original: its security group rules, SSH keys, table policy and the like. A resource whose rollback fails
@@ -4143,7 +4148,7 @@ changed outside the stack before, and for some types more than the template says
 `src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
 may restore an update made in place by provisioning the previous template's properties again. `replay`: it does
 when the type's own rollback did not restore the resource, unless those properties read a value that can have
-changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference without a
+changed since (`Fn::ImportValue` or `Fn::GetStackOutput`) or has (a dynamic reference without a
 [kept value](#kept-parameter-values)). When the original was deleted
 outside the stack and this would create another one under a new id, that one is deleted again and the resource's
 rollback fails. `own`: the type's own rollback

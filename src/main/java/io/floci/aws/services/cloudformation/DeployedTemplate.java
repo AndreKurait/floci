@@ -135,8 +135,8 @@ final class DeployedTemplate {
      */
     private JsonNode withMoved(JsonNode definition) {
         return withValues(definition, function -> {
-            JsonNode old = before.resolveNodeWithoutDynamicReferences(function);
-            return old.equals(now.resolveNodeWithoutDynamicReferences(function)) ? function : old;
+            JsonNode old = before.resolveNodeAroundDynamicReferences(function);
+            return old != null && old.equals(now.resolveNodeAroundDynamicReferences(function)) ? function : old;
         });
     }
 
@@ -144,14 +144,18 @@ final class DeployedTemplate {
     static JsonNode withValues(JsonNode definitions, CloudFormationTemplateEngine values) {
         ObjectNode resolved = JsonNodeFactory.instance.objectNode();
         definitions.properties().forEach(definition -> resolved.set(definition.getKey(),
-                withValues(definition.getValue(), values::resolveNodeWithoutDynamicReferences)));
+                withValues(definition.getValue(), values::resolveNodeAroundDynamicReferences)));
         return resolved;
     }
 
+    /** @param value gives the value of a function, or null where only its arguments are to get theirs */
     private static JsonNode withValues(JsonNode node, UnaryOperator<JsonNode> value) {
         if (ComparedTemplate.intrinsicName(node) != null) {
             try {
-                return value.apply(node);
+                JsonNode resolved = value.apply(node);
+                if (resolved != null) {
+                    return resolved;
+                }
             } catch (RuntimeException e) {
                 return node;
             }

@@ -47,6 +47,9 @@ public final class CfnResolvedChanges {
     /** What the lookups of a resource resolved to when it was last given its values; see {@link #lookupValues}. */
     static final String LOOKUP_VALUES_ATTR = "__FlociLookupValues";
 
+    /** The line that marks these digests as those of an update whose rollback was skipped. It holds no digest. */
+    private static final String SKIPPED = "skipped\n";
+
     private static final Logger LOG = Logger.getLogger(CfnResolvedChanges.class);
 
     private CfnResolvedChanges() {
@@ -163,6 +166,48 @@ public final class CfnResolvedChanges {
         StringBuilder text = new StringBuilder();
         digests.forEach((name, digest) -> text.append(name).append('=').append(digest).append('\n'));
         return text.toString();
+    }
+
+    /**
+     * Whether a rollback that writes {@code properties} once more gives {@code resource} what it was last written with:
+     * {@code engine} has the value of that deployment for each dynamic reference, or the digest of the property says
+     * that its references did not move. Asked within {@link CloudFormationTemplateEngine#readingOnce}, the values
+     * compared are the ones that are written.
+     *
+     * <p>A build that did not look for a reference that {@code Fn::Base64} encodes kept no digest for it. Such a
+     * property is written with what the reference reads now, as that build did: that is what the update just wrote.
+     *
+     * @param skipped whether a rollback skipped the resource. It can be back in part, as a policy on its former bucket,
+     *                while its digests are those of the update that was to be undone, so they do not count. After
+     *                {@link #skip} that stays so until the resource is written whole.
+     */
+    static boolean resolvesAsWritten(JsonNode properties, CloudFormationTemplateEngine engine,
+                                     StackResource resource, boolean skipped) {
+        String text = resource.getAttributes().get(LOOKUP_VALUES_ATTR);
+        Map<String, String> recorded = skipped || text != null && text.startsWith(SKIPPED)
+                ? Map.of() : recorded(resource);
+        for (Map.Entry<String, JsonNode> property : properties.properties()) {
+            JsonNode value = property.getValue();
+            if (CfnDynamicReferences.holdsOnlyKept(engine.dynamicReferenceText(value), engine.deployedReferences())) {
+                continue;
+            }
+            String before = recorded.get(property.getKey());
+            boolean same = before != null ? before.equals(digest(engine.resolveNodeOmittingNoValue(value)))
+                    : CfnDynamicReferences.holdsOnlyKept(
+                            engine.resolveNodeWithoutDynamicReferences(value).toString(), engine.deployedReferences());
+            if (!same) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Notes that a rollback skipped the resource, which an update that fails then keeps with the digests. */
+    static void skip(StackResource resource) {
+        String text = resource.getAttributes().get(LOOKUP_VALUES_ATTR);
+        if (text != null && !text.startsWith(SKIPPED)) {
+            set(resource, SKIPPED + text);
+        }
     }
 
     /** Keeps what {@link #lookupValues} found with the resource that was written with it. */
