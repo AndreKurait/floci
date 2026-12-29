@@ -2,11 +2,13 @@ package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -382,6 +384,90 @@ class EventBridgeReplayIntegrationTest {
                 .body("EventPattern", equalTo("{\"source\":[\"app.orders\"]}"))
                 .body("RetentionDays", equalTo(0));
         deletePartialUpdateArchive("partial-zero-archive");
+    }
+
+    @Test
+    @Order(18)
+    void aReplayGoesToTheRulesItNamesWithTheEventsResourcesAndDoesNotAddToTheArchive() {
+        String bus = call("CreateEventBus", "{\"Name\":\"replay-filter-bus\"}").getString("EventBusArn");
+        String archive = call("CreateArchive", """
+                {"ArchiveName": "replay-filter-archive", "EventSourceArn": "%s"}
+                """.formatted(bus)).getString("ArchiveArn");
+        String named = queue("replay-filter-named");
+        String other = queue("replay-filter-other");
+        String namedRule = ruleTo("replay-filter-named");
+        ruleTo("replay-filter-other");
+        call("PutEvents", """
+                {"Entries": [{"EventBusName": "replay-filter-bus", "Source": "replay.test",
+                  "DetailType": "OrderCreated", "Detail": "{}", "Resources": ["arn:aws:s3:::orders", "order-1"]}]}
+                """);
+        for (String queue : List.of(named, other)) {
+            Assertions.assertEquals(1, receive(queue).size());
+        }
+
+        String replay = """
+                {"ReplayName": "replay-filter", "EventSourceArn": "%s", "EventStartTime": %d, "EventEndTime": %d,
+                  "Destination": {"Arn": "%s", "FilterArns": ["%s"]}}
+                """.formatted(archive, Instant.now().getEpochSecond() - 60, Instant.now().getEpochSecond() + 60, bus,
+                namedRule);
+        call("StartReplay", replay);
+
+        await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> call("DescribeReplay", "{\"ReplayName\":\"replay-filter\"}").getString("State"),
+                        "COMPLETED"::equals);
+        Assertions.assertEquals(List.of(namedRule), call("DescribeReplay", "{\"ReplayName\":\"replay-filter\"}")
+                .getList("Destination.FilterArns"));
+        List<String> replayed = receive(named);
+        Assertions.assertEquals(1, replayed.size());
+        JsonPath event = JsonPath.from(replayed.getFirst());
+        Assertions.assertEquals("replay-filter", event.getString("replay-name"));
+        Assertions.assertEquals(List.of("arn:aws:s3:::orders", "order-1"), event.getList("resources"));
+        Assertions.assertEquals(List.of(), receive(other));
+        Assertions.assertEquals(1, call("DescribeArchive", "{\"ArchiveName\":\"replay-filter-archive\"}")
+                .getInt("EventCount"));
+    }
+
+    private static JsonPath call(String action, String body) {
+        return given()
+                .contentType(EB_CT)
+                .header("X-Amz-Target", "AWSEvents." + action)
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().jsonPath();
+    }
+
+    private static String queue(String name) {
+        return sqs("CreateQueue", "{\"QueueName\":\"" + name + "\"}").getString("QueueUrl");
+    }
+
+    /** Puts a rule of the queue's name that sends what comes from replay.test to the queue. */
+    private static String ruleTo(String queue) {
+        String arn = call("PutRule", """
+                {"Name": "%s", "EventBusName": "replay-filter-bus",
+                  "EventPattern": "{\\"source\\":[\\"replay.test\\"]}"}
+                """.formatted(queue)).getString("RuleArn");
+        call("PutTargets", """
+                {"Rule": "%s", "EventBusName": "replay-filter-bus",
+                  "Targets": [{"Id": "1", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}
+                """.formatted(queue, queue));
+        return arn;
+    }
+
+    private static List<String> receive(String queue) {
+        List<String> bodies = sqs("ReceiveMessage", "{\"QueueUrl\":\"" + queue + "\",\"MaxNumberOfMessages\":10}")
+                .getList("Messages.Body");
+        return bodies == null ? List.of() : bodies;
+    }
+
+    private static JsonPath sqs(String action, String body) {
+        return given()
+                .contentType(SQS_CT)
+                .header("X-Amz-Target", "AmazonSQS." + action)
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().jsonPath();
     }
 
     private static void createPartialUpdateArchive(String name) {

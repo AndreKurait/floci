@@ -10,6 +10,7 @@ import io.vertx.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.time.Instant;
@@ -87,8 +88,17 @@ public class ReplayDispatcher {
                             // A replayed event keeps the time it was archived with, so rules on time match as before.
                             entry.put("Time", event.getEnvelopeTime() != null
                                     ? event.getEnvelopeTime() : event.getEventTime());
+                            if (event.getResources() != null) {
+                                ArrayNode resources = JsonNodeFactory.instance.arrayNode();
+                                event.getResources().forEach(resources::add);
+                                entry.put("Resources", resources);
+                            }
+                            if (replay.getFilterArns() != null) {
+                                entry.put(EventBridgeService.ONLY_RULES, replay.getFilterArns());
+                            }
                             entry.put(EventBridgeService.OTHER_FIELDS,
-                                    JsonNodeFactory.instance.objectNode().put("replay-name", replayName));
+                                    JsonNodeFactory.instance.objectNode()
+                                            .put(EventBridgeService.REPLAY_NAME, replayName));
                             eventSender.accept(List.of(entry));
                             progressUpdater.accept(event.getEventTime());
                         }

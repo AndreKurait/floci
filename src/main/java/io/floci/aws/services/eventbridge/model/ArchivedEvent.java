@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridge.model;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.List;
 
 @RegisterForReflection
 public class ArchivedEvent {
@@ -15,6 +16,8 @@ public class ArchivedEvent {
     private String eventBusArn;
     /** The time field the event was delivered with; null for events archived before it was kept. */
     private Instant envelopeTime;
+    /** The event's resources; null for events archived before they were kept. */
+    private List<String> resources;
 
     public ArchivedEvent() {}
 
@@ -48,4 +51,7 @@ public class ArchivedEvent {
 
     public Instant getEnvelopeTime() { return envelopeTime; }
     public void setEnvelopeTime(Instant envelopeTime) { this.envelopeTime = envelopeTime; }
+
+    public List<String> getResources() { return resources; }
+    public void setResources(List<String> resources) { this.resources = resources; }
 }

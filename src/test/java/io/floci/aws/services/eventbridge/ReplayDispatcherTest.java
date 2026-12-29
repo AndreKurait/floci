@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReplayDispatcherTest {
@@ -100,6 +101,36 @@ class ReplayDispatcherTest {
 
         assertTrue(completed.await(5, TimeUnit.SECONDS));
         assertEquals(List.of("{\"replay-name\":\"shared\"}"), otherFields);
+    }
+
+    @Test
+    void replayedEntriesCarryTheArchivedResourcesAndTheRulesTheReplayNames() throws InterruptedException {
+        ArchivedEvent withResources = archivedEvent();
+        withResources.setResources(List.of("arn:aws:s3:::orders", "order-1"));
+        // An event archived before its resources were kept has none to send.
+        ArchivedEvent legacy = archivedEvent();
+        Replay replay = replay("arn:aws:events:us-east-1:111111111111:replay/filtered");
+        replay.setFilterArns(List.of("arn:aws:events:us-east-1:111111111111:rule/orders/r1"));
+        List<Map<String, Object>> sent = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch completed = new CountDownLatch(1);
+
+        dispatcher.dispatch(
+                replay,
+                List.of(withResources, legacy),
+                sent::addAll,
+                (ignoredName, state) -> {
+                    if (state == ReplayState.COMPLETED) {
+                        completed.countDown();
+                    }
+                },
+                ignoredTime -> { });
+
+        assertTrue(completed.await(5, TimeUnit.SECONDS));
+        assertEquals("[\"arn:aws:s3:::orders\",\"order-1\"]", sent.get(0).get("Resources").toString());
+        assertFalse(sent.get(1).containsKey("Resources"));
+        for (Map<String, Object> entry : sent) {
+            assertEquals(replay.getFilterArns(), entry.get(EventBridgeService.ONLY_RULES));
+        }
     }
 
     private void dispatch(Replay replay,

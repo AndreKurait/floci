@@ -127,6 +127,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             .collect(Collectors.toUnmodifiableSet());
     /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
     static final String OTHER_FIELDS = "OtherFields";
+    /** Entry key of the ARNs of the rules an entry goes to alone, as a replay's {@code FilterArns} name them. */
+    static final String ONLY_RULES = "OnlyRules";
+    /** The field of an event that names the replay it comes from. */
+    static final String REPLAY_NAME = "replay-name";
+    /** How the name of the rule begins that EventBridge manages for an archive. */
+    private static final String ARCHIVE_RULE = "Events-Archive-";
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -1993,6 +1999,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 if (rule.getManagedBy() != null && !Boolean.TRUE.equals(entry.get(SERVICE_EVENT))) {
                     continue;
                 }
+                if (entry.get(ONLY_RULES) instanceof List<?> only && !only.contains(rule.getArn())) {
+                    continue;
+                }
                 if (matchesPattern(entry, rule.getEventPattern())) {
                     dispatcher.ruleMatched(rule);
                     if (firstMatchedRule == null) {
@@ -3650,6 +3659,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private void captureToArchives(Map<String, Object> entry, String busStoreKey,
                                    String eventId, String region, String accountId) {
+        // The rule AWS manages for an archive leaves out what a replay sends, or each replay would add to the archive.
+        if (entry.get(OTHER_FIELDS) instanceof ObjectNode fields && fields.has(REPLAY_NAME)) {
+            return;
+        }
         EventBus bus = getInAccount(busStore, accountId, busStoreKey).orElse(null);
         if (bus == null) {
             return;
@@ -3682,6 +3695,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 if (entry.get("Time") instanceof Instant time) {
                     ae.setEnvelopeTime(time);
                 }
+                if (entry.get("Resources") instanceof ArrayNode resources) {
+                    ae.setResources(resources.valueStream().map(JsonNodes::asText).toList());
+                }
                 stored.add(ae);
                 putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);
@@ -3707,6 +3723,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public Replay startReplay(String replayName, String description, String eventSourceArn,
                               Instant eventStartTime, Instant eventEndTime,
                               String destinationArn, String region) {
+        return startReplay(replayName, description, eventSourceArn, eventStartTime, eventEndTime, destinationArn,
+                List.of(), region);
+    }
+
+    /** @param filterArns the rules of the event bus the events go to; empty for all of them */
+    public Replay startReplay(String replayName, String description, String eventSourceArn,
+                              Instant eventStartTime, Instant eventEndTime,
+                              String destinationArn, List<String> filterArns, String region) {
         if (replayName == null || replayName.isBlank()) {
             throw new AwsException("ValidationException", "ReplayName is required.", 400);
         }
@@ -3715,14 +3739,19 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             throw EventBridgeErrors.replayAlreadyExists(replayName);
         }
 
-        // resolve archive
         String archiveName = archiveNameFromArn(eventSourceArn);
         String accountId = regionResolver.getAccountId();
+        requireReplayBus(destinationArn, region, accountId);
         Archive archive = archiveStore.get(archiveKey(region, archiveName))
                 .filter(stored -> accountId.equals(AwsArnUtils.accountOrDefault(eventSourceArn, accountId))
                         && region.equals(AwsArnUtils.regionOrDefault(eventSourceArn, region)))
                 .orElseThrow(() -> EventBridgeErrors.replaySourceArchiveNotFound(archiveName));
         requireArchivedBus(destinationArn, archive, region, accountId);
+        if (eventStartTime != null && eventEndTime != null && !eventStartTime.isBefore(eventEndTime)) {
+            throw EventBridgeErrors.validation("Parameter EventEndTime is not valid. Reason: EventStartTime must be "
+                    + "before EventEndTime.");
+        }
+        filterArns.forEach(arn -> requireReplayRule(arn, archive.getEventSourceArn(), region));
 
         List<ArchivedEvent> events = archivedEventStore
                 .get(archivedEventKey(region, archiveName))
@@ -3734,6 +3763,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         replay.setDescription(description);
         replay.setEventSourceArn(eventSourceArn);
         replay.setDestinationArn(destinationArn);
+        replay.setFilterArns(filterArns.isEmpty() ? null : List.copyOf(filterArns));
         replay.setEventStartTime(eventStartTime);
         replay.setEventEndTime(eventEndTime);
         replay.setState(ReplayState.STARTING);
@@ -3753,14 +3783,41 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return replay;
     }
 
+    /** Checked before the archive, as AWS does. A bus elsewhere is left to {@link #requireArchivedBus}. */
+    private void requireReplayBus(String destinationArn, String region, String accountId) {
+        if (!isBusArn(destinationArn)) {
+            throw EventBridgeErrors.replayDestinationNotAllowed("Must contain an event bus ARN.");
+        }
+        AwsArnUtils.Arn bus = parseBusArn(destinationArn);
+        if (region.equals(bus.region()) && accountId.equals(bus.accountId())) {
+            ensureBusExists(resolvedBusName(destinationArn), region);
+        }
+    }
+
+    /** Refuses a {@code FilterArns} entry that is no rule a caller made on the event bus {@code busArn}. */
+    private void requireReplayRule(String ruleArn, String busArn, String region) {
+        if (!AwsArnUtils.isArnFor(ruleArn, "events", EventBridgeResourceType.RULE.stem())) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Must contain rules ARNs.");
+        }
+        RuleRef named = parseRuleResource(AwsArnUtils.parse(ruleArn).resource());
+        String bus = resolvedBusName(busArn);
+        if (!ruleArn.equals(buildRuleArn(region, bus, named.ruleName()))) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Rule must be on the destination event bus.");
+        }
+        Optional<Rule> rule = ruleOfBus(ruleKey(region, bus, named.ruleName()), bus);
+        if (named.ruleName().startsWith(ARCHIVE_RULE) || rule.filter(r -> r.getManagedBy() != null).isPresent()) {
+            throw EventBridgeErrors.replayFilterNotAllowed("Must not be service rule.");
+        }
+        if (rule.isEmpty()) {
+            throw EventBridgeErrors.ruleNotFound(named.ruleName(), bus);
+        }
+    }
+
     /**
      * The EventBridge API reference on {@code ReplayDestination}: "You can replay events only to the event bus
      * specified to create the archive", so another bus is refused, one of another account or Region too.
      */
     private void requireArchivedBus(String destinationArn, Archive archive, String region, String accountId) {
-        if (!isBusArn(destinationArn)) {
-            throw EventBridgeErrors.replayDestinationNotAllowed("Must contain an event bus ARN.");
-        }
         eventBusArn(destinationArn, regionResolver.partitionForRegion(region), region, accountId)
                 .filter(archive.getEventSourceArn()::equals)
                 .orElseThrow(() -> EventBridgeErrors.replayDestinationNotAllowed(

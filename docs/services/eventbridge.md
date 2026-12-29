@@ -107,7 +107,10 @@ cross-Region event buses through the APIs."
 `StartReplay` takes the caller's own archive and, as `Destination.Arn`, the event bus the archive was made on: "You can
 replay events only to the event bus specified to create the archive"
 ([API reference](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_ReplayDestination.html)). Any other is
-a `ValidationException`.
+a `ValidationException`. `Destination.FilterArns` names the rules of that bus the events go to; a rule elsewhere, or one
+a service manages, is refused, and without `FilterArns` the events go to every rule. A replayed event has the
+`resources` of the event it comes from and the name of its replay as `replay-name`, and [no archive takes it up
+again](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html#eb-archive-managed-rule).
 
 ## Find rules by target
 
