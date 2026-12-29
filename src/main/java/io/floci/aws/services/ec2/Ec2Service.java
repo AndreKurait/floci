@@ -4840,6 +4840,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final StripedLocks interfaceDeviceLocks = new StripedLocks(LOCK_STRIPES);
     /** The attachments whose instance does not have the device yet. Not stored: a restart restores the devices. */
     private final Set<String> attachmentsWithoutDevice = ConcurrentHashMap.newKeySet();
+    /** The attachments that end once a device that is still on its way to the instance can be taken away again. */
+    private final Set<String> endingAttachments = ConcurrentHashMap.newKeySet();
     /** How long a device waits for the end of its instance's stop or start. A guest may take minutes for either. */
     private static final Duration DEVICE_WAITS_FOR_STATE = Duration.ofMinutes(30);
 
@@ -9128,7 +9130,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (InstanceNetworkInterface eni : List.copyOf(instance.getNetworkInterfaces())) {
             // The attachment itself gives the interface its device, now or once the instance has started: a device from
             // here would be in its way. One whose device failed meanwhile is no longer attached.
-            if (eni.getDeviceIndex() < 1 || "attaching".equals(attachmentStatus(eni.getAttachmentId()))
+            if (eni.getDeviceIndex() < 1 || !"attached".equals(attachmentStatus(eni.getAttachmentId()))
                     || !holdsAttachment(instance, eni.getAttachmentId())) {
                 continue;
             }
@@ -34776,7 +34778,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         while (true) {
             synchronized (interfaceDeviceLock(account, region, instance.getInstanceId())) {
                 String state = instance.getState().getName();
-                if (!holdsAttachment(instance, made.attachment().getAttachmentId()) || List.of("shutting-down", "terminated").contains(state)) {
+                String attachmentId = made.attachment().getAttachmentId();
+                if (!holdsAttachment(instance, attachmentId) || endingAttachments.contains(attachmentId)
+                        || List.of("shutting-down", "terminated").contains(state)) {
                     return;
                 }
                 try {
@@ -34811,9 +34815,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(each -> Objects.equals(attachmentId, each.getAttachmentId()));
     }
 
-    /** {@code attaching} while the instance waits for the device of this attachment, and {@code attached} from then on. */
+    /**
+     * {@code attaching} while the instance waits for the device of this attachment, {@code detaching} when it was
+     * detached meanwhile, and {@code attached} otherwise.
+     */
     String attachmentStatus(String attachmentId) {
-        return attachmentId != null && attachmentsWithoutDevice.contains(attachmentId) ? "attaching" : "attached";
+        if (attachmentId == null) {
+            return "attached";
+        }
+        if (endingAttachments.contains(attachmentId)) {
+            return "detaching";
+        }
+        return attachmentsWithoutDevice.contains(attachmentId) ? "attaching" : "attached";
     }
 
     /** An attachment that was just recorded, and {@code owner}, the account that has the interface. */
@@ -35119,6 +35132,34 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         return attachmentHolder(region, attachmentId).map(OwnedEntry::value)
                 .map(n -> new AttachmentTarget(n.getNetworkInterfaceId(), n.getAttachment().getInstanceId()));
+    }
+
+    /**
+     * {@link #detachNetworkInterface} as the API answers it: at once also for an attachment whose device is still on
+     * its way, which is {@code detaching} until the device is gone again. A caller that waited for that could give up
+     * before, and would find no attachment when it asks again.
+     */
+    public void beginNetworkInterfaceDetachment(String region, String attachmentId, boolean force) {
+        if (attachmentId == null || !attachmentsWithoutDevice.contains(attachmentId)) {
+            detachNetworkInterface(region, attachmentId, force);
+            return;
+        }
+        synchronized (privateIpAllocationLock) {
+            attachedNetworkInterface(region, attachmentId);
+        }
+        if (!endingAttachments.add(attachmentId)) {
+            return;
+        }
+        String account = callerAccountId();
+        Thread.ofVirtual().name("interface-detachment-" + attachmentId).start(() -> {
+            try {
+                RequestScopes.runAs(account, region, () -> detachNetworkInterface(region, attachmentId, force));
+            } catch (AwsException gone) {
+                LOG.debugv("Attachment {0} ended before it was detached: {1}", attachmentId, gone.getMessage());
+            } finally {
+                endingAttachments.remove(attachmentId);
+            }
+        });
     }
 
     public NetworkInterfaceAttachment detachNetworkInterface(String region, String attachmentId, boolean force) {

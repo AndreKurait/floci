@@ -7262,7 +7262,7 @@ public class Ec2QueryHandler {
         String attachmentId = p.getFirst("AttachmentId");
         boolean force = "true".equalsIgnoreCase(p.getFirst("Force"));
         checkDryRun(p, "AttachmentId");
-        service.detachNetworkInterface(region, attachmentId, force);
+        service.beginNetworkInterfaceDetachment(region, attachmentId, force);
         return booleanResponse("DetachNetworkInterface");
     }
 
