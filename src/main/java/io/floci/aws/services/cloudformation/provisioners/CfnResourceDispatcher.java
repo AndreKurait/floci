@@ -857,6 +857,20 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Whether the rollback of {@code resource}, or a retry of it, still has to take away what the update made in another
+     * place than the one the resource had.
+     */
+    public boolean undoesMove(StackResource resource) {
+        return ReplacementCleanup.rollbackDeletes(resource) != null;
+    }
+
+    /** @see CfnResourceProvisioner#holdsWhatItWrote */
+    public boolean holdsWhatItWrote(StackResource resource) {
+        return registry.forType(resource.getResourceType()).filter(owner -> owner.holdsWhatItWrote(resource))
+                .isPresent();
+    }
+
+    /**
      * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
      * those still in the stack, other than itself, that kept a claim on what they wrote (see
      * {@link CfnWrittenPolicy}). Empty for almost every resource.

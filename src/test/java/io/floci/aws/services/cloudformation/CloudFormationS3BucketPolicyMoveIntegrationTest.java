@@ -74,8 +74,8 @@ class CloudFormationS3BucketPolicyMoveIntegrationTest {
         assertPolicies("Second", "First");
     }
 
-    // Catches: a rollback that clears the bucket of another policy. The bucket comes from a secret that has changed.
-    // The stack reports the policy, as what the secret had is not known.
+    // Catches: a rollback that clears the bucket of another policy, or fails as the secret that named the bucket has
+    // changed and what it had is not known: the bucket the policy left still has it.
     @Test
     void aBucketTakenOverThroughASecretHasItsOwnPolicyAfterTheRollback() {
         SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
@@ -88,7 +88,7 @@ class CloudFormationS3BucketPolicyMoveIntegrationTest {
             assertPolicies("First", "Second");
             secrets.putSecretValue(request -> request.secretId(secret).secretString(stack.name() + "-two"));
 
-            stack.update(template(policies + CfnStackWaits.failingResourceAfter("First")), "UPDATE_ROLLBACK_FAILED");
+            stack.update(template(policies + CfnStackWaits.failingResourceAfter("First")), "UPDATE_ROLLBACK_COMPLETE");
 
             assertEquals(stack.name() + "-two", movedTo("First"));
             assertPolicies("First", "Second");

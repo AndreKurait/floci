@@ -300,6 +300,15 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Whether what {@code resource} wrote to its place, as its physical ID and attributes name it, is still there.
+     * Asked of one that a failed update moved and the rollback moved back, where its previous properties cannot be
+     * written again. The default does not know.
+     */
+    default boolean holdsWhatItWrote(StackResource resource) {
+        return false;
+    }
+
+    /**
      * Whether undoing the update of {@code resource} takes a value that its record may not hold, as a password, so
      * that it has to come from the previous template.
      */

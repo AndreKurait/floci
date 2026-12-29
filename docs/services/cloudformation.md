@@ -4003,6 +4003,9 @@ newer one.
   by hand, or none where it had been deleted. When a policy cannot be written and `ResourcesToSkip` skips its resource,
   the bucket keeps the policy of the failed update. With one policy for the bucket, the rollback of an update that
   changed it writes the policy of the previous template, also over one put by hand.
+- A failed update that moved a policy to another bucket leaves it on the one it was on, and the rollback takes it off
+  the new one. That works also where a secret named the bucket and has changed since, unless an earlier rollback
+  skipped the policy. `RollbackStack` fails for such a policy instead.
 
 A policy that a bucket has from outside the stack, or from another stack, fails an `AWS::S3::BucketPolicy` with
 `The bucket policy already exists on bucket <name>.` and stays as it is, also after the rollback. That goes for a

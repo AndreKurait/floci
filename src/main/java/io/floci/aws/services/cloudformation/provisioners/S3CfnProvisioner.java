@@ -1029,6 +1029,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                 || policyWrittenSince(resource.getAttributes(), bucketName, others) != null;
     }
 
+    /** A move leaves the policy on the bucket it was on. */
+    @Override
+    public boolean holdsWhatItWrote(StackResource resource) {
+        return BUCKET_POLICY.equals(resource.getResourceType()) && holdsOwnPolicy(resource, resource.getPhysicalId());
+    }
+
     /**
      * Names the failed put-back on the bucket the rollback could not leave, for the cleanup that comes after it. A
      * bucket that no other resource has a policy for only has one too many, which that cleanup takes off anyway.
@@ -1781,6 +1787,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return CfnWrittenPolicy.holdsClaimed(CfnWrittenPolicy.claimed(claims, bucketKey(bucketName)), policy);
+    }
+
+    /** Whether the bucket still holds what {@code resource} says it wrote to it. */
+    private boolean holdsOwnPolicy(StackResource resource, String bucketName) {
+        return CfnWrittenPolicy.claimed(List.of(resource.getAttributes()), bucketKey(bucketName)).stream()
+                .anyMatch(wrote -> holdsPolicyOfTheCreate(bucketName, wrote));
     }
 
     /** Whether the bucket still holds the policy with the digest {@code wrote}. A bucket that is gone holds none. */
