@@ -4332,13 +4332,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * Forbidden) errors"). Across organizations S3 answers {@code Access Denied} alone: "Cross-account requests
      * outside of the same organization return a generic Access Denied message". {@code reason} names the policy type
      * that refused it, as the decision record gives it ({@link DecisionRecord#refusal}). A key S3 asks AWS KMS for as
-     * the caller is refused in AWS KMS's words, which put no quotation marks round it.
+     * the caller is refused in AWS KMS's words, which put no quotation marks round it, and so is a secret of a
+     * BatchGetSecretValue in Secrets Manager's.
      */
     private String refusalMessage(String callerArn, String accountId, String resourceOwnerAccountId, String action,
                                   String resource, String reason) {
         return toldAccessDeniedAlone(accountId, resourceOwnerAccountId, action) ? "Access Denied"
                 : AccessDeniedMessages.notAuthorized(callerArn, action,
-                        action.startsWith("kms:") ? resource : "\"" + resource + "\"", reason);
+                        action.startsWith("kms:") || action.startsWith("secretsmanager:") ? resource
+                                : "\"" + resource + "\"", reason);
     }
 
     /**
@@ -4373,9 +4375,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String operation = resolvedOperation(ctx);
         RequestResources.Api api = operation == null ? null : RequestResources.requestApi(operation, ctx);
         ServiceDescriptor service = ProtocolClaim.serviceOf(ctx);
-        return AccessDeniedForms.message(credentialScope, api, service == null ? null : service.externalKey(),
-                        RequestResources.queryWire(ctx), callerArn, action, resource, reason)
-                .orElseGet(() -> AccessDeniedMessages.notAuthorized(callerArn, action, resource, reason));
+        String serviceKey = service == null ? null : service.externalKey();
+        String named = namedInRefusal(ctx, serviceKey, action, resource);
+        return AccessDeniedForms.message(credentialScope, api, serviceKey,
+                        RequestResources.queryWire(ctx), callerArn, action, named, reason)
+                .orElseGet(() -> AccessDeniedMessages.notAuthorized(callerArn, action, named, reason));
+    }
+
+    /**
+     * What a refusal calls {@code resource}: its ARN, but in Secrets Manager's own API what the request calls the
+     * secret, its name or its ARN, so a refused caller isn't told the characters its ARN ends in. AWS's evaluation
+     * suite records it for the name of a secret to create, of one that isn't there and of one that is ({@code
+     * check_request_tag_condition_refuses_a_create_secret_without_the_required_tag}, {@code
+     * check_ecsm_missing_secret_is_not_found_with_wildcard_grant_but_denied_when_scoped}, {@code
+     * check_s3_notification_lambda_missing_secretsmanager_permission_negative}).
+     */
+    private static String namedInRefusal(ContainerRequestContext ctx, String service, String action,
+                                         String resource) {
+        if (!"secretsmanager".equals(service) || !action.startsWith("secretsmanager:") || "*".equals(resource)) {
+            return resource;
+        }
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        if (body == null) {
+            return resource;
+        }
+        JsonNode name = body.hasNonNull("SecretId") ? body.path("SecretId") : body.path("Name");
+        return name.isString() && !name.asString().isBlank() ? name.asString() : resource;
     }
 
     /** Whether both accounts belong to one organization. */
