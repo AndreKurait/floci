@@ -429,6 +429,8 @@ aws secretsmanager validate-resource-policy \
   window, the `DeletedDate` of `DescribeSecret` and `ListSecrets` the time of the request. Floci does not remove a
   secret when its window ends.
 - **A secret has 50 tags at most**, those AWS gives not counted.
+- **An ARN may leave out the six random characters**, but not for a secret whose name ends in a hyphen and six letters
+  or digits: Secrets Manager reads such an ARN as a full one and finds nothing. Use the name or the full ARN.
 - **A rotation function is named by its ARN.** `RotateSecret` refuses a function's name; a stack's
   `AWS::SecretsManager::RotationSchedule` still takes one.
 - **A rotation that failed can be run again**, as on AWS. Its version stays `AWSPENDING` and refuses another rotation

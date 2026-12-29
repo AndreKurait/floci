@@ -905,11 +905,12 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /**
      * The full ARN of the secret {@code secretId} names in the given account, or empty when there is
      * none, resolved in the order the operations resolve it: a name in {@code region}, or an ARN,
-     * matched exactly before it is read as a partial ARN without the random suffix. An ARN that
-     * matches neither way in this account is empty, and the caller authorizes the ARN as given, which
-     * is the secret the operations then look for in the account the ARN names. IAM enforcement reads
-     * it before the request runs: AWS authorizes a request against the secret's ARN, random suffix
-     * included, however the request names the secret.
+     * matched exactly before it is read as a partial ARN without the random suffix, unless it ends as
+     * a full one does ({@link #endsLikeAnArn}). An ARN that matches neither way in this account is
+     * empty, and the caller authorizes the ARN as given, which is the secret the operations then look
+     * for in the account the ARN names. IAM enforcement reads it before the request runs: AWS
+     * authorizes a request against the secret's ARN, random suffix included, however the request
+     * names the secret.
      */
     public Optional<String> findArn(String accountId, String secretId, String region) {
         if (!AwsArnUtils.looksLikeArn(secretId)) {
@@ -923,7 +924,16 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         if (findByArnInAccount(accountId, secretId, arn) != null) {
             return Optional.of(secretId);
         }
-        return findArnByName(accountId, nameFromArn, arn.region());
+        return endsLikeAnArn(nameFromArn) ? Optional.empty() : findArnByName(accountId, nameFromArn, arn.region());
+    }
+
+    /**
+     * Whether an ARN with {@code name} for its secret is read as a full one, which no secret of that name is looked for
+     * under. AWS: "If your secret name ends with a hyphen and six characters, using only part of the ARN can appear to
+     * Secrets Manager as though you are specifying a full ARN."
+     */
+    private static boolean endsLikeAnArn(String name) {
+        return ENDS_IN_RANDOM_SUFFIX.matcher(name).matches();
     }
 
     /**
@@ -1553,7 +1563,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             if (named == null || !region.equals(arn.region()) || !currentAccountId().equals(arn.accountId())) {
                 return Optional.empty();
             }
-            name = ENDS_IN_RANDOM_SUFFIX.matcher(named).matches() ? nameBeforeSuffix(named) : named;
+            name = endsLikeAnArn(named) ? nameBeforeSuffix(named) : named;
         }
         if (SecretsManagerRequestShapes.refusalOfSecretId(name).isPresent()) {
             return Optional.empty();
@@ -3399,14 +3409,15 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
 
             // 2. Partial-ARN fallback: extract region + name and do a name-based lookup.
-            //    AWS supports ARNs without the trailing "-XXXXXX" random suffix.
+            //    AWS supports ARNs without the trailing "-XXXXXX" random suffix, and takes one that
+            //    ends like it for a full one.
             //    ARN format: arn:<partition>:secretsmanager:<region>:<account>:secret:<name>
             //    Parsed rather than matched against a literal prefix, because the ARN carries the
             //    region's own partition and a pinned "arn:aws:" refused a GovCloud or China
             //    secret its own ARN.
             AwsArnUtils.Arn parsedArn = parseOrNull(secretId);
             String nameFromArn = secretNameOrNull(parsedArn);
-            if (nameFromArn != null) {
+            if (nameFromArn != null && !endsLikeAnArn(nameFromArn)) {
                 Secret byName = store.get(regionKey(parsedArn.region(), nameFromArn)).orElse(null);
                 if (byName != null) {
                     return byName;

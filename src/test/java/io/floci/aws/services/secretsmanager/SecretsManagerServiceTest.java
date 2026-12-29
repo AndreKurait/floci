@@ -712,11 +712,16 @@ class SecretsManagerServiceTest {
         assertTrue(svc.findArn("000000000000", otherAccount.getArn(), REGION).isEmpty());
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
 
-        // A secret of the caller's own named like the ARN's resource is the one the operation reads
-        // the ARN as, before it looks in the account the ARN names.
-        Secret callers = svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
-        assertEquals(callers.getArn(), svc.findArn("000000000000", otherAccount.getArn(), REGION).orElseThrow());
+        // One of the caller's own named like the ARN's resource, suffix included, is not what a full ARN names.
+        svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
+        assertTrue(svc.findArn("000000000000", otherAccount.getArn(), REGION).isEmpty());
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
+
+        // One named like it without the suffix is what the partial ARN names.
+        Secret callers = svc.createSecret("app/core", "value", null, null, null, null, REGION);
+        String partialArn = "arn:aws:secretsmanager:" + REGION + ":111122223333:secret:app/core";
+        assertEquals(callers.getArn(), svc.findArn("000000000000", partialArn, REGION).orElseThrow());
+        assertFindArnNamesTheSecretTheOperationActsOn(svc, partialArn, REGION);
     }
 
     @Test
@@ -745,9 +750,9 @@ class SecretsManagerServiceTest {
         assertTrue(svc.resolveStoredArn("app/west").isEmpty());
         assertTrue(svc.resolveStoredArn("arn:aws:s3:::app/west").isEmpty());
 
-        // A secret of the caller's own named like the ARN's resource is the one the operations read the ARN as.
-        Secret callers = svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
-        assertEquals(Optional.of(callers.getArn()), svc.resolveStoredArn(otherAccount.getArn()));
+        // A secret of the caller's own named like the ARN's resource is not what the full ARN names.
+        svc.createSecret("app/core-AbCdEf", "value", null, null, null, null, REGION);
+        assertEquals(Optional.of(otherAccount.getArn()), svc.resolveStoredArn(otherAccount.getArn()));
         assertFindArnNamesTheSecretTheOperationActsOn(svc, otherAccount.getArn(), REGION);
     }
 
@@ -759,6 +764,20 @@ class SecretsManagerServiceTest {
                                                                       String secretId, String region) {
         assertEquals(svc.describeSecret(secretId, region).getArn(),
                 svc.findArn("000000000000", secretId, region).orElse(secretId));
+    }
+
+    /** Recorded by AWS: "arn:...:secret:NAME-abcdef" does not find the secret NAME-abcdef. */
+    @Test
+    void anArnWithoutTheSuffixOfANameThatEndsLikeOneFindsNothing() {
+        Secret secret = service.createSecret("app/core-abcdef", "value", null, null, null, null, REGION);
+        String partialArn = secret.getArn().substring(0, secret.getArn().length() - "-AbCdEf".length());
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeSecret(partialArn, REGION));
+
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        assertTrue(service.findArn("000000000000", partialArn, REGION).isEmpty());
+        assertEquals(secret.getArn(), service.describeSecret("app/core-abcdef", REGION).getArn());
+        assertEquals(secret.getArn(), service.describeSecret(secret.getArn(), REGION).getArn());
     }
 
     @Test
@@ -941,9 +960,9 @@ class SecretsManagerServiceTest {
 
     @Test
     void getSecretValueByPartialArnSucceeds() {
-        Secret secret = service.createSecret("my-secret", "value", null, null, null, null, REGION);
-        // Full ARN: arn:aws:secretsmanager:us-east-1:000000000000:secret:my-secret-XXXXXX
-        // Partial:  arn:aws:secretsmanager:us-east-1:000000000000:secret:my-secret
+        Secret secret = service.createSecret("my-database", "value", null, null, null, null, REGION);
+        // Full ARN: arn:aws:secretsmanager:us-east-1:000000000000:secret:my-database-XXXXXX
+        // Partial:  arn:aws:secretsmanager:us-east-1:000000000000:secret:my-database
         String partialArn = secret.getArn().substring(0, secret.getArn().length() - 7);
 
         SecretVersion version = service.getSecretValue(partialArn, null, null, REGION);
@@ -984,7 +1003,7 @@ class SecretsManagerServiceTest {
             "us-gov-west-1,  arn:aws-us-gov:secretsmanager:",
             "cn-north-1,     arn:aws-cn:secretsmanager:"})
     void getSecretValueByPartialArnSucceedsInAnyPartition(String region, String expectedArnPrefix) {
-        Secret secret = service.createSecret("p-secret", "value", null, null, null, null, region);
+        Secret secret = service.createSecret("p-database", "value", null, null, null, null, region);
 
         assertTrue(secret.getArn().startsWith(expectedArnPrefix), "minted ARN was " + secret.getArn());
 
