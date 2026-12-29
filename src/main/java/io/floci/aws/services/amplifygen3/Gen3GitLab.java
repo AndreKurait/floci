@@ -31,7 +31,7 @@ final class Gen3GitLab implements Gen3GitProvider {
 
     /** A connection to GitLab is of a user, whose projects are also those of the groups they are a member of. */
     @Override
-    public String organization(String name, String token) throws GitProviderException {
+    public Account organization(String name, String token) throws GitProviderException {
         throw new GitProviderException(Kind.REFUSED, "The token is of another GitLab user than " + name + ".");
     }
 

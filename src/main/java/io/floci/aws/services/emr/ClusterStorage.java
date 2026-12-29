@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
@@ -128,10 +129,11 @@ public interface ClusterStorage {
     /**
      * Puts the logs of the YARN applications on {@code clusterId}'s nodes in {@code logFolder}, an S3 folder
      * ending in a slash, each container's files gzipped in {@code <application>/<container>/}, those already there
-     * and unchanged left as they are. Logs that cannot be read or written leave the step as it ended, and are only
-     * logged.
+     * and unchanged left as they are. They are written as {@code instanceRole}, the role of the cluster's EC2 instance
+     * profile, null for none. Logs that cannot be read or written leave the step as it ended, and are only logged.
      */
-    void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder);
+    void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                              LogFolder logFolder);
 
     /**
      * Hive's metastore service on a cluster's primary node, which reaches S3 as the cluster's EC2 instance profile's
@@ -238,8 +240,9 @@ public interface ClusterStorage {
      * the primary node too when it {@code primaryWorks}, each offering its containers {@code memoryMb} of memory and
      * {@code vcores} virtual cores, which run its steps' Spark executors; the folder of the nodes' image holding the
      * Hadoop their daemons run from, or null for the image's own; the copies of a block its HDFS keeps; the S3
-     * folder its applications' logs go in, or null; whether its primary node runs a Spark History Server, as on a
-     * cluster with Spark; whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
+     * folder its applications' logs go in, or null; the role they are written there as, its cluster's EC2 instance
+     * profile's, or null for none; whether its primary node runs a Spark History Server, as on a cluster with Spark;
+     * whether it runs the YARN timeline server, as on a cluster with Hadoop, and the Tez UI, as on
      * one with Tez; the HBase its primary node runs, and its core nodes but one whose own differs ({@link
      * Node#hbase}), null for none; the Flink history server its primary node runs, as on a cluster with Floci's Flink,
      * null for none; the servers its primary node runs beside it, each in a container of its own, Hue and JupyterHub,
@@ -256,21 +259,21 @@ public interface ClusterStorage {
      * its primary node's Spark History Server serves HTTPS with the node's certificates, and its Tez UI the same. A
      * primary node that works runs a DataNode as well.
      */
-    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, String logFolder,
-                boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi, Hbase hbase,
-                FlinkHistory flinkHistory, List<Sidecar> sidecars, Map<String, String> coreSite,
+    record Yarn(int memoryMb, int vcores, String hadoopFolder, List<Node> nodes, int replication, LogFolder logFolder,
+                String logRole, boolean primaryWorks, boolean sparkHistory, boolean timelineServer, boolean tezUi,
+                Hbase hbase, FlinkHistory flinkHistory, List<Sidecar> sidecars, Map<String, String> coreSite,
                 Map<String, String> hdfsSite, Map<String, String> mapredSite, Map<String, String> yarnSite, Tls tls,
                 List<Integer> serverPorts, boolean tezShuffle, boolean sparkHistoryHttps, boolean tezUiHttps) {
 
         Yarn(int memoryMb, int vcores) {
-            this(memoryMb, vcores, null, List.of(), 1, null, true, false, false, false, null, null, List.of(),
+            this(memoryMb, vcores, null, List.of(), 1, null, null, true, false, false, false, null, null, List.of(),
                     Map.of(), Map.of(), Map.of(), Map.of(), null, List.of(), false, false, false);
         }
 
         /** This YARN with its daemons run from the Hadoop in {@code folder}. */
         Yarn withHadoopFolder(String folder) {
-            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+            return new Yarn(memoryMb, vcores, folder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
                     mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
@@ -278,52 +281,59 @@ public interface ClusterStorage {
          * This YARN on these nodes, its HDFS keeping {@code copies} of a block, its logs going to {@code folder}, its
          * primary node working when none of them is a core node.
          */
-        Yarn onNodes(List<Node> workers, int copies, String folder) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder,
+        Yarn onNodes(List<Node> workers, int copies, LogFolder folder) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, List.copyOf(workers), copies, folder, logRole,
                     workers.stream().noneMatch(Node::core), sparkHistory, timelineServer, tezUi, hbase, flinkHistory,
                     sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls, serverPorts,
                     tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
+        /** This YARN with its applications' logs written as {@code role}, null for none. */
+        Yarn withLogRole(String role) {
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, role, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+        }
+
         /** This YARN with its primary node running a DataNode and a NodeManager, or not. */
         Yarn withPrimaryWorking(boolean works) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, works, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, works,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
                     mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node running the YARN timeline server, and the Tez UI, or not. */
         Yarn withHistories(boolean timeline, boolean tez) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timeline, tez, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timeline, tez, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node running a Spark History Server, or not. */
         Yarn withSparkHistory(boolean runs) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, runs,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    runs, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
                     mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its nodes running {@code with}, HBase, or none where that is null. */
         Yarn withHbase(Hbase with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, with, flinkHistory, sidecars, coreSite, hdfsSite,
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, with, flinkHistory, sidecars, coreSite, hdfsSite,
                     mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node running {@code with}, Flink's history server, or none where that is null. */
         Yarn withFlinkHistory(FlinkHistory with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, with, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, with, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node running {@code with} beside it, Hue and JupyterHub, where it has them. */
         Yarn withSidecars(List<Sidecar> with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, List.copyOf(with), coreSite, hdfsSite,
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, List.copyOf(with), coreSite, hdfsSite,
                     mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
@@ -348,65 +358,66 @@ public interface ClusterStorage {
 
         /** This YARN with {@code properties} in its daemons' {@code core-site.xml}. */
         Yarn withCoreSite(Map<String, String> properties) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, Map.copyOf(properties), hdfsSite,
-                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, Map.copyOf(properties),
+                    hdfsSite, mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with {@code properties} in its daemons' {@code hdfs-site.xml}, after Floci's own. */
         Yarn withHdfsSite(Map<String, String> properties) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, Map.copyOf(properties),
-                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite,
+                    Map.copyOf(properties), mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps,
+                    tezUiHttps);
         }
 
         /** This YARN with {@code properties} in its daemons' {@code mapred-site.xml}, after Floci's own. */
         Yarn withMapredSite(Map<String, String> properties) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, Map.copyOf(properties),
-                    yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    Map.copyOf(properties), yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with {@code properties} in its daemons' {@code yarn-site.xml}, after Floci's own. */
         Yarn withYarnSite(Map<String, String> properties) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite,
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite,
                     Map.copyOf(properties), tls, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its nodes holding the certificates {@code with} names, null for none. */
         Yarn withTls(Tls with) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite,
-                    with, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, with, serverPorts, tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node publishing {@code ports}, those of its applications' servers there. */
         Yarn withServerPorts(List<Integer> ports) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    List.copyOf(ports), tezShuffle, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, List.copyOf(ports), tezShuffle, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its NodeManagers running Tez's own shuffle handler too, or not. */
         Yarn withTezShuffle(boolean runs) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    serverPorts, runs, sparkHistoryHttps, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, runs, sparkHistoryHttps, tezUiHttps);
         }
 
         /** This YARN with its primary node's Spark History Server serving HTTPS, or not. */
         Yarn withSparkHistoryHttps(boolean https) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    serverPorts, tezShuffle, https, tezUiHttps);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, https, tezUiHttps);
         }
 
         /** This YARN with its primary node's Tez UI serving HTTPS, or not. */
         Yarn withTezUiHttps(boolean https) {
-            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, primaryWorks, sparkHistory,
-                    timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite, mapredSite, yarnSite, tls,
-                    serverPorts, tezShuffle, sparkHistoryHttps, https);
+            return new Yarn(memoryMb, vcores, hadoopFolder, nodes, replication, logFolder, logRole, primaryWorks,
+                    sparkHistory, timelineServer, tezUi, hbase, flinkHistory, sidecars, coreSite, hdfsSite,
+                    mapredSite, yarnSite, tls, serverPorts, tezShuffle, sparkHistoryHttps, https);
         }
     }
 
@@ -705,9 +716,10 @@ public interface ClusterStorage {
      * A session of {@code role}, the role of cluster {@code clusterId}'s EC2 instance profile, in {@code accountId},
      * for what its steps leave running on its YARN past their own end, as a Flink session's JobManager and
      * TaskManagers: the same one each time, held until the cluster's storage is removed or Floci's containers stop;
-     * empty where IAM holds no such role, which then reaches S3 with its account's credentials.
+     * empty where IAM holds no such role, which then reaches S3 with its account's credentials. Under IAM enforcement a
+     * role EC2 may not assume for the cluster is refused with an {@link IllegalArgumentException}.
      */
-    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+    default Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId, String region) {
         return Optional.empty();
     }
 

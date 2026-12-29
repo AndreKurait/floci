@@ -13,6 +13,7 @@ import io.floci.aws.services.amplifygen3.Gen3GitProvider.Folder;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.Repository;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3GitConnection;
+import io.floci.aws.testing.LockWaits;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.Response;
@@ -54,6 +55,7 @@ class Gen3GitConnectionsTest {
     private static final String GITHUB = "GITHUB";
     private static final String GITLAB = "GITLAB";
     private static final String SHOP = "/repos/ann/shop";
+    private static final String MEMBERSHIP = "/user/memberships/orgs/Acme";
 
     private record Reply(int status, String body, Map<String, String> headers) {
     }
@@ -144,6 +146,29 @@ class Gen3GitConnectionsTest {
     }
 
     @Test
+    void anAccountsPurgeEndsTheAuthorizationsItBegan() {
+        String state = begin(GITHUB);
+
+        connections.purgeAccount("111111111111");
+        assertEquals(200, page.ask(state).getStatus());
+
+        connections.purgeAccount("000000000000");
+        assertEquals(400, page.ask(state).getStatus());
+        assertEquals(400, page.connect(state, "secret", "").getStatus());
+        assertTrue(stored.scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aPurgeWaitsForAConnectionThatIsBeingStored() throws InterruptedException {
+        Thread purge = new Thread(() -> connections.purgeAccount("000000000000"));
+        synchronized (stored) {
+            purge.start();
+            LockWaits.awaitBlockedBehind(purge, Thread.currentThread());
+        }
+        purge.join();
+    }
+
+    @Test
     void aTokenTheProviderRefusesCanBeEnteredAgain() {
         replies.put("/user", new Reply(401, "{}", Map.of()));
         String state = begin(GITHUB);
@@ -177,6 +202,52 @@ class Gen3GitConnectionsTest {
         assertEquals(List.of(new Repository("site", "Acme/site", "main", Instant.parse("2026-12-01T00:00:00Z"), "u")),
                 connections.repositories(request(GITHUB, "ACME"), null, null, REGION).items());
         assertEquals(403, page.connect(begin(GITLAB), "secret", "acme").getStatus());
+    }
+
+    @Test
+    void onlyAnOwnerOfAnOrganizationHasItsWebhook() {
+        reply("/orgs/acme", "{\"login\":\"Acme\"}");
+        reply("/orgs/acme/repos?per_page=1", "[]");
+        for (String membership : List.of("{\"state\":\"active\",\"role\":\"member\"}",
+                "{\"state\":\"pending\",\"role\":\"admin\"}", "{\"role\":\"admin\"}", "[]")) {
+            reply(MEMBERSHIP, membership);
+            Response connected = page.connect(begin(GITHUB), "member", "acme");
+            assertEquals(200, connected.getStatus());
+            String shown = connected.getEntity().toString();
+            assertTrue(shown.contains("read:org") && !shown.contains("git-webhooks"), shown);
+            assertEquals(new Gen3GitConnection(REGION, GITHUB, "Acme", true, "member", null, null), only());
+        }
+
+        reply(MEMBERSHIP, "{\"state\":\"active\",\"role\":\"admin\"}");
+        Response owner = page.connect(begin(GITHUB), "owner", "acme");
+        Gen3GitConnection owned = only();
+        assertEquals("owner", owned.token());
+        assertTrue(owner.getEntity().toString().contains(owned.secret()));
+
+        replies.remove(MEMBERSHIP);
+        String state = begin(GITHUB);
+        Response other = page.connect(state, "other", "acme");
+        assertEquals(403, other.getStatus());
+        assertFalse(other.getEntity().toString().contains(owned.secret())
+                || other.getEntity().toString().contains(owned.webhook()));
+        replies.put(MEMBERSHIP, new Reply(502, "", Map.of()));
+        assertEquals(403, page.connect(state, "other", "acme").getStatus());
+        assertEquals(owned, only());
+
+        reply(MEMBERSHIP, "{\"state\":\"active\",\"role\":\"admin\"}");
+        assertEquals(200, page.connect(state, "another", "acme").getStatus());
+        assertEquals(new Gen3GitConnection(REGION, GITHUB, "Acme", true, "another", owned.webhook(), owned.secret()),
+                only());
+    }
+
+    @Test
+    void anOrganizationIsNotConnectedWhileItsOwnersAreNotKnown() {
+        reply("/orgs/acme", "{\"login\":\"Acme\"}");
+        reply("/orgs/acme/repos?per_page=1", "[]");
+        replies.put(MEMBERSHIP, new Reply(403, "{}", Map.of("X-RateLimit-Remaining", "0")));
+
+        assertEquals(403, page.connect(begin(GITHUB), "owner", "acme").getStatus());
+        assertTrue(stored.scanAllAccounts().isEmpty());
     }
 
     @Test
@@ -331,6 +402,13 @@ class Gen3GitConnectionsTest {
     }
 
     // --------------------------------------------------------------- helpers
+
+    /** The one connection there is. */
+    private Gen3GitConnection only() {
+        List<Gen3GitConnection> all = stored.scanAllAccounts();
+        assertEquals(1, all.size());
+        return all.getFirst();
+    }
 
     private Map<String, String> login(String url, String owner) {
         return connections.login(new GitSource("main", url, owner), REGION);

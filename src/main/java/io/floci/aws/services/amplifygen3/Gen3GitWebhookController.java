@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.GitHubSignature;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.WebhookBody;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.services.amplifygen3.model.Gen3GitConnection;
 import jakarta.inject.Inject;
@@ -17,6 +18,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
@@ -48,21 +50,24 @@ public class Gen3GitWebhookController {
     public Response receive(@QueryParam("t") String webhook, @HeaderParam("X-GitHub-Event") String gitHubEvent,
                             @HeaderParam("X-Hub-Signature-256") String signature,
                             @HeaderParam("X-Gitlab-Event") String gitLabEvent,
-                            @HeaderParam("X-Gitlab-Token") String token, byte[] body) {
+                            @HeaderParam("X-Gitlab-Token") String token, InputStream body) {
         Optional<AccountEntry<Gen3GitConnection>> found = connections.ofWebhook(webhook);
         if (found.isEmpty()) {
             return answer(404, "Webhook not found");
         }
         Gen3GitConnection connection = found.get().value();
         boolean github = Gen3GitConnection.GITHUB.equals(connection.provider());
-        String text = new String(body, StandardCharsets.UTF_8);
-        if (!(github ? GitHubSignature.verifies(signature, connection.secret(), text)
+        Optional<String> text = WebhookBody.read(body);
+        if (text.isEmpty()) {
+            return answer(413, "The delivery is larger than a provider sends");
+        }
+        if (!(github ? GitHubSignature.verifies(signature, connection.secret(), text.get())
                 : isSecret(token, connection.secret()))) {
             return answer(403, "The delivery does not have the webhook's secret");
         }
         JsonNode payload;
         try {
-            payload = objectMapper.readTree(text);
+            payload = objectMapper.readTree(text.get());
         } catch (JacksonException e) {
             LOG.debugv("A delivery to the webhook of the {0} is not JSON: {1}", connection, e.getMessage());
             return answer(400, "The payload is not JSON: set the webhook's content type to application/json");

@@ -1,17 +1,18 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.RepositoryClone;
+import io.floci.aws.services.amplifygen3.Gen3GitProvider.Account;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.File;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.Folder;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.GitProviderException;
@@ -48,10 +49,13 @@ import java.util.regex.Pattern;
  * Floci is no app at either provider, so the page an authorization leads to takes an access token.
  */
 @ApplicationScoped
-public class Gen3GitConnections {
+public class Gen3GitConnections implements AccountPurgeable {
 
     /** Where the page is. No S3 bucket can have the name of its first segment. */
     static final String PATH = "/_floci/amplifygen3/git-connections";
+    /** The right with which a token shows the role its user has in an organization. */
+    static final String SHOWS_AN_OWNER = "It has to read the organization's members: that is the permission Members of"
+            + " a fine-grained token, and the scope read:org of a classic one.";
     /** AWS CLI, {@code aws amplifygen3 app edit}: "it expires in 10 minutes". */
     private static final Duration AUTHORIZATION_TIME = Duration.ofMinutes(10);
     private static final int MAX_FILE_BYTES = 1024 * 1024;
@@ -137,32 +141,39 @@ public class Gen3GitConnections {
     /**
      * Connects the account {@code token} is of, or {@code organization} when that is not blank, and completes the
      * authorization. Answers nothing when it was completed meanwhile. One that is connected again keeps its webhook.
+     *
+     * <p>The secret of the webhook lets its holder say which commits are pushed and which pull requests are of a fork,
+     * so that of an organization is only for an owner of it, and nobody else replaces a connection that has one.
      */
     Optional<Gen3GitConnection> connect(String state, Authorization authorization, String token, String organization)
             throws GitProviderException {
         Gen3GitProvider provider = providers.get(authorization.provider());
         String user = provider.user(token);
         boolean own = organization == null || organization.isBlank() || organization.strip().equalsIgnoreCase(user);
-        String owner = own ? user : provider.organization(organization.strip(), token);
+        Account account = own ? new Account(user, true) : provider.organization(organization.strip(), token);
+        String owner = account.name();
         if (owner.isEmpty()) {
             throw new GitProviderException(Kind.FAILED, "The provider did not name the account.");
         }
-        if (!begun.remove(state, authorization)) {
-            return Optional.empty();
-        }
-        return Optional.of(RequestScopes.callAs(authorization.accountId(), authorization.region(), () -> {
-            String key = key(authorization.region(), authorization.provider(), owner);
-            // Connected twice at once, an account still has one webhook.
-            synchronized (connections) {
-                Optional<Gen3GitConnection> before = connections.get(key).filter(found -> found.webhook() != null);
-                Gen3GitConnection connection = new Gen3GitConnection(authorization.region(),
-                        authorization.provider(), owner, !own, token,
-                        before.map(Gen3GitConnection::webhook).orElseGet(this::secret),
-                        before.map(Gen3GitConnection::secret).orElseGet(this::secret));
-                connections.put(key, connection);
-                return connection;
+        String key = key(authorization.region(), authorization.provider(), owner);
+        // Connected twice at once, an account still has one webhook.
+        synchronized (connections) {
+            Optional<Gen3GitConnection> before = connections.getForAccount(authorization.accountId(), key)
+                    .filter(found -> found.webhook() != null);
+            if (!account.owned() && before.isPresent()) {
+                throw new GitProviderException(Kind.REFUSED, owner + " is connected with a webhook already, so only a"
+                        + " token of an owner of the organization connects it again. " + SHOWS_AN_OWNER);
             }
-        }));
+            if (!begun.remove(state, authorization)) {
+                return Optional.empty();
+            }
+            Gen3GitConnection connection = new Gen3GitConnection(authorization.region(), authorization.provider(),
+                    owner, !own, token,
+                    account.owned() ? before.map(Gen3GitConnection::webhook).orElseGet(this::secret) : null,
+                    account.owned() ? before.map(Gen3GitConnection::secret).orElseGet(this::secret) : null);
+            connections.putForAccount(authorization.accountId(), key, connection);
+            return Optional.of(connection);
+        }
     }
 
     private String secret() {
@@ -195,8 +206,21 @@ public class Gen3GitConnections {
     }
 
     void clear() {
-        connections.clear();
-        begun.clear();
+        synchronized (connections) {
+            begun.clear();
+            connections.clear();
+        }
+    }
+
+    /**
+     * Ends the authorizations {@code accountId} began, so that none stores a token in an account that is gone. One that
+     * stores its token right now has done so when this returns, before the purge empties the account's stores.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (connections) {
+            begun.values().removeIf(authorization -> authorization.accountId().equals(accountId));
+        }
     }
 
     // -------------------------------------------------------------- reading

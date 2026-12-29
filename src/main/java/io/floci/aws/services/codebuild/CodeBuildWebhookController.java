@@ -3,6 +3,7 @@ package io.floci.aws.services.codebuild;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.GitHubSignature;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.WebhookBody;
 import io.floci.aws.services.codebuild.CodeBuildService.WebhookProject;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.Project;
@@ -20,7 +21,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +39,8 @@ public class CodeBuildWebhookController {
     static final String PATH = "/_floci/codebuild/webhooks";
 
     private static final Logger LOG = Logger.getLogger(CodeBuildWebhookController.class);
+    private static final String NOT_JSON =
+            "The payload is not JSON: set the webhook's content type to application/json";
     private static final Set<String> GITHUB_SOURCES = Set.of("GITHUB", "GITHUB_ENTERPRISE");
     private static final List<String> DEFAULT_APPROVERS = List.of("GITHUB_ADMIN", "GITHUB_MAINTAIN", "GITHUB_WRITE");
 
@@ -53,7 +56,7 @@ public class CodeBuildWebhookController {
     @POST
     public Response receive(@QueryParam("t") String token, @HeaderParam("X-GitHub-Event") String eventName,
                             @HeaderParam("X-Hub-Signature-256") String signature,
-                            @HeaderParam("User-Agent") String sender, byte[] body) {
+                            @HeaderParam("User-Agent") String sender, InputStream body) {
         Optional<WebhookProject> found = codeBuild.webhookProject(token);
         if (found.isEmpty()) {
             return answer(404, "Webhook not found");
@@ -62,17 +65,23 @@ public class CodeBuildWebhookController {
         if (!GITHUB_SOURCES.contains(target.project().getSource().getType())) {
             return answer(400, "Only deliveries of GitHub and GitHub Enterprise Server are received");
         }
-        String text = new String(body, StandardCharsets.UTF_8);
-        if (!GitHubSignature.verifies(signature, target.secret(), text)) {
+        Optional<String> text = WebhookBody.read(body);
+        if (text.isEmpty()) {
+            return answer(413, "The delivery is larger than GitHub sends");
+        }
+        if (!GitHubSignature.verifies(signature, target.secret(), text.get())) {
             return answer(403, "The X-Hub-Signature-256 header does not match the webhook's secret");
         }
         JsonNode payload;
         try {
-            payload = objectMapper.readTree(text);
+            payload = objectMapper.readTree(text.get());
         } catch (JacksonException e) {
             LOG.debugv("A delivery to the webhook of {0} is not JSON: {1}", target.project().getName(),
                     e.getMessage());
-            return answer(400, "The payload is not JSON: set the webhook's content type to application/json");
+            return answer(400, NOT_JSON);
+        }
+        if (!payload.isObject()) {
+            return answer(400, NOT_JSON);
         }
         Optional<WebhookEvent> event = WebhookEvent.of(eventName, payload);
         String refusal = event.isEmpty() ? "the event starts none"

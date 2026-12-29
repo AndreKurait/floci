@@ -28,6 +28,14 @@ interface Gen3GitProvider {
         }
     }
 
+    /**
+     * An account whose repositories a token can list, with its name as the provider spells it.
+     *
+     * @param owned whether the token is shown to be of the user it is, or of an owner of the organization it is
+     */
+    record Account(String name, boolean owned) {
+    }
+
     /** A page of a list, and whether another one follows. */
     record Listed<T>(List<T> items, boolean more) {
     }
@@ -57,8 +65,8 @@ interface Gen3GitProvider {
     /** The name of the user {@code token} is of. */
     String user(String token) throws GitProviderException;
 
-    /** The organization {@code name} as the provider spells it, whose repositories {@code token} can list. */
-    String organization(String name, String token) throws GitProviderException;
+    /** The organization {@code name}, whose repositories {@code token} can list. */
+    Account organization(String name, String token) throws GitProviderException;
 
     /** @param page the number of the page, from 1 on */
     Listed<Repository> repositories(Gen3GitConnection connection, int page, int size) throws GitProviderException;
