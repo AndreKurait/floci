@@ -699,7 +699,7 @@ class RoleResourceAccessAuthorizerTest {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         return new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext,
+                providers, new ResourceArnBuilder(stored), conditionContext,
                 new PassedRoleLookups(iamService, List.of()));
     }
 
@@ -861,7 +861,7 @@ class RoleResourceAccessAuthorizerTest {
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         RoleResourceAccessAuthorizer reading = new RoleResourceAccessAuthorizer(iamService,
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, mock(Instance.class),
-                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext,
+                new ResourceArnBuilder(stored), conditionContext,
                 new PassedRoleLookups(iamService, List.of()));
         IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("kms:Decrypt", "key", null, null,
                 false, null, null, null);

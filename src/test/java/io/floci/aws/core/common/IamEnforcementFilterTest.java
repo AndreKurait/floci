@@ -5130,7 +5130,7 @@ class IamEnforcementFilterTest {
     @Test
     void scopedPresignedRequestUsesWirePathForAbsoluteFormProxyTarget() {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
-        arnBuilder = new ResourceArnBuilder(JacksonConfig.jsonMapper());
+        arnBuilder = new ResourceArnBuilder();
         UriInfo uriInfo = mock(UriInfo.class);
         when(containerRequest.getUriInfo()).thenReturn(uriInfo);
         when(containerRequest.getMethod()).thenReturn("GET");
