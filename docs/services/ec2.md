@@ -1465,6 +1465,31 @@ reference describes. A name given twice counts as two filters, so `tag-key` with
 `tag-key` with `Team` find only the resources that carry both tag keys, and two `vpc-id` filters
 naming different VPCs find nothing.
 
+### Paging
+
+These actions answer in pages of `MaxResults`, in the order of the IDs, and go on with `NextToken`, which the last page
+doesn't have. Without either, or with `NextToken` alone, everything that is left comes in one answer.
+
+| Action | `MaxResults` | A list of IDs with `MaxResults` |
+|---|---|---|
+| DescribeVpcs, DescribeSubnets | 5 to 1000 | `InvalidParameterCombination` |
+| DescribeRouteTables | 5 to 100 | `InvalidParameterCombination` |
+| DescribeSecurityGroups | 5 to 1000 | `InvalidParameterCombination`; group names are answered |
+| DescribeInstanceStatus | 5 or more, a page has at most 1000 | `InvalidParameterCombination` |
+| DescribeSnapshots | 5 or more, a page has at most 1000 | answered |
+| DescribeSecurityGroupRules, DescribeInternetGateways, DescribeNetworkAcls | 5 to 1000 | answered |
+| DescribeNatGateways | 5 to 1000, otherwise `InvalidParameter` | answered |
+| DescribeVpcEndpoints, DescribeImages | a page has at most 1000 | answered |
+| DescribeLaunchTemplates | 1 to 200 | answered |
+
+A page size outside the range is `InvalidParameterValue` where the table names no other code. So is a token the action
+didn't issue, which DescribeLaunchTemplates refuses with `InvalidPaginationToken`. A `MaxResults` that isn't an integer
+is refused before `DryRun` is answered, one outside the range after it.
+
+The [EC2 API Reference](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/Query-Requests.html) says that a list of
+IDs with `MaxResults` fails for every describe action. AWS answers some of them all the same, DescribeLaunchTemplates
+for one, so the actions listed as answered are those not known to refuse it.
+
 ### Instances
 
 | Action | Description |

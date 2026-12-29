@@ -788,6 +788,20 @@ public class Ec2QueryHandler {
         return value == null || value.isEmpty() ? null : parseIntParam(p, "MaxResults", 0);
     }
 
+    /**
+     * The page {@code action} is asked for, read ahead of the dry run as {@link #optionalMaxResults} says; the IDs and
+     * the page size are checked after it, as nothing of a dry run is looked up.
+     */
+    private Ec2DescribePage describePage(String action, MultivaluedMap<String, String> p) {
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        return Ec2DescribePage.of(action, p, maxResults);
+    }
+
+    private static XmlBuilder nextToken(XmlBuilder xml, PaginatedResult<?> page) {
+        return page.nextToken() == null ? xml : xml.elem("nextToken", page.nextToken());
+    }
+
     private List<BlockDeviceMapping> parseBlockDeviceMappings(MultivaluedMap<String, String> p) {
         List<BlockDeviceMapping> mappings = new ArrayList<>();
         for (int i = 1; ; i++) {
@@ -1936,15 +1950,16 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeInstanceStatus", p);
         List<String> ids = getList(p, "InstanceId");
         List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
                 includeManagedResources(p), getFiltersList(p));
+        PaginatedResult<Instance> shown = page.of(runningInstances, Instance::getInstanceId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstanceStatusResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("instanceStatusSet");
-        for (Instance inst : runningInstances) {
+        for (Instance inst : shown.items()) {
             xml.start("item")
                     .elem("instanceId", inst.getInstanceId())
                     .elem("availabilityZone", inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : "");
@@ -1972,7 +1987,7 @@ public class Ec2QueryHandler {
                     .end("instanceStatus")
                     .end("item");
         }
-        xml.end("instanceStatusSet").end("DescribeInstanceStatusResponse");
+        nextToken(xml.end("instanceStatusSet"), shown).end("DescribeInstanceStatusResponse");
         return xmlResponse(xml.build());
     }
 
@@ -2272,7 +2287,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcs(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeVpcs", p);
         List<String> ids = getList(p, "VpcId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // Resolve the lookup first so unsupported filters retain their error precedence.
@@ -2281,15 +2296,16 @@ public class Ec2QueryHandler {
         for (String vpcId : ids) {
             service.requireVpcOrShared(region, vpcId);
         }
+        PaginatedResult<Vpc> shown = page.of(vpcs, Vpc::getVpcId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVpcsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("vpcSet");
-        for (Vpc vpc : vpcs) {
+        for (Vpc vpc : shown.items()) {
             xml.start("item").raw(vpcXml(vpc)).raw(encryptionControlHandler.ofVpcXml(region, vpc.getVpcId()))
                     .end("item");
         }
-        xml.end("vpcSet").end("DescribeVpcsResponse");
+        nextToken(xml.end("vpcSet"), shown).end("DescribeVpcsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -3385,18 +3401,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcEndpoints(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeVpcEndpoints", p);
         List<String> endpointIds = getList(p, "VpcEndpointId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<VpcEndpoint> endpoints = service.describeVpcEndpoints(region, endpointIds, filters);
+        PaginatedResult<VpcEndpoint> shown = page.of(endpoints, VpcEndpoint::getVpcEndpointId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVpcEndpointsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("vpcEndpointSet");
-        for (VpcEndpoint endpoint : endpoints) {
+        for (VpcEndpoint endpoint : shown.items()) {
             xml.start("item").raw(vpcEndpointXml(endpoint)).end("item");
         }
-        xml.end("vpcEndpointSet").end("DescribeVpcEndpointsResponse");
+        nextToken(xml.end("vpcEndpointSet"), shown).end("DescribeVpcEndpointsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -4469,7 +4486,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSubnets(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeSubnets", p);
         List<String> ids = getList(p, "SubnetId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // A requested id that does not exist is an error, not an omission from the result. Returning
@@ -4485,14 +4502,15 @@ public class Ec2QueryHandler {
             service.requireSubnetOrShared(region, subnetId);
         }
         List<Subnet> subnets = service.describeSubnetsWithShared(region, ids, filters);
+        PaginatedResult<Subnet> shown = page.of(subnets, Subnet::getSubnetId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSubnetsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("subnetSet");
-        for (Subnet s : subnets) {
+        for (Subnet s : shown.items()) {
             xml.start("item").raw(subnetXml(s)).end("item");
         }
-        xml.end("subnetSet").end("DescribeSubnetsResponse");
+        nextToken(xml.end("subnetSet"), shown).end("DescribeSubnetsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -4572,19 +4590,20 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroups(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeSecurityGroups", p);
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<SecurityGroup> sgs = service.describeSecurityGroupsWithParticipants(region, groupIds, groupNames, filters);
+        PaginatedResult<SecurityGroup> shown = page.of(sgs, SecurityGroup::getGroupId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("securityGroupInfo");
-        for (SecurityGroup sg : sgs) {
+        for (SecurityGroup sg : shown.items()) {
             xml.start("item").raw(sgXml(sg)).end("item");
         }
-        xml.end("securityGroupInfo").end("DescribeSecurityGroupsResponse");
+        nextToken(xml.end("securityGroupInfo"), shown).end("DescribeSecurityGroupsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -4789,7 +4808,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroupRules(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeSecurityGroupRules", p);
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // The AWS SDK sends the security group id as a filter with name "group-id". Rule ids can
         // arrive as the SecurityGroupRuleId.N parameter or the "security-group-rule-id" filter;
@@ -4797,14 +4816,15 @@ public class Ec2QueryHandler {
         // rules the parameter names.
         List<SecurityGroupRule> rules = service.describeSecurityGroupRulesMatching(
                 region, getList(p, "SecurityGroupRuleId"), filters);
+        PaginatedResult<SecurityGroupRule> shown = page.of(rules, SecurityGroupRule::getSecurityGroupRuleId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSecurityGroupRulesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("securityGroupRuleSet");
-        for (SecurityGroupRule rule : rules) {
+        for (SecurityGroupRule rule : shown.items()) {
             xml.start("item").raw(sgRuleXml(rule, region)).end("item");
         }
-        xml.end("securityGroupRuleSet").end("DescribeSecurityGroupRulesResponse");
+        nextToken(xml.end("securityGroupRuleSet"), shown).end("DescribeSecurityGroupRulesResponse");
         return xmlResponse(xml.build());
     }
 
@@ -5051,7 +5071,7 @@ public class Ec2QueryHandler {
     // ─── AMI handlers ─────────────────────────────────────────────────────────
 
     private Response handleDescribeImages(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeImages", p);
         List<String> imageIds = getList(p, "ImageId");
         List<String> owners = getList(p, "Owner");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -5086,11 +5106,12 @@ public class Ec2QueryHandler {
                 }
             }
         }
+        PaginatedResult<Image> shown = page.of(images, Image::getImageId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeImagesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("imagesSet");
-        for (Image img : images) {
+        for (Image img : shown.items()) {
             xml.start("item")
                     .elem("imageId", img.getImageId())
                     .elem("imageLocation", Ec2Service.imageLocation(img))
@@ -5114,7 +5135,7 @@ public class Ec2QueryHandler {
                     .raw(tagSetXml(img.getTags()))
                     .end("item");
         }
-        xml.end("imagesSet").end("DescribeImagesResponse");
+        nextToken(xml.end("imagesSet"), shown).end("DescribeImagesResponse");
         return xmlResponse(xml.build());
     }
 
@@ -5437,19 +5458,20 @@ public class Ec2QueryHandler {
 
 
     private Response handleDescribeSnapshots(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeSnapshots", p);
         List<String> ids = getList(p, "SnapshotId");
         List<String> owners = getList(p, "Owner", "OwnerId", "OwnerIds");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<Snapshot> snapshots = service.describeSnapshots(region, ids, owners, filters);
+        PaginatedResult<Snapshot> shown = page.of(snapshots, Snapshot::getSnapshotId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSnapshotsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("snapshotSet");
-        for (Snapshot snapshot : snapshots) {
+        for (Snapshot snapshot : shown.items()) {
             xml.start("item").raw(snapshotXml(snapshot)).end("item");
         }
-        xml.end("snapshotSet").end("DescribeSnapshotsResponse");
+        nextToken(xml.end("snapshotSet"), shown).end("DescribeSnapshotsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -5569,18 +5591,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInternetGateways(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeInternetGateways", p);
         List<String> ids = getList(p, "InternetGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<InternetGateway> igws = service.describeInternetGatewaysWithOwners(region, ids, filters);
+        PaginatedResult<InternetGateway> shown = page.of(igws, InternetGateway::getInternetGatewayId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInternetGatewaysResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("internetGatewaySet");
-        for (InternetGateway igw : igws) {
+        for (InternetGateway igw : shown.items()) {
             xml.start("item").raw(igwXml(igw)).end("item");
         }
-        xml.end("internetGatewaySet").end("DescribeInternetGatewaysResponse");
+        nextToken(xml.end("internetGatewaySet"), shown).end("DescribeInternetGatewaysResponse");
         return xmlResponse(xml.build());
     }
 
@@ -5617,18 +5640,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeRouteTables(MultivaluedMap<String, String> p, String region) {
+        Ec2DescribePage page = describePage("DescribeRouteTables", p);
         List<String> ids = getList(p, "RouteTableId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        checkDryRun(p);
         List<RouteTable> rts = service.describeRouteTablesWithOwners(region, ids, filters);
+        PaginatedResult<RouteTable> shown = page.of(rts, RouteTable::getRouteTableId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRouteTablesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("routeTableSet");
-        for (RouteTable rt : rts) {
+        for (RouteTable rt : shown.items()) {
             xml.start("item").raw(routeTableXml(rt)).end("item");
         }
-        xml.end("routeTableSet").end("DescribeRouteTablesResponse");
+        nextToken(xml.end("routeTableSet"), shown).end("DescribeRouteTablesResponse");
         return xmlResponse(xml.build());
     }
 
@@ -5871,18 +5895,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeNetworkAcls(MultivaluedMap<String, String> p, String region) {
+        Ec2DescribePage page = describePage("DescribeNetworkAcls", p);
         List<String> ids = getList(p, "NetworkAclId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        checkDryRun(p);
         List<NetworkAcl> acls = service.describeNetworkAclsWithOwners(region, ids, filters);
+        PaginatedResult<NetworkAcl> shown = page.of(acls, NetworkAcl::getNetworkAclId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNetworkAclsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("networkAclSet");
-        for (NetworkAcl acl : acls) {
+        for (NetworkAcl acl : shown.items()) {
             xml.start("item").raw(networkAclXml(acl)).end("item");
         }
-        xml.end("networkAclSet").end("DescribeNetworkAclsResponse");
+        nextToken(xml.end("networkAclSet"), shown).end("DescribeNetworkAclsResponse");
         return xmlResponse(xml.build());
     }
 
@@ -6002,18 +6027,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeNatGateways(MultivaluedMap<String, String> p, String region) {
+        Ec2DescribePage page = describePage("DescribeNatGateways", p);
         List<String> natGatewayIds = getList(p, "NatGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        checkDryRun(p);
         List<NatGateway> natGateways = service.describeNatGateways(region, natGatewayIds, filters);
+        PaginatedResult<NatGateway> shown = page.of(natGateways, NatGateway::getNatGatewayId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeNatGatewaysResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("natGatewaySet");
-        for (NatGateway natGateway : natGateways) {
+        for (NatGateway natGateway : shown.items()) {
             xml.start("item").raw(natGatewayXml(natGateway)).end("item");
         }
-        xml.end("natGatewaySet").end("DescribeNatGatewaysResponse");
+        nextToken(xml.end("natGatewaySet"), shown).end("DescribeNatGatewaysResponse");
         return xmlResponse(xml.build());
     }
 
@@ -6729,19 +6755,20 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeLaunchTemplates(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p);
+        Ec2DescribePage page = describePage("DescribeLaunchTemplates", p);
         List<String> ids = getList(p, "LaunchTemplateId");
         List<String> names = getList(p, "LaunchTemplateName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<LaunchTemplate> launchTemplates = service.describeLaunchTemplates(region, ids, names, filters);
+        PaginatedResult<LaunchTemplate> shown = page.of(launchTemplates, LaunchTemplate::getLaunchTemplateId);
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLaunchTemplatesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("launchTemplates");
-        for (LaunchTemplate launchTemplate : launchTemplates) {
+        for (LaunchTemplate launchTemplate : shown.items()) {
             xml.start("item").raw(launchTemplateXml(launchTemplate)).end("item");
         }
-        xml.end("launchTemplates").end("DescribeLaunchTemplatesResponse");
+        nextToken(xml.end("launchTemplates"), shown).end("DescribeLaunchTemplatesResponse");
         return xmlResponse(xml.build());
     }
 
