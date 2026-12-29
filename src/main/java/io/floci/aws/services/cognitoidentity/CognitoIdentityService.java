@@ -26,6 +26,7 @@ import io.floci.aws.services.cognitoidentity.model.PooledIdentity;
 import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -59,6 +60,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -126,6 +128,13 @@ public class CognitoIdentityService implements StoredResourceArns {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final CognitoService userPools;
+    private final Consumer<IdentityPoolDeleted> onDelete;
+
+    /**
+     * Fired after a pool and its {@code identityIds} are deleted, so the key its tokens are signed with goes, too.
+     * {@code at} is read from the system's clock, as the times in a token are.
+     */
+    public record IdentityPoolDeleted(IdentityPool pool, Set<String> identityIds, Instant at) {}
 
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver) {
         this(storageFactory, regionResolver, JacksonConfig.jsonMapper(), null, Clock.systemUTC());
@@ -133,7 +142,18 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     @Inject
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                  ObjectMapper objectMapper, CognitoService userPools, Clock clock,
+                                  Event<IdentityPoolDeleted> deleted) {
+        this(storageFactory, regionResolver, objectMapper, userPools, clock, deleted::fire);
+    }
+
+    public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
                                   ObjectMapper objectMapper, CognitoService userPools, Clock clock) {
+        this(storageFactory, regionResolver, objectMapper, userPools, clock, deleted -> { });
+    }
+
+    CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
+                           CognitoService userPools, Clock clock, Consumer<IdentityPoolDeleted> onDelete) {
         this.pools = storageFactory.create("cognitoidentity", "cognitoidentity-pools.json",
                 new TypeReference<Map<String, IdentityPool>>() {});
         this.identities = storageFactory.create("cognitoidentity", "cognitoidentity-identities.json",
@@ -142,6 +162,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         this.objectMapper = objectMapper;
         this.userPools = userPools;
         this.clock = clock;
+        this.onDelete = onDelete;
     }
 
     // ──────────────────────────── Identity pools ────────────────────────────
@@ -213,6 +234,7 @@ public class CognitoIdentityService implements StoredResourceArns {
                 .forEach(identity -> identityKeys.add(identity.identityId()));
         deleteForAccount(pool.getAccountId(), identityKeys);
         pools.delete(storageKey(region, identityPoolId));
+        onDelete.accept(new IdentityPoolDeleted(pool, Set.copyOf(identityKeys), Instant.now()));
         LOG.infov("Deleted Cognito identity pool: {0}", identityPoolId);
     }
 

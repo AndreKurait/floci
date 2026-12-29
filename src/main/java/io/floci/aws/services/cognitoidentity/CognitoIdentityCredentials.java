@@ -170,23 +170,14 @@ public class CognitoIdentityCredentials {
      * The basic flow's AssumeRoleWithWebIdentity, which the application sends STS itself: {@code requestKeys} are that
      * request's own global keys, which the role's trust policy reads.
      *
-     * <p>A pool that hasn't turned the basic flow on gives out no token by {@code GetOpenIdToken}. A developer's token
-     * comes from a call that IAM authorizes and is taken all the same, as AWS's evaluation suite records it.
+     * <p>STS asks the token and the role alone. A token given before keeps assuming the role until it ends: after its
+     * identity was merged into another or lost its last login, and one of a guest after the pool was deleted, as AWS's
+     * evaluation suite records it. {@link #enhanced} still asks what the identity is now.
      */
     public Credentials assumeRole(String token, String roleArn, String sessionName, int duration, String policy,
                                    int minimumSessionTokenSize, Map<String, List<String>> requestKeys) {
-        CognitoIdentityTokens.Verified verified = tokens.verify(token);
-        CognitoIdentity identity = identities.publicIdentity(verified.identityId(), verified.region());
-        IdentityPool pool = identities.publicPool(identity.identityPoolId(), verified.region());
-        if (!identity.active() || isOfUnlinkedDeveloper(verified, pool, identity)
-                || !pool.isAllowClassicFlow() && !isOfDeveloper(verified, pool)
-                || !verified.poolId().equals(identity.identityPoolId())
-                || !verified.poolId().equals(pool.getIdentityPoolId())
-                || !verified.accountId().equals(identity.accountId())
-                || !verified.accountId().equals(pool.getAccountId())
-                || !verified.region().equals(identity.region())) {
-            throw new AwsException("AccessDenied", "The identity is not eligible for classic authentication.", 403);
-        }
+        CognitoIdentityTokens.Verified verified = tokens.verifyOfDeletedPool(token)
+                .orElseGet(() -> verifyOfHeldPool(token));
         IamRole role;
         try {
             role = role(roleArn);
@@ -205,6 +196,33 @@ public class CognitoIdentityCredentials {
         }
         requireTrust(role, verified, sessionName, requestKeys);
         return issue(role, verified, sessionName, duration, policy, minimumSessionTokenSize);
+    }
+
+    /**
+     * What a token of a pool and an identity that are there says.
+     *
+     * <p>A pool that hasn't turned the basic flow on gives out no token by {@code GetOpenIdToken}. A developer's token
+     * comes from a call that IAM authorizes and is taken all the same, as AWS's evaluation suite records it.
+     */
+    private CognitoIdentityTokens.Verified verifyOfHeldPool(String token) {
+        CognitoIdentityTokens.Verified verified = tokens.verify(token);
+        CognitoIdentity identity;
+        IdentityPool pool;
+        try {
+            identity = identities.publicIdentity(verified.identityId(), verified.region());
+            pool = identities.publicPool(identity.identityPoolId(), verified.region());
+        } catch (AwsException e) {
+            throw new AwsException("AccessDenied", "The token's identity is not there any more.", 403);
+        }
+        if (!pool.isAllowClassicFlow() && !isOfDeveloper(verified, pool)
+                || !verified.poolId().equals(identity.identityPoolId())
+                || !verified.poolId().equals(pool.getIdentityPoolId())
+                || !verified.accountId().equals(identity.accountId())
+                || !verified.accountId().equals(pool.getAccountId())
+                || !verified.region().equals(identity.region())) {
+            throw new AwsException("AccessDenied", "The identity is not eligible for classic authentication.", 403);
+        }
+        return verified;
     }
 
     /** Whether the token is of the developer provider, but of no developer user the identity has now. */
