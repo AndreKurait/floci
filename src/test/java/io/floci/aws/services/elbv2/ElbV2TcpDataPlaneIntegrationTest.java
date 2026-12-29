@@ -28,7 +28,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -70,7 +69,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
-import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -366,21 +364,14 @@ class ElbV2TcpDataPlaneIntegrationTest {
         }
     }
 
-    static Stream<Action> actionsThatCheckRequests() {
-        return Stream.of(
-                Action.builder().type(ActionTypeEnum.JWT_VALIDATION).order(1).build(),
-                Action.builder().type(ActionTypeEnum.AUTHENTICATE_COGNITO).order(1)
-                        .authenticateCognitoConfig(config -> config.userPoolClientId("client-one")
-                                .userPoolArn("arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_NoSuchPool")
-                                .userPoolDomain("login-domain")).build());
-    }
-
+    /** A request for such an action is refused on a TCP listener, so the listener has it from an earlier version. */
     @ParameterizedTest
-    @MethodSource("actionsThatCheckRequests")
-    void tcpListenerClosesConnectionWhenAnActionChecksRequests(Action check) throws Exception {
-        client.modifyListener(request -> request.listenerArn(listenerArn).defaultActions(
-                check,
-                Action.builder().type(ActionTypeEnum.FORWARD).order(2).targetGroupArn(targetGroupArn).build()));
+    @ValueSource(strings = {"jwt-validation", "authenticate-cognito"})
+    void tcpListenerClosesConnectionWhenAnActionChecksRequests(String check) throws Exception {
+        StoredListenerActions.precede(service, "000000000000", "us-east-1", listenerArn, check);
+        assertEquals(List.of(check, "forward"), client.describeListeners(request -> request.listenerArns(listenerArn))
+                .listeners().getFirst().defaultActions().stream().map(Action::typeAsString).toList());
+
         try (Socket socket = connect(listenerPort)) {
             assertEquals(-1, socket.getInputStream().read());
         }
