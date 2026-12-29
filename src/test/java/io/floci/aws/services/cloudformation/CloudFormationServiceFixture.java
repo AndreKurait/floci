@@ -41,6 +41,13 @@ public final class CloudFormationServiceFixture {
                 CfnResourceAccesses.unchecked()));
     }
 
+    /** As above, with the templates {@code s3} has for {@code TemplateURL}. */
+    static CloudFormationService create(S3Service s3, CfnResourceProvisioner... provisioners) {
+        return create(new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
+                new CloudFormationResourceRegistry(List.of(provisioners)), null, null,
+                CfnResourceAccesses.unchecked()), s3, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
+    }
+
     public static CloudFormationService create(CfnResourceDispatcher dispatcher) {
         return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
     }

@@ -239,6 +239,21 @@ and one made by executing a change set has the time of that execution. `ChangeSe
 resources found a difference, also when only that resource was checked. A resource that was replaced after its check is
 `NOT_CHECKED` again.
 
+## Notification topics, rollback configuration and deployment mode
+
+`CreateStack`, `UpdateStack` and `CreateChangeSet` keep `NotificationARNs`, `RollbackConfiguration` and
+`DeploymentConfig` with the stack or the change set, `CreateStack` also `TimeoutInMinutes`, and `DescribeStacks` and
+`DescribeChangeSet` return them. An update that leaves out the topics, the triggers or the monitoring time keeps the
+stack's; an empty list drops them. The stack has what an update gives once the update has completed, and an update that
+is rolled back changes none of it. A nested stack has the `NotificationARNs` and `TimeoutInMinutes` of its resource.
+
+An operation with `DeploymentConfig.Mode` `EXPRESS` that fails is not rolled back unless `DisableRollback` is `false`,
+in the request or in `DeploymentConfig`; two values that differ are refused. A nested stack has its parent's mode. The
+mode of `RollbackStack` and `DeleteStack` is not kept.
+
+Floci does not publish stack events to the topics, does not watch the triggers' alarms and does not end a stack's
+creation after `TimeoutInMinutes`.
+
 ## Request constraints
 
 Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before

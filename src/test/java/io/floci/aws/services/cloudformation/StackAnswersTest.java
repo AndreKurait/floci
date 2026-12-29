@@ -1,11 +1,16 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
@@ -14,9 +19,13 @@ import tools.jackson.databind.JsonNode;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -24,7 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** The members DescribeStacks, ListStacks and the calls on a stack's resources return. */
 class StackAnswersTest {
@@ -50,8 +62,13 @@ class StackAnswersTest {
     private static final String UPDATED = TEMPLATE.replace("Two things", "Three things")
             .replace("Outputs:", "  Second:\n    Type: AWS::Test::Resource\nOutputs:");
     private static final String PLAIN = "Resources: {First: {Type: AWS::Test::Resource}}";
+    private static final String REFUSED =
+            "Resources: {First: {Type: AWS::Test::Resource, Properties: {Value: refused}}}";
+    private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
+    private static final String ALARM = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:high";
 
-    private final CloudFormationService service = CloudFormationServiceFixture.create(new TestProvisioner());
+    private final S3Service s3 = mock(S3Service.class);
+    private final CloudFormationService service = CloudFormationServiceFixture.create(s3, new TestProvisioner());
 
     @AfterEach
     void stop() {
@@ -139,8 +156,139 @@ class StackAnswersTest {
         }
     }
 
+    @Test
+    void anUpdateKeepsTheSettingsItLeavesOutAndDropsTheTopicsWithAnEmptyList() throws Exception {
+        run("CreateStack", PLAIN, "CREATE_COMPLETE", Map.of("NotificationARNs.member.1", TOPIC,
+                "RollbackConfiguration.RollbackTriggers.member.1.Arn", ALARM,
+                "RollbackConfiguration.RollbackTriggers.member.1.Type", "AWS::CloudWatch::Alarm",
+                "RollbackConfiguration.MonitoringTimeInMinutes", "0", "TimeoutInMinutes", "10"));
+        assertSettings(List.of(TOPIC), List.of(ALARM), "0", "10");
+
+        run("UpdateStack", TEMPLATE, "UPDATE_COMPLETE", Map.of("RollbackConfiguration.MonitoringTimeInMinutes", "5"));
+        assertSettings(List.of(TOPIC), List.of(ALARM), "5", "10");
+
+        run("UpdateStack", UPDATED, "UPDATE_COMPLETE", Map.of("NotificationARNs", "",
+                "RollbackConfiguration.RollbackTriggers", ""));
+        assertSettings(List.of(), List.of(), "5", "10");
+    }
+
+    @Test
+    void anUpdateThatIsRolledBackChangesNoSetting() throws Exception {
+        run("CreateStack", PLAIN, "CREATE_COMPLETE", Map.of("NotificationARNs.member.1", TOPIC));
+        run("UpdateStack", REFUSED, "UPDATE_ROLLBACK_COMPLETE", Map.of("NotificationARNs", ""));
+        assertSettings(List.of(TOPIC), List.of(), null, null);
+
+        run("UpdateStack", TEMPLATE, "UPDATE_COMPLETE");
+        assertSettings(List.of(TOPIC), List.of(), null, null);
+    }
+
+    @Test
+    void aChangeSetHasItsSettingsAndTheStackHasThemOnceItWasExecuted() throws Exception {
+        Map<String, String> request = new HashMap<>(Map.of("StackName", STACK, "ChangeSetName", "made",
+                "ChangeSetType", "CREATE", "TemplateBody", PLAIN, "NotificationARNs.member.1", TOPIC,
+                "DeploymentConfig.Mode", "EXPRESS"));
+        root("CreateChangeSet", request);
+        Element changeSet = root("DescribeChangeSet", Map.of("StackName", STACK, "ChangeSetName", "made"));
+        assertEquals(TOPIC, child(changeSet, "NotificationARNs").getTextContent());
+        assertEquals("EXPRESS", text(child(changeSet, "DeploymentConfig"), "Mode"));
+        assertEquals("true", text(child(changeSet, "DeploymentConfig"), "DisableRollback"));
+        assertSettings(List.of(), List.of(), null, null);
+
+        service.executeChangeSetForRequest(STACK, "made", REGION).get();
+        assertSettings(List.of(TOPIC), List.of(), null, null);
+        assertDeployment("EXPRESS", "true");
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+            "STANDARD, -, ROLLBACK_COMPLETE, false, Rollback requested by user.",
+            "EXPRESS, -, CREATE_FAILED, true, The following resource(s) failed to create via Express Mode: [First].",
+            "EXPRESS, false, ROLLBACK_COMPLETE, false, Stack operation completed using Express Mode.",
+            "STANDARD, true, CREATE_FAILED, true, The following resource(s) failed to create: [First]."})
+    void anExpressCreateIsNotRolledBackUnlessItAsksForIt(String mode, String disableRollback, String status,
+                                                        String answered, String reason) throws Exception {
+        Map<String, String> deployment = new HashMap<>(Map.of("DeploymentConfig.Mode", mode));
+        if (disableRollback != null) {
+            deployment.put("DeploymentConfig.DisableRollback", disableRollback);
+        }
+        run("CreateStack", REFUSED, status, deployment);
+
+        assertDeployment(mode, answered);
+        assertTrue(text(described(), "StackStatusReason").contains(reason), text(described(), "StackStatusReason"));
+        assertEquals(answered, text(described(), "DisableRollback"));
+    }
+
+    @Test
+    void theModeIsOfTheLastOperation() throws Exception {
+        run("CreateStack", PLAIN, "CREATE_COMPLETE", Map.of("DeploymentConfig.Mode", "EXPRESS"));
+        assertDeployment("EXPRESS", "true");
+
+        run("UpdateStack", TEMPLATE, "UPDATE_COMPLETE");
+        assertDeployment("STANDARD", "false");
+        assertNull(text(described(), "StackStatusReason"));
+    }
+
+    @Test
+    void aNestedStackRunsInTheModeOfItsParent() throws Exception {
+        String nesting = "Resources: {Nested: {Type: AWS::CloudFormation::Stack, Properties: "
+                + "{TemplateURL: 'http://localhost/templates/child.yaml'}}}";
+        nested(PLAIN);
+        run("CreateStack", nesting, "CREATE_COMPLETE", Map.of("DeploymentConfig.Mode", "EXPRESS"));
+        String child = text(member("DescribeStackResources", Map.of("StackName", STACK)), "PhysicalResourceId");
+        assertEquals("EXPRESS", text(child(described(child), "DeploymentConfig"), "Mode"));
+
+        nested(TEMPLATE);
+        run("UpdateStack", "Description: Changed\n" + nesting, "UPDATE_COMPLETE");
+        assertEquals("STANDARD", text(child(described(child), "DeploymentConfig"), "Mode"));
+    }
+
+    private void nested(String template) {
+        when(s3.getObject("templates", "child.yaml")).thenReturn(new S3Object("templates", "child.yaml",
+                template.getBytes(StandardCharsets.UTF_8), "text/yaml"));
+    }
+
+    @Test
+    void twoValuesOfDisableRollbackThatDifferAreRefused() {
+        AwsException refusal = assertThrows(AwsException.class, () -> run("CreateStack", PLAIN, "CREATE_COMPLETE",
+                Map.of("DisableRollback", "true", "DeploymentConfig.DisableRollback", "false")));
+
+        assertEquals("ValidationError", refusal.getErrorCode());
+        assertEquals("Conflicting values for DisableRollback: the top-level DisableRollback and "
+                + "DeploymentConfig.DisableRollback must not be set to different values.", refusal.getMessage());
+    }
+
+    private void assertDeployment(String mode, String disableRollback) throws Exception {
+        Element deployment = child(described(), "DeploymentConfig");
+        assertEquals(mode, text(deployment, "Mode"));
+        assertEquals(disableRollback, text(deployment, "DisableRollback"));
+    }
+
+    private void assertSettings(List<String> topics, List<String> alarms, String monitoring, String timeout)
+            throws Exception {
+        Element stack = described();
+        assertEquals(topics, texts(child(stack, "NotificationARNs"), "member"));
+        assertEquals(alarms, texts(child(stack, "RollbackConfiguration"), "Arn"));
+        assertEquals(monitoring, text(child(stack, "RollbackConfiguration"), "MonitoringTimeInMinutes"));
+        assertEquals(timeout, text(stack, "TimeoutInMinutes"));
+    }
+
+    private static List<String> texts(Element parent, String name) {
+        List<String> texts = new ArrayList<>();
+        NodeList found = parent.getElementsByTagName(name);
+        for (int i = 0; i < found.getLength(); i++) {
+            texts.add(found.item(i).getTextContent());
+        }
+        return texts;
+    }
+
     private void run(String action, String template, String status) throws Exception {
-        root(action, Map.of("StackName", STACK, "TemplateBody", template));
+        run(action, template, status, Map.of());
+    }
+
+    private void run(String action, String template, String status, Map<String, String> settings) throws Exception {
+        Map<String, String> request = new HashMap<>(settings);
+        request.putAll(Map.of("StackName", STACK, "TemplateBody", template));
+        root(action, request);
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
         Stack stack = CloudFormationServiceFixture.stack(service, STACK);
         while (!status.equals(stack.getStatus()) && System.nanoTime() < deadline) {
@@ -150,7 +298,11 @@ class StackAnswersTest {
     }
 
     private Element described() throws Exception {
-        return member("DescribeStacks", Map.of("StackName", STACK));
+        return described(STACK);
+    }
+
+    private Element described(String stack) throws Exception {
+        return member("DescribeStacks", Map.of("StackName", stack));
     }
 
     private Element member(String action, Map<String, String> params) throws Exception {
@@ -194,6 +346,9 @@ class StackAnswersTest {
 
         @Override
         public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+            if ("refused".equals(ctx.resolveOptional(properties, "Value"))) {
+                throw new IllegalStateException("refused");
+            }
             resource.setPhysicalId("made-" + resource.getLogicalId());
         }
 
