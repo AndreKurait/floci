@@ -143,6 +143,25 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "kms:DisableKey", List.of()).isPresent(), equalTo(true));
     }
 
+    /** A key read from what the service holds of a resource is absent where it holds nothing for it there. */
+    @Test
+    void aKeyTheResourceOfANeededActionHasNoValueForIsAbsent() {
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/one";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:ScheduleKeyDeletion","Resource":"*",
+                   "Condition":{"ForAnyValue:StringEquals":{"kms:ResourceAliases":"alias/web"}}}]}""";
+
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)), equalTo(Optional.empty()));
+
+        when(conditionContext.holds(key)).thenReturn(true);
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)).orElse(""), containsString(key));
+
+        when(conditionContext.withResourceContext(any(), anyString(), anyString()))
+                .thenReturn(Map.of("kms:ResourceAliases", List.of("alias/web")));
+        assertThat(needed(policy, "kms:ScheduleKeyDeletion", List.of(key)), equalTo(Optional.empty()));
+    }
+
     /** A tag that a held resource of another service does not have is absent under the keys of the action's service. */
     @Test
     void aTagTheInstanceOfANeededSsmActionDoesNotHaveIsAbsent() {

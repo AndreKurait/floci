@@ -271,6 +271,26 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
         deploy("UpdateStack", changer, launch(named, "1", profile.formatted(other)), "UPDATE_COMPLETE");
     }
 
+    /** An instance without a profile has no {@code ec2:InstanceProfile}, in a stack's request as in a direct one. */
+    @Test
+    void anInstanceIsDeletedOnlyWhereItHasTheProfileThePolicyNames() {
+        String named = "\"LaunchTemplateId\":\"" + template + "\"";
+        String web = profile("web");
+        String terminate = "ec2:TerminateInstances";
+        Map<String, String> caller = caller(STACKS_ONLY, conditional("Allow", "instance/*", "ArnLike",
+                "ec2:InstanceProfile", "arn:aws:iam::" + account + ":instance-profile/*").replace(RUN, terminate));
+        deploy("CreateStack", root, launch(named, "1", ""), "CREATE_COMPLETE");
+
+        cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + terminate));
+
+        deleteStack(root);
+        deploy("CreateStack", root, launch(named, "1", ",\"IamInstanceProfile\":\"" + web + "\""),
+                "CREATE_COMPLETE");
+        deleteStack(caller);
+    }
+
     /** The name of an instance profile holding a role of that name. */
     private String profile(String stem) {
         String name = named(stem);

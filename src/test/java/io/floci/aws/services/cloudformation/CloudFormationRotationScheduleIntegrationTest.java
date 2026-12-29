@@ -138,6 +138,17 @@ class CloudFormationRotationScheduleIntegrationTest extends CloudFormationEnforc
         described().body("RotationEnabled", not(equalTo(true)));
     }
 
+    /** A secret no function rotates yet has no such key, whichever function the request gives it. */
+    @Test
+    void aPolicyNamingTheFunctionOfASecretTurnsNoFirstRotationOn() {
+        assertCreateRefused(caller(STACKS_ONLY, """
+                {"Effect":"Allow","Action":"secretsmanager:RotateSecret","Resource":"*","Condition":{
+                 "StringEquals":{"secretsmanager:resource/AllowRotationLambdaArn":"%s"}}}""".formatted(function),
+                invoke(function)), template(), "secretsmanager:RotateSecret", ":secret:" + secret);
+
+        described().body("RotationEnabled", not(equalTo(true)));
+    }
+
     private static String invoke(String functionArn) {
         return "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"" + functionArn + "\"}";
     }
