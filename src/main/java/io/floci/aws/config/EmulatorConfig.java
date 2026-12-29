@@ -3720,6 +3720,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long queryCompletionDelayMs();
+
+        /**
+         * Publishes what the log groups take in under AWS/Logs to CloudWatch once a minute. When off, nothing is counted.
+         * Env: FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface CloudWatchMetricsServiceConfig {
