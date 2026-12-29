@@ -290,7 +290,8 @@ public final class S3CloudTrailEvents {
     private static Event objectWrite(Set<String> query, boolean copySource) {
         for (Map.Entry<String, String> write : List.of(Map.entry("tagging", "PutObjectTagging"),
                 Map.entry("retention", "PutObjectLockRetention"), Map.entry("legal-hold", "PutObjectLockLegalHold"),
-                Map.entry("acl", "PutObjectAcl"), Map.entry("annotation", "PutObjectAnnotation"))) {
+                Map.entry("acl", "PutObjectAcl"), Map.entry("annotation", "PutObjectAnnotation"),
+                Map.entry("encryption", "UpdateObjectEncryption"))) {
             if (query.contains(write.getKey())) {
                 return data(write.getValue(), write.getKey());
             }

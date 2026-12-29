@@ -175,6 +175,7 @@ public class S3Controller {
     private static final String BUCKET_ARN_HEADER = "x-amz-bucket-arn";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
+    private static final String RENAME_SOURCE_HEADER = "x-amz-rename-source";
 
     private static final Logger LOG = Logger.getLogger(S3Controller.class);
     /** The end of S3's XML timestamps, after the seconds: {@link #ISO_FORMAT}'s and {@link #isoSeconds}'s. */
@@ -1212,6 +1213,7 @@ public class S3Controller {
                         "PutObjectAnnotation"), authorization, null);
                 return handlePutObjectAnnotation(bucket, key, readWholeBody(body), uriInfo, httpHeaders);
             }
+            rejectUnservedObjectPut(params, httpHeaders);
 
             if (uploadId != null && partNumber != null) {
                 String partOperation = copySource != null && !copySource.isEmpty() ? "UploadPartCopy" : "UploadPart";
@@ -4551,9 +4553,11 @@ public class S3Controller {
         // allowed sizes. Multipart size errors also identify the rejected part, MethodNotAllowed
         // the method and the kind of resource that refused it, NoSuchKey and NoSuchVersion
         // the key and version that are missing, and InvalidObjectState the storage class. A policy
-        // refused for a statement carries the Detail locating it, and NotImplemented the Header it is about.
+        // refused for a statement carries the Detail locating it, and NotImplemented the Header or the
+        // QueryParameter it is about.
         // They travel through AwsException.extendedData.
-        for (String field : List.of("Detail", "Header", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+        for (String field : List.of("Detail", "Header", "QueryParameter", "StorageClass", "Key", "VersionId",
+                "Method", "ResourceType",
                 "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag", "Resource",
                 "ArgumentName", "ArgumentValue")) {
             writeErrorDetail(xml, data, field);
@@ -5503,6 +5507,32 @@ public class S3Controller {
         if (named) {
             throw new AwsException("MethodNotAllowed",
                     "The specified method is not allowed against this resource.", 405);
+        }
+    }
+
+    /**
+     * Refuses an object PUT that names a sub-resource the handler above did not serve, rather than storing its body as
+     * the object: UpdateObjectEncryption and RenameObject are not implemented here, and the others are not allowed,
+     * since S3 has no PUT for them.
+     */
+    private static void rejectUnservedObjectPut(S3QueryParams params, HttpHeaders httpHeaders) {
+        S3BucketSubresources subresources = S3BucketSubresources.ofObjects();
+        for (String name : subresources.names()) {
+            if (!params.has(name)) {
+                continue;
+            }
+            if (subresources.operations("PUT", name).isEmpty()) {
+                throw new AwsException("MethodNotAllowed",
+                        "The specified method is not allowed against this resource.", 405, Map.of("Method", "PUT"));
+            }
+            if (httpHeaders.getHeaderString(RENAME_SOURCE_HEADER) != null) {
+                throw new AwsException("NotImplemented",
+                        "A header you provided implies functionality that is not implemented", 501,
+                        Map.of("Header", RENAME_SOURCE_HEADER));
+            }
+            throw new AwsException("NotImplemented",
+                    "A query parameter you provided implies functionality that is not implemented", 501,
+                    Map.of("QueryParameter", name));
         }
     }
 
