@@ -6990,9 +6990,10 @@ floci populates:
 - The CloudFormation keys the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html)
   gives a stack set's Regions and an import: `cloudformation:TargetRegion` holds the `Regions` of a
-  `CreateStackInstances`, `UpdateStackSet` or `DeleteStackInstances`, and `cloudformation:ImportResourceTypes` the
-  `ResourceType` of each of the `ResourcesToImport` of a `CreateChangeSet`, a single-valued key each of whose values has
-  to be allowed. An `UpdateStackSet` that names no Region updates every instance and gives the first no value. A stack's
+  `CreateStackInstances`, `UpdateStackInstances`, `UpdateStackSet` or `DeleteStackInstances`, and
+  `cloudformation:ImportResourceTypes` the `ResourceType` of each of the `ResourcesToImport` of a `CreateChangeSet`, a
+  single-valued key each of whose values has to be allowed. An `UpdateStackSet` that names no Region updates every
+  instance and gives the first no value. A stack's
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.

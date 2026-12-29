@@ -168,6 +168,7 @@ public class CloudFormationQueryHandler {
             case "UpdateStackSet" -> updateStackSet(params, region);
             case "DeleteStackSet" -> deleteStackSet(params);
             case "CreateStackInstances" -> createStackInstances(params);
+            case "UpdateStackInstances" -> updateStackInstances(params);
             case "ListStackInstances" -> listStackInstances(params);
             case "DescribeStackInstance" -> describeStackInstance(params);
             case "DeleteStackInstances" -> deleteStackInstances(params);
@@ -1551,8 +1552,20 @@ public class CloudFormationQueryHandler {
             StackSetOperation op = stackSetService.createStackInstances(
                     params.getFirst("StackSetName"), instanceTargets(params),
                     IdentifiedRequest.of("CreateStackInstances", params, "OperationId"),
-                    operationPreferences(params), true);
+                    operationPreferences(params), ParameterOverrides.of(params), true);
             return operationResponse("CreateStackInstances", op.getOperationId());
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    private Response updateStackInstances(MultivaluedMap<String, String> params) {
+        try {
+            StackSetOperation op = stackSetService.updateStackInstances(
+                    params.getFirst("StackSetName"), instanceTargets(params),
+                    IdentifiedRequest.of("UpdateStackInstances", params, "OperationId"),
+                    operationPreferences(params), ParameterOverrides.of(params));
+            return operationResponse("UpdateStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -1604,7 +1617,7 @@ public class CloudFormationQueryHandler {
                     params.getFirst("StackSetName"),
                     params.getFirst("StackInstanceAccount"),
                     params.getFirst("StackInstanceRegion"));
-            String xml = new XmlBuilder()
+            XmlBuilder xml = new XmlBuilder()
                     .start("DescribeStackInstanceResponse", CF_NS)
                     .start("DescribeStackInstanceResult")
                     .start("StackInstance")
@@ -1620,12 +1633,20 @@ public class CloudFormationQueryHandler {
                       .elem("StatusReason", inst.getStatusReason())
                       .elem("DriftStatus", NOT_CHECKED)
                       .elem("LastOperationId", inst.getLastOperationId())
+                      .start("ParameterOverrides");
+            String template = stackSetService.describeStackSet(inst.getStackSetName()).getTemplateBody();
+            NoEchoParameters.masked(ParameterOverrides.declared(inst.getParameterOverrides(), template), template)
+                    .forEach((name, value) -> xml.start("member")
+                            .elem("ParameterKey", name)
+                            .elem("ParameterValue", value)
+                            .elem("UsePreviousValue", "false")
+                            .end("member"));
+            xml.end("ParameterOverrides")
                     .end("StackInstance")
                     .end("DescribeStackInstanceResult")
                     .raw(AwsQueryResponse.responseMetadata())
-                    .end("DescribeStackInstanceResponse")
-                    .build();
-            return Response.ok(xml).type("text/xml").build();
+                    .end("DescribeStackInstanceResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

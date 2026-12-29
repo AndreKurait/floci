@@ -34,6 +34,7 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
     private static final String CREATE = "cloudformation:CreateStackInstances";
     private static final String DELETE = "cloudformation:DeleteStackInstances";
     private static final String UPDATE = "cloudformation:UpdateStackSet";
+    private static final String OVERRIDE = "cloudformation:UpdateStackInstances";
     private static final String EAST = "us-east-1";
     private static final String WEST = "eu-west-1";
     private static final String TEMPLATE = "{\"Resources\":{\"Made\":{\"Type\":\"AWS::SQS::Queue\"}}}";
@@ -51,9 +52,11 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
         CfnRequests.cfn("CreateStackSet", null).headers(root).formParam("StackSetName", set)
                 .formParam("TemplateBody", TEMPLATE).post("/").then().statusCode(200);
         Map<String, String> caller = caller(
-                "{\"Effect\":\"Allow\",\"Resource\":\"*\",\"NotAction\":[\"" + CREATE + "\",\"" + UPDATE + "\"]}",
+                "{\"Effect\":\"Allow\",\"Resource\":\"*\",\"NotAction\":[\"" + CREATE + "\",\"" + UPDATE + "\",\""
+                        + OVERRIDE + "\"]}",
                 inRegion("Allow", "ForAllValues:StringEquals", CREATE, EAST),
                 inRegion("Allow", "ForAnyValue:StringEquals", UPDATE, EAST),
+                inRegion("Allow", "ForAllValues:StringEquals", OVERRIDE, EAST),
                 inRegion("Deny", "ForAnyValue:StringEquals", DELETE, WEST));
 
         assertDenied(instances("CreateStackInstances", caller, WEST), CREATE);
@@ -66,6 +69,10 @@ class CloudFormationTargetRegionIamIntegrationTest extends CloudFormationEnforce
         // One that names no Region updates every instance and gives the key no value.
         assertDenied(CfnRequests.cfn("UpdateStackSet", null).headers(caller).formParam("StackSetName", set)
                 .formParam("TemplateBody", TEMPLATE).post("/").then(), UPDATE);
+
+        assertDenied(instances("UpdateStackInstances", caller, WEST), OVERRIDE);
+        assertDenied(instances("UpdateStackInstances", caller, EAST, WEST), OVERRIDE);
+        instances("UpdateStackInstances", caller, EAST).statusCode(200);
 
         assertDenied(instances("DeleteStackInstances", caller, WEST), DELETE);
         assertDenied(instances("DeleteStackInstances", caller, EAST, WEST), DELETE);

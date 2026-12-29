@@ -848,6 +848,30 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         assertNoInstance(management, stackSet, account);
     }
 
+    /** An update of instances reaches "the accounts that are currently in the target OUs", not those that were. */
+    @Test
+    void anUpdateOfInstancesFollowsTheUnitAnAccountIsIn() {
+        String management = "464646464646";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String before = organizationsFixture.createOu(management, rootId, "Before");
+        String after = organizationsFixture.createOu(management, rootId, "After");
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "moved-" + suffix;
+        cloudFormation(management, "CreateStackSet")
+                .formParam("StackSetName", stackSet).formParam("TemplateBody", queueTemplate(stackSet))
+                .formParam("PermissionModel", "SERVICE_MANAGED").formParam("AutoDeployment.Enabled", "false")
+                .post("/").then().statusCode(200);
+        String moved = accountWithInstance(management, stackSet, rootId, before, "moved-" + suffix);
+        organizationsFixture.moveAccount(management, moved, before, after);
+        assertEquals(Set.of(), updated(management, stackSet, Map.of(ACCOUNT, management)));
+
+        instances("UpdateStackInstances", management, stackSet, Map.of(UNIT, before)).statusCode(404)
+                .body(containsString("No Stack Instance found in region " + REGION));
+        assertEquals(Set.of(), current(management, stackSet));
+        instances("UpdateStackInstances", management, stackSet, Map.of(UNIT, after)).statusCode(200);
+        assertEquals(Set.of(moved), current(management, stackSet));
+    }
+
     private String createOrganizationWithTrustedAccess(String management) {
         return organizationsFixture.createWithTrustedAccess(management);
     }
