@@ -32596,26 +32596,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // instance cannot reach the firewall in between. An attach or detach can move the interface before that
         // lock is held, which the locked step reports so the change starts again under the right lock.
         while (true) {
-            String host;
+            String lockKey;
             synchronized (attachmentTopologyLock(region)) {
-                host = interfaceHostId(region, networkInterfaceId);
+                lockKey = interfaceChangeLockKey(region, networkInterfaceId);
             }
-            String lockKey = callerAccountId() + "::" + key(region, host != null ? host : networkInterfaceId);
             boolean applied = withResourceLock(instanceGroupLocks, lockKey,
-                    () -> modifyNetworkInterfaceAttributeLocked(region, networkInterfaceId, change, dryRun, host));
+                    () -> modifyNetworkInterfaceAttributeLocked(region, networkInterfaceId, change, dryRun, lockKey));
             if (applied) {
                 return;
             }
         }
     }
 
-    /** False when the interface's host changed from {@code expectedHost}, so the caller starts again. */
+    /** False when the interface's host is no longer the one {@code lockKey} names, so the caller starts again. */
     private boolean modifyNetworkInterfaceAttributeLocked(String region, String networkInterfaceId,
                                                           NetworkInterfaceAttributeChange change, boolean dryRun,
-                                                          String expectedHost) {
+                                                          String lockKey) {
         List<String> protectedGroups;
         synchronized (attachmentTopologyLock(region)) {
-            if (!Objects.equals(expectedHost, interfaceHostId(region, networkInterfaceId))) {
+            if (!lockKey.equals(interfaceChangeLockKey(region, networkInterfaceId))) {
                 return false;
             }
             protectedGroups = validateNetworkInterfaceAttributeChange(region, networkInterfaceId, change).stream()
@@ -32636,7 +32635,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             Instance primaryHost;
             synchronized (attachmentTopologyLock(region)) {
-                if (!Objects.equals(expectedHost, interfaceHostId(region, networkInterfaceId))) {
+                if (!lockKey.equals(interfaceChangeLockKey(region, networkInterfaceId))) {
                     return false;
                 }
                 List<GroupIdentifier> identifiers =
@@ -32986,7 +32985,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 });
             }
             if (copy != null) {
-                instances.get(key(region, host.getInstanceId()))
+                AccountAwareStorageBackend.getInAccount(instances,
+                                interfaceHostAccount(region, copy.getNetworkInterfaceId()),
+                                key(region, host.getInstanceId()))
                         .filter(current -> current.getState() == null || !Set.of("terminated", "shutting-down")
                                 .contains(current.getState().getName()))
                         .ifPresent(current -> {
@@ -32994,7 +32995,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             if (currentCopy != null) {
                                 currentCopy.setIpv6Addresses(new ArrayList<>(addresses));
                                 currentCopy.setIpv6Prefixes(new ArrayList<>(prefixes));
-                                instances.put(key(region, current.getInstanceId()), current);
+                                putInterfaceHost(region, copy.getNetworkInterfaceId(), current);
                             }
                         });
             }
@@ -33002,14 +33003,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The instance an interface of the caller's is attached to: the one its standalone record names, or the one
-     * launched with it. An interface that another account lent to an instance of the caller's stays that account's:
-     * it is not found here, so that nothing changes it for the caller or makes a record of it in the caller's account.
+     * The instance an interface of the caller's is attached to: the one its standalone record names, in the account
+     * that holds it ({@link #interfaceHostAccount}), or the one launched with it. An interface that another account
+     * lent to an instance of the caller's stays that account's: it is not found here, so that nothing changes it for
+     * the caller or makes a record of it in the caller's account.
      */
     private Optional<Instance> interfaceHost(String region, String networkInterfaceId) {
-        String attached = instanceAttachedTo(region, networkInterfaceId);
-        if (attached != null) {
-            return instances.get(key(region, attached));
+        NetworkInterfaceAttachment attachment = networkInterfaces.get(key(region, networkInterfaceId))
+                .map(NetworkInterface::getAttachment).orElse(null);
+        if (attachment != null && attachment.getInstanceId() != null) {
+            return Optional.ofNullable(host(callerAccountId(), region, attachment));
         }
         // A terminated instance's launch interfaces are gone with it, as describeNetworkInterfaces reports them.
         return instances.scan(k -> k.startsWith(region + "::")).stream()
@@ -33019,6 +33022,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     return copy != null && (copy.getOwnerId() == null || copy.getOwnerId().equals(callerAccountId()));
                 })
                 .findFirst();
+    }
+
+    /** The account of {@link #interfaceHost}: another one than the caller's for an interface lent to its instance. */
+    private String interfaceHostAccount(String region, String networkInterfaceId) {
+        return networkInterfaces.get(key(region, networkInterfaceId)).map(NetworkInterface::getAttachment)
+                .map(attachment -> hostAccount(callerAccountId(), attachment)).orElseGet(this::callerAccountId);
+    }
+
+    private void putInterfaceHost(String region, String networkInterfaceId, Instance host) {
+        AccountAwareStorageBackend.putInAccount(instances, interfaceHostAccount(region, networkInterfaceId),
+                key(region, host.getInstanceId()), host);
     }
 
     private static InstanceNetworkInterface instanceCopy(Instance inst, String networkInterfaceId) {
@@ -33136,7 +33150,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (copy == null) {
             return null;
         }
-        boolean primary = copy.getDeviceIndex() == 0;
+        // The groups and the check of a lent interface are never those of the other account's instance itself.
+        boolean primary = copy.getDeviceIndex() == 0
+                && callerAccountId().equals(interfaceHostAccount(region, networkInterfaceId));
         if (!identifiers.isEmpty()) {
             copy.setGroups(new ArrayList<>(identifiers));
             if (primary) {
@@ -33158,12 +33174,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (change.deleteOnTermination() != null) {
             setDeleteOnTermination(region, host, copy, change.deleteOnTermination());
         }
-        instances.put(key(region, host.getInstanceId()), host);
+        putInterfaceHost(region, networkInterfaceId, host);
         return primary && !identifiers.isEmpty() ? host : null;
     }
 
-    private String interfaceHostId(String region, String networkInterfaceId) {
-        return interfaceHost(region, networkInterfaceId).map(Instance::getInstanceId).orElse(null);
+    /** The lock of the instance an interface is attached to, in that instance's account, or of the interface itself. */
+    private String interfaceChangeLockKey(String region, String networkInterfaceId) {
+        return interfaceHost(region, networkInterfaceId)
+                .map(host -> interfaceHostAccount(region, networkInterfaceId) + "::"
+                        + key(region, host.getInstanceId()))
+                .orElseGet(() -> callerAccountId() + "::" + key(region, networkInterfaceId));
     }
 
     /** What a request to assign or unassign addresses changed. */
@@ -33367,7 +33387,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             InstanceNetworkInterface copy = instanceCopy(host, ni.getNetworkInterfaceId());
             if (copy != null) {
                 copy.setIpv4Prefixes(new ArrayList<>(prefixes));
-                instances.put(key(region, host.getInstanceId()), host);
+                putInterfaceHost(region, ni.getNetworkInterfaceId(), host);
             }
         });
     }

@@ -3187,11 +3187,14 @@ AWS documents nothing else about an interface attached across accounts (how the 
 describes, detaches or deletes it), so Floci keeps its account isolation there: to the
 instance's account it is still another account's interface: `DescribeNetworkInterfaces` does not list
 it, and a request to change, lend or delete it, or to give it an address, is
-`InvalidNetworkInterfaceID.NotFound`. The owner detaches it as any attachment of its interface, and terminating the
-instance returns it to `available`. Under IAM enforcement, until `INSTANCE-ATTACH` is modelled as
-the resource-side grant, an interface owner cannot detach its interface from another account's
-instance: the request is checked on that instance in the instance's account, which grants the
-owner nothing.
+`InvalidNetworkInterfaceID.NotFound`. What the owner changes on it (its groups, description,
+source/destination check and `DeleteOnTermination`, or its assigned IPv6 addresses and prefixes) is
+on the instance as well, and the instance's type limits how many addresses the owner can assign. The
+owner detaches it as any attachment of its interface, and terminating the instance returns it to
+`available`, or deletes it once the owner set `DeleteOnTermination`. Under IAM enforcement, until
+`INSTANCE-ATTACH` is modelled as the resource-side grant, an interface owner cannot detach its
+interface from another account's instance: the request is checked on that instance in the instance's
+account, which grants the owner nothing.
 
 
 ### Volumes
