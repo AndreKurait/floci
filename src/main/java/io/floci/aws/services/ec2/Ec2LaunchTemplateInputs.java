@@ -76,6 +76,7 @@ public final class Ec2LaunchTemplateInputs {
                 || templateInterface && isSet(primary.getNetworkInterfaceId());
         if (!givesSecurityGroups(request) && !existingInterface) {
             taken.setSecurityGroupIds(new ArrayList<>(template.effectiveSecurityGroupIds()));
+            taken.setSecurityGroups(template.getSecurityGroups());
         }
         if (templateInterface) {
             LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();
@@ -647,6 +648,7 @@ public final class Ec2LaunchTemplateInputs {
         }
         taken.setKeyName(template.getKeyName());
         taken.setSecurityGroupIds(new ArrayList<>(template.effectiveSecurityGroupIds()));
+        taken.setSecurityGroups(template.getSecurityGroups());
         String subnetId = fleetTemplateSubnetId(template);
         if (!isSet(override.subnetId()) && subnetId != null) {
             LaunchTemplateData.NetworkInterface placed = new LaunchTemplateData.NetworkInterface();

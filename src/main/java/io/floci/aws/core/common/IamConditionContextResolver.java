@@ -956,7 +956,8 @@ public class IamConditionContextResolver {
     /**
      * The condition keys of its own service that a request for {@code action} may have: those the Service Reference
      * lists for it or names for the service without listing them for any action, one whose name holds a placeholder up
-     * to it with a {@code *}, and those the request condition key table reads from its request. {@code <service>:*} for an action the reference does not have.
+     * to it with a {@code *}, and those the request condition key table reads from its request. {@code <service>:*} for
+     * an action the reference does not have.
      */
     public static List<String> ownKeys(String action) {
         List<String> listed = RequestResourceMembers.table().actionConditionKeys().get(action);

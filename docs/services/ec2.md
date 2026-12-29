@@ -2835,7 +2835,7 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `DescribeLaunchTemplateVersions`:
 
 `ImageId`, `InstanceType`, `KeyName`, `UserData`, `KernelId`, `RamDiskId`, `SecurityGroupIds`,
-`IamInstanceProfile`, `BlockDeviceMappings`, `NetworkInterfaces`, `TagSpecifications`,
+`SecurityGroups`, `IamInstanceProfile`, `BlockDeviceMappings`, `NetworkInterfaces`, `TagSpecifications`,
 `MetadataOptions`, `Monitoring`, `Placement`, `CpuOptions`, `CreditSpecification`,
 `EnclaveOptions`, `HibernationOptions`, `MaintenanceOptions`, `PrivateDnsNameOptions`,
 `CapacityReservationSpecification`, `InstanceMarketOptions`, `InstanceRequirements`,
@@ -2846,6 +2846,11 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `InstanceRequirementsRequest`, including the nested `BaselinePerformanceFactors.Cpu.References`.
 Within `NetworkInterfaces`, `ConnectionTrackingSpecification` is stored and read back with all
 three of its timeout members.
+
+The names in `SecurityGroups` are looked up in the default VPC when an instance is launched, as those of a
+`RunInstances` request are: the launch is refused where that holds no such group, and where it is given a subnet or
+the template has network interfaces. An Auto Scaling group is refused such a template with `ValidationError` when it is
+created with it or with a `VPCZoneIdentifier`, or changed to them.
 
 `RunInstances` accepts either `Placement.AvailabilityZone` or `Placement.AvailabilityZoneId`.
 The request's selector takes precedence over either selector in the selected launch template;
@@ -2999,8 +3004,7 @@ precedence over the range. Filtering, pagination, and listing across all templat
 
 Members the service model declares that are accepted and ignored rather than stored:
 `ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
-`NetworkPerformanceOptions`, `Operator`, `SecondaryInterfaces` and
-`SecurityGroups` (security groups by name, which `RunInstances` takes in a request of its own). Within `NetworkInterfaces`, `EnaSrdSpecification` and
+`NetworkPerformanceOptions`, `Operator` and `SecondaryInterfaces`. Within `NetworkInterfaces`, `EnaSrdSpecification` and
 `EnaQueueCount` are likewise ignored.
 
 ### IAM Instance Profiles

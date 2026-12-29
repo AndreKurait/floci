@@ -39,7 +39,7 @@ instance has `AdditionalInfo`, which AWS keeps for itself, fails, as on AWS, and
 
 The `SecurityGroups` of an `AWS::EC2::Instance` are the names of groups of the default VPC, or references to groups of
 the template. As for `RunInstances`, a name the default VPC holds no group of and a `SubnetId` beside them are refused.
-A change of them replaces the instance.
+A change of them replaces the instance. The `SecurityGroups` of an `AWS::EC2::LaunchTemplate` are given the same way.
 
 `AWS::EC2::Instance` uses the resolved `NetworkInterfaces` entry with `DeviceIndex`
 `0` for its subnet, `GroupSet` security groups, launch-time

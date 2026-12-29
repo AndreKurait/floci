@@ -17533,21 +17533,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * one IAM evaluated is refused as a missing one ({@link #authorizedByName}).
      */
     public List<String> launchSecurityGroupIds(String region, MultivaluedMap<String, String> request) {
-        List<String> names = Ec2LaunchTemplateInputs.requestSecurityGroupNames(request);
-        List<String> ids = Ec2LaunchTemplateInputs.requestSecurityGroupIds(request);
+        return launchSecurityGroupIds(region, Ec2LaunchTemplateInputs.requestSecurityGroupIds(request),
+                Ec2LaunchTemplateInputs.requestSecurityGroupNames(request),
+                Ec2LaunchTemplateInputs.suppliesInterfaces(request), request.getFirst("SubnetId"));
+    }
+
+    /**
+     * As {@link #launchSecurityGroupIds(String, MultivaluedMap)}, those {@code taken} gives a launch that gives none of
+     * its own, whose request with the template's data has network interfaces or not and names {@code subnetId}, null
+     * for none.
+     */
+    public List<String> templateSecurityGroupIds(String region, LaunchTemplateData taken, boolean interfaces,
+                                                 String subnetId) {
+        return launchSecurityGroupIds(region, taken.effectiveSecurityGroupIds(), taken.getSecurityGroups(),
+                interfaces, subnetId);
+    }
+
+    private List<String> launchSecurityGroupIds(String region, List<String> ids, List<String> names,
+                                                boolean interfaces, String subnetId) {
         if (names.isEmpty()) {
-            return ids;
+            return new ArrayList<>(ids);
         }
-        if (Ec2LaunchTemplateInputs.suppliesInterfaces(request)) {
+        if (interfaces) {
             throw new AwsException("InvalidParameterCombination",
                     Ec2LaunchTemplateInputs.INTERFACES_AND_INSTANCE_GROUPS, 400);
         }
-        if (request.getFirst("SubnetId") != null) {
+        if (subnetId != null) {
             throw new AwsException("InvalidParameterCombination", Ec2LaunchTemplateInputs.GROUP_NAMES_AND_SUBNET, 400);
         }
         ensureDefaultResources(region);
         if (vpcs.get(key(region, resolveDefaultVpcId(region))).isEmpty()) {
-            throw new AwsException("VPCIdNotSpecified", "No default VPC for this user", 400);
+            throw new AwsException("VPCIdNotSpecified", "No default VPC for this user. GroupName is only supported "
+                    + "for EC2-Classic and default VPC.", 400);
         }
         Set<String> groups = new LinkedHashSet<>(ids);
         for (String name : names) {

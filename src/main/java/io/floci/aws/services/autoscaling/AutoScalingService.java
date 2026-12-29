@@ -728,7 +728,7 @@ public class AutoScalingService implements PassedRoleLookup {
                                     + "InstanceId or MixedInstancesPolicy parameter.", 400);
                 }
                 validateEffectiveLaunchImage(region, launchConfigName, launchTemplateId, launchTemplateName,
-                        launchTemplateVersion, mixedInstancesPolicy);
+                        launchTemplateVersion, mixedInstancesPolicy, isEmptyList(subnetIds) ? List.of() : subnetIds);
                 validateOptionalFields(optionalFields, region);
                 validateDesiredCapacityType(
                         optionalFields != null ? optionalFields.desiredCapacityType() : null,
@@ -852,7 +852,10 @@ public class AutoScalingService implements PassedRoleLookup {
                         effectiveIdentity.launchTemplateId(),
                         effectiveIdentity.launchTemplateName(),
                         effectiveIdentity.launchTemplateVersion(),
-                        effectiveIdentity.mixedInstancesPolicy());
+                        effectiveIdentity.mixedInstancesPolicy(),
+                        launchTemplateId != null || launchTemplateName != null || mixedInstancesPolicy != null
+                                || subnetIds != null
+                                ? Objects.requireNonNullElse(subnetIds, asg.getSubnetIds()) : null);
                 validateDesiredCapacityType(
                         effectiveDesiredCapacityType(asg, optionalFields),
                         effectiveIdentity.mixedInstancesPolicy());
@@ -4050,7 +4053,8 @@ public class AutoScalingService implements PassedRoleLookup {
                                               String launchTemplateId,
                                               String launchTemplateName,
                                               String launchTemplateVersion,
-                                              MixedInstancesPolicy mixedInstancesPolicy) {
+                                              MixedInstancesPolicy mixedInstancesPolicy,
+                                              List<String> placedIn) {
         if (launchConfigName != null) {
             if (!launchConfigs.containsKey(lcKey(region, launchConfigName))) {
                 throw new AwsException("ValidationError",
@@ -4059,7 +4063,7 @@ public class AutoScalingService implements PassedRoleLookup {
             return;
         }
         if (launchTemplateId != null || launchTemplateName != null) {
-            validateLaunchTemplateImage(region, launchTemplateId, launchTemplateName, launchTemplateVersion);
+            validateLaunchTemplateImage(region, launchTemplateId, launchTemplateName, launchTemplateVersion, placedIn);
             return;
         }
         MixedInstancesPolicy.LaunchTemplateSpecification specification =
@@ -4068,12 +4072,16 @@ public class AutoScalingService implements PassedRoleLookup {
             validateLaunchTemplateImage(region,
                     specification.getLaunchTemplateId(),
                     specification.getLaunchTemplateName(),
-                    specification.getVersion());
+                    specification.getVersion(), placedIn);
         }
     }
 
-    private void validateLaunchTemplateImage(String region, String launchTemplateId,
-                                             String launchTemplateName, String launchTemplateVersion) {
+    /**
+     * Refuses a template no launch of a group can use. The security groups it names are looked up as its launches do
+     * for the subnets {@code placedIn}, null where the request changes neither those nor the template.
+     */
+    private void validateLaunchTemplateImage(String region, String launchTemplateId, String launchTemplateName,
+                                             String launchTemplateVersion, List<String> placedIn) {
         if (ec2Service == null) {
             return;
         }
@@ -4095,6 +4103,14 @@ public class AutoScalingService implements PassedRoleLookup {
             try {
                 Ec2Service.validateLaunchProfileSelectors(data.getIamInstanceProfile().getName(),
                         data.getIamInstanceProfile().getArn());
+            } catch (AwsException invalid) {
+                throw new AwsException("ValidationError", FULLY_FORMED_LAUNCH_TEMPLATE + invalid.getMessage(), 400);
+            }
+        }
+        if (placedIn != null && !data.getSecurityGroups().isEmpty()) {
+            try {
+                ec2Service.templateSecurityGroupIds(region, data, !data.getNetworkInterfaces().isEmpty(),
+                        placedIn.stream().findFirst().orElse(null));
             } catch (AwsException invalid) {
                 throw new AwsException("ValidationError", FULLY_FORMED_LAUNCH_TEMPLATE + invalid.getMessage(), 400);
             }

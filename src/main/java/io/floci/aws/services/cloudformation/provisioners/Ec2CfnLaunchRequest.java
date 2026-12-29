@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The RunInstances request that launches a stack's {@code AWS::EC2::Instance}, as EC2 takes it, so that the launch is
@@ -119,12 +121,20 @@ final class Ec2CfnLaunchRequest {
      * the template." A reference gives the group's ID, which no name begins like.
      */
     private static void referencedGroupsById(MultivaluedMap<String, String> request) {
-        List<String> ids = new ArrayList<>(taken(request, "SecurityGroupId"));
-        List<String> names = taken(request, "SecurityGroup");
-        ids.addAll(names.stream().filter(name -> name.startsWith(GROUP_ID)).toList());
-        put(request, "SecurityGroupId", ids.stream().distinct().toList());
-        put(request, "SecurityGroup", names.stream().filter(name -> !name.startsWith(GROUP_ID)).distinct()
-                .toList());
+        LaunchTemplateData groups = new LaunchTemplateData();
+        groups.setSecurityGroupIds(taken(request, "SecurityGroupId"));
+        groups.setSecurityGroups(taken(request, "SecurityGroup"));
+        referencedGroupsById(groups);
+        put(request, "SecurityGroupId", groups.getSecurityGroupIds());
+        put(request, "SecurityGroup", groups.getSecurityGroups());
+    }
+
+    /** As {@link #referencedGroupsById(MultivaluedMap)}, those of a launch template of a stack. */
+    static void referencedGroupsById(LaunchTemplateData data) {
+        List<String> names = data.getSecurityGroups();
+        data.setSecurityGroupIds(Stream.concat(data.getSecurityGroupIds().stream(),
+                names.stream().filter(name -> name.startsWith(GROUP_ID))).distinct().toList());
+        data.setSecurityGroups(names.stream().filter(name -> !name.startsWith(GROUP_ID)).distinct().toList());
     }
 
     private static List<String> taken(MultivaluedMap<String, String> request, String member) {

@@ -1009,7 +1009,8 @@ public class AutoScalingReconciler {
         try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
             reservation = ec2Service.runInstances(
                     asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
-                    launchSource.keyName(), launchSource.securityGroupIds(), placement.subnetId(), clientToken,
+                    launchSource.keyName(), securityGroups(asg.getRegion(), launchSource, placement),
+                    placement.subnetId(), clientToken,
                     AutoScalingService.propagatedInstanceTags(asg, launchSource.instanceTags()), launchSource.userData(),
                     launchSource.launchConfigurationName() == null ? launchSource.iamInstanceProfile()
                             : asgService.resolveLaunchConfigurationProfile(launchSource.iamInstanceProfile()),
@@ -1169,6 +1170,14 @@ public class AutoScalingReconciler {
                 .filter(placement -> !placement.requiresIpv4Address() || placement.availableIpAddresses() > 0)
                 .min(preference)
                 .orElseGet(() -> placements.stream().min(preference).orElseThrow());
+    }
+
+    /** The groups a launch gives its instance, with those its template names as EC2 looks them up for a launch. */
+    private List<String> securityGroups(String region, LaunchSource source, LaunchPlacement placement) {
+        LaunchTemplateData template = source.options();
+        return template == null || template.getSecurityGroups().isEmpty() ? source.securityGroupIds()
+                : ec2Service.templateSecurityGroupIds(region, template, !template.getNetworkInterfaces().isEmpty(),
+                        placement.subnetId());
     }
 
     private record LaunchPlacement(String subnetId, String availabilityZone, int availableIpAddresses,
