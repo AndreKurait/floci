@@ -2,21 +2,17 @@ package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.CodeDeployException;
 import software.amazon.awssdk.services.codedeploy.model.ComputePlatform;
 import software.amazon.awssdk.services.codedeploy.model.RevisionLocationType;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.UUID;
 
@@ -29,9 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CodeDeployRuntimeScopeIntegrationTest {
     private static final String OWNER = "123456789012";
     private static final String FOREIGN = "234567890123";
-
-    @TestHTTPResource
-    URI endpoint;
 
     @Inject
     RegionResolver regions;
@@ -90,9 +83,8 @@ class CodeDeployRuntimeScopeIntegrationTest {
     }
 
     private CodeDeployClient client(String account, String region) {
-        return CodeDeployClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))).build();
+        return AwsTestClients.create(CodeDeployClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                account, Region.of(region));
     }
 }

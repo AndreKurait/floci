@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -10,9 +11,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncItem;
@@ -22,7 +20,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -136,10 +133,7 @@ class SsmSourceSyncValidationIntegrationTest {
 
     private static final class Fixture implements AutoCloseable {
         private final String account = Long.toString(ACCOUNTS.incrementAndGet());
-        private final SsmClient client = SsmClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port)).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClient(UrlConnectionHttpClient.create()).build();
+        private final SsmClient client = AwsTestClients.create(SsmClient.builder(), account, Region.US_EAST_1);
         private final List<String> created = new ArrayList<>();
 
         private Fixture() {

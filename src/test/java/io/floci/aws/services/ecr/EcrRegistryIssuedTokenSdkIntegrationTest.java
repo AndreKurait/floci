@@ -2,6 +2,7 @@ package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecr.registry.EcrRegistryAuthorization;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -9,8 +10,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.AuthorizationData;
@@ -52,8 +51,7 @@ class EcrRegistryIssuedTokenSdkIntegrationTest {
     }
 
     private EcrClient client(String key, String secret) {
-        return EcrClient.builder().endpointOverride(endpoint).region(Region.US_WEST_2)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(key, secret))).build();
+        return AwsTestClients.create(EcrClient.builder(), key, secret, Region.US_WEST_2);
     }
 
     public static class Profile extends SignedIamEnforcementProfile {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -67,9 +68,8 @@ class LambdaVpcStackDeletionDockerIntegrationTest {
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
                 AwsBasicCredentials.create("111111111111", "test"));
         String name = "vpc-deletion-" + UUID.randomUUID().toString().substring(0, 8);
-        try (CloudFormationClient stacks = CloudFormationClient.builder().endpointOverride(endpoint)
-                     .region(Region.US_EAST_1).credentialsProvider(credentials)
-                     .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        try (CloudFormationClient stacks = AwsTestClients.create(
+                CloudFormationClient.builder(), "111111111111", Region.US_EAST_1);
              LambdaClient lambda = LambdaClient.builder().endpointOverride(endpoint)
                      .region(Region.US_EAST_1).credentialsProvider(credentials)
                      .httpClientBuilder(UrlConnectionHttpClient.builder().socketTimeout(Duration.ofMinutes(2))).build();

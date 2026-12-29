@@ -15,19 +15,16 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -73,22 +70,11 @@ class RedshiftTagCommitTest {
         cluster.setMasterUsername("admin");
         cluster.setMasterPassword("Secret123!");
         cluster.setClusterStatus("available");
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        cluster.setTags(tags);
+        cluster.setTags(tags());
         clusters.putForAccount(ACCOUNT, "warehouse", cluster);
         String arn = service.clusterArn("warehouse");
-        assertEquals(tags, service.listTagsForResource(arn));
-        doThrow(new IllegalStateException("the store refused the write")).when(clusters).put(any(), any());
 
-        assertThrows(IllegalStateException.class, () -> service.createTags(arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags, service.listTagsForResource(arn));
-        assertThrows(IllegalStateException.class, () -> service.deleteTags(arn, List.of("owner", "env")));
-        assertEquals(tags, service.listTagsForResource(arn));
-
-        doCallRealMethod().when(clusters).put(any(), any());
-        service.deleteTags(arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.listTagsForResource(arn));
+        assertRefusedWritesLeaveTags(refusals(clusters), tags -> service.createTags(arn, tags),
+                keys -> service.deleteTags(arn, keys), () -> service.listTagsForResource(arn));
     }
 }

@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaRuntimeManagementConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LegacyStorageProbe;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -15,8 +16,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
@@ -53,9 +52,8 @@ class LambdaRuntimeManagementIamIntegrationTest {
         user = "RuntimeIam" + UUID.randomUUID().toString().substring(0, 10);
         iam.createUser(user, "/");
         key = iam.createAccessKey(user);
-        caller = LambdaClient.builder().region(Region.US_EAST_1).endpointOverride(endpoint)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(key.getAccessKeyId(), key.getSecretAccessKey()))).build();
+        caller = AwsTestClients.create(
+                LambdaClient.builder(), key.getAccessKeyId(), key.getSecretAccessKey(), Region.US_EAST_1);
         policy("lambda:ListFunctions", "*", null);
     }
 

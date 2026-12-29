@@ -1,19 +1,16 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -27,9 +24,6 @@ class ApiGatewayAwsRegionIntegrationTest {
 
     private static final String API_REGION = "us-east-1";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-
-    @TestHTTPResource
-    URI endpoint;
 
     private String apiId;
     private String queueName;
@@ -88,8 +82,6 @@ class ApiGatewayAwsRegionIntegrationTest {
     }
 
     private SqsClient queues(String region) {
-        return SqsClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        return AwsTestClients.create(SqsClient.builder(), "test", Region.of(region));
     }
 }

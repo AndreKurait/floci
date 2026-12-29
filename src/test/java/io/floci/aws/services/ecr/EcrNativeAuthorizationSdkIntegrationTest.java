@@ -1,20 +1,17 @@
 package io.floci.aws.services.ecr;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecr.model.AuthorizationData;
 import software.amazon.awssdk.services.ecr.model.InvalidParameterException;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
@@ -28,13 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(EcrNativeAuthorizationSdkIntegrationTest.Profile.class)
 class EcrNativeAuthorizationSdkIntegrationTest {
-    @TestHTTPResource("/")
-    URI endpoint;
-
     private EcrClient client(String region) {
-        return EcrClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("333333333333", "local-test"))).build();
+        return AwsTestClients.create(EcrClient.builder(), "333333333333", "local-test", Region.of(region));
     }
 
     @ParameterizedTest

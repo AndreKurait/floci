@@ -1,13 +1,11 @@
 package io.floci.aws.services.eks;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.AccessPolicy;
@@ -15,7 +13,6 @@ import software.amazon.awssdk.services.eks.model.EksException;
 import software.amazon.awssdk.services.eks.model.ListAccessPoliciesRequest;
 import software.amazon.awssdk.services.eks.model.ListAccessPoliciesResponse;
 
-import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -27,9 +24,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
 class EksAccessPolicyCatalogIntegrationTest {
-    @TestHTTPResource
-    URI endpoint;
-
     @Test
     void sdkListsPolicyMetadataAndPaginatesWithoutACluster() {
         try (EksClient client = client("000000000000", Region.US_EAST_1)) {
@@ -91,8 +85,6 @@ class EksAccessPolicyCatalogIntegrationTest {
     }
 
     private EksClient client(String account, Region region) {
-        return EksClient.builder().endpointOverride(endpoint).region(region)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "secret")))
-                .build();
+        return AwsTestClients.create(EksClient.builder(), account, "secret", region);
     }
 }

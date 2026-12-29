@@ -1,557 +1,306 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.AwsSdkErrors;
+import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
 import software.amazon.awssdk.services.cloudformation.model.ResourceChange;
-import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetDocumentResponse;
-import software.amazon.awssdk.services.ssm.model.SsmException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
-import java.time.Duration;
-import java.util.UUID;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationSsmDocumentSdkIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String ACCOUNT = "830011110005";
+
+    private final String account = TestAccounts.randomId();
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("ssm-document", account);
+    @RegisterExtension
+    final CfnTestStack producer = new CfnTestStack("ssm-mode", account);
+    /** The name the template gives the document. */
+    private final String named = "inventory-" + stack.name();
+    private final ObjectNode template = (ObjectNode) MAPPER.readTree("""
+            {"Resources": {"Inventory": {"Type": "AWS::SSM::Document", "Properties": {
+               "Name": {"Fn::Sub": "inventory-${AWS::StackName}"}, "DocumentType": "Command",
+               "Content": {"schemaVersion": "2.2", "description": {"Fn::Sub": "Inventory in ${AWS::Region}"},
+                 "mainSteps": [{"action": "aws:softwareInventory", "name": "collectInventory",
+                   "inputs": {"applications": "Enabled"}}]}}}},
+             "Outputs": {"DocumentName": {"Value": {"Ref": "Inventory"}}}}""");
+    private final ObjectNode properties = template.withObject("/Resources/Inventory/Properties");
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
-    void stackCreatesTheDocumentReturnedByRefAndDeletesItsBackingContent(String region) throws Exception {
-        String stackName = "ssm-inventory-" + UUID.randomUUID();
-        String documentName = "inventory-" + stackName;
-        ObjectNode template = template();
-        try (CloudFormationClient cfn = cfn(region); SsmClient ssm = ssm(region)) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                Stack stack = awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                GetDocumentResponse document = ssm.getDocument(request -> request.name(documentName));
-                assertEquals(documentName, stack.outputs().getFirst().outputValue());
-                assertEquals(documentName, cfn.describeStackResource(request -> request.stackName(stackName)
-                        .logicalResourceId("Inventory")).stackResourceDetail().physicalResourceId());
-                assertEquals(documentName, document.name());
-                assertEquals("Command", document.documentTypeAsString());
-                assertEquals("1", document.documentVersion());
-                JsonNode content = MAPPER.readTree(document.content());
-                assertEquals("2.2", content.path("schemaVersion").asString());
-                assertEquals("aws:softwareInventory", content.path("mainSteps").get(0).path("action").asString());
-                assertEquals("Inventory in " + region, content.path("description").asString());
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-            SsmException deleted = assertThrows(SsmException.class,
-                    () -> ssm.getDocument(request -> request.name(documentName)));
-            assertEquals("InvalidDocument", deleted.awsErrorDetails().errorCode());
-        }
+    void stackCreatesTheDocumentReturnedByRefAndDeletesItsBackingContent(String region) {
+        stack.in(Region.of(region));
+        stack.create(template.toString());
+        assertEquals(named, current());
+        assertEquals(named, stack.resources(stack.name()).get("Inventory"));
+        GetDocumentResponse document = ssm().getDocument(request -> request.name(named));
+        assertEquals(named, document.name());
+        assertEquals("Command", document.documentTypeAsString());
+        assertEquals("1", document.documentVersion());
+        JsonNode content = MAPPER.readTree(document.content());
+        assertEquals("2.2", content.path("schemaVersion").asString());
+        assertEquals("aws:softwareInventory", content.at("/mainSteps/0/action").asString());
+        assertEquals("Inventory in " + region, content.path("description").asString());
+        stack.delete();
+        assertMissing(named);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
-    void newVersionsRollbackAndRetryThroughTheSelectedDefault(String region) throws Exception {
-        String stackName = "ssm-version-" + UUID.randomUUID();
-        String documentName = "inventory-" + stackName;
-        String collision = "/" + documentName;
-        ObjectNode template = template();
-        properties(template).put("UpdateMethod", "NewVersion");
-        try (CloudFormationClient cfn = cfn(region); SsmClient ssm = ssm(region)) {
-            ssm.putParameter(request -> request.name(collision).type("String").value("foreign"));
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                description(template, "second");
-                update(cfn, stackName, template, "UPDATE_COMPLETE");
-                assertDocument(ssm, documentName, "$DEFAULT", "2", "second");
-                assertEquals("1", ssm.getDocument(request -> request.name(documentName)
-                        .documentVersion("1")).documentVersion());
+    void newVersionsRollbackAndRetryThroughTheSelectedDefault(String region) {
+        stack.in(Region.of(region));
+        String collision = "/" + named;
+        ssm().putParameter(request -> request.name(collision).type("String").value("foreign"));
+        properties.put("UpdateMethod", "NewVersion");
+        stack.create(template.toString());
+        describe("second");
+        stack.update(template.toString(), "UPDATE_COMPLETE");
+        assertDocument(named, "$DEFAULT", "2", "second");
+        assertDocument(named, "1", "1", "Inventory in " + region);
 
-                description(template, "third");
-                ObjectNode failed = template.deepCopy();
-                ObjectNode blocked = failed.withObject("/Resources").putObject("Blocked");
-                blocked.put("Type", "AWS::SSM::Parameter");
-                blocked.put("DependsOn", "Inventory");
-                // The name comes from the document, so the validation before provisioning does not see the collision.
-                ObjectNode parameter = blocked.putObject("Properties").put("Type", "String").put("Value", "replace");
-                parameter.putObject("Name").put("Fn::Sub", "/${Inventory}");
-                update(cfn, stackName, failed, "UPDATE_ROLLBACK_COMPLETE");
-                assertDocument(ssm, documentName, "$DEFAULT", "2", "second");
-                assertDocument(ssm, documentName, "$LATEST", "3", "third");
-                assertEquals("foreign", ssm.getParameter(request -> request.name(collision)).parameter().value());
+        describe("third");
+        // The name comes from the document, so the validation before provisioning does not see the collision.
+        template.withObject("/Resources").set("Blocked", MAPPER.readTree("""
+                {"Type": "AWS::SSM::Parameter", "DependsOn": "Inventory", "Properties": {
+                  "Type": "String", "Value": "replace", "Name": {"Fn::Sub": "/${Inventory}"}}}"""));
+        stack.update(template.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        assertDocument(named, "$DEFAULT", "2", "second");
+        assertDocument(named, "$LATEST", "3", "third");
+        assertEquals("foreign", parameter(collision));
 
-                update(cfn, stackName, template, "UPDATE_COMPLETE");
-                assertDocument(ssm, documentName, "$DEFAULT", "3", "third");
-                assertDocument(ssm, documentName, "$LATEST", "3", "third");
-                assertEquals(documentName, documentName(cfn, stackName));
-            } finally {
-                deleteStack(cfn, stackName);
-                ssm.deleteParameter(request -> request.name(collision));
-            }
-            assertMissing(ssm, documentName);
-        }
+        template.withObject("/Resources").remove("Blocked");
+        stack.update(template.toString(), "UPDATE_COMPLETE");
+        assertDocument(named, "$DEFAULT", "3", "third");
+        assertDocument(named, "$LATEST", "3", "third");
+        assertEquals(named, current());
+        stack.delete();
+        assertMissing(named);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
-    void namedReplacementRequiresANewNameAndDeletesOnlyTheDisplacedDocument(String region) throws Exception {
-        String stackName = "ssm-replace-" + UUID.randomUUID();
-        String original = "inventory-" + stackName;
-        String replacement = original + "-next";
-        ObjectNode template = template();
-        try (CloudFormationClient cfn = cfn(region); SsmClient ssm = ssm(region)) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                description(template, "second");
-                update(cfn, stackName, template, "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals(original, documentName(cfn, stackName));
-                assertDocument(ssm, original, "$DEFAULT", "1", "Inventory in " + region);
-                assertTrue(cfn.describeStackEvents(request -> request.stackName(stackName)).stackEvents().stream()
-                        .anyMatch(event -> "Inventory".equals(event.logicalResourceId())
-                                && event.resourceStatusReason() != null
-                                && event.resourceStatusReason().contains("without changing Name")));
+    void namedReplacementRequiresANewNameAndDeletesOnlyTheDisplacedDocument(String region) {
+        stack.in(Region.of(region));
+        stack.create(template.toString());
+        describe("second");
+        stack.update(template.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(named, current());
+        assertDocument(named, "$DEFAULT", "1", "Inventory in " + region);
+        String reason = stack.reasonOf(stack.name(), "Inventory");
+        assertTrue(reason.contains("without changing Name"), reason);
 
-                properties(template).put("Name", replacement);
-                update(cfn, stackName, template, "UPDATE_COMPLETE");
-                assertEquals(replacement, documentName(cfn, stackName));
-                assertDocument(ssm, replacement, "$DEFAULT", "1", "second");
-                assertMissing(ssm, original);
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-            assertMissing(ssm, replacement);
-        }
+        properties.put("Name", named + "-next");
+        stack.update(template.toString(), "UPDATE_COMPLETE");
+        assertEquals(named + "-next", current());
+        assertDocument(named + "-next", "$DEFAULT", "1", "second");
+        assertMissing(named);
+        stack.delete();
+        assertMissing(named + "-next");
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void generatedReplacementHonorsRetentionAndDeletesTheCurrentDocument(boolean retain) throws Exception {
-        String stackName = "ssm-generated-" + UUID.randomUUID();
-        ObjectNode template = template();
-        properties(template).remove("Name");
+    void generatedReplacementHonorsRetentionAndDeletesTheCurrentDocument(boolean retain) {
         if (retain) {
             template.withObject("/Resources/Inventory").put("UpdateReplacePolicy", "Retain");
         }
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            String original = null;
-            String replacement = null;
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                original = documentName(cfn, stackName);
-                description(template, "second");
-                update(cfn, stackName, template, "UPDATE_COMPLETE");
-                replacement = documentName(cfn, stackName);
-                assertNotEquals(original, replacement);
-                assertDocument(ssm, replacement, "$DEFAULT", "1", "second");
-                if (retain) {
-                    assertDocument(ssm, original, "$DEFAULT", "1", "Inventory in us-east-1");
-                } else {
-                    assertMissing(ssm, original);
-                }
-            } finally {
-                deleteStack(cfn, stackName);
-                if (retain && original != null) {
-                    String retained = original;
-                    ssm.deleteDocument(request -> request.name(retained));
-                }
-            }
-            assertMissing(ssm, replacement);
+        String original = createUnnamed();
+        describe("second");
+        stack.update(template.toString(), "UPDATE_COMPLETE");
+        String replacement = current();
+        assertNotEquals(original, replacement);
+        assertDocument(replacement, "$DEFAULT", "1", "second");
+        if (retain) {
+            assertDocument(original, "$DEFAULT", "1", "Inventory in us-east-1");
+        } else {
+            assertMissing(original);
         }
+        stack.delete();
+        assertMissing(replacement);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
-    void createWithNewVersionDoesNotAdoptOrDeleteAnUnmanagedDocument(String region) throws Exception {
-        String stackName = "ssm-collision-" + UUID.randomUUID();
-        String documentName = "inventory-" + stackName;
-        ObjectNode template = template();
-        properties(template).put("UpdateMethod", "NewVersion");
-        try (CloudFormationClient cfn = cfn(region); SsmClient ssm = ssm(region)) {
-            ssm.createDocument(request -> request.name(documentName).documentType("Command")
-                    .content("{\"schemaVersion\":\"2.2\",\"description\":\"foreign\",\"mainSteps\":[]}"));
-            try {
-                cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-                try {
-                    awaitStack(cfn, stackName, "ROLLBACK_COMPLETE");
-                    assertDocument(ssm, documentName, "$DEFAULT", "1", "foreign");
-                } finally {
-                    deleteStack(cfn, stackName);
-                }
-                assertDocument(ssm, documentName, "$DEFAULT", "1", "foreign");
-            } finally {
-                ssm.deleteDocument(request -> request.name(documentName));
-            }
-        }
+    void createWithNewVersionDoesNotAdoptOrDeleteAnUnmanagedDocument(String region) {
+        stack.in(Region.of(region));
+        ssm().createDocument(request -> request.name(named).documentType("Command")
+                .content("{\"schemaVersion\":\"2.2\",\"description\":\"foreign\",\"mainSteps\":[]}"));
+        properties.put("UpdateMethod", "NewVersion");
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        assertDocument(named, "$DEFAULT", "1", "foreign");
+        stack.delete();
+        assertDocument(named, "$DEFAULT", "1", "foreign");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"missing-content", "invalid-json", "unsupported-format", "unsupported-attachments"})
-    void rejectedPropertiesNeverCreateABackingDocument(String invalid) throws Exception {
-        String stackName = "ssm-invalid-" + UUID.randomUUID();
-        ObjectNode template = template();
-        ObjectNode properties = properties(template);
+    void rejectedPropertiesNeverCreateABackingDocument(String invalid) {
         switch (invalid) {
             case "missing-content" -> properties.remove("Content");
             case "invalid-json" -> properties.put("Content", "not json");
             case "unsupported-format" -> properties.put("DocumentFormat", "YAML");
-            case "unsupported-attachments" -> properties.putArray("Attachments").addObject()
+            default -> properties.putArray("Attachments").addObject()
                     .put("Key", "S3FileUrl").putArray("Values").add("s3://attachment/input.txt");
-            default -> throw new IllegalArgumentException(invalid);
         }
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "ROLLBACK_COMPLETE");
-                assertMissing(ssm, "inventory-" + stackName);
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-        }
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        assertMissing(named);
     }
 
+    /** {@code written} is the template's UpdateMethod, a literal or what its parameter or its condition gives. */
     @ParameterizedTest
-    @CsvSource({
-            "Replace, literal, true",
-            "NewVersion, literal, false",
-            "omitted, literal, true",
-            "Replace, parameter, true",
-            "NewVersion, parameter, false",
-            "NewVersion, condition, false"
-    })
-    void changeSetContentModesPreserveThePreviewedIdentity(String method, String expression,
-                                                           boolean replacement) throws Exception {
-        String stackName = "ssm-preview-" + UUID.randomUUID();
-        ObjectNode template = template();
-        properties(template).remove("Name");
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                String original = documentName(cfn, stackName);
-                description(template, "second");
-                if ("parameter".equals(expression) || "condition".equals(expression)) {
-                    template.putObject("Parameters").putObject("Method").put("Type", "String")
-                            .put("Default", method);
-                    if ("parameter".equals(expression)) {
-                        properties(template).putObject("UpdateMethod").put("Ref", "Method");
-                    } else {
-                        template.putObject("Conditions").putObject("UseNewVersion").putArray("Fn::Equals")
-                                .addObject().put("Ref", "Method");
-                        template.withArray("/Conditions/UseNewVersion/Fn::Equals").add("NewVersion");
-                        properties(template).putObject("UpdateMethod").putArray("Fn::If")
-                                .add("UseNewVersion").add("NewVersion").add("Replace");
-                    }
-                } else if (!"omitted".equals(method)) {
-                    properties(template).put("UpdateMethod", method);
-                }
-                DescribeChangeSetResponse preview = preview(cfn, stackName, template);
-                assertEquals(replacement ? "True" : "False", inventoryChange(preview).replacementAsString());
-                assertEquals(original, inventoryChange(preview).physicalResourceId());
-                assertDocument(ssm, original, "$DEFAULT", "1", "Inventory in us-east-1");
-                execute(cfn, stackName, preview);
-                assertUpdatedIdentity(cfn, ssm, stackName, original, replacement);
-            } finally {
-                deleteStack(cfn, stackName);
-            }
+    @CsvSource(delimiter = '|', value = {
+            "Replace    | \"Replace\"                                          | True",
+            "NewVersion | \"NewVersion\"                                       | False",
+            "Replace    |                                                      | True",
+            "Replace    | {\"Ref\": \"Method\"}                                | True",
+            "NewVersion | {\"Ref\": \"Method\"}                                | False",
+            "NewVersion | {\"Fn::If\": [\"IsNew\", \"NewVersion\", \"Replace\"]} | False"})
+    void changeSetContentModesPreserveThePreviewedIdentity(String method, String written, String replacement) {
+        String original = createUnnamed();
+        describe("second");
+        if (written != null) {
+            properties.set("UpdateMethod", MAPPER.readTree(written));
         }
+        if (written != null && written.startsWith("{")) {
+            template.set("Parameters", MAPPER.readTree("""
+                    {"Method": {"Type": "String", "Default": "%s"}}""".formatted(method)));
+            template.set("Conditions", MAPPER.readTree("""
+                    {"IsNew": {"Fn::Equals": [{"Ref": "Method"}, "NewVersion"]}}"""));
+        }
+        ResourceChange change = stack.preview(template.toString(), "Inventory");
+        assertEquals(replacement, change.replacementAsString());
+        assertEquals(original, change.physicalResourceId());
+        assertDocument(original, "$DEFAULT", "1", "Inventory in us-east-1");
+        stack.execute();
+        assertUpdated(original, "Inventory in us-east-1", method, "second");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"Replace", "NewVersion"})
-    void outputSelectedUpdateMethodHasConditionalReplacement(String method) throws Exception {
-        String stackName = "ssm-dynamic-" + UUID.randomUUID();
-        String producer = stackName + "-mode";
-        ObjectNode producerTemplate = template();
-        properties(producerTemplate).put("Name", producer);
-        producerTemplate.putObject("Outputs").putObject("Method").put("Value", method);
-        ObjectNode template = template();
-        properties(template).remove("Name");
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(producer).templateBody(producerTemplate.toString()));
-            try {
-                awaitStack(cfn, producer, "CREATE_COMPLETE");
-                cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-                try {
-                    awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                    String original = documentName(cfn, stackName);
-                    description(template, "second");
-                    properties(template).putObject("UpdateMethod").putObject("Fn::GetStackOutput")
-                            .put("StackName", producer).put("OutputName", "Method");
-                    DescribeChangeSetResponse preview = preview(cfn, stackName, template);
-                    assertEquals("Conditional", inventoryChange(preview).replacementAsString());
-                    assertDocument(ssm, original, "$DEFAULT", "1", "Inventory in us-east-1");
-                    execute(cfn, stackName, preview);
-                    assertUpdatedIdentity(cfn, ssm, stackName, original, "Replace".equals(method));
-                } finally {
-                    deleteStack(cfn, stackName);
-                }
-            } finally {
-                deleteStack(cfn, producer);
-            }
-        }
+    void outputSelectedUpdateMethodHasConditionalReplacement(String method) {
+        producer.create("""
+                {"Resources": {"Mode": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "x"}}},
+                 "Outputs": {"Method": {"Value": "%s"}}}""".formatted(method));
+        String original = createUnnamed();
+        describe("second");
+        properties.putObject("UpdateMethod").putObject("Fn::GetStackOutput")
+                .put("StackName", producer.name()).put("OutputName", "Method");
+        assertEquals("Conditional", stack.preview(template.toString(), "Inventory").replacementAsString());
+        assertDocument(original, "$DEFAULT", "1", "Inventory in us-east-1");
+        stack.execute();
+        assertUpdated(original, "Inventory in us-east-1", method, "second");
     }
 
     @ParameterizedTest
-    @CsvSource({
-            "Replace, Ref, True",
-            "NewVersion, Ref, False",
-            "Replace, GetAtt, Conditional",
-            "NewVersion, GetAtt, False"
-    })
-    void referencedContentPreservesTheUpdateMethod(String method, String reference,
-                                                  String replacement) throws Exception {
-        String stackName = "ssm-reference-" + UUID.randomUUID();
-        String parameterName = "/" + stackName;
-        boolean replacesParameter = "Ref".equals(reference);
-        String before = replacesParameter ? parameterName : "first";
-        String after = replacesParameter ? parameterName + "-next" : "second";
-        ObjectNode template = template();
-        properties(template).remove("Name");
-        properties(template).put("UpdateMethod", method);
-        ObjectNode source = template.withObject("/Resources").putObject("Source");
-        source.put("Type", "AWS::SSM::Parameter");
-        ObjectNode parameter = source.putObject("Properties")
-                .put("Name", parameterName).put("Type", "String").put("Value", "first");
-        ObjectNode description = properties(template).withObject("/Content").putObject("description");
-        if (replacesParameter) {
-            description.put("Ref", "Source");
-        } else {
-            description.putArray("Fn::GetAtt").add("Source").add("Value");
-        }
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            String current = null;
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                String original = documentName(cfn, stackName);
-                assertDocument(ssm, original, "$DEFAULT", "1", before);
-                parameter.put(replacesParameter ? "Name" : "Value", after);
-                DescribeChangeSetResponse preview = preview(cfn, stackName, template);
-                assertEquals(replacement, inventoryChange(preview).replacementAsString());
-                assertDocument(ssm, original, "$DEFAULT", "1", before);
-                execute(cfn, stackName, preview);
-                current = documentName(cfn, stackName);
-                if ("Replace".equals(method)) {
-                    assertNotEquals(original, current);
-                    assertMissing(ssm, original);
-                } else {
-                    assertEquals(original, current);
-                    assertDocument(ssm, original, "1", "1", before);
-                }
-                assertDocument(ssm, current, "$DEFAULT", "Replace".equals(method) ? "1" : "2", after);
-                assertEquals(replacesParameter ? "first" : after,
-                        ssm.getParameter(request -> request.name(replacesParameter ? after : parameterName))
-                                .parameter().value());
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-            assertMissing(ssm, current);
-        }
+    @CsvSource({"Replace, Ref, True", "NewVersion, Ref, False", "Replace, GetAtt, Conditional",
+            "NewVersion, GetAtt, False"})
+    void referencedContentPreservesTheUpdateMethod(String method, String reference, String replacement) {
+        String name = "/" + stack.name();
+        boolean renamed = "Ref".equals(reference);
+        String before = renamed ? name : "first";
+        String after = renamed ? name + "-next" : "second";
+        template.withObject("/Resources").set("Source", MAPPER.readTree("""
+                {"Type": "AWS::SSM::Parameter", "Properties": {"Name": "%s", "Type": "String", "Value": "first"}}"""
+                .formatted(name)));
+        properties.put("UpdateMethod", method);
+        properties.withObject("/Content").set("description", MAPPER.readTree(renamed
+                ? "{\"Ref\": \"Source\"}" : "{\"Fn::GetAtt\": [\"Source\", \"Value\"]}"));
+        String original = createUnnamed();
+        assertDocument(original, "$DEFAULT", "1", before);
+        template.withObject("/Resources/Source/Properties").put(renamed ? "Name" : "Value", after);
+        assertEquals(replacement, stack.preview(template.toString(), "Inventory").replacementAsString());
+        assertDocument(original, "$DEFAULT", "1", before);
+        stack.execute();
+        assertUpdated(original, before, method, after);
+        assertEquals(renamed ? "first" : after, parameter(renamed ? after : name));
+        String current = current();
+        stack.delete();
+        assertMissing(current);
     }
 
     @Test
-    void newVersionModeCannotDowngradeAChangedName() throws Exception {
-        String stackName = "ssm-preview-name-" + UUID.randomUUID();
-        ObjectNode template = template();
-        properties(template).put("UpdateMethod", "NewVersion");
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                String original = documentName(cfn, stackName);
-                properties(template).put("Name", original + "-renamed");
-                DescribeChangeSetResponse preview = preview(cfn, stackName, template);
-                assertEquals("True", inventoryChange(preview).replacementAsString());
-                execute(cfn, stackName, preview);
-                assertEquals(original + "-renamed", documentName(cfn, stackName));
-                assertDocument(ssm, original + "-renamed", "$DEFAULT", "1", "Inventory in us-east-1");
-                assertMissing(ssm, original);
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-        }
+    void newVersionModeCannotDowngradeAChangedName() {
+        properties.put("UpdateMethod", "NewVersion");
+        stack.create(template.toString());
+        properties.put("Name", named + "-renamed");
+        assertEquals("True", stack.preview(template.toString(), "Inventory").replacementAsString());
+        stack.execute();
+        assertEquals(named + "-renamed", current());
+        assertDocument(named + "-renamed", "$DEFAULT", "1", "Inventory in us-east-1");
+        assertMissing(named);
     }
 
     @Test
-    void changingOnlyTheUpdateMethodLeavesTheCurrentVersion() throws Exception {
-        String stackName = "ssm-preview-mode-" + UUID.randomUUID();
-        ObjectNode template = template();
-        properties(template).put("UpdateMethod", "NewVersion");
-        try (CloudFormationClient cfn = cfn("us-east-1"); SsmClient ssm = ssm("us-east-1")) {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            try {
-                awaitStack(cfn, stackName, "CREATE_COMPLETE");
-                String original = documentName(cfn, stackName);
-                properties(template).remove("UpdateMethod");
-                DescribeChangeSetResponse preview = preview(cfn, stackName, template);
-                assertEquals("False", inventoryChange(preview).replacementAsString());
-                execute(cfn, stackName, preview);
-                assertEquals(original, documentName(cfn, stackName));
-                assertDocument(ssm, original, "$DEFAULT", "1", "Inventory in us-east-1");
-            } finally {
-                deleteStack(cfn, stackName);
-            }
-        }
+    void changingOnlyTheUpdateMethodLeavesTheCurrentVersion() {
+        properties.put("UpdateMethod", "NewVersion");
+        stack.create(template.toString());
+        properties.remove("UpdateMethod");
+        assertEquals("False", stack.preview(template.toString(), "Inventory").replacementAsString());
+        stack.execute();
+        assertEquals(named, current());
+        assertDocument(named, "$DEFAULT", "1", "Inventory in us-east-1");
     }
 
-    private static void assertUpdatedIdentity(CloudFormationClient cfn, SsmClient ssm, String stack,
-                                              String original, boolean replacement) throws Exception {
-        String current = documentName(cfn, stack);
-        if (replacement) {
-            assertNotEquals(original, current);
-            assertMissing(ssm, original);
+    private SsmClient ssm() {
+        return stack.client(SsmClient.builder());
+    }
+
+    /** The name the stack's document has now. */
+    private String current() {
+        return stack.output("DocumentName");
+    }
+
+    /** Creates the stack without a name for its document, and returns the one the document got. */
+    private String createUnnamed() {
+        properties.remove("Name");
+        stack.create(template.toString());
+        return current();
+    }
+
+    private void describe(String description) {
+        properties.withObject("/Content").put("description", description);
+    }
+
+    private String parameter(String name) {
+        return ssm().getParameter(request -> request.name(name)).parameter().value();
+    }
+
+    /** Asserts what an update with {@code method} left: a new document, or a second version of the original. */
+    private void assertUpdated(String original, String before, String method, String after) {
+        boolean replaced = "Replace".equals(method);
+        assertEquals(replaced, !original.equals(current()));
+        if (replaced) {
+            assertMissing(original);
         } else {
-            assertEquals(original, current);
-            assertDocument(ssm, original, "1", "1", "Inventory in us-east-1");
+            assertDocument(original, "1", "1", before);
         }
-        assertDocument(ssm, current, "$DEFAULT", replacement ? "1" : "2", "second");
+        assertDocument(current(), "$DEFAULT", replaced ? "1" : "2", after);
     }
 
-    private static DescribeChangeSetResponse preview(CloudFormationClient client, String stack,
-                                                      ObjectNode template) throws Exception {
-        String id = client.createChangeSet(request -> request.stackName(stack)
-                .changeSetName("preview-" + UUID.randomUUID()).changeSetType("UPDATE")
-                .templateBody(template.toString())).id();
-        DescribeChangeSetResponse preview = CfnStackWaits.awaitState(Duration.ofSeconds(10),
-                () -> client.describeChangeSet(request -> request.changeSetName(id)),
-                described -> !"CREATE_IN_PROGRESS".equals(described.statusAsString())
-                        && !"CREATE_PENDING".equals(described.statusAsString()),
-                described -> "Change set did not finish: " + id);
-        assertEquals("CREATE_COMPLETE", preview.statusAsString(), preview.statusReason());
-        return preview;
-    }
-
-    private static ResourceChange inventoryChange(DescribeChangeSetResponse preview) {
-        return preview.changes().stream().map(change -> change.resourceChange())
-                .filter(change -> "Inventory".equals(change.logicalResourceId())).findFirst().orElseThrow();
-    }
-
-    private static void execute(CloudFormationClient client, String stack,
-                                DescribeChangeSetResponse preview) throws Exception {
-        client.executeChangeSet(request -> request.changeSetName(preview.changeSetId()));
-        awaitStack(client, stack, "UPDATE_COMPLETE");
-    }
-
-    private static ObjectNode template() throws Exception {
-        return (ObjectNode) MAPPER.readTree("""
-                {
-                  "Resources": {
-                    "Inventory": {
-                      "Type": "AWS::SSM::Document",
-                      "Properties": {
-                        "Name": {"Fn::Sub": "inventory-${AWS::StackName}"},
-                        "DocumentType": "Command",
-                        "Content": {
-                          "schemaVersion": "2.2",
-                          "description": {"Fn::Sub": "Inventory in ${AWS::Region}"},
-                          "mainSteps": [{
-                            "action": "aws:softwareInventory",
-                            "name": "collectInventory",
-                            "inputs": {"applications": "Enabled"}
-                          }]
-                        }
-                      }
-                    }
-                  },
-                  "Outputs": {"DocumentName": {"Value": {"Ref": "Inventory"}}}
-                }
-                """);
-    }
-
-    private static ObjectNode properties(ObjectNode template) {
-        return template.withObject("/Resources/Inventory/Properties");
-    }
-
-    private static void description(ObjectNode template, String description) {
-        properties(template).withObject("/Content").put("description", description);
-    }
-
-    private static String documentName(CloudFormationClient client, String stack) {
-        return client.describeStacks(request -> request.stackName(stack)).stacks().getFirst()
-                .outputs().getFirst().outputValue();
-    }
-
-    private static void update(CloudFormationClient client, String stack, ObjectNode template,
-                               String expected) throws Exception {
-        client.updateStack(request -> request.stackName(stack).templateBody(template.toString()));
-        awaitStack(client, stack, expected);
-    }
-
-    private static void assertDocument(SsmClient client, String name, String selector,
-                                       String version, String description) throws Exception {
-        GetDocumentResponse document = client.getDocument(request -> request.name(name).documentVersion(selector));
+    private void assertDocument(String name, String selector, String version, String description) {
+        GetDocumentResponse document = ssm().getDocument(request -> request.name(name).documentVersion(selector));
         assertEquals(version, document.documentVersion());
         assertEquals(description, MAPPER.readTree(document.content()).path("description").asString());
     }
 
-    private static void assertMissing(SsmClient client, String name) {
-        SsmException failure = assertThrows(SsmException.class,
-                () -> client.getDocument(request -> request.name(name)));
-        assertEquals("InvalidDocument", failure.awsErrorDetails().errorCode());
-    }
-
-    private static void deleteStack(CloudFormationClient client, String name) throws Exception {
-        client.deleteStack(request -> request.stackName(name));
-        CfnStackWaits.awaitState(Duration.ofSeconds(10), () -> {
-            try {
-                Stack stack = client.describeStacks(request -> request.stackName(name)).stacks().getFirst();
-                assertNotEquals("DELETE_FAILED", stack.stackStatusAsString(), stack.stackStatusReason());
-                return false;
-            } catch (CloudFormationException error) {
-                assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-                assertTrue(error.getMessage().contains("does not exist"), error.getMessage());
-                return true;
-            }
-        }, deleted -> deleted, deleted -> "Stack was not deleted: " + name);
-    }
-
-    private static Stack awaitStack(CloudFormationClient client, String name, String expected) throws Exception {
-        Stack stack = CfnStackWaits.awaitState(Duration.ofSeconds(10),
-                () -> client.describeStacks(request -> request.stackName(name)).stacks().getFirst(),
-                described -> !described.stackStatusAsString().endsWith("_IN_PROGRESS"),
-                described -> "Stack did not finish: " + described.stackStatusAsString());
-        assertEquals(expected, stack.stackStatusAsString(), stack.stackStatusReason());
-        return stack;
-    }
-
-    private static CloudFormationClient cfn(String region) {
-        return CloudFormationClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .build();
-    }
-
-    private static SsmClient ssm(String region) {
-        return SsmClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCOUNT, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .build();
+    private void assertMissing(String name) {
+        AwsSdkErrors.assertAwsError("InvalidDocument", 400, () -> ssm().getDocument(request -> request.name(name)));
     }
 }

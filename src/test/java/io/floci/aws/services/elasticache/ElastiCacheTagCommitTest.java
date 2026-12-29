@@ -16,8 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -60,9 +60,9 @@ class ElastiCacheTagCommitTest {
     @Test
     void aRefusedWriteLeavesAUsersStoredTags() {
         ElastiCacheUser user = service.createUser("tag-user", "tagged", AuthMode.PASSWORD,
-                List.of("password"), "on ~* +@all", "redis", Map.of("owner", "platform", "env", "prod"));
+                List.of("password"), "on ~* +@all", "redis", tags());
 
-        assertRefusedWritesLeaveTags(user.getArn(), Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(user.getArn());
     }
 
     @Test
@@ -71,60 +71,56 @@ class ElastiCacheTagCommitTest {
         ElastiCacheUser user = service.createUser("tag-member", "member", AuthMode.PASSWORD,
                 List.of("password"), "on ~* +@all", "valkey");
         ElastiCacheUserGroup group = service.createUserGroup("tag-group", "valkey", List.of(user.getUserId()),
-                REGION, Map.of("owner", "platform", "env", "prod"));
+                REGION, tags());
 
-        assertRefusedWritesLeaveTags(group.getArn(), Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(group.getArn());
     }
 
     @Test
     void aRefusedWriteLeavesAReplicationGroupsStoredTags() {
         ReplicationGroup group = service.createReplicationGroup("tag-rg", "tags", AuthMode.PASSWORD, null, REGION);
-        service.addTagsToResource(group.getArn(), Map.of("owner", "platform", "env", "prod"), REGION);
+        service.addTagsToResource(group.getArn(), tags(), REGION);
 
-        assertRefusedWritesLeaveTags(group.getArn(), Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(group.getArn());
     }
 
     @Test
     void aRefusedWriteLeavesACacheClustersStoredTags() {
         CacheCluster cluster = service.createCacheCluster(new ElastiCacheService.CreateCacheClusterRequest(
                 "tag-cc", "redis", null, null, 1, null, AuthMode.NO_AUTH, null, null, null,
-                null, null, null, null, null, null, null, null, REGION, Map.of("owner", "platform", "env", "prod")));
+                null, null, null, null, null, null, null, null, REGION, tags()));
 
-        assertRefusedWritesLeaveTags(cluster.getArn(), Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(cluster.getArn());
     }
 
     @Test
     void aRefusedWriteLeavesAParameterGroupsStoredTags() {
-        service.createCacheParameterGroup("tag-pg", "redis7", "tags", Map.of("owner", "platform", "env", "prod"));
+        service.createCacheParameterGroup("tag-pg", "redis7", "tags", tags());
         String arn = "arn:aws:elasticache:" + REGION + ":000000000000:"
                 + ElastiCacheResourceType.PARAMETER_GROUP.prefix() + "tag-pg";
 
-        assertRefusedWritesLeaveTags(arn, Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(arn);
     }
 
     @Test
     void aRefusedWriteLeavesASnapshotsStoredTags() {
         service.createReplicationGroup("source", "snapshot source", AuthMode.PASSWORD, null, REGION);
         ElastiCacheSnapshot snapshot = service.createSnapshot("tag-snap", "source", null);
-        service.addTagsToResource(snapshot.getArn(), Map.of("owner", "platform", "env", "prod"), REGION);
+        service.addTagsToResource(snapshot.getArn(), tags(), REGION);
 
-        assertRefusedWritesLeaveTags(snapshot.getArn(), Map.of("owner", "platform", "env", "prod"));
+        assertRefusedWritesLeave(snapshot.getArn());
     }
 
-    /**
-     * A refused TagResource and a refused RemoveTagsFromResource leave the tags the store holds, which the next
-     * authorization reads, and a later write starts from them. The no-op write that reads them back is the service's own
-     * view of the stored resource.
-     */
-    private void assertRefusedWritesLeaveTags(String arn, Map<String, String> stored) {
-        refuse.set(true);
-        assertThrows(IllegalStateException.class,
-                () -> service.addTagsToResource(arn, Map.of("env", "dev", "extra", "x"), REGION));
-        assertThrows(IllegalStateException.class,
-                () -> service.removeTagsFromResource(arn, List.of("owner", "env"), REGION));
-        refuse.set(false);
-
-        assertEquals(stored, service.addTagsToResource(arn, Map.of(), REGION));
-        assertEquals(Map.of("env", "prod"), service.removeTagsFromResource(arn, List.of("owner"), REGION));
+    /** The no-op write that reads the tags back is the service's own view of the stored resource. */
+    private void assertRefusedWritesLeave(String arn) {
+        assertRefusedWritesLeaveTags(refuse::set, tags -> service.addTagsToResource(arn, tags, REGION),
+                keys -> service.removeTagsFromResource(arn, keys, REGION), () -> {
+                    boolean refusing = refuse.getAndSet(false);
+                    try {
+                        return service.addTagsToResource(arn, Map.of(), REGION);
+                    } finally {
+                        refuse.set(refusing);
+                    }
+                });
     }
 }

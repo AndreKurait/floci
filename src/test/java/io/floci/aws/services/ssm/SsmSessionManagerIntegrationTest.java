@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
@@ -18,8 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.InvalidDocumentException;
@@ -390,9 +389,8 @@ class SsmSessionManagerIntegrationTest {
         URI base = URI.create(started.streamUrl().substring(0, started.streamUrl().indexOf('?')));
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "ssm-presign-", "open", """
                 {"Statement":{"Effect":"Allow","Action":"ssmmessages:OpenDataChannel","Resource":"*"}}
-                """); StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
+                """); StsClient sts = AwsTestClients.create(
+                        StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
             Credentials session = sts.getSessionToken().credentials();
             URI presigned = AwsRequestSigner.signedAs(session.accessKeyId(), session.secretAccessKey(), "ssmmessages")
                     .presignedUri("GET", base, Map.of("role", "publish_subscribe",
@@ -441,9 +439,7 @@ class SsmSessionManagerIntegrationTest {
     }
 
     private SsmClient client(String accessKey, String secret) {
-        return SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secret)))
-                .build();
+        return AwsTestClients.create(SsmClient.builder(), accessKey, secret, Region.US_EAST_1);
     }
 
     private void attachAgent(String sessionId, Receiver agent) throws Exception {

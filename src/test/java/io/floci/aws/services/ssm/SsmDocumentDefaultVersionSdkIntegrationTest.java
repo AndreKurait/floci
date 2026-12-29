@@ -1,14 +1,11 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.DocumentDescription;
@@ -16,7 +13,6 @@ import software.amazon.awssdk.services.ssm.model.GetDocumentResponse;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.UpdateDocumentDefaultVersionResponse;
 
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
@@ -165,12 +161,6 @@ class SsmDocumentDefaultVersionSdkIntegrationTest {
     }
 
     private static SsmClient client(String region) {
-        return SsmClient.builder()
-                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("830011110004", "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .build();
+        return AwsTestClients.create(SsmClient.builder(), "830011110004", Region.of(region));
     }
 }

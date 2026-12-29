@@ -5,15 +5,11 @@ import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
 import io.floci.aws.services.guardduty.model.MemberAccount;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.RefusingStore;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -26,32 +22,14 @@ class GuardDutyTagCommitTest {
 
     @Test
     void aRefusedDetectorTagOrUntagWriteLeavesTheTagsIamReads() throws Exception {
-        AtomicBoolean refuse = new AtomicBoolean();
-        InMemoryStorage<String, Detector> detectors = new InMemoryStorage<>() {
-            @Override
-            public synchronized void put(String key, Detector value) {
-                if (refuse.get()) {
-                    throw new IllegalStateException("the detector store refused the write");
-                }
-                super.put(key, value);
-            }
-        };
+        RefusingStore<Detector> detectors = new RefusingStore<>();
         GuardDutyService service = new GuardDutyService(detectors, new InMemoryStorage<String, AdminAccount>(),
                 new InMemoryStorage<String, MemberAccount>(), mock(IamService.class));
         Detector detector = service.createDetector(REGION, ACCOUNT, JacksonConfig.jsonMapper().readTree(
                 "{\"enable\":false,\"tags\":{\"owner\":\"platform\",\"env\":\"prod\"}}"));
         String arn = "arn:aws:guardduty:" + REGION + ":" + ACCOUNT + ":detector/" + detector.getId();
-        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
-        assertEquals(tags, service.storedTags(arn));
-        refuse.set(true);
 
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags, service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-        assertEquals(tags, service.storedTags(arn));
-
-        refuse.set(false);
-        service.untagResource(arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(detectors::refuse, tags -> service.tagResource(arn, tags),
+                keys -> service.untagResource(arn, keys), () -> service.storedTags(arn));
     }
 }

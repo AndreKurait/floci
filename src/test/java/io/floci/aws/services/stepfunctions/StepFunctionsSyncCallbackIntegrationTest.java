@@ -1,18 +1,15 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
@@ -23,7 +20,6 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -41,11 +37,6 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestProfile(SignedIamEnforcementProfile.class)
 class StepFunctionsSyncCallbackIntegrationTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final StaticCredentialsProvider CREDENTIALS = StaticCredentialsProvider.create(
-            AwsBasicCredentials.create("test", "test"));
-
-    @TestHTTPResource
-    URI endpoint;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -55,14 +46,11 @@ class StepFunctionsSyncCallbackIntegrationTest {
     void synchronousExpressCallbackReturnsATerminalResultWithoutPersistingExecution(String region, boolean success)
             throws Exception {
         String name = "sync-callback-" + UUID.randomUUID();
-        SfnClient states = SfnClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .overrideConfiguration(config -> config.putAdvancedOption(
-                        SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true))
-                .credentialsProvider(CREDENTIALS).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-        SqsClient queues = SqsClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(CREDENTIALS).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(CREDENTIALS).httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        SfnClient states = AwsTestClients.create(
+                SfnClient.builder().overrideConfiguration(config -> config.putAdvancedOption(
+                        SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true)), "test", Region.of(region));
+        SqsClient queues = AwsTestClients.create(SqsClient.builder(), "test", Region.of(region));
+        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.of(region));
         cleanup.register(states::close);
         cleanup.register(queues::close);
         cleanup.register(iam::close);

@@ -1,17 +1,14 @@
 package io.floci.aws.services.iam;
 
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.EntityAlreadyExistsException;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 
-import java.net.URI;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,9 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class IamAccountAliasOwnershipIntegrationTest {
     private static final String FIRST = "841304211001";
     private static final String SECOND = "841304211002";
-
-    @TestHTTPResource
-    URI endpoint;
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
@@ -61,10 +55,7 @@ class IamAccountAliasOwnershipIntegrationTest {
     }
 
     private IamClient client(String accountId, String region) {
-        return IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create(accountId, "test")))
-                .build();
+        return AwsTestClients.create(IamClient.builder(), accountId, Region.of(region));
     }
 
     private static void removeAlias(IamClient client) {

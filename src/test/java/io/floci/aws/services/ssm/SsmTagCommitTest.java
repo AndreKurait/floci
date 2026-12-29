@@ -5,6 +5,7 @@ import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
+import io.floci.aws.testing.RefusingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,11 +14,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.assertWritesReplaceTheMap;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 
 /**
  * Tags are an authorization input: a refused store write must leave every reader the tags the store holds, for a
@@ -27,49 +27,26 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SsmTagCommitTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final Map<String, String> SEED = Map.of("env", "prod", "team", "blue");
     private static final String PARAMETER = "/app/tagged";
     private static final String DOCUMENT = "tagged-doc";
     private static final String ASSOCIATION = "assoc-tagged";
 
     enum Kind { PARAMETER, DOCUMENT, DOCUMENT_LEGACY_PATH, ASSOCIATION }
 
-    private final AtomicBoolean refuse = new AtomicBoolean();
-    private Refusing<Parameter> parameters;
+    private final RefusingStore<Parameter> parameters = new RefusingStore<>();
+    private final RefusingStore<SsmDocument> documents = new RefusingStore<>();
+    private final RefusingStore<SsmAssociation> associations = new RefusingStore<>();
     private SsmService service;
-
-    private final class Refusing<V> extends InMemoryStorage<String, V> {
-        @Override
-        public synchronized void put(String key, V value) {
-            refuseWhenAsked();
-            super.put(key, value);
-        }
-
-        @Override
-        public synchronized void putAllAtomically(Map<String, V> entries) {
-            refuseWhenAsked();
-            super.putAllAtomically(entries);
-        }
-
-        private void refuseWhenAsked() {
-            if (refuse.get()) {
-                throw new IllegalStateException("the store refused the write");
-            }
-        }
-    }
 
     @BeforeEach
     void setUp() {
-        parameters = new Refusing<>();
-        Refusing<SsmDocument> documents = new Refusing<>();
-        Refusing<SsmAssociation> associations = new Refusing<>();
         service = new SsmService(parameters, new InMemoryStorage<>(), new InMemoryStorage<>(), documents,
                 new InMemoryStorage<>(), associations, 5, new RegionResolver(REGION, ACCOUNT));
-        service.putParameter(PARAMETER, "v", "String", null, false, SEED, REGION);
-        service.createDocument(DOCUMENT, "{}", "Command", SEED, REGION);
+        service.putParameter(PARAMETER, "v", "String", null, false, tags(), REGION);
+        service.createDocument(DOCUMENT, "{}", "Command", tags(), REGION);
         SsmAssociation association = new SsmAssociation();
         association.setAssociationId(ASSOCIATION);
-        association.setTags(SEED);
+        association.setTags(tags());
         associations.put(REGION + "::" + ASSOCIATION, association);
     }
 
@@ -111,61 +88,15 @@ class SsmTagCommitTest {
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void aRefusedTagWriteLeavesTheNextAuthorizationTheTagsTheStoreHolds(Kind kind) {
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class, () -> tag(kind, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(SEED, new LinkedHashMap<>(listed(kind)));
-        assertEquals(SEED, service.storedTags(arn(kind)));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void aRefusedUntagLeavesTheTagInPlaceForTheNextAuthorization(Kind kind) {
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class, () -> untag(kind, List.of("env", "team")));
-
-        assertEquals(SEED, new LinkedHashMap<>(listed(kind)));
-        assertEquals(SEED, service.storedTags(arn(kind)));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void aWriteAfterARefusedOneStartsFromTheTagsTheStoreHolds(Kind kind) {
-        refuse.set(true);
-        assertThrows(IllegalStateException.class, () -> tag(kind, Map.of("env", "dev")));
-        assertThrows(IllegalStateException.class, () -> untag(kind, List.of("team")));
-        refuse.set(false);
-
-        tag(kind, Map.of("owner", "ops"));
-
-        Map<String, String> expected = Map.of("env", "prod", "team", "blue", "owner", "ops");
-        assertEquals(expected, new LinkedHashMap<>(listed(kind)));
-        assertEquals(expected, service.storedTags(arn(kind)));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void aSuccessfulWriteIsSeenByTheNextAuthorization(Kind kind) {
-        tag(kind, Map.of("env", "dev"));
-        untag(kind, List.of("team"));
-
-        assertEquals(Map.of("env", "dev"), service.storedTags(arn(kind)));
+    void aRefusedTagWriteLeavesTheTagsTheStoreHolds(Kind kind) {
+        assertRefusedWritesLeaveTags(refuse -> List.of(parameters, documents, associations)
+                        .forEach(store -> store.refuse(refuse)), tags -> tag(kind, tags), keys -> untag(kind, keys),
+                () -> service.storedTags(arn(kind)), () -> new LinkedHashMap<>(listed(kind)));
     }
 
     @Test
-    void aParametersTagMapAReaderTookIsNotChangedByALaterWrite() {
-        Map<String, String> before = parameters.scan(key -> true).getFirst().getTags();
-
-        service.addTagsToResource("Parameter", PARAMETER, Map.of("env", "dev"), REGION);
-        Map<String, String> middle = parameters.scan(key -> true).getFirst().getTags();
-        service.removeTagsFromResource("Parameter", PARAMETER, List.of("team"), REGION);
-
-        assertEquals(SEED, before);
-        assertEquals(Map.of("env", "dev", "team", "blue"), middle);
-        assertNotSame(before, middle);
-        assertThrows(UnsupportedOperationException.class, () -> middle.put("late", "write"));
+    void aWriteReplacesTheMapOfAParameterWhole() {
+        assertWritesReplaceTheMap(() -> parameters.scan(key -> true).getFirst().getTags(),
+                tags -> tag(Kind.PARAMETER, tags), keys -> untag(Kind.PARAMETER, keys));
     }
 }

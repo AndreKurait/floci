@@ -1,6 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
@@ -9,10 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
@@ -293,16 +291,12 @@ class StepFunctionsTestStateSdkIntegrationTest {
     }
 
     static SfnClient states(URI endpoint, String accessKey, String secret, String region) {
-        return SfnClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .overrideConfiguration(config -> config.putAdvancedOption(
-                        SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secret)))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(SfnClient.builder().overrideConfiguration(config -> config.putAdvancedOption(
+                        SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true)),
+                accessKey, secret, Region.of(region));
     }
 
     static IamClient iam(URI endpoint, String accessKey, String secret, String region) {
-        return IamClient.builder().endpointOverride(endpoint).region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secret)))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+        return AwsTestClients.create(IamClient.builder(), accessKey, secret, Region.of(region));
     }
 }

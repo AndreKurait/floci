@@ -12,19 +12,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AllowingAuthorizers.allowing;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -62,83 +60,11 @@ class BackupTagCommitTest {
     }
 
     @Test
-    void aRefusedVaultTagWriteLeavesTheStoredTags() {
-        String arn = service.createBackupVault("tagged", null, null, tags(), REGION).getBackupVaultArn();
-        refuseVaultWrites();
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(tags(), service.listTags(arn));
-    }
-
-    @Test
-    void aRefusedVaultUntagLeavesTheTagInPlaceForTheNextAuthorization() {
-        String arn = service.createBackupVault("tagged", null, null, tags(), REGION).getBackupVaultArn();
-        refuseVaultWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-
-        assertEquals(tags(), service.listTags(arn));
-    }
-
-    @Test
-    void aVaultWriteAfterARefusedOneStartsFromTheStoredTags() {
-        String arn = service.createBackupVault("tagged", null, null, tags(), REGION).getBackupVaultArn();
-        refuseVaultWrites();
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        doCallRealMethod().when(vaults).put(any(), any());
-
-        service.untagResource(arn, List.of("owner"));
-
-        assertEquals(Map.of("env", "prod"), service.listTags(arn));
-    }
-
-    @Test
-    void aRefusedPlanTagWriteLeavesTheStoredTags() {
-        String arn = service.createBackupPlan("tagged", List.of(), null, tags(), REGION).getBackupPlanArn();
-        refusePlanWrites();
-
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(arn, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(tags(), service.listTags(arn));
-    }
-
-    @Test
-    void aRefusedPlanUntagLeavesTheTagInPlaceForTheNextAuthorization() {
-        String arn = service.createBackupPlan("tagged", List.of(), null, tags(), REGION).getBackupPlanArn();
-        refusePlanWrites();
-
-        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("owner", "env")));
-
-        assertEquals(tags(), service.listTags(arn));
-    }
-
-    @Test
-    void aPlanWriteAfterARefusedOneStartsFromTheStoredTags() {
-        String arn = service.createBackupPlan("tagged", List.of(), null, tags(), REGION).getBackupPlanArn();
-        refusePlanWrites();
-        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("env", "dev")));
-        doCallRealMethod().when(plans).put(any(), any());
-
-        service.untagResource(arn, List.of("owner"));
-
-        assertEquals(Map.of("env", "prod"), service.listTags(arn));
-    }
-
-    private void refuseVaultWrites() {
-        doThrow(new IllegalStateException("the vault store refused the write")).when(vaults).put(any(), any());
-    }
-
-    private void refusePlanWrites() {
-        doThrow(new IllegalStateException("the plan store refused the write")).when(plans).put(any(), any());
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
+    void aRefusedTagWriteLeavesTheStoredTagsOfAVaultAndOfAPlan() {
+        String vault = service.createBackupVault("tagged", null, null, tags(), REGION).getBackupVaultArn();
+        String plan = service.createBackupPlan("tagged", List.of(), null, tags(), REGION).getBackupPlanArn();
+        Map.of(vault, refusals(vaults), plan, refusals(plans)).forEach((arn, refuse) ->
+                assertRefusedWritesLeaveTags(refuse, tags -> service.tagResource(arn, tags),
+                        keys -> service.untagResource(arn, keys), () -> service.listTags(arn)));
     }
 }

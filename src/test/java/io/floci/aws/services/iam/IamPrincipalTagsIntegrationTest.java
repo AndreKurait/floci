@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -52,9 +53,8 @@ class IamPrincipalTagsIntegrationTest {
                 + "{\"Effect\":\"Deny\",\"Action\":\"ssm:DescribeParameters\",\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/blocked\":\"yes\"}}}]}";
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "principal-tag-session-", "list", policy);
-             StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(
-                             AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build();
+             StsClient sts = AwsTestClients.create(
+                     StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1);
              IamClient root = client(AwsBasicCredentials.create("test", "test"))) {
             Credentials session = sts.getSessionToken().credentials();
             try (SsmClient caller = SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)

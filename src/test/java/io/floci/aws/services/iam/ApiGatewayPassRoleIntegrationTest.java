@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -157,9 +158,8 @@ class ApiGatewayPassRoleIntegrationTest {
 
     @Test
     void issuedRoleSessionPolicyMustAllowPassingTheIntegrationRole() {
-        try (Fixture f = new Fixture(); StsClient sts = StsClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).credentialsProvider(StaticCredentialsProvider.create(
-                        AwsBasicCredentials.create("test", "test"))).build()) {
+        try (Fixture f = new Fixture(); StsClient sts = AwsTestClients.create(
+                StsClient.builder(), "test", Region.US_EAST_1)) {
             String api = f.rest.createRestApi(b -> b.name(f.name)).id();
             cleanup.register(() -> {
                 try (ApiGatewayClient admin = f.adminRest()) {
@@ -170,9 +170,7 @@ class ApiGatewayPassRoleIntegrationTest {
             f.rest.putMethod(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").authorizationType("NONE"));
             String callerName = f.name + "-caller";
             cleanup.register(() -> {
-                try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                        .build()) {
+                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
                     admin.deleteRolePolicy(b -> b.roleName(callerName).policyName("access"));
                     admin.deleteRole(b -> b.roleName(callerName));
                 }
@@ -739,9 +737,7 @@ class ApiGatewayPassRoleIntegrationTest {
     void rejectedFixtureRoleCreationDoesNotDeleteAnExistingRole() {
         UUID fixed = UUID.fromString("4a832f42-0101-4a01-8101-000000000001");
         String name = "apigw-passrole-" + fixed.toString().substring(0, 8);
-        try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
+        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
             String arn = admin.createRole(b -> b.roleName(name).assumeRolePolicyDocument(
                     "{\"Version\":\"2012-10-17\",\"Statement\":[]}")).role().arn();
             try {
@@ -766,9 +762,7 @@ class ApiGatewayPassRoleIntegrationTest {
             name = fixture.name;
         }
         drainFixtureCleanup();
-        try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build()) {
+        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
             assertEquals(404, assertThrows(IamException.class,
                     () -> admin.getRole(b -> b.roleName(name))).statusCode());
         }
@@ -782,8 +776,7 @@ class ApiGatewayPassRoleIntegrationTest {
 
     private final class Fixture implements AutoCloseable {
         private final String name;
-        private final IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
+        private final IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
         private final ApiGatewayClient rest;
         private final ApiGatewayV2Client v2;
         private final String role;
@@ -799,17 +792,13 @@ class ApiGatewayPassRoleIntegrationTest {
                             + "\"Principal\":{\"Service\":\"apigateway.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"))
                     .role().arn();
             cleanup.register(() -> {
-                try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                        .build()) {
+                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
                     admin.deleteRole(b -> b.roleName(name));
                 }
             });
             iam.createUser(b -> b.userName(name));
             cleanup.register(() -> {
-                try (IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                        .build()) {
+                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
                     admin.deleteUserPolicy(b -> b.userName(name).policyName("access"));
                     for (String keyId : admin.listAccessKeys(b -> b.userName(name)).accessKeyMetadata().stream()
                             .map(key -> key.accessKeyId()).toList()) {

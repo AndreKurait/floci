@@ -10,12 +10,14 @@ import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -247,26 +249,25 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         EmulatorConfig config = config(true);
         SecurityGroupFirewallManager manager = manager(config);
         register(manager, config, primary(), "helper-0");
-        IpPermission added = new IpPermission();
-        added.setIpProtocol("-1");
-        added.setPrefixListIds(List.of(new PrefixListId("pl-0new", null)));
         AtomicReference<Thread> opening = new AtomicReference<>();
+        CountDownLatch writing = new CountDownLatch(1);
+        beforeInstall = (helper, script) -> writing.countDown();
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
             Future<?> opened;
-            Future<?> changed;
             synchronized (manager) {
                 opened = workers.submit(() -> {
                     opening.set(Thread.currentThread());
                     manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
                 });
                 awaitBlockedOrDone(opening, opened);
-                customerGroup.setIpPermissions(List.of(added));
+                customerGroup.setIpPermissions(List.of(fromPrefixList()));
                 assertTrue(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
-                changed = workers.submit(() -> manager.refreshRules(CUSTOMER, REGION, Set.of("sg-0customer"),
-                        () -> new SecurityGroupFirewallManager.Rules(Map.of("sg-0customer", customerGroup),
-                                Map.of("pl-0new", List.of("203.0.113.0/24")))));
             }
+            // The device has the monitor before the change asks for it. The next test has the other order.
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            Future<?> changed = workers.submit(() -> manager.refreshRules(CUSTOMER, REGION, Set.of("sg-0customer"),
+                    this::changedRules));
             opened.get(5, TimeUnit.SECONDS);
             changed.get(5, TimeUnit.SECONDS);
         } finally {
@@ -278,6 +279,55 @@ class SecurityGroupFirewallHotAttachTest extends SecurityGroupFirewallPeerFixtur
         assertEquals(List.of(), violations);
         manager.detachDevice("eni-0primary", "eni-0attached");
         assertFalse(manager.enforcesAny(CUSTOMER, REGION, Set.of("sg-0customer")));
+    }
+
+    /** The refresh of the change ends before the device is let in, so it does not find the device. */
+    @Test
+    void aDeviceThatWaitedEnforcesTheRangesOfAPrefixListItsRulesNameByThen() throws Exception {
+        EmulatorConfig config = config(true);
+        SecurityGroupFirewallManager manager = manager(config);
+        Ec2Service ec2 = mock(Ec2Service.class);
+        when(ec2.policyPrefixLists(CUSTOMER, REGION, List.of(customerGroup)))
+                .thenAnswer(invocation -> changedRules().prefixLists());
+        @SuppressWarnings("unchecked")
+        Instance<Ec2Service> reference = mock(Instance.class);
+        when(reference.get()).thenReturn(ec2);
+        manager.ec2 = reference;
+        register(manager, config, primary(), "helper-0");
+        AtomicReference<Thread> opening = new AtomicReference<>();
+        ExecutorService workers = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> opened;
+            synchronized (manager) {
+                opened = workers.submit(() -> {
+                    opening.set(Thread.currentThread());
+                    manager.attachDevice("eni-0primary", attached("vpc-0customer"), "eth2", Map.of());
+                });
+                awaitBlockedOrDone(opening, opened);
+                customerGroup.setIpPermissions(List.of(fromPrefixList()));
+                manager.refreshRulesAlone(CUSTOMER, REGION, Set.of("sg-0customer"), this::changedRules);
+                assertFalse(opened.isDone());
+            }
+            opened.get(5, TimeUnit.SECONDS);
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        assertTrue(installed.get("helper-0").contains("203.0.113.0/24"), installed.get("helper-0"));
+        assertEquals(List.of(), violations);
+    }
+
+    private static IpPermission fromPrefixList() {
+        IpPermission added = new IpPermission();
+        added.setIpProtocol("-1");
+        added.setPrefixListIds(List.of(new PrefixListId("pl-0new", null)));
+        return added;
+    }
+
+    private SecurityGroupFirewallManager.Rules changedRules() {
+        return new SecurityGroupFirewallManager.Rules(Map.of("sg-0customer", customerGroup),
+                Map.of("pl-0new", List.of("203.0.113.0/24")));
     }
 
     /** Catches: a deleted group of an attached interface that keeps the change from every other namespace. */

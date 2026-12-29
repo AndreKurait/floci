@@ -1,5 +1,9 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.StorageException;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalFormat;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,12 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,14 +42,15 @@ class WalStorageWriteFailureTest {
     @TempDir
     Path directory;
 
-    enum Mutation { PUT, PUT_ALL, DELETE }
+    /** The writes that fail loudly; a delete is best effort (see the delete tests below). */
+    enum Mutation { PUT, PUT_ALL }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void aMissingWriterRejectsMutations(Mutation mutation) {
         WalStorage<String, String> store = store();
         try {
-            assertThrows(IllegalStateException.class, () -> mutate(store, mutation));
+            assertThrows(StorageException.class, () -> mutate(store, mutation));
             assertTrue(store.keys().isEmpty());
         } finally {
             store.shutdown();
@@ -54,7 +58,7 @@ class WalStorageWriteFailureTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void aWriterFlushFailureDoesNotPublishTheMutation(Mutation mutation) throws Exception {
         WalStorage<String, String> store = store();
         store.load();
@@ -74,7 +78,7 @@ class WalStorageWriteFailureTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void anUnwritableLogDoesNotPublishAndCanBeRetried(Mutation mutation) throws IOException {
         WalStorage<String, String> store = store();
         store.load();
@@ -92,19 +96,15 @@ class WalStorageWriteFailureTest {
                 Files.move(savedLog, log);
             }
             mutate(store, mutation);
-            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
+            assertEquals("new", replayed.get("keep"));
         } finally {
             store.shutdown();
         }
     }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void aClosedWriterDoesNotPublishAndCanBeRetried(Mutation mutation) throws Exception {
         WalStorage<String, String> store = store();
         store.load();
@@ -115,12 +115,8 @@ class WalStorageWriteFailureTest {
             assertThrows(UncheckedIOException.class, () -> mutate(store, mutation));
             assertOldValue(store);
             mutate(store, mutation);
-            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
+            assertEquals("new", replayed.get("keep"));
         } finally {
             store.shutdown();
         }
@@ -146,11 +142,8 @@ class WalStorageWriteFailureTest {
             UncheckedIOException failure = assertThrows(UncheckedIOException.class, () -> store.put("keep", "new"));
             assertEquals(1, failure.getCause().getSuppressed().length);
             assertOldValue(store);
-            assertThrows(IllegalStateException.class, () -> store.put("later", "unsafe"));
-            UncheckedIOException flushFailure = assertThrows(UncheckedIOException.class, store::flushOrThrow);
-            assertNotNull(flushFailure.getCause());
+            assertThrows(StorageException.class, () -> store.put("later", "unsafe"));
             store.flush();
-            assertThrows(UncheckedIOException.class, store::flushOrThrow);
             assertTrue(Files.notExists(directory.resolve("snapshot.json")));
             assertArrayEquals(committedLog, Files.readAllBytes(retained));
         } finally {
@@ -179,9 +172,7 @@ class WalStorageWriteFailureTest {
             UncheckedIOException failure = assertThrows(UncheckedIOException.class, () -> store.put("keep", "new"));
             assertSame(original, failure.getCause());
             assertOldValue(store);
-            assertThrows(IllegalStateException.class, () -> store.put("later", "unsafe"));
-            UncheckedIOException flushFailure = assertThrows(UncheckedIOException.class, store::flushOrThrow);
-            assertNotNull(flushFailure.getCause());
+            assertThrows(StorageException.class, () -> store.put("later", "unsafe"));
         } finally {
             store.shutdown();
         }
@@ -190,7 +181,7 @@ class WalStorageWriteFailureTest {
     @Test
     void anUnserializableValueIsNotPublished() {
         WalStorage<String, Object> store = new WalStorage<>(directory.resolve("snapshot.json"),
-                directory.resolve("data.wal"), new TypeReference<>() {}, Long.MAX_VALUE);
+                directory.resolve("data.wal"), new TypeReference<>() {}, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         store.load();
         try {
             assertThrows(UncheckedIOException.class, () -> store.put("bad", new BrokenValue()));
@@ -203,7 +194,7 @@ class WalStorageWriteFailureTest {
     @Test
     void anUnserializableBatchPublishesNoneOfItsValues() {
         WalStorage<String, Object> store = new WalStorage<>(directory.resolve("snapshot.json"),
-                directory.resolve("data.wal"), new TypeReference<>() {}, Long.MAX_VALUE);
+                directory.resolve("data.wal"), new TypeReference<>() {}, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         store.load();
         try {
             store.put("keep", "old");
@@ -226,6 +217,8 @@ class WalStorageWriteFailureTest {
             store.delete("a");
             List<Integer> operations = new ArrayList<>();
             try (DataInputStream input = new DataInputStream(Files.newInputStream(directory.resolve("data.wal")))) {
+                // floci-core's version 1 header comes first; the records after it keep their layout.
+                assertArrayEquals(WalFormat.header(), input.readNBytes(WalFormat.HEADER_LENGTH));
                 while (input.available() > 0) {
                     int operation = input.readUnsignedByte();
                     operations.add(operation);
@@ -237,20 +230,20 @@ class WalStorageWriteFailureTest {
             }
             assertEquals(List.of(1, 1, 1, 2), operations);
             assertEquals(Map.of("b", "2", "c", "3"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), directory.resolve("data.wal"), STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), directory.resolve("data.wal"), STRINGS, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
     }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void aPartialBufferedWriteRollsBackAndAllowsARetry(Mutation mutation) throws Exception {
         assertBufferedFailureRollsBack(mutation, false);
     }
 
     @ParameterizedTest
-    @EnumSource(value = Mutation.class, names = {"PUT", "PUT_ALL"})
+    @EnumSource(Mutation.class)
     void aFlushFailureRollsBackAndAllowsARetry(Mutation mutation) throws Exception {
         assertBufferedFailureRollsBack(mutation, true);
     }
@@ -298,14 +291,10 @@ class WalStorageWriteFailureTest {
             assertOldValue(store);
             assertArrayEquals(committedLog, Files.readAllBytes(log));
             assertEquals(Map.of("keep", "old"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
             mutate(store, mutation);
-            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS);
-            if (mutation == Mutation.DELETE) {
-                assertTrue(replayed.isEmpty());
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
+            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR);
+            assertEquals("new", replayed.get("keep"));
         } finally {
             store.shutdown();
         }
@@ -323,11 +312,11 @@ class WalStorageWriteFailureTest {
             assertDoesNotThrow(() -> store.delete("revoked"));
             assertTrue(store.get("revoked").isEmpty());
             assertEquals(Map.of("revoked", "credential"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
 
             store.put("other", "value");
             assertEquals(Map.of("other", "value"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
@@ -377,11 +366,11 @@ class WalStorageWriteFailureTest {
             assertTrue(store.get("revoked").isEmpty());
             assertArrayEquals(committedLog, Files.readAllBytes(log));
             assertEquals(Map.of("revoked", "credential"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
 
             store.put("other", "value");
             assertEquals(Map.of("other", "value"),
-                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS));
+                    WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
@@ -397,280 +386,101 @@ class WalStorageWriteFailureTest {
             currentWriter(store).close();
             store.delete("revoked");
             store.flush();
-            assertTrue(WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS).isEmpty());
+            assertTrue(WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS,
+                    WalDialect.AWS_CBOR).isEmpty());
         } finally {
             store.shutdown();
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(AtomicMutation.class)
-    void aPendingRemovalPrecedesEveryAtomicMutation(AtomicMutation mutation) throws Exception {
+    @Test
+    void aMissingWriterStillRetiresTheEntryAndTheNextWriteLogsItsRemoval() {
         WalStorage<String, String> store = store();
-        store.load();
         try {
-            store.putAll(Map.of("revoked", "credential", "keep", "old"));
-            currentWriter(store).close();
-            store.delete("revoked");
-            mutateAtomically(store, mutation);
-            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"),
-                    directory.resolve("data.wal"), STRINGS);
+            assertDoesNotThrow(() -> store.delete("revoked"));
             assertTrue(store.get("revoked").isEmpty());
-            assertTrue(!replayed.containsKey("revoked"));
-            if (mutation == AtomicMutation.DELETE_ALL) {
-                assertTrue(replayed.isEmpty());
-            } else if (mutation == AtomicMutation.MIXED) {
-                assertEquals(Map.of("added", "value"), replayed);
-            } else {
-                assertEquals(Map.of("keep", "new", "added", "value"), replayed);
-            }
+            store.load();
+            store.put("other", "value");
+            assertEquals(Map.of("other", "value"), WalStorage.readContents(directory.resolve("snapshot.json"),
+                    directory.resolve("data.wal"), STRINGS, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
     }
 
     @Test
-    void aConditionalPersistLogsPendingRemovalsWithoutRestoringRevokedCredentials() throws Exception {
-        WalStorage<String, String> store = store();
-        store.load();
-        try {
-            String current = new String("retained");
-            store.putAll(Map.of("revoked", "credential", "keep", current));
-            currentWriter(store).close();
-            store.delete("revoked");
-            assertTrue(store.persistIfCurrent("keep", current));
-            assertEquals(Map.of("keep", current), WalStorage.readContents(directory.resolve("snapshot.json"),
-                    directory.resolve("data.wal"), STRINGS));
-        } finally {
-            store.shutdown();
-        }
-    }
-
-    @Test
-    void deletingAfterWorkersStopRetainsTheNativeClosedWriterFence() {
-        WalStorage<String, String> store = store();
-        store.load();
-        try {
-            store.put("keep", "old");
-            assertTrue(store.stopWorkers());
-            assertThrows(UncheckedIOException.class, () -> store.delete("keep"));
-            assertOldValue(store);
-        } finally {
-            store.shutdown();
-        }
-    }
-
-    @Test
-    void aFatalLogFailureStillRetiresCredentialsWithoutDiscardingTheRecoveryLog() throws Exception {
+    void aPersistentFlushFailureRetiresTheEntryAndKeepsTheUncertainWriterFenced() throws Exception {
         WalStorage<String, String> store = store();
         store.load();
         Path log = directory.resolve("data.wal");
-        Path retained = directory.resolve("retained.wal");
         try {
             store.put("revoked", "credential");
             byte[] committed = Files.readAllBytes(log);
             replaceWriter(store, new DataOutputStream(OutputStream.nullOutputStream()) {
                 @Override
-                public void write(byte[] bytes, int offset, int length) throws IOException {
-                    Files.move(log, retained);
-                    Files.createDirectory(log);
-                    throw new IOException("synthetic rollback path failure");
+                public void flush() throws IOException {
+                    throw new IOException("synthetic flush failure");
                 }
             });
             assertDoesNotThrow(() -> store.delete("revoked"));
             assertTrue(store.get("revoked").isEmpty());
-            assertThrows(IllegalStateException.class, () -> store.put("later", "unsafe"));
-            assertThrows(UncheckedIOException.class, store::flushOrThrow);
-            assertArrayEquals(committed, Files.readAllBytes(retained));
-            assertTrue(Files.notExists(directory.resolve("snapshot.json")));
-        } finally {
-            store.shutdown();
-        }
-    }
-
-    enum AtomicMutation { PUT_ALL, DELETE_ALL, MIXED }
-
-    @ParameterizedTest
-    @EnumSource(AtomicMutation.class)
-    void aFailedAtomicSyncRollsBackTheLogAndAllowsARetry(AtomicMutation mutation) throws IOException {
-        AtomicBoolean failNext = new AtomicBoolean();
-        WalStorage<String, String> store = new WalStorage<>(directory.resolve("snapshot.json"),
-                directory.resolve("data.wal"), STRINGS, Long.MAX_VALUE, channel -> {
-                    if (failNext.getAndSet(false)) {
-                        throw new IOException("synthetic sync failure");
-                    }
-                    channel.force(true);
-                });
-        store.load();
-        try {
-            store.put("keep", "old");
-            long committedLength = Files.size(directory.resolve("data.wal"));
-            failNext.set(true);
-            assertThrows(UncheckedIOException.class, () -> mutateAtomically(store, mutation));
-            assertOldValue(store);
-            assertEquals(committedLength, Files.size(directory.resolve("data.wal")));
-            assertEquals(Map.of("keep", "old"), WalStorage.readContents(directory.resolve("snapshot.json"),
-                    directory.resolve("data.wal"), STRINGS));
-            mutateAtomically(store, mutation);
-            Map<String, String> replayed = WalStorage.readContents(directory.resolve("snapshot.json"),
-                    directory.resolve("data.wal"), STRINGS);
-            if (mutation == AtomicMutation.DELETE_ALL) {
-                assertTrue(replayed.isEmpty());
-            } else if (mutation == AtomicMutation.MIXED) {
-                assertEquals(Map.of("added", "value"), replayed);
-            } else {
-                assertEquals("new", replayed.get("keep"));
-            }
-        } finally {
-            store.shutdown();
-        }
-    }
-
-    @Test
-    void aFailedRollbackRejectsLaterWritesAndPreservesTheRecoveryLog() throws IOException {
-        AtomicBoolean failSync = new AtomicBoolean();
-        WalStorage<String, String> store = new WalStorage<>(directory.resolve("snapshot.json"),
-                directory.resolve("data.wal"), STRINGS, Long.MAX_VALUE, channel -> {
-                    if (failSync.get()) {
-                        throw new IOException("synthetic disk failure during sync and rollback");
-                    }
-                    channel.force(true);
-                });
-        store.load();
-        try {
-            store.put("keep", "old");
-            byte[] committedLog = Files.readAllBytes(directory.resolve("data.wal"));
-            failSync.set(true);
-            UncheckedIOException failure = assertThrows(UncheckedIOException.class,
-                    () -> store.putAllAtomically(Map.of("keep", "new")));
-            assertEquals(1, failure.getCause().getSuppressed().length);
-            assertOldValue(store);
-            assertThrows(IllegalStateException.class, () -> store.put("later", "unsafe"));
-            UncheckedIOException flushFailure = assertThrows(UncheckedIOException.class, store::flushOrThrow);
-            assertNotNull(flushFailure.getCause());
+            assertEquals(Map.of("revoked", "credential"), WalStorage.readContents(directory.resolve("snapshot.json"),
+                    log, STRINGS, WalDialect.AWS_CBOR));
+            assertThrows(StorageException.class, () -> store.put("other", "unsafe"));
             store.flush();
-            assertThrows(UncheckedIOException.class, store::flushOrThrow);
-            assertArrayEquals(committedLog, Files.readAllBytes(directory.resolve("data.wal")));
-            assertTrue(Files.notExists(directory.resolve("snapshot.json")));
+            assertTrue(store.get("revoked").isEmpty());
+            assertTrue(store.get("other").isEmpty());
+            // The checkpoint recovers the removal: the uncertain log is kept beside the log, and what is
+            // read back from disk no longer has the entry.
+            try (Stream<Path> files = Files.list(directory)) {
+                List<Path> kept = files
+                        .filter(file -> file.getFileName().toString().startsWith("data.wal.recovery-")).toList();
+                assertEquals(1, kept.size());
+                assertArrayEquals(committed, Files.readAllBytes(kept.getFirst()));
+            }
+            assertEquals(Map.of(), WalStorage.readContents(directory.resolve("snapshot.json"), log, STRINGS,
+                    WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
         }
     }
 
     @Test
-    void ordinaryWritesReuseTheBufferedWriterWhileAtomicBatchesForceTheLog() throws Exception {
-        AtomicInteger syncs = new AtomicInteger();
-        WalStorage<String, String> store = new WalStorage<>(directory.resolve("snapshot.json"),
-                directory.resolve("data.wal"), STRINGS, Long.MAX_VALUE, channel -> {
-                    channel.force(true);
-                    syncs.incrementAndGet();
-                });
-        store.load();
-        try {
-            DataOutputStream writer = currentWriter(store);
-            store.put("keep", "old");
-            assertEquals(0, syncs.get());
-            store.putAll(Map.of("keep", "new", "added", "value"));
-            assertEquals(0, syncs.get());
-            store.delete("added");
-            assertEquals(0, syncs.get());
-            assertSame(writer, currentWriter(store));
-            store.putAllAtomically(Map.of("batch", "value"));
-            assertEquals(1, syncs.get());
-            store.deleteAllAtomically(Set.of("batch"));
-            assertEquals(2, syncs.get());
-        } finally {
-            store.shutdown();
-        }
-    }
-
-    @Test
-    void theJournalStaysUntilTheSnapshotOfACompactionIsOnTheDisk() throws IOException {
-        Path snapshot = directory.resolve("snapshot.json");
-        Path log = directory.resolve("data.wal");
-        AtomicBoolean failSync = new AtomicBoolean();
-        AtomicInteger syncs = new AtomicInteger();
+    void anUnwritableLogStillRetiresTheEntryAndRecoversAfterThePathIsRestored() throws IOException {
         WalStorage<String, String> store = store();
-        store.setFileSync(file -> {
-            if (failSync.get()) {
-                throw new IOException("synthetic sync failure");
-            }
-            assertTrue(Files.size(log) > 0, "the journal is still there when the snapshot is synced");
-            StoreFile.force(file);
-            syncs.incrementAndGet();
-        });
         store.load();
+        Path log = directory.resolve("data.wal");
+        Path saved = directory.resolve("retained.wal");
         try {
-            store.put("key", "old");
-            store.flushOrThrow();
-            assertEquals(1, syncs.get());
-            store.put("key", "new");
-            byte[] oldSnapshot = Files.readAllBytes(snapshot);
-            byte[] journal = Files.readAllBytes(log);
-            failSync.set(true);
-
-            assertThrows(UncheckedIOException.class, store::flushOrThrow);
-
-            assertArrayEquals(oldSnapshot, Files.readAllBytes(snapshot));
-            assertArrayEquals(journal, Files.readAllBytes(log));
-            failSync.set(false);
-            store.flushOrThrow();
-            assertEquals(0, Files.size(log));
-            assertEquals(Map.of("key", "new"), WalStorage.readContents(snapshot, log, STRINGS));
+            store.put("revoked", "credential");
+            byte[] committed = Files.readAllBytes(log);
+            Files.move(log, saved);
+            Files.createDirectory(log);
+            try {
+                assertDoesNotThrow(() -> store.delete("revoked"));
+                assertTrue(store.get("revoked").isEmpty());
+                assertArrayEquals(committed, Files.readAllBytes(saved));
+            } finally {
+                Files.delete(log);
+                Files.move(saved, log);
+            }
+            store.put("other", "value");
+            assertEquals(Map.of("other", "value"), WalStorage.readContents(directory.resolve("snapshot.json"),
+                    log, STRINGS, WalDialect.AWS_CBOR));
         } finally {
             store.shutdown();
-        }
-    }
-
-    @Test
-    void aClearLeavesAStoreWithNothingInItAlone() throws IOException {
-        Path snapshot = directory.resolve("snapshot.json");
-        AtomicInteger syncs = new AtomicInteger();
-        for (int start = 0; start < 2; start++) {
-            WalStorage<String, String> store = store();
-            store.setFileSync(file -> syncs.incrementAndGet());
-            store.load();
-            try {
-                syncs.set(0);
-                store.clear();
-                assertEquals(0, syncs.get(), "nothing to write");
-                assertEquals(start > 0, Files.exists(snapshot));
-
-                store.put("key", "value");
-                store.clear();
-                assertEquals(1, syncs.get());
-                assertEquals(Map.of(), WalStorage.readContents(snapshot, directory.resolve("data.wal"), STRINGS));
-                store.clear();
-                assertEquals(1, syncs.get());
-
-                store.put("key", "value");
-                store.delete("key");
-                store.clear();
-                assertEquals(0, Files.size(directory.resolve("data.wal")), "what was deleted is gone too");
-            } finally {
-                store.shutdown();
-            }
-        }
-    }
-
-    private void mutateAtomically(WalStorage<String, String> store, AtomicMutation mutation) {
-        switch (mutation) {
-            case PUT_ALL -> store.putAllAtomically(Map.of("keep", "new", "added", "value"));
-            case DELETE_ALL -> store.deleteAllAtomically(Set.of("keep"));
-            case MIXED -> store.applyAtomically(Map.of("keep", "new", "added", "value"), Set.of("keep"));
         }
     }
 
     private WalStorage<String, String> store() {
         return new WalStorage<>(directory.resolve("snapshot.json"), directory.resolve("data.wal"),
-                STRINGS, Long.MAX_VALUE);
+                STRINGS, Long.MAX_VALUE, WalDialect.AWS_CBOR);
     }
 
     private void mutate(WalStorage<String, String> store, Mutation mutation) {
         switch (mutation) {
             case PUT -> store.put("keep", "new");
             case PUT_ALL -> store.putAll(Map.of("keep", "new", "added", "value"));
-            case DELETE -> store.delete("keep");
         }
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
@@ -90,9 +91,8 @@ class AssumeRoleMfaIntegrationTest {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "assume-mfa-", "assume", identity);
              SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "assume-mfa-other-", "assume", identity);
              IamClient admin = admin(ACCOUNT); IamClient roleAdmin = admin(roleAccount);
-             StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
-                             user.accessKeyId(), user.secretAccessKey()))).build()) {
+             StsClient sts = AwsTestClients.create(
+                     StsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
             String condition = switch (scenario) {
                 case "trust", "foreign", "omitted-required" ->
                         ",\"Condition\":{\"Bool\":{\"aws:MultiFactorAuthPresent\":\"true\"}}";

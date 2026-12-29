@@ -12,11 +12,9 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -46,18 +44,9 @@ class DlmTagCommitTest {
         AccountAwareStorageBackend<LifecyclePolicy> store = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         DlmService service = new DlmService(store);
         String arn = service.createLifecyclePolicy(request(), REGION).getPolicyArn();
-        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
-        doThrow(new IllegalStateException("the store refused the write")).when(store).put(any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> service.tagResource(REGION, arn, Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags, service.storedTags(arn));
-        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, arn, List.of("owner", "env")));
-        assertEquals(tags, service.storedTags(arn));
-
-        doCallRealMethod().when(store).put(any(), any());
-        service.untagResource(REGION, arn, List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(arn));
+        assertRefusedWritesLeaveTags(refusals(store), tags -> service.tagResource(REGION, arn, tags),
+                keys -> service.untagResource(REGION, arn, keys), () -> service.storedTags(arn));
     }
 
     @Test

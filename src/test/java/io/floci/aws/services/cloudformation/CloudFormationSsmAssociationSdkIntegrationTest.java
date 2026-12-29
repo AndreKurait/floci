@@ -1,354 +1,242 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.AssociationDescription;
-import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.Target;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationSsmAssociationSdkIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String ACCOUNT = "840011110010";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-association", TestAccounts.randomId());
+    private final ObjectNode template = (ObjectNode) MAPPER.readTree("""
+            {"Conditions": {"UseInventoryTag": {"Fn::Equals": ["enabled", "enabled"]},
+               "OmitOptional": {"Fn::Equals": ["disabled", "enabled"]}},
+             "Resources": {
+               "Inventory": {"Type": "AWS::SSM::Document", "Properties": {
+                 "Name": {"Fn::Sub": "inventory-${AWS::StackName}"}, "DocumentType": "Command",
+                 "Content": {"schemaVersion": "2.2",
+                   "parameters": {"classification": {"type": "String", "default": ""}},
+                   "mainSteps": [{"action": "aws:softwareInventory", "name": "inventory",
+                     "inputs": {"applications": "Enabled"}}]}}},
+               "Registration": {"Type": "AWS::SSM::Association", "Properties": {
+                 "Name": {"Ref": "Inventory"}, "AssociationName": {"Fn::Sub": "${AWS::StackName}-inventory"},
+                 "ScheduleExpression": "rate(12 hours)", "Parameters": {"classification": [{"Ref": "AWS::Region"}]},
+                 "Targets": [{"Fn::If": ["UseInventoryTag",
+                   {"Key": "tag:InventoryTarget", "Values": [{"Ref": "AWS::StackName"}]},
+                   {"Key": "tag:aws:cloudformation:stack-name", "Values": [{"Ref": "AWS::StackName"}]}]}]}}},
+             "Outputs": {"AssociationRef": {"Value": {"Ref": "Registration"}},
+               "AssociationAttribute": {"Value": {"Fn::GetAtt": ["Registration", "AssociationId"]}},
+               "DocumentName": {"Value": {"Ref": "Inventory"}}}}""");
+    private final ObjectNode resources = template.withObject("/Resources");
+    private final ObjectNode properties = resources.withObject("/Registration/Properties");
 
     @ParameterizedTest
     @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
-    void stackCreatesRealAssociationFromDocumentReferenceAndDeletesBackingState(String region) throws Exception {
-        try (Scenario scenario = new Scenario(region)) {
-            scenario.create("CREATE_COMPLETE");
-            String id = scenario.output("AssociationRef");
-            assertTrue(id.matches("[0-9a-f-]{36}"), "Ref must identify a real SSM association: " + id);
-            assertEquals(id, scenario.output("AssociationAttribute"));
-            assertEquals(id, scenario.cfn.describeStackResource(request -> request.stackName(scenario.stackName)
-                    .logicalResourceId("Registration")).stackResourceDetail().physicalResourceId());
-            String document = scenario.output("DocumentName");
-            AssociationDescription association = scenario.describe(id);
-            assertEquals(document, association.name());
-            assertEquals(scenario.stackName + "-inventory", association.associationName());
-            assertEquals("$DEFAULT", association.documentVersion());
-            assertEquals("rate(12 hours)", association.scheduleExpression());
-            assertEquals(Map.of("classification", List.of(region)), association.parameters());
-            assertEquals(List.of(Target.builder().key("tag:InventoryTarget").values(scenario.stackName).build()),
-                    association.targets());
-            assertEquals("Pending", association.status().nameAsString());
-            assertNull(association.lastExecutionDate());
-            scenario.delete();
-            assertMissingAssociation(scenario.ssm, id);
-            assertMissingDocument(scenario.ssm, document);
-        }
+    void stackCreatesRealAssociationFromDocumentReferenceAndDeletesBackingState(String region) {
+        stack.in(Region.of(region));
+        String id = create();
+        assertTrue(id.matches("[0-9a-f-]{36}"), "Ref must identify a real SSM association: " + id);
+        assertEquals(id, stack.output("AssociationAttribute"));
+        assertEquals(id, stack.resources(stack.name()).get("Registration"));
+        String document = stack.output("DocumentName");
+        AssociationDescription association = describe(id);
+        assertEquals(document, association.name());
+        assertEquals(stack.name() + "-inventory", association.associationName());
+        assertEquals("$DEFAULT", association.documentVersion());
+        assertEquals("rate(12 hours)", association.scheduleExpression());
+        assertEquals(Map.of("classification", List.of(region)), association.parameters());
+        assertEquals(List.of(inventoryTarget()), association.targets());
+        assertEquals("Pending", association.status().nameAsString());
+        assertNull(association.lastExecutionDate());
+        stack.delete();
+        assertMissingAssociation(id);
+        assertMissingDocument(document);
     }
 
     @Test
-    void documentReplacementRollsBackTheAssociationReferenceAndCanBeRetried() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            scenario.create("CREATE_COMPLETE");
-            String id = scenario.output("AssociationRef");
-            String original = scenario.output("DocumentName");
-            String replacement = original + "-next";
-            String collision = "/" + scenario.stackName;
-            scenario.ssm.putParameter(request -> request.name(collision).type("String").value("foreign"));
-            try {
-                scenario.template.withObject("/Resources/Inventory/Properties").put("Name", replacement);
-                ObjectNode blocked = scenario.template.withObject("/Resources").putObject("Blocked");
-                blocked.put("Type", "AWS::SSM::Parameter").put("DependsOn", "Registration");
-                blocked.putObject("Properties").put("Name", collision).put("Type", "String").put("Value", "replace");
-                CfnStackWaits.updateStackUnvalidated(scenario.cfn, scenario.stackName, scenario.template.toString(),
-                        "UPDATE_ROLLBACK_COMPLETE");
-                assertEquals(id, scenario.output("AssociationRef"));
-                assertEquals(original, scenario.describe(id).name());
-                assertMissingDocument(scenario.ssm, replacement);
-                assertEquals(original, scenario.ssm.getDocument(request -> request.name(original)).name());
-                assertEquals("foreign",
-                        scenario.ssm.getParameter(request -> request.name(collision)).parameter().value());
+    void documentReplacementRollsBackTheAssociationReferenceAndCanBeRetried() {
+        String id = create();
+        String original = stack.output("DocumentName");
+        String replacement = original + "-next";
+        String collision = "/" + stack.name();
+        ssm().putParameter(request -> request.name(collision).type("String").value("foreign"));
+        resources.withObject("/Inventory/Properties").put("Name", replacement);
+        resources.set("Blocked", MAPPER.readTree("""
+                {"Type": "AWS::SSM::Parameter", "DependsOn": "Registration", "Properties": {
+                  "Name": "%s", "Type": "String", "Value": "replace"}}""".formatted(collision)));
+        CfnStackWaits.updateStackUnvalidated(stack.client(CloudFormationClient.builder()), stack.name(),
+                template.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(id, stack.output("AssociationRef"));
+        assertEquals(original, describe(id).name());
+        assertMissingDocument(replacement);
+        assertEquals(original, ssm().getDocument(request -> request.name(original)).name());
+        assertEquals("foreign", ssm().getParameter(request -> request.name(collision)).parameter().value());
 
-                scenario.template.withObject("/Resources").remove("Blocked");
-                scenario.update("UPDATE_COMPLETE");
-                assertEquals(id, scenario.output("AssociationRef"));
-                assertEquals(replacement, scenario.describe(id).name());
-                assertMissingDocument(scenario.ssm, original);
-                scenario.delete();
-                assertMissingAssociation(scenario.ssm, id);
-                assertMissingDocument(scenario.ssm, replacement);
-            } finally {
-                scenario.ssm.deleteParameter(request -> request.name(collision));
-            }
-        }
+        resources.remove("Blocked");
+        update();
+        assertEquals(id, stack.output("AssociationRef"));
+        assertEquals(replacement, describe(id).name());
+        assertMissingDocument(original);
+        stack.delete();
+        assertMissingAssociation(id);
+        assertMissingDocument(replacement);
     }
 
     @Test
-    void mutableConfigurationCanBeUpdatedAndRemovedWithoutReplacingTheAssociation() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            scenario.create("CREATE_COMPLETE");
-            String id = scenario.output("AssociationRef");
-            ObjectNode properties = scenario.properties();
-            properties.put("AssociationName", scenario.stackName + "-changed")
-                    .put("ScheduleExpression", "rate(6 hours)")
-                    .put("MaxErrors", "2").put("MaxConcurrency", "50%").put("ComplianceSeverity", "LOW");
-            properties.putObject("Parameters").putArray("classification").add("changed");
-            scenario.update("UPDATE_COMPLETE");
-            AssociationDescription changed = scenario.describe(id);
-            assertEquals(id, scenario.output("AssociationRef"));
-            assertEquals(scenario.stackName + "-changed", changed.associationName());
-            assertEquals("rate(6 hours)", changed.scheduleExpression());
-            assertEquals(Map.of("classification", List.of("changed")), changed.parameters());
-            assertEquals("2", changed.maxErrors());
-            assertEquals("50%", changed.maxConcurrency());
-            assertEquals("LOW", changed.complianceSeverityAsString());
+    void mutableConfigurationCanBeUpdatedAndRemovedWithoutReplacingTheAssociation() {
+        String id = create();
+        properties.put("AssociationName", stack.name() + "-changed").put("ScheduleExpression", "rate(6 hours)")
+                .put("MaxErrors", "2").put("MaxConcurrency", "50%").put("ComplianceSeverity", "LOW");
+        properties.putObject("Parameters").putArray("classification").add("changed");
+        update();
+        AssociationDescription changed = describe(id);
+        assertEquals(id, stack.output("AssociationRef"));
+        assertEquals(stack.name() + "-changed", changed.associationName());
+        assertEquals("rate(6 hours)", changed.scheduleExpression());
+        assertEquals(Map.of("classification", List.of("changed")), changed.parameters());
+        assertEquals("2", changed.maxErrors());
+        assertEquals("50%", changed.maxConcurrency());
+        assertEquals("LOW", changed.complianceSeverityAsString());
 
-            for (String property : List.of("AssociationName", "ScheduleExpression", "Parameters",
-                    "MaxErrors", "MaxConcurrency", "ComplianceSeverity")) {
-                properties.putObject(property).putArray("Fn::If")
-                        .add("OmitOptional").add("unused").addObject().put("Ref", "AWS::NoValue");
-            }
-            scenario.update("UPDATE_COMPLETE");
-            AssociationDescription cleared = scenario.describe(id);
-            assertEquals(id, scenario.output("AssociationRef"));
-            assertNull(cleared.associationName());
-            assertNull(cleared.scheduleExpression());
-            assertTrue(cleared.parameters().isEmpty());
-            assertNull(cleared.maxErrors());
-            assertNull(cleared.maxConcurrency());
-            assertNull(cleared.complianceSeverity());
+        for (String property : List.of("AssociationName", "ScheduleExpression", "Parameters", "MaxErrors",
+                "MaxConcurrency", "ComplianceSeverity")) {
+            properties.set(property, MAPPER.readTree("""
+                    {"Fn::If": ["OmitOptional", "unused", {"Ref": "AWS::NoValue"}]}"""));
         }
+        update();
+        AssociationDescription cleared = describe(id);
+        assertEquals(id, stack.output("AssociationRef"));
+        assertNull(cleared.associationName());
+        assertNull(cleared.scheduleExpression());
+        assertTrue(cleared.parameters().isEmpty());
+        assertNull(cleared.maxErrors());
+        assertNull(cleared.maxConcurrency());
+        assertNull(cleared.complianceSeverity());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void changingLegacyInstanceIdReplacesOnlyTheOwnedAssociation(boolean retain) throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode properties = scenario.properties();
-            properties.remove(List.of("Targets", "AssociationName", "ScheduleExpression", "Parameters"));
-            properties.put("InstanceId", "i-0123456789abcdef0");
-            ObjectNode content = scenario.template.withObject("/Resources/Inventory/Properties").putObject("Content");
-            content.put("schemaVersion", "1.2").putObject("runtimeConfig").putObject("aws:runShellScript")
-                    .putObject("properties").putArray("runCommand").add("printf configured");
-            if (retain) {
-                scenario.template.withObject("/Resources/Registration").put("UpdateReplacePolicy", "Retain");
-            }
-            scenario.create("CREATE_COMPLETE");
-            String original = scenario.output("AssociationRef");
-            properties.put("InstanceId", "i-0123456789abcdef1");
-            scenario.update("UPDATE_COMPLETE");
-            String replacement = scenario.output("AssociationRef");
-            assertNotEquals(original, replacement);
-            assertEquals("i-0123456789abcdef1", scenario.describe(replacement).instanceId());
-            if (retain) {
-                assertEquals("i-0123456789abcdef0", scenario.describe(original).instanceId());
-                scenario.ssm.deleteAssociation(request -> request.associationId(original));
-            } else {
-                assertMissingAssociation(scenario.ssm, original);
-            }
-            scenario.delete();
-            assertMissingAssociation(scenario.ssm, replacement);
+    void changingLegacyInstanceIdReplacesOnlyTheOwnedAssociation(boolean retain) {
+        properties.remove(List.of("Targets", "AssociationName", "ScheduleExpression", "Parameters"));
+        properties.put("InstanceId", "i-0123456789abcdef0");
+        resources.withObject("/Inventory/Properties").set("Content", MAPPER.readTree("""
+                {"schemaVersion": "1.2", "runtimeConfig": {"aws:runShellScript": {
+                  "properties": {"runCommand": ["printf configured"]}}}}"""));
+        if (retain) {
+            resources.withObject("/Registration").put("UpdateReplacePolicy", "Retain");
         }
+        String original = create();
+        properties.put("InstanceId", "i-0123456789abcdef1");
+        update();
+        String replacement = stack.output("AssociationRef");
+        assertNotEquals(original, replacement);
+        assertEquals("i-0123456789abcdef1", describe(replacement).instanceId());
+        if (retain) {
+            assertEquals("i-0123456789abcdef0", describe(original).instanceId());
+            ssm().deleteAssociation(request -> request.associationId(original));
+        } else {
+            assertMissingAssociation(original);
+        }
+        stack.delete();
+        assertMissingAssociation(replacement);
     }
 
     @Test
-    void anUnmanagedAssociationIsNotAdoptedOrDeletedAfterCreateFails() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            String document = scenario.stackName + "-external";
-            scenario.ssm.createDocument(request -> request.name(document).documentType("Command")
-                    .content("{\"schemaVersion\":\"2.2\",\"mainSteps\":[]}"));
-            String id = scenario.ssm.createAssociation(request -> request.name(document)
-                    .targets(Target.builder().key("tag:InventoryTarget").values(scenario.stackName).build()))
-                    .associationDescription().associationId();
-            scenario.template.withObject("/Resources").remove("Inventory");
-            scenario.properties().put("Name", document);
-            scenario.properties().remove("Parameters");
-            scenario.template.withObject("/Outputs").remove("DocumentName");
-            try {
-                scenario.create("ROLLBACK_COMPLETE");
-                assertEquals(document, scenario.describe(id).name());
-                scenario.delete();
-                assertEquals(document, scenario.describe(id).name());
-            } finally {
-                scenario.ssm.deleteAssociation(request -> request.associationId(id));
-                scenario.ssm.deleteDocument(request -> request.name(document));
-            }
-        }
+    void anUnmanagedAssociationIsNotAdoptedOrDeletedAfterCreateFails() {
+        String document = stack.name() + "-external";
+        ssm().createDocument(request -> request.name(document).documentType("Command")
+                .content("{\"schemaVersion\":\"2.2\",\"mainSteps\":[]}"));
+        String id = ssm().createAssociation(request -> request.name(document).targets(inventoryTarget()))
+                .associationDescription().associationId();
+        resources.remove("Inventory");
+        properties.put("Name", document).remove("Parameters");
+        template.withObject("/Outputs").remove("DocumentName");
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        assertEquals(document, describe(id).name());
+        stack.delete();
+        assertEquals(document, describe(id).name());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"missing-name", "missing-targets", "invalid-version", "execution-wait", "output-location"})
-    void invalidOrUnsupportedConfigurationDoesNotLeaveAnAssociation(String invalid) throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            switch (invalid) {
-                case "missing-name" -> scenario.properties().remove("Name");
-                case "missing-targets" -> scenario.properties().remove("Targets");
-                case "invalid-version" -> scenario.properties().put("DocumentVersion", "999");
-                case "execution-wait" -> scenario.properties().put("WaitForSuccessTimeoutSeconds", 15);
-                case "output-location" -> scenario.properties().putObject("OutputLocation")
-                        .putObject("S3Location").put("OutputS3BucketName", "inventory-output");
-                default -> throw new IllegalArgumentException(invalid);
-            }
-            scenario.create("ROLLBACK_COMPLETE");
-            assertFalse(scenario.ssm.listAssociations().associations().stream()
-                    .anyMatch(association -> (scenario.stackName + "-inventory").equals(association.associationName())));
+    void invalidOrUnsupportedConfigurationDoesNotLeaveAnAssociation(String invalid) {
+        switch (invalid) {
+            case "missing-name" -> properties.remove("Name");
+            case "missing-targets" -> properties.remove("Targets");
+            case "invalid-version" -> properties.put("DocumentVersion", "999");
+            case "execution-wait" -> properties.put("WaitForSuccessTimeoutSeconds", 15);
+            case "output-location" -> properties.putObject("OutputLocation").putObject("S3Location")
+                    .put("OutputS3BucketName", "inventory-output");
+            default -> throw new IllegalArgumentException(invalid);
         }
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        assertEquals(List.of(), ssm().listAssociations().associations());
     }
 
     @Test
-    void disabledConditionCreatesNeitherTheDocumentNorAssociation() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            scenario.template.withObject("/Conditions").putObject("CollectInventory")
-                    .putArray("Fn::Equals").add("disabled").add("enabled");
-            scenario.template.withObject("/Resources/Inventory").put("Condition", "CollectInventory");
-            scenario.template.withObject("/Resources/Registration").put("Condition", "CollectInventory");
-            scenario.template.remove("Outputs");
-            scenario.create("CREATE_COMPLETE");
-            assertTrue(scenario.cfn.listStackResources(request -> request.stackName(scenario.stackName))
-                    .stackResourceSummaries().isEmpty());
-            assertMissingDocument(scenario.ssm, "inventory-" + scenario.stackName);
-        }
+    void disabledConditionCreatesNeitherTheDocumentNorAssociation() {
+        template.withObject("/Conditions").putObject("CollectInventory").putArray("Fn::Equals")
+                .add("disabled").add("enabled");
+        resources.withObject("/Inventory").put("Condition", "CollectInventory");
+        resources.withObject("/Registration").put("Condition", "CollectInventory");
+        template.remove("Outputs");
+        stack.create(template.toString());
+        assertEquals(Map.of(), stack.resources(stack.name()));
+        assertMissingDocument("inventory-" + stack.name());
     }
 
-    private static void assertMissingAssociation(SsmClient client, String id) {
-        SsmException failure = assertThrows(SsmException.class,
-                () -> client.describeAssociation(request -> request.associationId(id)));
-        assertEquals("AssociationDoesNotExist", failure.awsErrorDetails().errorCode());
+    private SsmClient ssm() {
+        return stack.client(SsmClient.builder());
     }
 
-    private static void assertMissingDocument(SsmClient client, String name) {
-        SsmException failure = assertThrows(SsmException.class,
-                () -> client.getDocument(request -> request.name(name)));
-        assertEquals("InvalidDocument", failure.awsErrorDetails().errorCode());
+    /** Creates the stack and returns its association's ID. */
+    private String create() {
+        stack.create(template.toString());
+        return stack.output("AssociationRef");
     }
 
-    private static final class Scenario implements AutoCloseable {
-        private final String stackName = "cfn-association-" + UUID.randomUUID();
-        private final CloudFormationClient cfn;
-        private final SsmClient ssm;
-        private final ObjectNode template;
-        private boolean created;
+    private void update() {
+        stack.update(template.toString(), "UPDATE_COMPLETE");
+    }
 
-        private Scenario(String region) throws Exception {
-            cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.of(region));
-            ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.of(region));
-            template = (ObjectNode) MAPPER.readTree("""
-                    {
-                      "Conditions": {
-                        "UseInventoryTag": {"Fn::Equals": ["enabled", "enabled"]},
-                        "OmitOptional": {"Fn::Equals": ["disabled", "enabled"]}
-                      },
-                      "Resources": {
-                        "Inventory": {
-                          "Type": "AWS::SSM::Document",
-                          "Properties": {
-                            "Name": {"Fn::Sub": "inventory-${AWS::StackName}"},
-                            "DocumentType": "Command",
-                            "Content": {
-                              "schemaVersion": "2.2",
-                              "parameters": {"classification": {"type": "String", "default": ""}},
-                              "mainSteps": [{"action": "aws:softwareInventory", "name": "inventory",
-                                            "inputs": {"applications": "Enabled"}}]
-                            }
-                          }
-                        },
-                        "Registration": {
-                          "Type": "AWS::SSM::Association",
-                          "Properties": {
-                            "Name": {"Ref": "Inventory"},
-                            "AssociationName": {"Fn::Sub": "${AWS::StackName}-inventory"},
-                            "ScheduleExpression": "rate(12 hours)",
-                            "Parameters": {"classification": [{"Ref": "AWS::Region"}]},
-                            "Targets": [{"Fn::If": ["UseInventoryTag",
-                              {"Key": "tag:InventoryTarget", "Values": [{"Ref": "AWS::StackName"}]},
-                              {"Key": "tag:aws:cloudformation:stack-name", "Values": [{"Ref": "AWS::StackName"}]}]}]
-                          }
-                        }
-                      },
-                      "Outputs": {
-                        "AssociationRef": {"Value": {"Ref": "Registration"}},
-                        "AssociationAttribute": {"Value": {"Fn::GetAtt": ["Registration", "AssociationId"]}},
-                        "DocumentName": {"Value": {"Ref": "Inventory"}}
-                      }
-                    }
-                    """);
-        }
+    private Target inventoryTarget() {
+        return Target.builder().key("tag:InventoryTarget").values(stack.name()).build();
+    }
 
-        private ObjectNode properties() {
-            return template.withObject("/Resources/Registration/Properties");
-        }
+    private AssociationDescription describe(String id) {
+        return ssm().describeAssociation(request -> request.associationId(id)).associationDescription();
+    }
 
-        private void create(String expected) throws Exception {
-            cfn.createStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            created = true;
-            await(expected);
-        }
+    private void assertMissingAssociation(String id) {
+        AwsSdkErrors.assertAwsError("AssociationDoesNotExist", 400, () -> describe(id));
+    }
 
-        private void update(String expected) throws Exception {
-            cfn.updateStack(request -> request.stackName(stackName).templateBody(template.toString()));
-            await(expected);
-        }
-
-        private void await(String expected) throws Exception {
-            Stack stack = CfnStackWaits.awaitState(Duration.ofSeconds(15),
-                    () -> cfn.describeStacks(request -> request.stackName(stackName)).stacks().getFirst(),
-                    described -> !described.stackStatusAsString().endsWith("_IN_PROGRESS"),
-                    described -> "Stack did not reach " + expected + ": " + stackName);
-            assertEquals(expected, stack.stackStatusAsString(), stack.stackStatusReason());
-        }
-
-        private String output(String key) {
-            return cfn.describeStacks(request -> request.stackName(stackName)).stacks().getFirst().outputs().stream()
-                    .filter(output -> key.equals(output.outputKey())).findFirst().orElseThrow().outputValue();
-        }
-
-        private AssociationDescription describe(String id) {
-            return ssm.describeAssociation(request -> request.associationId(id)).associationDescription();
-        }
-
-        private void delete() throws Exception {
-            cfn.deleteStack(request -> request.stackName(stackName));
-            CfnStackWaits.awaitState(Duration.ofSeconds(15), () -> {
-                try {
-                    Stack stack = cfn.describeStacks(request -> request.stackName(stackName)).stacks().getFirst();
-                    assertNotEquals("DELETE_FAILED", stack.stackStatusAsString(), stack.stackStatusReason());
-                    return false;
-                } catch (CloudFormationException failure) {
-                    assertEquals("ValidationError", failure.awsErrorDetails().errorCode());
-                    assertTrue(failure.getMessage().contains("does not exist"), failure.getMessage());
-                    return true;
-                }
-            }, deleted -> deleted, deleted -> "Stack was not deleted: " + stackName);
-            created = false;
-        }
-
-        @Override
-        public void close() throws Exception {
-            try {
-                if (created) {
-                    delete();
-                }
-            } finally {
-                cfn.close();
-                ssm.close();
-            }
-        }
+    private void assertMissingDocument(String name) {
+        AwsSdkErrors.assertAwsError("InvalidDocument", 400, () -> ssm().getDocument(request -> request.name(name)));
     }
 }

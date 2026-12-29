@@ -10,10 +10,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.refusals;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,17 +62,11 @@ class S3BucketTagCommitTest {
         assertThrows(IllegalStateException.class,
                 () -> service.putBucketTagging("tagged", Map.of("env", "dev")));
         assertEquals(tags(), service.storedTags(ARN));
-        assertThrows(IllegalStateException.class,
-                () -> service.mergeBucketTaggingForAccount(null, "tagged", Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.storedTags(ARN));
-        assertThrows(IllegalStateException.class,
-                () -> service.removeBucketTagsForAccount(null, "tagged", List.of("owner", "env")));
-        assertEquals(tags(), service.storedTags(ARN));
-        assertEquals(tags(), service.getBucketTagging("tagged"));
 
-        doCallRealMethod().when(buckets).put(any(), any());
-        service.removeBucketTagsForAccount(null, "tagged", List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.storedTags(ARN));
+        assertRefusedWritesLeaveTags(refusals(buckets),
+                tags -> service.mergeBucketTaggingForAccount(null, "tagged", tags),
+                keys -> service.removeBucketTagsForAccount(null, "tagged", keys),
+                () -> service.storedTags(ARN), () -> service.getBucketTagging("tagged"));
     }
 
     @Test
@@ -81,20 +76,13 @@ class S3BucketTagCommitTest {
         service.putBucketTagging("tagged", tags());
         service.putBucketAbac("tagged", "Enabled");
         caller.set(ACCOUNT_A);
-        doThrow(new IllegalStateException("the bucket store refused the write"))
-                .when(buckets).putForAccount(eq(ACCOUNT_B), any(), any());
 
-        assertThrows(IllegalStateException.class,
-                () -> service.mergeBucketTaggingForAccount(ACCOUNT_B, "tagged", Map.of("env", "dev", "extra", "x")));
-        assertEquals(tags(), service.getBucketTaggingForAccount(ACCOUNT_B, "tagged"));
-        assertThrows(IllegalStateException.class,
-                () -> service.removeBucketTagsForAccount(ACCOUNT_B, "tagged", List.of("owner", "env")));
-        assertEquals(tags(), service.getBucketTaggingForAccount(ACCOUNT_B, "tagged"));
-        assertEquals(tags(), service.storedTags(ARN));
-
-        doCallRealMethod().when(buckets).putForAccount(eq(ACCOUNT_B), any(), any());
-        service.removeBucketTagsForAccount(ACCOUNT_B, "tagged", List.of("owner"));
-        assertEquals(Map.of("env", "prod"), service.getBucketTaggingForAccount(ACCOUNT_B, "tagged"));
+        assertRefusedWritesLeaveTags(refuse -> {
+            (refuse ? doThrow(new IllegalStateException("the bucket store refused the write")) : doCallRealMethod())
+                    .when(buckets).putForAccount(eq(ACCOUNT_B), any(), any());
+        }, tags -> service.mergeBucketTaggingForAccount(ACCOUNT_B, "tagged", tags),
+                keys -> service.removeBucketTagsForAccount(ACCOUNT_B, "tagged", keys),
+                () -> service.storedTags(ARN), () -> service.getBucketTaggingForAccount(ACCOUNT_B, "tagged"));
     }
 
     /** A tag set a caller hands over is copied, so the caller changing it later does not change the bucket's tags. */
@@ -107,12 +95,5 @@ class S3BucketTagCommitTest {
         handed.put("owner", "someone-else");
 
         assertEquals(tags(), service.getBucketTagging("tagged"));
-    }
-
-    private static Map<String, String> tags() {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("owner", "platform");
-        tags.put("env", "prod");
-        return tags;
     }
 }

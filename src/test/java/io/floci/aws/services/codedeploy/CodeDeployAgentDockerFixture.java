@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.floci.core.docker.ContainerExec;
@@ -29,10 +30,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
@@ -82,8 +80,6 @@ abstract class CodeDeployAgentDockerFixture {
     static final Logger LOG = Logger.getLogger(CodeDeployAgentDockerFixture.class);
     static final String REGION = "us-east-1";
     static final String VERSION = "2.1.2";
-    static final StaticCredentialsProvider ADMIN = StaticCredentialsProvider.create(
-            AwsBasicCredentials.create("test", "test"));
     final Deque<Executable> cleanup = new ArrayDeque<>();
     private List<String> targetInstances = List.of();
     private String agentImage;
@@ -200,17 +196,11 @@ abstract class CodeDeployAgentDockerFixture {
     }
 
     Fleet fleet() {
-        Ec2Client ec2 = Ec2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(ADMIN).build();
-        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(ADMIN).build();
-        AutoScalingClient scaling = AutoScalingClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(ADMIN).build();
-        S3Client s3 = S3Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(ADMIN)
-                .forcePathStyle(true).build();
-        CodeDeployClient deployments = CodeDeployClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(ADMIN).build();
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
+        AutoScalingClient scaling = AwsTestClients.create(AutoScalingClient.builder(), "test", Region.US_EAST_1);
+        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
+        CodeDeployClient deployments = AwsTestClients.create(CodeDeployClient.builder(), "test", Region.US_EAST_1);
         cleanup.addFirst(ec2::close);
         cleanup.addFirst(iam::close);
         cleanup.addFirst(scaling::close);

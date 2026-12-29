@@ -4,31 +4,27 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncAdmissionTimeline;
 import io.floci.aws.services.cloudformation.provisioners.SsmResourceDataSyncCfnProvisioner;
 import io.floci.aws.services.ssm.SsmResourceDataSyncService;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.floci.aws.testing.TestTime;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
-import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
-import software.amazon.awssdk.services.cloudformation.model.Parameter;
-import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.InventoryItem;
 import software.amazon.awssdk.services.ssm.model.ResourceDataSyncItem;
@@ -36,20 +32,17 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicLong;
 
-import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,7 +50,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFormationSsmResourceDataSyncSdkIntegrationTest {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final AtomicLong ACCOUNTS = new AtomicLong(830033330000L);
     /** Marks the one test that keeps the provisioner's real two-second admission pause. */
     private static final String REAL_ADMISSION_PAUSE = "real-admission-pause";
 
@@ -65,6 +57,21 @@ class CloudFormationSsmResourceDataSyncSdkIntegrationTest {
     SsmResourceDataSyncService syncs;
 
     private final TestTime time = TestTime.create();
+    private final String account = TestAccounts.randomId();
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-sync", account);
+    /** The name of the stack's sync. */
+    private final String name = stack.name();
+    private final String bucket = "inventory-" + name;
+    private final String instance = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
+    private final ObjectNode template = (ObjectNode) JSON.readTree("""
+            {"Resources": {"Sync": {"Type": "AWS::SSM::ResourceDataSync", "Properties": {
+               "SyncName": {"Ref": "AWS::StackName"}, "BucketName": "%s", "BucketRegion": {"Ref": "AWS::Region"},
+               "BucketPrefix": "reports", "SyncFormat": "JsonSerDe"}}},
+             "Outputs": {"SyncRef": {"Value": {"Ref": "Sync"}}}}""".formatted(bucket));
+    private final ObjectNode resources = template.withObject("/Resources");
+    private final ObjectNode properties = resources.withObject("/Sync/Properties");
+    private String region;
 
     @BeforeAll
     static void configureJson() {
@@ -87,412 +94,270 @@ class CloudFormationSsmResourceDataSyncSdkIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({"us-east-1, false", "us-east-1, true", "us-gov-west-1, false", "us-gov-west-1, true"})
-    void stackOwnsSyncAndExportsUploadedInventory(String region, boolean nested) throws Exception {
-        try (Scenario scenario = new Scenario(region)) {
-            Stack stack = scenario.create(scenario.template(nested));
-            assertEquals(TestTime.DEFAULT_START.plusSeconds(2), time.now(),
-                    "admission starts with one two-second callback");
-            assertEquals(scenario.name, output(stack, "SyncRef"),
-                    "Ref must name the real SSM sync, not a CloudFormation placeholder");
-            assertEquals(scenario.name, scenario.cfn.describeStackResource(request -> request
-                    .stackName(scenario.name).logicalResourceId("Sync")).stackResourceDetail().physicalResourceId());
-            ResourceDataSyncItem sync = scenario.sync(scenario.name);
-            assertEquals("SyncToDestination", sync.syncType());
-            assertEquals(scenario.bucket, sync.s3Destination().bucketName());
-            assertEquals(region, sync.s3Destination().region());
-            assertEquals("reports", sync.s3Destination().prefix());
-            assertEquals("JsonSerDe", sync.s3Destination().syncFormatAsString());
-            try (SsmClient foreign = ssm(Long.toString(ACCOUNTS.incrementAndGet()), region);
-                 SsmClient otherRegion = ssm(scenario.account, "us-west-2")) {
-                assertTrue(foreign.listResourceDataSync().resourceDataSyncItems().isEmpty());
-                assertTrue(otherRegion.listResourceDataSync().resourceDataSyncItems().isEmpty());
-            }
-            scenario.upload("first");
-            scenario.awaitExport("reports", "first");
-            // The worker writes the export before it records the cycle's outcome.
-            assertNotNull(await("the exporting cycle records its success").atMost(Duration.ofSeconds(10))
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .until(() -> scenario.sync(scenario.name).lastSuccessfulSyncTime(), Objects::nonNull));
-
-            scenario.deleteStack();
-            assertTrue(scenario.ssm.listResourceDataSync().resourceDataSyncItems().isEmpty());
-            String retained = scenario.body("reports");
-            scenario.upload("second");
-            scenario.ssm.createResourceDataSync(request -> request.syncName("observer")
-                    .s3Destination(destination -> destination.bucketName(scenario.bucket).region(region)
-                            .prefix("observer").syncFormat("JsonSerDe")));
-            scenario.awaitExport("observer", "second");
-            assertEquals(retained, scenario.body("reports"),
-                    "A worker cycle after stack deletion must preserve the old export without refreshing it");
+    void stackOwnsSyncAndExportsUploadedInventory(String region, boolean nested) {
+        in(region);
+        if (nested) {
+            nestDestination();
         }
+        stack.create(template.toString());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(2), time.now(),
+                "admission starts with one two-second callback");
+        assertEquals(name, stack.output("SyncRef"),
+                "Ref must name the real SSM sync, not a CloudFormation placeholder");
+        assertEquals(name, stack.resources(name).get("Sync"));
+        ResourceDataSyncItem sync = sync(name);
+        assertEquals("SyncToDestination", sync.syncType());
+        assertEquals(bucket, sync.s3Destination().bucketName());
+        assertEquals(region, sync.s3Destination().region());
+        assertEquals("reports", sync.s3Destination().prefix());
+        assertEquals("JsonSerDe", sync.s3Destination().syncFormatAsString());
+        try (SsmClient foreign = AwsTestClients.create(SsmClient.builder(), TestAccounts.randomId(), Region.of(region));
+             SsmClient otherRegion = AwsTestClients.create(SsmClient.builder(), account, Region.US_WEST_2)) {
+            assertEquals(List.of(), foreign.listResourceDataSync().resourceDataSyncItems());
+            assertEquals(List.of(), otherRegion.listResourceDataSync().resourceDataSyncItems());
+        }
+        upload("first");
+        awaitExport("reports", "first");
+        // The worker writes the export before it records the cycle's outcome.
+        assertNotNull(await("the exporting cycle records its success").atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> sync(name).lastSuccessfulSyncTime(), Objects::nonNull));
+
+        stack.delete();
+        assertEquals(List.of(), syncNames());
+        String retained = body("reports");
+        upload("second");
+        createOutside("observer", "observer");
+        awaitExport("observer", "second");
+        assertEquals(retained, body("reports"),
+                "A worker cycle after stack deletion must preserve the old export without refreshing it");
+        remove("observer");
     }
 
     @Test
-    void destinationChangeWithTheSameNameFailsWithoutChangingTheExistingSync() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            scenario.create(template);
-            ResourceDataSyncItem before = scenario.sync(scenario.name);
-            template.withObject("/Resources/Sync/Properties").put("BucketPrefix", "changed");
-            scenario.assertReplacementPreview(template);
-
-            scenario.update(template, "UPDATE_ROLLBACK_COMPLETE");
-
-            ResourceDataSyncItem after = scenario.sync(scenario.name);
-            assertEquals(before.syncCreatedTime(), after.syncCreatedTime());
-            assertEquals(before.s3Destination(), after.s3Destination());
-            assertEquals(1, scenario.ssm.listResourceDataSync().resourceDataSyncItems().size());
-            assertTrue(scenario.failedReasons().contains("custom-named"), scenario.failedReasons());
-        }
+    void destinationChangeWithTheSameNameFailsWithoutChangingTheExistingSync() {
+        in("us-east-1");
+        stack.create(template.toString());
+        ResourceDataSyncItem before = sync(name);
+        properties.put("BucketPrefix", "changed");
+        assertReplacementPreview();
+        update("UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(name), syncNames());
+        assertUnchanged(before);
+        assertFailedFor("custom-named");
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void renamedReplacementHonorsRetentionAndNewDestination(boolean retain) throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            if (retain) {
-                template.withObject("/Resources/Sync").put("UpdateReplacePolicy", "Retain");
-            }
-            scenario.create(template);
-            String next = scenario.name + "-next";
-            template.withObject("/Resources/Sync/Properties").put("SyncName", next)
-                    .put("BucketPrefix", "next");
-            scenario.assertReplacementPreview(template);
-
-            Stack updated = scenario.update(template, "UPDATE_COMPLETE");
-
-            assertEquals(next, output(updated, "SyncRef"));
-            assertEquals("next", scenario.sync(next).s3Destination().prefix());
-            assertEquals(retain, scenario.hasSync(scenario.name));
-            scenario.upload("replacement");
-            scenario.awaitExport("next", "replacement");
-            scenario.deleteStack();
-            assertFalse(scenario.hasSync(next));
-            assertEquals(retain, scenario.hasSync(scenario.name));
+    void renamedReplacementHonorsRetentionAndNewDestination(boolean retain) {
+        in("us-east-1");
+        if (retain) {
+            resources.withObject("/Sync").put("UpdateReplacePolicy", "Retain");
+        }
+        stack.create(template.toString());
+        String next = name + "-next";
+        properties.put("SyncName", next).put("BucketPrefix", "next");
+        assertReplacementPreview();
+        update("UPDATE_COMPLETE");
+        assertEquals(next, stack.output("SyncRef"));
+        assertEquals("next", sync(next).s3Destination().prefix());
+        assertEquals(retain, syncNames().contains(name));
+        upload("replacement");
+        awaitExport("next", "replacement");
+        stack.delete();
+        assertEquals(retain ? List.of(name) : List.of(), syncNames());
+        if (retain) {
+            remove(name);
         }
     }
 
     @Test
-    void laterFailureRestoresThePreviousSyncAndAllowsTheReplacementToBeRetried() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            scenario.create(template);
-            ResourceDataSyncItem before = scenario.sync(scenario.name);
-            String next = scenario.name + "-next";
-            template.withObject("/Resources/Sync/Properties").put("SyncName", next).put("BucketPrefix", "next");
-            ObjectNode collision = template.withObject("/Resources/Sync").deepCopy();
-            collision.put("DependsOn", "Sync");
-            template.withObject("/Resources").set("Collision", collision);
-
-            Stack restored = scenario.update(template, "UPDATE_ROLLBACK_COMPLETE");
-
-            assertEquals(scenario.name, output(restored, "SyncRef"));
-            assertEquals(before.syncCreatedTime(), scenario.sync(scenario.name).syncCreatedTime());
-            assertEquals(before.s3Destination(), scenario.sync(scenario.name).s3Destination());
-            assertFalse(scenario.hasSync(next));
-            template.withObject("/Resources").remove("Collision");
-            assertEquals(next, output(scenario.update(template, "UPDATE_COMPLETE"), "SyncRef"));
-            assertFalse(scenario.hasSync(scenario.name));
-        }
+    void laterFailureRestoresThePreviousSyncAndAllowsTheReplacementToBeRetried() {
+        in("us-east-1");
+        stack.create(template.toString());
+        ResourceDataSyncItem before = sync(name);
+        String next = name + "-next";
+        properties.put("SyncName", next).put("BucketPrefix", "next");
+        resources.set("Collision", resources.withObject("/Sync").deepCopy().put("DependsOn", "Sync"));
+        update("UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(name, stack.output("SyncRef"));
+        assertEquals(List.of(name), syncNames());
+        assertUnchanged(before);
+        resources.remove("Collision");
+        update("UPDATE_COMPLETE");
+        assertEquals(next, stack.output("SyncRef"));
+        assertEquals(List.of(next), syncNames());
     }
 
     @Test
-    void duplicateNameDoesNotAdoptOrDeleteAConfigurationOutsideTheStack() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            scenario.ssm.createResourceDataSync(request -> request.syncName(scenario.name)
-                    .s3Destination(destination -> destination.bucketName(scenario.bucket).region(scenario.region)
-                            .prefix("outside").syncFormat("JsonSerDe")));
-            ResourceDataSyncItem before = scenario.sync(scenario.name);
-
-            scenario.create(scenario.template(false), "ROLLBACK_COMPLETE");
-            scenario.deleteStack();
-
-            assertEquals(before.syncCreatedTime(), scenario.sync(scenario.name).syncCreatedTime());
-            assertEquals("outside", scenario.sync(scenario.name).s3Destination().prefix());
-        }
+    void duplicateNameDoesNotAdoptOrDeleteAConfigurationOutsideTheStack() {
+        in("us-east-1");
+        createOutside(name, "outside");
+        ResourceDataSyncItem before = sync(name);
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        stack.delete();
+        assertUnchanged(before);
+        remove(name);
     }
 
     @Test
     @Tag(REAL_ADMISSION_PAUSE)
-    void aFailedAsynchronousDestinationFailsAdmissionAndRemovesItsSync() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            template.withObject("/Resources/Sync/Properties").put("BucketRegion", "us-west-2");
-
-            scenario.create(template, "ROLLBACK_COMPLETE");
-
-            assertFalse(scenario.hasSync(scenario.name));
-            assertTrue(scenario.failedReasons().contains("did not stabilize"), scenario.failedReasons());
-            assertTrue(scenario.failedReasons().contains("specified Region"), scenario.failedReasons());
-            assertTrue(scenario.s3.listObjectsV2(request -> request.bucket(scenario.bucket)).contents().isEmpty());
-        }
+    void aFailedAsynchronousDestinationFailsAdmissionAndRemovesItsSync() {
+        in("us-east-1");
+        properties.put("BucketRegion", "us-west-2");
+        assertCreateFailsFor("did not stabilize", "specified Region");
+        assertTrue(s3().listObjectsV2(request -> request.bucket(bucket)).contents().isEmpty());
     }
 
     @Test
-    void ambiguousDestinationFailsWithoutCreatingASync() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            template.withObject("/Resources/Sync/Properties").putObject("S3Destination")
-                    .put("BucketName", scenario.bucket).put("BucketRegion", scenario.region)
-                    .put("SyncFormat", "JsonSerDe");
-
-            scenario.create(template, "ROLLBACK_COMPLETE");
-
-            assertFalse(scenario.hasSync(scenario.name));
-            assertTrue(scenario.failedReasons().contains("Two configurations"), scenario.failedReasons());
-        }
+    void ambiguousDestinationFailsWithoutCreatingASync() {
+        in("us-east-1");
+        properties.putObject("S3Destination").put("BucketName", bucket).put("BucketRegion", region)
+                .put("SyncFormat", "JsonSerDe");
+        assertCreateFailsFor("Two configurations");
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void encryptionCannotBeSilentlyDroppedFromEitherDestinationForm(boolean nested) throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(nested);
-            ObjectNode props = template.withObject("/Resources/Sync/Properties");
-            ObjectNode destination = nested ? props.withObject("/S3Destination") : props;
-            destination.put("KMSKeyArn", "arn:aws:kms:us-east-1:" + scenario.account + ":key/" + UUID.randomUUID());
-
-            scenario.create(template, "ROLLBACK_COMPLETE");
-
-            assertFalse(scenario.hasSync(scenario.name));
-            assertTrue(scenario.failedReasons().contains("KMS-encrypted"), scenario.failedReasons());
-        }
+    void encryptionCannotBeSilentlyDroppedFromEitherDestinationForm(boolean nested) {
+        in("us-east-1");
+        ObjectNode destination = nested ? nestDestination() : properties;
+        destination.put("KMSKeyArn", "arn:aws:kms:us-east-1:" + account + ":key/" + UUID.randomUUID());
+        assertCreateFailsFor("KMS-encrypted");
     }
 
     @Test
-    void explorerCannotBecomeAnInventoryDestination() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            ObjectNode props = template.withObject("/Resources/Sync/Properties");
-            props.remove(List.of("BucketName", "BucketRegion", "BucketPrefix", "SyncFormat"));
-            props.put("SyncType", "SyncFromSource").putObject("SyncSource").put("SourceType", "AwsRegions")
-                    .put("IncludeFutureRegions", true).putArray("SourceRegions").add(scenario.region);
-
-            scenario.create(template, "ROLLBACK_COMPLETE");
-
-            assertFalse(scenario.hasSync(scenario.name));
-            assertTrue(scenario.failedReasons().contains("Explorer"), scenario.failedReasons());
-        }
+    void explorerCannotBecomeAnInventoryDestination() {
+        in("us-east-1");
+        properties.remove(List.of("BucketName", "BucketRegion", "BucketPrefix", "SyncFormat"));
+        properties.put("SyncType", "SyncFromSource").putObject("SyncSource").put("SourceType", "AwsRegions")
+                .put("IncludeFutureRegions", true).putArray("SourceRegions").add(region);
+        assertCreateFailsFor("Explorer");
     }
 
     @Test
-    void reportingConditionCreatesAndRemovesTheBackingSync() throws Exception {
-        try (Scenario scenario = new Scenario("us-east-1")) {
-            ObjectNode template = scenario.template(false);
-            template.putObject("Parameters").putObject("Enabled").put("Type", "String").put("Default", "false");
-            template.putObject("Conditions").putObject("Reporting").putArray("Fn::Equals")
-                    .addObject().put("Ref", "Enabled");
-            template.withObject("/Conditions/Reporting").withArray("Fn::Equals").add("true");
-            template.withObject("/Resources/Sync").put("Condition", "Reporting");
-            template.withObject("/Outputs/SyncRef").put("Condition", "Reporting");
-
-            assertTrue(scenario.create(template).outputs().isEmpty());
-            assertFalse(scenario.hasSync(scenario.name));
-            scenario.cfn.updateStack(request -> request.stackName(scenario.name).templateBody(template.toString())
-                    .parameters(Parameter.builder().parameterKey("Enabled").parameterValue("true").build()));
-            assertEquals(scenario.name, output(awaitStatus(scenario.cfn, scenario.name, "UPDATE_COMPLETE"), "SyncRef"));
-            scenario.upload("conditional");
-            scenario.awaitExport("reports", "conditional");
-            scenario.cfn.updateStack(request -> request.stackName(scenario.name).templateBody(template.toString())
-                    .parameters(Parameter.builder().parameterKey("Enabled").parameterValue("false").build()));
-            assertTrue(awaitStatus(scenario.cfn, scenario.name, "UPDATE_COMPLETE").outputs().isEmpty());
-            assertFalse(scenario.hasSync(scenario.name));
-            assertTrue(scenario.body("reports").contains("conditional"));
-        }
+    void reportingConditionCreatesAndRemovesTheBackingSync() {
+        in("us-east-1");
+        template.set("Parameters", JSON.readTree("""
+                {"Enabled": {"Type": "String", "Default": "false"}}"""));
+        template.set("Conditions", JSON.readTree("""
+                {"Reporting": {"Fn::Equals": [{"Ref": "Enabled"}, "true"]}}"""));
+        resources.withObject("/Sync").put("Condition", "Reporting");
+        template.withObject("/Outputs/SyncRef").put("Condition", "Reporting");
+        assertTrue(stack.create(template.toString()).outputs().isEmpty());
+        assertEquals(List.of(), syncNames());
+        stack.update(template.toString(), "Enabled", "true", "UPDATE_COMPLETE");
+        assertEquals(name, stack.output("SyncRef"));
+        upload("conditional");
+        awaitExport("reports", "conditional");
+        assertTrue(stack.update(template.toString(), "Enabled", "false", "UPDATE_COMPLETE").outputs().isEmpty());
+        assertEquals(List.of(), syncNames());
+        assertTrue(body("reports").contains("conditional"));
     }
 
-    private static String output(Stack stack, String key) {
-        return stack.outputs().stream().filter(value -> key.equals(value.outputKey()))
-                .findFirst().orElseThrow().outputValue();
-    }
-
-    private static final class Scenario implements AutoCloseable {
-        private final String account = Long.toString(ACCOUNTS.incrementAndGet());
-        private final String name = "cfn-sync-" + UUID.randomUUID();
-        private final String bucket = "cfn-inventory-" + UUID.randomUUID();
-        private final String instance = "i-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17);
-        private final String region;
-        private final CloudFormationClient cfn;
-        private final SsmClient ssm;
-        private final S3Client s3;
-        private boolean stackCreated;
-
-        private Scenario(String region) {
-            this.region = region;
-            cfn = cfn(account, region);
-            ssm = ssm(account, region);
-            s3 = s3(account, region);
-            s3.createBucket(request -> {
-                request.bucket(bucket);
-                if (!"us-east-1".equals(region)) {
-                    request.createBucketConfiguration(configuration -> configuration.locationConstraint(region));
-                }
-            });
-            given().header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
-                    .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260102/" + region
-                            + "/ssm/aws4_request, SignedHeaders=host, Signature=example")
-                    .contentType("application/x-amz-json-1.1")
-                    .body(Map.of("InstanceId", instance, "AgentName", "amazon-ssm-agent",
-                            "PlatformType", "Linux", "PlatformName", "Example Linux", "AgentVersion", "3.3.0"))
-                    .post("/").then().statusCode(200);
-        }
-
-        private ObjectNode template(boolean nested) throws Exception {
-            ObjectNode template = (ObjectNode) JSON.readTree("""
-                    {
-                      "Resources": {
-                        "Sync": {
-                          "Type": "AWS::SSM::ResourceDataSync",
-                          "Properties": {
-                            "SyncName": {"Ref": "AWS::StackName"},
-                            "BucketRegion": {"Ref": "AWS::Region"},
-                            "BucketPrefix": "reports",
-                            "SyncFormat": "JsonSerDe"
-                          }
-                        }
-                      },
-                      "Outputs": {"SyncRef": {"Value": {"Ref": "Sync"}}}
-                    }
-                    """);
-            ObjectNode props = template.withObject("/Resources/Sync/Properties");
-            props.put("BucketName", bucket);
-            if (nested) {
-                ObjectNode destination = props.putObject("S3Destination");
-                for (String field : List.of("BucketName", "BucketRegion", "BucketPrefix", "SyncFormat")) {
-                    destination.set(field, props.remove(field));
-                }
-                props.put("SyncType", "SyncToDestination");
+    /** Has the stack, its bucket and the managed node whose inventory is exported in {@code region}. */
+    private void in(String region) {
+        this.region = region;
+        stack.in(Region.of(region));
+        s3().createBucket(request -> {
+            request.bucket(bucket);
+            if (!"us-east-1".equals(region)) {
+                request.createBucketConfiguration(configuration -> configuration.locationConstraint(region));
             }
-            return template;
-        }
+        });
+        given().header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
+                .header("Authorization", EnforcementFixtures.auth(account, region, "ssm"))
+                .contentType("application/x-amz-json-1.1")
+                .body(Map.of("InstanceId", instance, "AgentName", "amazon-ssm-agent",
+                        "PlatformType", "Linux", "PlatformName", "Example Linux", "AgentVersion", "3.3.0"))
+                .post("/").then().statusCode(200);
+    }
 
-        private Stack create(ObjectNode template) {
-            return create(template, "CREATE_COMPLETE");
-        }
+    private S3Client s3() {
+        return stack.client(S3Client.builder().forcePathStyle(true));
+    }
 
-        private Stack create(ObjectNode template, String expected) {
-            cfn.createStack(request -> request.stackName(name).templateBody(template.toString()));
-            stackCreated = true;
-            return awaitStatus(cfn, name, expected);
-        }
+    private SsmClient ssm() {
+        return stack.client(SsmClient.builder());
+    }
 
-        private Stack update(ObjectNode template, String expected) {
-            cfn.updateStack(request -> request.stackName(name).templateBody(template.toString()));
-            return awaitStatus(cfn, name, expected);
+    /** Gives the sync its destination in {@code S3Destination}, the newer form, and returns that. */
+    private ObjectNode nestDestination() {
+        ObjectNode destination = JSON.createObjectNode();
+        for (String field : List.of("BucketName", "BucketRegion", "BucketPrefix", "SyncFormat")) {
+            destination.set(field, properties.remove(field));
         }
+        properties.put("SyncType", "SyncToDestination").set("S3Destination", destination);
+        return destination;
+    }
 
-        private void assertReplacementPreview(ObjectNode template) {
-            String change = "preview-" + UUID.randomUUID();
-            cfn.createChangeSet(request -> request.stackName(name).changeSetName(change)
-                    .changeSetType("UPDATE").templateBody(template.toString()));
-            try {
-                DescribeChangeSetResponse preview = cfn.describeChangeSet(request -> request.stackName(name)
-                        .changeSetName(change));
-                assertEquals("CREATE_COMPLETE", preview.statusAsString(), preview.statusReason());
-                assertEquals("True", preview.changes().stream()
-                        .filter(value -> "Sync".equals(value.resourceChange().logicalResourceId()))
-                        .findFirst().orElseThrow().resourceChange().replacementAsString());
-            } finally {
-                cfn.deleteChangeSet(request -> request.stackName(name).changeSetName(change));
-            }
-        }
+    private void update(String expected) {
+        stack.update(template.toString(), expected);
+    }
 
-        private String failedReasons() {
-            return cfn.describeStackEvents(request -> request.stackName(name)).stackEvents().stream()
-                    .filter(event -> event.resourceStatusAsString().endsWith("FAILED"))
-                    .map(event -> event.resourceStatusReason()).toList().toString();
-        }
+    private void assertReplacementPreview() {
+        assertEquals("True", stack.preview(template.toString(), "Sync").replacementAsString());
+    }
 
-        private boolean hasSync(String syncName) {
-            return ssm.listResourceDataSync().resourceDataSyncItems().stream()
-                    .anyMatch(value -> syncName.equals(value.syncName()));
-        }
+    private void assertCreateFailsFor(String... reasons) {
+        stack.create(template.toString(), "ROLLBACK_COMPLETE");
+        assertEquals(List.of(), syncNames());
+        assertFailedFor(reasons);
+    }
 
-        private ResourceDataSyncItem sync(String syncName) {
-            return ssm.listResourceDataSync().resourceDataSyncItems().stream()
-                    .filter(value -> syncName.equals(value.syncName())).findFirst().orElseThrow();
-        }
-
-        private void upload(String value) {
-            ssm.putInventory(request -> request.instanceId(instance)
-                    .items(InventoryItem.builder().typeName("AWS:Application").schemaVersion("1.1")
-                            .captureTime("2026-01-02T03:04:05Z").contentHash(value)
-                            .content(Map.of("Name", value)).build()));
-        }
-
-        private String body(String prefix) {
-            String key = prefix + "/AWS:Application/accountid=" + account + "/region=" + region
-                    + "/resourcetype=ManagedInstanceInventory/" + instance + ".json";
-            return s3.getObjectAsBytes(request -> request.bucket(bucket).key(key)).asUtf8String();
-        }
-
-        private void awaitExport(String prefix, String value) {
-            await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .ignoreExceptions().untilAsserted(() -> {
-                        JsonNode row = JSON.readTree(body(prefix));
-                        assertEquals(value, row.path("Name").asString());
-                        assertEquals(instance, row.path("resourceId").asString());
-                    });
-        }
-
-        private void deleteStack() {
-            if (!stackCreated) {
-                return;
-            }
-            cfn.deleteStack(request -> request.stackName(name));
-            await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                    .until(() -> {
-                        try {
-                            Stack stack = cfn.describeStacks(request -> request.stackName(name)).stacks().getFirst();
-                            assertNotEquals("DELETE_FAILED", stack.stackStatusAsString(), stack.stackStatusReason());
-                            return false;
-                        } catch (CloudFormationException error) {
-                            assertEquals("ValidationError", error.awsErrorDetails().errorCode());
-                            assertTrue(error.getMessage().contains("does not exist"), error.getMessage());
-                            return true;
-                        }
-                    });
-            stackCreated = false;
-        }
-
-        @Override
-        public void close() {
-            try {
-                deleteStack();
-                for (ResourceDataSyncItem sync : ssm.listResourceDataSync().resourceDataSyncItems()) {
-                    ssm.deleteResourceDataSync(request -> request.syncName(sync.syncName()));
-                }
-                for (S3Object object : s3.listObjectsV2(request -> request.bucket(bucket)).contents()) {
-                    s3.deleteObject(request -> request.bucket(bucket).key(object.key()));
-                }
-                s3.deleteBucket(request -> request.bucket(bucket));
-            } finally {
-                cfn.close();
-                ssm.close();
-                s3.close();
-            }
+    private void assertFailedFor(String... reasons) {
+        String failure = CfnStackWaits.failedResourceReason(name, EnforcementFixtures.auth(account, "cloudformation"));
+        for (String reason : reasons) {
+            assertThat(failure, containsString(reason));
         }
     }
 
-    private static CloudFormationClient cfn(String account, String region) {
-        return CloudFormationClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+    private void createOutside(String syncName, String prefix) {
+        ssm().createResourceDataSync(request -> request.syncName(syncName).s3Destination(destination -> destination
+                .bucketName(bucket).region(region).prefix(prefix).syncFormat("JsonSerDe")));
     }
 
-    private static SsmClient ssm(String account, String region) {
-        return SsmClient.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+    /** Deletes a sync the stack does not own, whose worker would go on after the test. */
+    private void remove(String syncName) {
+        ssm().deleteResourceDataSync(request -> request.syncName(syncName));
     }
 
-    private static S3Client s3(String account, String region) {
-        return S3Client.builder().endpointOverride(URI.create("http://localhost:" + RestAssured.port))
-                .region(Region.of(region)).forcePathStyle(true)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(account, "test")))
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
+    private List<String> syncNames() {
+        return ssm().listResourceDataSync().resourceDataSyncItems().stream().map(ResourceDataSyncItem::syncName)
+                .toList();
+    }
+
+    private ResourceDataSyncItem sync(String syncName) {
+        return ssm().listResourceDataSync().resourceDataSyncItems().stream()
+                .filter(value -> syncName.equals(value.syncName())).findFirst().orElseThrow();
+    }
+
+    /** Asserts that the sync is the one {@code before} describes, with its destination. */
+    private void assertUnchanged(ResourceDataSyncItem before) {
+        ResourceDataSyncItem after = sync(before.syncName());
+        assertEquals(before.syncCreatedTime(), after.syncCreatedTime());
+        assertEquals(before.s3Destination(), after.s3Destination());
+    }
+
+    private void upload(String value) {
+        ssm().putInventory(request -> request.instanceId(instance)
+                .items(InventoryItem.builder().typeName("AWS:Application").schemaVersion("1.1")
+                        .captureTime("2026-01-02T03:04:05Z").contentHash(value)
+                        .content(Map.of("Name", value)).build()));
+    }
+
+    private String body(String prefix) {
+        String key = prefix + "/AWS:Application/accountid=" + account + "/region=" + region
+                + "/resourcetype=ManagedInstanceInventory/" + instance + ".json";
+        return s3().getObjectAsBytes(request -> request.bucket(bucket).key(key)).asUtf8String();
+    }
+
+    private void awaitExport(String prefix, String value) {
+        await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptions().untilAsserted(() -> {
+                    JsonNode row = JSON.readTree(body(prefix));
+                    assertEquals(value, row.path("Name").asString());
+                    assertEquals(instance, row.path("resourceId").asString());
+                });
     }
 }

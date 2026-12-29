@@ -3,6 +3,7 @@ package io.floci.aws.services.sns;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -16,8 +17,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.PublishBatchRequestEntry;
@@ -65,9 +64,7 @@ class SnsLambdaPermissionIntegrationTest {
     @ParameterizedTest
     @CsvSource({"false,false", "false,true", "true,false", "true,true"})
     void publishUsesTheStoredQualifiedPermissionAndHonorsRevocation(boolean json, boolean batch) throws Exception {
-        SnsClient sns = SnsClient.builder().endpointOverride(baseUri).region(Region.of(REGION))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(SOURCE, "test")))
-                .build();
+        SnsClient sns = AwsTestClients.create(SnsClient.builder(), SOURCE, Region.of(REGION));
         cleanup.register(sns::close);
         String name = "sns-permission-" + UUID.randomUUID().toString().substring(0, 8);
         String topicName = name + "-topic";

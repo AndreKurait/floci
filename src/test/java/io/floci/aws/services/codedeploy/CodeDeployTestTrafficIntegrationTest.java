@@ -9,15 +9,12 @@ import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.CodeDeployException;
@@ -30,7 +27,6 @@ import software.amazon.awssdk.services.codedeploy.model.TargetGroupPairInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -62,9 +58,6 @@ class CodeDeployTestTrafficIntegrationTest {
     private static final String PROD_LISTENER = ELB_ARN + "listener/app/deploy/0123456789abcdef/0123456789abcdef";
     private static final String TEST_LISTENER = ELB_ARN + "listener/app/deploy/0123456789abcdef/fedcba9876543210";
 
-    @TestHTTPResource
-    URI endpoint;
-
     @InjectMock
     EcsService ecs;
 
@@ -78,11 +71,9 @@ class CodeDeployTestTrafficIntegrationTest {
     @ValueSource(booleans = {false, true})
     void rejectedEcsRequestLeavesNoQueuedDeployment(boolean targetLookupFails) {
         String app = "refused-ecs-" + UUID.randomUUID();
-        try (CodeDeployClient client = CodeDeployClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10)))
-                .build()) {
+        try (CodeDeployClient client = AwsTestClients.create(CodeDeployClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                "test", Region.US_EAST_1)) {
             client.createApplication(request -> request.applicationName(app).computePlatform(ComputePlatform.ECS));
             try {
                 client.createDeploymentGroup(request -> {
@@ -136,11 +127,9 @@ class CodeDeployTestTrafficIntegrationTest {
         List<String> events = new CopyOnWriteArrayList<>();
         CountDownLatch workerStarted = new CountDownLatch(1);
         AtomicReference<Thread> worker = new AtomicReference<>();
-        try (CodeDeployClient client = CodeDeployClient.builder().endpointOverride(endpoint)
-                .region(Region.US_EAST_1).httpClientBuilder(UrlConnectionHttpClient.builder())
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10)))
-                .build()) {
+        try (CodeDeployClient client = AwsTestClients.create(CodeDeployClient.builder()
+                        .overrideConfiguration(config -> config.apiCallTimeout(Duration.ofSeconds(10))),
+                "test", Region.US_EAST_1)) {
             when(ecs.describeTaskSets("cluster", "service", null, REGION)).thenAnswer(invocation -> {
                 worker.set(Thread.currentThread());
                 workerStarted.countDown();

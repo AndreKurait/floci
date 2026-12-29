@@ -9,19 +9,19 @@ import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.RefusingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 
+import static io.floci.aws.testing.TagCommitAssertions.assertRefusedWritesLeaveTags;
+import static io.floci.aws.testing.TagCommitAssertions.assertWritesReplaceTheMap;
+import static io.floci.aws.testing.TagCommitAssertions.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Tags are an authorization input: a store that refuses a tag write must leave every reader the tags the store holds,
@@ -32,15 +32,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class CloudWatchTagCommitTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final Map<String, String> SEED = Map.of("env", "prod", "team", "blue");
 
     enum Kind { ALARM, DASHBOARD, STREAM }
 
-    private final AtomicBoolean refuse = new AtomicBoolean();
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-    private Refusing<Alarm> alarms;
-    private Refusing<Dashboard> dashboards;
-    private Refusing<MetricStream> streams;
+    private final RefusingStore<Alarm> alarms = new RefusingStore<>();
+    private final RefusingStore<Dashboard> dashboards = new RefusingStore<>();
+    private final RefusingStore<MetricStream> streams = new RefusingStore<>();
     private CloudWatchMetricsService metrics;
     private CloudWatchDashboardsService dashboardService;
     private CloudWatchMetricStreamsService streamService;
@@ -49,21 +47,8 @@ class CloudWatchTagCommitTest {
     private String dashboardArn;
     private String streamArn;
 
-    private final class Refusing<V> extends InMemoryStorage<String, V> {
-        @Override
-        public synchronized void put(String key, V value) {
-            if (refuse.get()) {
-                throw new IllegalStateException("the store refused the write");
-            }
-            super.put(key, value);
-        }
-    }
-
     @BeforeEach
     void setUp() {
-        alarms = new Refusing<>();
-        dashboards = new Refusing<>();
-        streams = new Refusing<>();
         metrics = new CloudWatchMetricsService(new InMemoryStorage<>(), alarms, regions);
         dashboardService = new CloudWatchDashboardsService(dashboards, regions);
         streamService = new CloudWatchMetricStreamsService(streams, regions);
@@ -75,16 +60,16 @@ class CloudWatchTagCommitTest {
         alarm.setAlarmArn("arn:aws:cloudwatch:" + REGION + ":" + ACCOUNT + ":alarm:tagged");
         metrics.putMetricAlarm(alarm, REGION);
         alarmArn = alarm.getAlarmArn();
-        metrics.tagResource(alarmArn, SEED, REGION);
+        metrics.tagResource(alarmArn, tags(), REGION);
 
-        dashboardArn = dashboardService.putDashboard("tagged", "{\"widgets\":[]}", SEED, REGION).getDashboardArn();
+        dashboardArn = dashboardService.putDashboard("tagged", "{\"widgets\":[]}", tags(), REGION).getDashboardArn();
 
         MetricStream stream = new MetricStream();
         stream.setName("tagged");
         stream.setFirehoseArn("arn:aws:firehose:" + REGION + ":" + ACCOUNT + ":deliverystream/metrics");
         stream.setRoleArn("arn:aws:iam::" + ACCOUNT + ":role/metric-stream-role");
         stream.setOutputFormat("json");
-        stream.setTags(new LinkedHashMap<>(SEED));
+        stream.setTags(tags());
         streamArn = streamService.putMetricStream(stream, REGION).getArn();
     }
 
@@ -141,7 +126,7 @@ class CloudWatchTagCommitTest {
     void aResourceIsHeldWithTagsAndWithout(Kind kind) {
         String arn = arn(kind);
         assertEquals(Optional.of(true), iam.holds(arn));
-        untag(kind, List.copyOf(SEED.keySet()));
+        untag(kind, List.copyOf(tags().keySet()));
         assertEquals(Map.of(), authorized(kind));
         assertEquals(Optional.of(true), iam.holds(arn));
 
@@ -161,55 +146,14 @@ class CloudWatchTagCommitTest {
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void aRefusedTagWriteLeavesTheNextAuthorizationTheTagsTheStoreHolds(Kind kind) {
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class, () -> tag(kind, Map.of("env", "dev", "extra", "x")));
-
-        assertEquals(SEED, listed(kind));
-        assertEquals(SEED, authorized(kind));
+    void aRefusedTagWriteLeavesTheTagsTheStoreHolds(Kind kind) {
+        assertRefusedWritesLeaveTags(refuse -> List.of(alarms, dashboards, streams).forEach(store -> store.refuse(refuse)),
+                tags -> tag(kind, tags), keys -> untag(kind, keys), () -> authorized(kind), () -> listed(kind));
     }
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void aRefusedUntagLeavesTheTagInPlaceForTheNextAuthorization(Kind kind) {
-        refuse.set(true);
-
-        assertThrows(IllegalStateException.class, () -> untag(kind, List.of("env", "team")));
-
-        assertEquals(SEED, listed(kind));
-        assertEquals(SEED, authorized(kind));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void aWriteAfterARefusedOneStartsFromTheTagsTheStoreHolds(Kind kind) {
-        refuse.set(true);
-        assertThrows(IllegalStateException.class, () -> tag(kind, Map.of("env", "dev")));
-        assertThrows(IllegalStateException.class, () -> untag(kind, List.of("team")));
-        refuse.set(false);
-
-        tag(kind, Map.of("owner", "ops"));
-
-        Map<String, String> expected = Map.of("env", "prod", "team", "blue", "owner", "ops");
-        assertEquals(expected, listed(kind));
-        assertEquals(expected, authorized(kind));
-    }
-
-    @ParameterizedTest
-    @EnumSource(Kind.class)
-    void aSuccessfulWriteIsSeenByTheNextAuthorizationAndNeverChangesAMapAReaderTook(Kind kind) {
-        Map<String, String> before = held(kind);
-
-        tag(kind, Map.of("env", "dev"));
-        Map<String, String> middle = held(kind);
-        untag(kind, List.of("team"));
-
-        assertEquals(SEED, before);
-        assertEquals(Map.of("env", "dev", "team", "blue"), middle);
-        assertEquals(Map.of("env", "dev"), authorized(kind));
-        assertEquals(Map.of("env", "dev"), listed(kind));
-        assertNotSame(before, middle);
-        assertThrows(UnsupportedOperationException.class, () -> middle.put("late", "write"));
+    void aWriteReplacesTheMapWhole(Kind kind) {
+        assertWritesReplaceTheMap(() -> held(kind), tags -> tag(kind, tags), keys -> untag(kind, keys));
     }
 }

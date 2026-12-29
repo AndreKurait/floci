@@ -3,21 +3,17 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
-
-import java.net.URI;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,9 +37,6 @@ class RedshiftClusterVersionCfnIntegrationTest {
 
     @InjectMock
     RedshiftProxyManager proxies;
-
-    @TestHTTPResource
-    URI endpoint;
 
     @BeforeAll
     static void configure() {
@@ -106,9 +99,7 @@ class RedshiftClusterVersionCfnIntegrationTest {
     }
 
     private RedshiftClient client() {
-        return RedshiftClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
+        return AwsTestClients.create(RedshiftClient.builder(), "test", Region.US_EAST_1);
     }
 
     private static void createOrUpdateStack(String stack, String action, String template) {
