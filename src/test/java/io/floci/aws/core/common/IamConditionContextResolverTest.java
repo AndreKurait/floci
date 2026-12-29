@@ -3652,7 +3652,7 @@ class IamConditionContextResolverTest {
      */
     /** The zone and tenancy of an instance a request makes are read from the placement it will hold. */
     @Test
-    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataTagsFromItsMetadataOptions() {
+    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataKeysFromItsMetadataOptions() {
         // Qualified: this class imports CDI's Instance.
         io.floci.aws.services.ec2.model.Instance launched = new io.floci.aws.services.ec2.model.Instance();
         launched.setInstanceType("t3.micro");
@@ -3662,6 +3662,7 @@ class IamConditionContextResolverTest {
         launched.setPlacement(placement);
         LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
         metadata.setInstanceMetadataTags("enabled");
+        metadata.setHttpTokens("required");
         launched.setMetadataOptions(metadata);
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
@@ -3688,14 +3689,16 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("use1-az2"), instances.getFirst().get("ec2:AvailabilityZoneId"));
         assertEquals(List.of("dedicated"), instances.getFirst().get("ec2:Tenancy"));
         assertEquals(List.of("t3.micro"), instances.getFirst().get("ec2:InstanceType"));
-        // The Service Reference lists ec2:InstanceMetadataTags on the instance RunInstances launches and not on
-        // the one CreateFleet makes, so only the first is checked with it.
+        // The Service Reference lists the keys of the metadata options on the instance RunInstances launches and not on
+        // the one CreateFleet makes, so only the first is checked with them.
         assertNull(instances.getFirst().get("ec2:InstanceMetadataTags"));
+        assertNull(instances.getFirst().get("ec2:MetadataHttpTokens"));
         List<Map<String, List<String>>> run = reading.withMadeResources("ec2", "ec2:RunInstances",
                 "arn:aws:ec2:us-east-1:123456789012:instance/*", "us-east-1", "123456789012", Map.of(),
                 List.of(Map.of()));
         assertEquals(1, run.size());
         assertEquals(List.of("enabled"), run.getFirst().get("ec2:InstanceMetadataTags"));
+        assertEquals(List.of("required"), run.getFirst().get("ec2:MetadataHttpTokens"));
     }
 
     /**
