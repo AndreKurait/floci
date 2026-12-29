@@ -38,6 +38,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -491,6 +492,8 @@ class Ec2HotAttachInterfaceTest {
         verify(vpcNetworks, never()).attachInterfaceAcrossAddressSpaces(any(), any(), any(), any(),
                 any(), any(), any(), any());
         verify(firewall).settleDevices("eni-0primary", "eni-0customer");
+        assertEquals("nft failed", assertThrows(IllegalStateException.class, () -> manager.plugNetworkInterfaceOrFail(
+                protectedInstance(attached), attached, List.of(customerGroup()), Map.of())).getMessage());
     }
 
     @Test

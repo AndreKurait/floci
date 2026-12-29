@@ -242,6 +242,52 @@ class Ec2NetworkInterfaceIntegrationTest {
             .body("DescribeNetworkInterfacesResponse.networkInterfaceSet.item.attachment.deviceIndex", equalTo("1"));
     }
 
+    /** Catches: a caller that lost the first answer and cannot tell that the instance has the interface. */
+    @Test
+    @Order(7)
+    void repeatingTheAttachmentSaysThatTheInstanceHasIt() {
+        given()
+            .formParam("Action", "AttachNetworkInterface")
+            .formParam("NetworkInterfaceId", eniId)
+            .formParam("InstanceId", instanceId)
+            .formParam("DeviceIndex", "1")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("Instance '" + instanceId
+                    + "' already has an interface attached at device index '1'."));
+        String attribute = "DescribeNetworkInterfaceAttributeResponse.";
+        interfaceAttribute("attachment").statusCode(200)
+            .body(attribute + "networkInterfaceId", equalTo(eniId))
+            .body(attribute + "attachment.attachmentId", equalTo(attachmentId))
+            .body(attribute + "attachment.instanceId", equalTo(instanceId))
+            .body(attribute + "attachment.deviceIndex", equalTo("1"))
+            .body(attribute + "attachment.status", equalTo("attached"));
+        interfaceAttribute("sourceDestCheck").statusCode(200)
+            .body(attribute + "sourceDestCheck.value", equalTo("true"))
+            .body(attribute + "attachment.size()", equalTo(0));
+        interfaceAttribute("groupSet").statusCode(200)
+            .body(attribute + "groupSet.item.groupId", not(emptyOrNullString()));
+        interfaceAttribute("description").statusCode(200);
+        interfaceAttribute("status").statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));
+        interfaceAttribute("").statusCode(400).body("Response.Errors.Error.Code", equalTo("MissingParameter"));
+    }
+
+    private static ValidatableResponse interfaceAttribute(String attribute) {
+        return given()
+            .formParam("Action", "DescribeNetworkInterfaceAttribute")
+            .formParam("NetworkInterfaceId", eniId)
+            .formParam("Attribute", attribute)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then();
+    }
+
     @Test
     @Order(8)
     void attachingAnAlreadyAttachedInterfaceFails() {

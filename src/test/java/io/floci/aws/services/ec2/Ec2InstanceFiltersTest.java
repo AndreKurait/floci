@@ -548,6 +548,11 @@ class Ec2InstanceFiltersTest {
 
     /** What the service resolves for one request, here fixed to what the instance built above has. */
     private static final class StubLookups implements Ec2InstanceFilters.Lookups {
+        @Override
+        public String attachmentStatus(InstanceNetworkInterface eni) {
+            return "attached";
+        }
+
 
         private String platformDetails = "Windows";
         private String spotInstanceRequestId = "sir-0123456789abcdef0";
@@ -619,6 +624,11 @@ class Ec2InstanceFiltersTest {
 
     /** Lookups for an instance the service knows nothing more about. */
     private static final class NoLookups implements Ec2InstanceFilters.Lookups {
+        @Override
+        public String attachmentStatus(InstanceNetworkInterface eni) {
+            return "attached";
+        }
+
 
         @Override
         public String accountId() {
