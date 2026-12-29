@@ -155,6 +155,14 @@ public class CloudFormationDriftService {
                 token, markers, scope, ignored -> invalid("Invalid or stale NextToken"));
     }
 
+    /** What drift detection has found of a stack so far. */
+    public KnownDrift known(String stackId, String region) {
+        String account = records.accountId();
+        String key = key(region, stackId);
+        return records.getForAccount(account, key).filter(record -> isOf(record, account, region, key))
+                .map(KnownDrift::new).orElse(KnownDrift.NONE);
+    }
+
     private List<CfnDriftProjection> projections(CloudFormationDriftSnapshot stack, List<String> selected) {
         stack.requirePresent();
         stack.requireDetectionOrigin();
@@ -252,10 +260,15 @@ public class CloudFormationDriftService {
     }
 
     private static void validateRecord(StackDriftRecord record, String account, String region, String key) {
-        boolean valid;
+        if (!isOf(record, account, region, key)) {
+            throw invalid("Stored drift record does not match its account, Region or stack lifetime");
+        }
+    }
+
+    private static boolean isOf(StackDriftRecord record, String account, String region, String key) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(record.stackId());
-            valid = account.equals(record.accountId()) && region.equals(record.region())
+            return account.equals(record.accountId()) && region.equals(record.region())
                     && account.equals(arn.accountId()) && region.equals(arn.region())
                     && AwsRegions.partitionFor(region).equals(arn.partition())
                     && "cloudformation".equals(arn.service()) && arn.resource().startsWith(CloudFormationResourceType.STACK.prefix())
@@ -264,10 +277,7 @@ public class CloudFormationDriftService {
                             entry.getKey().equals(entry.getValue().logicalId())
                                     && Objects.equals(record.stackId(), entry.getValue().stackId()));
         } catch (IllegalArgumentException | NullPointerException invalidRecord) {
-            valid = false;
-        }
-        if (!valid) {
-            throw invalid("Stored drift record does not match its account, Region or stack lifetime");
+            return false;
         }
     }
 

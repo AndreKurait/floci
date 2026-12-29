@@ -59,11 +59,17 @@ public class Stack {
      */
     private volatile String clientRequestToken;
     private Instant creationTime = Instant.now();
+    /** When the stack's last update began; null on a stack CreateStack made and nothing updated since. */
     private Instant lastUpdatedTime;
+    /** The change set ExecuteChangeSet ran last on the stack; null where it ran none. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String changeSetId;
     /** Set once the stack reaches DELETE_COMPLETE; null for every stack that is still there. */
     private Instant deletionTime;
     private String templateBody;
     private String originalTemplateBody;
+    /** Read from the template once, and again when it is another one. */
+    private volatile StackDescriptions descriptions;
     private List<String> capabilities = new ArrayList<>();
     private Map<String, String> parameters = orderedMap();
     // Parameters after AWS::SSM::Parameter::Value<String> and list-form resolution, as last
@@ -161,6 +167,12 @@ public class Stack {
     public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public Instant getCreationTime() { return creationTime; }
     public void setCreationTime(Instant creationTime) { this.creationTime = creationTime; }
+    @JsonIgnore
+    public StackDescriptions getDescriptions() { return descriptions; }
+    @JsonIgnore
+    public void setDescriptions(StackDescriptions descriptions) { this.descriptions = descriptions; }
+    public String getChangeSetId() { return changeSetId; }
+    public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public Instant getLastUpdatedTime() { return lastUpdatedTime; }
     public void setLastUpdatedTime(Instant lastUpdatedTime) { this.lastUpdatedTime = lastUpdatedTime; }
     public Instant getDeletionTime() { return deletionTime; }
