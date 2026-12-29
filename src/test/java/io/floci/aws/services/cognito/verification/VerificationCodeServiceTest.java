@@ -170,11 +170,11 @@ class VerificationCodeServiceTest {
                 () -> service.consume("pool", "alice",
                     VerificationCode.Purpose.SIGNUP_CONFIRMATION, "000000"));
         }
-        // Even the real code is a wrong one now, and a new one can be sent at once.
+        // Not even the real code counts now, and a new one can be sent at once.
         VerificationCodeException ex = assertThrows(VerificationCodeException.class,
             () -> service.consume("pool", "alice",
                 VerificationCode.Purpose.SIGNUP_CONFIRMATION, code));
-        assertEquals(VerificationCodeException.Kind.MISMATCH, ex.getKind());
+        assertEquals(VerificationCodeException.Kind.SPENT, ex.getKind());
         assertFalse(service.hasUsableCode("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION));
         service.consume("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION,
             service.issue("pool", "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));
@@ -337,7 +337,7 @@ class VerificationCodeServiceTest {
 
         VerificationCodeException ex = assertThrows(VerificationCodeException.class,
             () -> slow.consume("pool", "alice", VerificationCode.Purpose.EMAIL_OTP, code));
-        assertEquals(VerificationCodeException.Kind.MISMATCH, ex.getKind());
+        assertEquals(VerificationCodeException.Kind.SPENT, ex.getKind());
     }
 
     /** A code sent while the one before it is redeemed stays usable: redeeming the old code cannot delete it. */

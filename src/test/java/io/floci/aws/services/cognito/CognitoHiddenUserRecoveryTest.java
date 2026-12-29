@@ -114,6 +114,8 @@ class CognitoHiddenUserRecoveryTest {
             assertRefused("ExpiredCodeException", 400, "Invalid code provided, please request a code again.",
                     () -> confirm(username, "wrong"));
         }
+        // The two walks below come one after the other, so the wrong codes above count for neither.
+        clock.advance(Duration.ofHours(1));
         assertEquals(recovery("nobody"), recovery("nora"));
     }
 
@@ -148,7 +150,7 @@ class CognitoHiddenUserRecoveryTest {
         for (int request = 0; request < 3; request++) {
             trail.add(requested(username));
             trail.add(requested(username));
-            for (int guess = 0; guess < 6; guess++) {
+            for (int guess = 0; guess < 12; guess++) {
                 trail.add(guessed(username));
             }
             clock.advance(Duration.ofMinutes(request == 1 ? 61 : 1));

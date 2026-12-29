@@ -42,7 +42,7 @@ public final class VerificationCodeService {
     // Emulation heuristics (not AWS-documented constants): AWS throttles resend frequency and
     // invalidates a code after repeated wrong attempts, but the exact values are not published.
     private static final Duration RATE_LIMIT_WINDOW = Duration.ofSeconds(30);
-    private static final int MAX_ATTEMPTS = 5;
+    public static final int MAX_ATTEMPTS = 5;
     private static final int SALT_BYTES = 16;
     private static final int CODE_LOCK_STRIPES = 256;
     private static final int MAX_CODES_OF_UNKNOWN_USERS = 4096;
@@ -255,7 +255,7 @@ public final class VerificationCodeService {
         if (vc.getAttemptsRemaining() <= 0) {
             // Wrong codes used it up, so even the real one is a wrong code until a new one is sent.
             throw new VerificationCodeException(
-                VerificationCodeException.Kind.MISMATCH,
+                VerificationCodeException.Kind.SPENT,
                 "Invalid verification code provided, please try again");
         }
 

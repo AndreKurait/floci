@@ -39,6 +39,11 @@ final class CognitoErrors {
         return new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
     }
 
+    /** Any code, the right one too, of a user who has presented too many wrong ones within the hour. */
+    static AwsException attemptLimitExceeded() {
+        return new AwsException("LimitExceededException", "Attempt limit exceeded, please try after some time.", 400);
+    }
+
     /** Any password, the right one too, of a user who is locked out after wrong ones. */
     static AwsException passwordAttemptsExceeded() {
         return new AwsException("NotAuthorizedException", "Password attempts exceeded", 400);
