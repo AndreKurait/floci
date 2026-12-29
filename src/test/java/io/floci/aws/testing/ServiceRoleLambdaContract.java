@@ -169,8 +169,8 @@ public abstract class ServiceRoleLambdaContract {
     @ValueSource(booleans = {false, true})
     protected void boundaryAttachmentControlsNotPrincipalExclusion(boolean boundary) {
         String deny = """
-                {"Statement":{"Effect":"Deny","NotPrincipal":{"AWS":["arn:aws:iam::%s:root","%s"]},
-                "Action":"lambda:InvokeFunction","Resource":"%s"}}""".formatted(OWNER, ROLE, FUNCTION);
+                {"Statement":{"Effect":"Deny","NotPrincipal":{"AWS":"*"},
+                "Action":"lambda:InvokeFunction","Resource":"%s"}}""".formatted(FUNCTION);
         when(provider.getResourcePolicies("lambda", FUNCTION)).thenReturn(List.of(
                 new ResourcePolicyProvider.ResourcePolicy(deny, OWNER)));
         if (boundary) {

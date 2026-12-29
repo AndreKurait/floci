@@ -63,6 +63,50 @@ public final class IamTestPolicies {
                 + ",\"Resource\":" + resource + "}]}";
     }
 
+    /** {@link #allow} on every resource, where the condition block {@code condition} holds. */
+    public static String allowIf(String condition, String actions) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":" + actions
+                + ",\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
+    }
+
+    /** A trust policy that lets {@code principal}, an account or an ARN, do {@code actions}. */
+    public static String trust(String principal, String actions) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + principal
+                + "\"},\"Action\":" + actions + "}]}";
+    }
+
+    /** A trust policy that lets the service principal {@code service} assume the role. */
+    public static String trustService(String service) {
+        return trust(service, "\"sts:AssumeRole\"").replace("{\"AWS\":", "{\"Service\":");
+    }
+
+    /** {@link #trust}, where the condition block {@code condition} holds. */
+    public static String trustIf(String condition, String principal, String actions) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + principal
+                + "\"},\"Action\":" + actions + ",\"Condition\":" + condition + "}]}";
+    }
+
+    /** {@code policy}, whose statements are on every resource, on {@code resource} alone. */
+    public static String on(String resource, String policy) {
+        return policy.replace("\"Resource\":\"*\"", "\"Resource\":\"" + resource + "\"");
+    }
+
+    /** {@code policy} with each {@code Allow} turned into a {@code Deny}. */
+    public static String deny(String policy) {
+        return policy.replace("\"Effect\":\"Allow\"", "\"Effect\":\"Deny\"");
+    }
+
+    /** One policy with the statements of two that these methods gave. */
+    public static String both(String first, String second) {
+        return first.substring(0, first.length() - "]}".length()) + ","
+                + second.substring(second.indexOf('[') + 1);
+    }
+
+    /** The condition block that asks {@code key} for {@code value}. */
+    public static String equal(String key, String value) {
+        return "{\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}";
+    }
+
     /**
      * An identity policy that allows {@code action}, and each of {@code alsoAllowed}, on every resource but denies
      * {@code action} on {@code resource}: the grant an IAM test gives its caller to show that one resource of a

@@ -5,17 +5,15 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.KeyCaller;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.Cluster;
 import software.amazon.awssdk.services.redshift.model.Integration;
@@ -25,7 +23,6 @@ import software.amazon.awssdk.services.redshiftserverless.model.Namespace;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,13 +61,12 @@ abstract class RedshiftKeyTestSupport {
     }
 
     /** Who sends a request: the account's root or a user of it. */
-    record Sender(RedshiftClient redshift, RedshiftServerlessClient serverless) implements AutoCloseable {
-        @Override
-        public void close() {
-            redshift.close();
-            serverless.close();
-        }
+    record Sender(RedshiftClient redshift, RedshiftServerlessClient serverless) {
     }
+
+    @RegisterExtension
+    final KeyCaller user = new KeyCaller("redshift:*", "redshift-serverless:*", "s3:*", "ec2:*", "iam:*",
+            "cloudformation:*");
 
     @InjectMock
     RedshiftContainerManager containers;
@@ -81,7 +77,7 @@ abstract class RedshiftKeyTestSupport {
     @Inject
     S3Service s3;
 
-    final String account = Long.toString(ThreadLocalRandom.current().nextLong(780000000000L, 789999999999L));
+    final String account = user.account();
     final String name = uniqueName("keyed");
     Sender root;
 
@@ -93,7 +89,7 @@ abstract class RedshiftKeyTestSupport {
             doAnswer(call -> Files.writeString(call.getArgument(3, Path.class), "SELECT 1;")).when(mock)
                     .takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
         });
-        root = sender(account, "test");
+        root = new Sender(user.admin(RedshiftClient.builder()), user.admin(RedshiftServerlessClient.builder()));
     }
 
     @AfterEach
@@ -104,14 +100,6 @@ abstract class RedshiftKeyTestSupport {
                 delete.clusterIdentifier(made.clusterIdentifier()).skipFinalClusterSnapshot(true)));
         root.serverless().listNamespaces(all -> { }).namespaces().forEach(made ->
                 root.serverless().deleteNamespace(delete -> delete.namespaceName(made.namespaceName())));
-        root.close();
-    }
-
-    static Sender sender(String accessKeyId, String secretAccessKey) {
-        return new Sender(
-                AwsTestClients.create(RedshiftClient.builder(), accessKeyId, secretAccessKey, Region.US_EAST_1),
-                AwsTestClients.create(RedshiftServerlessClient.builder(), accessKeyId, secretAccessKey,
-                        Region.US_EAST_1));
     }
 
     /** Makes what {@code request} changes, reads or joins, all without a key of its own. */
@@ -183,26 +171,5 @@ abstract class RedshiftKeyTestSupport {
     Namespace namespace() {
         return root.serverless().listNamespaces(all -> { }).namespaces().stream()
                 .filter(made -> name.equals(made.namespaceName())).findFirst().orElse(null);
-    }
-
-    String key(Region region) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, region)) {
-            return kms.createKey().keyMetadata().arn();
-        }
-    }
-
-    String asymmetricKey() {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1)) {
-            return kms.createKey(create -> create.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
-                    .keyMetadata().arn();
-        }
-    }
-
-    String disabledKey() {
-        String key = key(Region.US_EAST_1);
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1)) {
-            kms.disableKey(disable -> disable.keyId(key));
-        }
-        return key;
     }
 }

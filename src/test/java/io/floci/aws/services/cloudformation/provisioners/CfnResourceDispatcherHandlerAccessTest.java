@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -45,6 +47,8 @@ class CfnResourceDispatcherHandlerAccessTest {
     private static final String PROPAGATED =
             "{\"Key\": \"team\", \"Value\": \"red\", \"PropagateAtLaunch\": true}";
     private static final String OTHER_TAG = "{\"Key\": \"cost\", \"Value\": \"1\", \"PropagateAtLaunch\": true}";
+    /** The scope as the request spells it: AWS WAF, which is not here, gives the ARN's word for it. */
+    private static final String GROUPS = "arn:aws:wafv2:" + REGION + ":" + ACCOUNT + ":REGIONAL/rulegroup/";
     private static final String CREATE = "wafv2:CreateRuleGroup";
     private static final String UPDATE = "wafv2:UpdateRuleGroup";
     private static final String DELETE = "wafv2:DeleteRuleGroup";
@@ -74,6 +78,33 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertEquals(List.of(), done);
         assertEquals("CREATE_COMPLETE", create(allowed(CREATE)).getStatus());
         assertEquals(List.of("provision one"), done);
+    }
+
+    /** AWS checks a create under the name the stack generates: of a new resource and of one that replaces another. */
+    @Test
+    void aResourceWithoutANameIsMadeOnlyUnderANameItMayHave() {
+        String unnamed = "{\"Scope\": \"REGIONAL\"}";
+        CfnResourceAccess other = creatingGroups("other-*");
+        CfnResourceAccess own = creatingGroups("stack-Group-*");
+
+        assertRefused(create(other, unnamed), CREATE + " on resource: " + GROUPS + "stack-Group-");
+        assertRefused(update(other, unnamed), CREATE + " on resource: " + GROUPS + "stack-Group-");
+        gone = true;
+        assertRefused(update(other, unnamed, unnamed.replace("}", ", \"Description\": \"d\"}")), CREATE);
+        assertEquals(List.of(), done);
+        gone = false;
+        StackResource made = create(own, unnamed);
+        assertAllowed(made);
+        assertTrue(made.getPhysicalId().startsWith("stack-Group-"), made.getPhysicalId());
+        assertAllowed(update(own, unnamed));
+        assertEquals(2, done.size(), done.toString());
+    }
+
+    private static CfnResourceAccess creatingGroups(String name) {
+        return CfnResourceAccesses.enforcing("""
+                {"Statement": [{"Effect": "Allow", "Action": "wafv2:CreateRuleGroup", "Resource": "%s"},
+                  {"Effect": "Allow", "Action": "wafv2:UpdateRuleGroup", "Resource": "*"}]}""".formatted(
+                GROUPS + name + "/*"));
     }
 
     @Test
@@ -242,7 +273,7 @@ class CfnResourceDispatcherHandlerAccessTest {
         if (refused == null) {
             assertAllowed(updated);
         } else {
-            assertRefused(updated, "sqs:" + refused);
+            assertRefused(updated, CfnStackWaits.spelled("sqs:" + refused));
             assertEquals(List.of(), done);
         }
     }
@@ -268,7 +299,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             rollback(access, updated);
         } else {
             AwsException denied = assertThrows(AwsException.class, () -> rollback(access, updated));
-            assertTrue(denied.getMessage().contains("sqs:" + refused), denied.getMessage());
+            assertTrue(denied.getMessage().contains(CfnStackWaits.spelled("sqs:" + refused)), denied.getMessage());
         }
     }
 
@@ -921,7 +952,12 @@ class CfnResourceDispatcherHandlerAccessTest {
     }
 
     private StackResource create(CfnResourceAccess access) {
-        return dispatcher(access).provision("Group", type, mapper.readTree(PRIOR), engine(), REGION, ACCOUNT, "stack");
+        return create(access, PRIOR);
+    }
+
+    private StackResource create(CfnResourceAccess access, String properties) {
+        return dispatcher(access).provision("Group", type, mapper.readTree(properties), engine(), REGION, ACCOUNT,
+                "stack");
     }
 
     private StackResource update(CfnResourceAccess access, String properties) {
@@ -978,7 +1014,9 @@ class CfnResourceDispatcherHandlerAccessTest {
 
             @Override
             public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-                String name = ctx.resolveOptional(properties, "Name");
+                String named = ctx.resolveOptional(properties, "Name");
+                String name = named != null ? named : gone ? ctx.generatePhysicalName("Group", 0, false)
+                        : ctx.changes(type, properties, null, "Group", 0, false, UnaryOperator.identity()).name();
                 if (gone) {
                     ctx.requireCreate(resource, properties);
                 }

@@ -996,7 +996,7 @@ public final class CfnRollback {
                 }
                 return;
             }
-            undone = new CfnRequestRefusedException(refusal.get());
+            undone = new CfnRequestRefusedException(r.getResourceType(), null, refusal.get());
         } catch (RuntimeException e) {
             undone = e;
         }

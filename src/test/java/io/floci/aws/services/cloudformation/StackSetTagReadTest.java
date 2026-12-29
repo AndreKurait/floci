@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,8 @@ class StackSetTagReadTest {
 
     @BeforeEach
     void setUp() {
-        service = new StackSetService(mock(CloudFormationService.class), new InMemoryStorageFactory("000000000000"));
+        service = new StackSetService(mock(CloudFormationService.class), new InMemoryStorageFactory("000000000000"),
+                AllowingAuthorizers.allowStackRoles());
         initialTags = new LinkedHashMap<>();
         initialTags.put("team", "red");
         initialTags.put("owner", "original");

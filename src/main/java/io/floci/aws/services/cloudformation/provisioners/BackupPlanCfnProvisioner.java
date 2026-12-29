@@ -164,7 +164,7 @@ public class BackupPlanCfnProvisioner extends InPlaceCfnLifecycle {
     /** A framework or report plan name has no hyphens, which a generated name does. */
     private static String name(String declared, StackResource r, ProvisionContext ctx) {
         return declared != null ? declared
-                : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false).replace('-', '_');
+                : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false, name -> name.replace('-', '_'));
     }
 
     @Override

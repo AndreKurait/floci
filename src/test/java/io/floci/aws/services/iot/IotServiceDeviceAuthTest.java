@@ -522,6 +522,27 @@ class IotServiceDeviceAuthTest {
     }
 
     @Test
+    void anOpenSessionIsAllowedNothingWhileItsCertificateIsNotActive() {
+        RegisteredDevice device = registeredDevice(true);
+        String certificateId = device.certificate().getCertificateId();
+        createAndAttach("p", "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"iot:*\",\"Resource\":\"*\"}]}", device);
+        IotService.ConnectionPolicies policies = service.devicePolicies(device, "sensor-1", "127.0.0.1", null);
+
+        for (BrokerCheck check : BrokerCheck.values()) {
+            assertTrue(service.isAllowed(policies, check, "sensor-1"), check.name());
+        }
+        service.updateCertificate(certificateId, "INACTIVE", REGION);
+        for (BrokerCheck check : BrokerCheck.values()) {
+            assertFalse(service.isAllowed(policies, check, "sensor-1"), check.name());
+        }
+        service.updateCertificate(certificateId, "ACTIVE", REGION);
+        assertTrue(service.isAllowed(policies, BrokerCheck.PUBLISH, "sensor-1"));
+        support.certificates.delete("cert:" + REGION + ":" + certificateId);
+        assertFalse(service.isAllowed(policies, BrokerCheck.PUBLISH, "sensor-1"), "deleted");
+    }
+
+    @Test
     void customAuthorizerPoliciesDecideTopicActionsWithTheClientId() {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Action\":[\"iot:Publish\",\"iot:Receive\"],\"Resource\":\"arn:aws:iot:*:*:topic/clients/${iot:ClientId}/*\"}]}";

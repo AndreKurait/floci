@@ -2123,7 +2123,7 @@ public class AslExecutor {
         }
 
         if (integration == null) {
-            return invokeNonIntegrationResource(resource, input, taskToken, sm.getRoleArn());
+            return invokeNonIntegrationResource(resource, input, taskToken, sm);
         }
 
         // AWS SDK integrations support Request Response and .waitForTaskToken only, never Run a Job,
@@ -2285,7 +2285,7 @@ public class AslExecutor {
         if (integration.isAnySuffix("states", "startExecution")) {
             String mode = integration.suffix();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeNestedStateMachine(mode, input, region, executionArn, executionDeadlineNanos,
+            return invokeNestedStateMachine(mode, input, region, taskRoleArn, executionArn, executionDeadlineNanos,
                     taskDeadlineNanos, rawParameters, jobSubmitted,
                     cancelGuard(sm, credentialsRoleArn, taskAccount, integration));
         }
@@ -2298,7 +2298,7 @@ public class AslExecutor {
      * emulator does not implement.
      */
     private JsonNode invokeNonIntegrationResource(String resource, JsonNode input, String taskToken,
-                                                  String roleArn) throws Exception {
+                                                  StateMachine sm) throws Exception {
         // Activity resource: arn:<partition>:states:{region}:{account}:activity:{name}
         if (isActivityArn(resource)) {
             if (taskToken == null) {
@@ -2307,7 +2307,7 @@ public class AslExecutor {
             }
             String inputStr = objectMapper.writeValueAsString(input);
             try {
-                sfnService.get().enqueueActivityTask(resource, taskToken, inputStr, roleArn);
+                sfnService.get().enqueueActivityTask(resource, taskToken, inputStr, sm);
             } catch (AwsException e) {
                 throw new ActivityNotScheduledException(e);
             }
@@ -2772,8 +2772,9 @@ public class AslExecutor {
         return envelope;
     }
 
-    private JsonNode invokeNestedStateMachine(String mode, JsonNode input, String region, String executionArn,
-                                              long executionDeadlineNanos, long taskDeadlineNanos,
+    /** The nested execution a task starts as the role {@code taskRoleArn}. */
+    private JsonNode invokeNestedStateMachine(String mode, JsonNode input, String region, String taskRoleArn,
+                                              String executionArn, long executionDeadlineNanos, long taskDeadlineNanos,
                                               JsonNode rawParameters, Consumer<JsonNode> jobSubmitted,
                                               CancelGuard cancels)
             throws Exception {
@@ -2860,6 +2861,9 @@ public class AslExecutor {
                 synchronized (current) {
                     status = current.getStatus();
                 }
+                if (!"RUNNING".equals(status)) {
+                    requireReadableChild(current, taskRoleArn);
+                }
                 if ("SUCCEEDED".equals(status)) {
                     return nestedExecutionEnvelope(current, true, ".sync:2".equals(mode));
                 }
@@ -2877,6 +2881,19 @@ public class AslExecutor {
             synchronized (nestedWaits) {
                 nestedWaits.remove(waiting);
             }
+        }
+    }
+
+    /**
+     * Requires the task's role to be one that may read what its child ended with, data under the child's customer
+     * managed key. AWS's evaluation suite records the failure
+     * (behavioral/kms__stepfunctions/check_nested_sync_parent_role_without_child_key_decrypt_denied.py).
+     */
+    private void requireReadableChild(Execution child, String taskRoleArn) {
+        try {
+            sfnService.get().authorizeReading(child, taskRoleArn);
+        } catch (AwsException e) {
+            throw new FailStateException("States.TaskFailed", e.getMessage());
         }
     }
 

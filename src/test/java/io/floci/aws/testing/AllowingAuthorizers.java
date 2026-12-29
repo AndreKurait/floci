@@ -1,6 +1,7 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.cloudformation.CloudFormationServiceRole;
 import io.floci.aws.services.cognito.verification.CognitoSmsRole;
 import io.floci.aws.services.eventbridge.EventBridgeKeyAccess;
 import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
@@ -51,6 +52,11 @@ public final class AllowingAuthorizers {
     /** Lets every service assume every role. */
     public static ServiceRoleAuthorizer allowServiceRoles() {
         return allowing(ServiceRoleAuthorizer.class);
+    }
+
+    /** Lets CloudFormation assume every role a stack, a stack set or a request of Cloud Control names. */
+    public static CloudFormationServiceRole allowStackRoles() {
+        return new CloudFormationServiceRole(allowServiceRoles());
     }
 
     /** Lets every user pool send its SMS messages. */

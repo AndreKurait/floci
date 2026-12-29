@@ -43,10 +43,12 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -240,6 +242,29 @@ class IotMqttBrokerDeviceVerificationTest {
                 broker.connectivity("123456789012", "eu-west-1", "sensor-1").orElseThrow().disconnectReason());
         assertTrue(broker.connectivity("000000000000", "us-east-1", "sensor-1").isEmpty());
         assertTrue(broker.connectivity("123456789012", "us-east-1", "sensor-1").isEmpty());
+    }
+
+    @Test
+    void aCertificatesSessionsEndInItsOwnAccountAndRegionOnly() throws Exception {
+        RegisteredDevice device = registered(deviceLeaf);
+        String certificateId = device.certificate().getCertificateId();
+        when(service.findRegisteredCertificate(certificate(deviceLeaf))).thenReturn(Optional.of(device));
+        when(service.isConnectAllowed(eq(device), eq("sensor-1"), eq("127.0.0.1"), isNull())).thenReturn(true);
+        MqttClient client = connectTls("sensor-1", deviceLeaf, null);
+
+        broker.disconnectCertificate("123456789012", "us-east-1", certificateId);
+        broker.disconnectCertificate("000000000000", "eu-west-1", certificateId);
+        broker.disconnectCertificate("000000000000", "us-east-1", "another");
+        assertTrue(broker.connectivity("000000000000", "us-east-1", "sensor-1").orElseThrow().connected());
+        broker.disconnectCertificate("000000000000", "us-east-1", certificateId);
+
+        assertEquals("AUTH_ERROR",
+                broker.connectivity("000000000000", "us-east-1", "sensor-1").orElseThrow().disconnectReason());
+        JsonNode disconnected = publishedEvent("$aws/events/presence/disconnected/sensor-1");
+        assertEquals("AUTH_ERROR", disconnected.get("disconnectReason").asString());
+        await("the device to see the end of its connection").atMost(Duration.ofSeconds(10))
+                .until(() -> !client.isConnected());
+        client.close();
     }
 
     @Test

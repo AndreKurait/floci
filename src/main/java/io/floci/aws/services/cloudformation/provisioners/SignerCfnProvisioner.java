@@ -113,8 +113,8 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
 
     private void mint(StackResource r, ProvisionContext ctx, String platformId, String explicitName,
                       JsonNode period, Integer validityValue, String createOnly, Map<String, String> tags) {
-        String name = explicitName != null ? explicitName
-                : r.getLogicalId().substring(0, Math.min(r.getLogicalId().length(), 51)) + "_" + random(12);
+        String name = explicitName != null ? explicitName : ctx.requireNamed(
+                r.getLogicalId().substring(0, Math.min(r.getLogicalId().length(), 51)) + "_" + random(12));
         if (explicitName != null && signerService.findSigningProfile(explicitName, ctx.region()).isPresent()) {
             throw new AwsException("ValidationError", TYPE + " " + explicitName
                     + " already exists in " + ctx.region()

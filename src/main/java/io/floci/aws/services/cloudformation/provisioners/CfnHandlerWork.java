@@ -93,6 +93,8 @@ public final class CfnHandlerWork {
     private final CfnResourceProvisioner owner;
     private final boolean restores;
     private boolean asksCreate;
+    private Create asked;
+    private String generatedName;
     private boolean writesAll;
     private String physicalId;
     private Map<String, String> before = Map.of();
@@ -184,7 +186,7 @@ public final class CfnHandlerWork {
             return false;
         }
         CfnUpdatedValues updated = new CfnUpdatedValues(given(changes, false, prior), given(changes, recovers, current),
-                recovers);
+                given(changes, true, current), recovers);
         handlers.requireGrants(type, done.grants(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), updated, ctx.region());
         handlers.requireWritten(type, done.writes(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
@@ -196,7 +198,7 @@ public final class CfnHandlerWork {
         Side former = new Side(PropertyChange::prior, ctx.deployedEngine(), given);
         Done undone = done(type, changes, required, current, former, recovers);
         CfnUpdatedValues replaced = new CfnUpdatedValues(given(changes, false, former),
-                given(changes, recovers, current), recovers);
+                given(changes, recovers, current), given(changes, true, former), recovers);
         remember(resource, GRANTS_ATTR, recorded(undone.grants()));
         remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
         remember(resource, VALUES_ATTR, Optional.ofNullable(replaced.undo(type)).stream().toList());
@@ -600,9 +602,32 @@ public final class CfnHandlerWork {
     /** The same however often it was asked for, for {@code properties} other than the template's. */
     void requireCreateAs(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (handlers.asks(resource.getResourceType())) {
-            handlers.requireCreate(resource.getResourceType(), SystemTags.without(applied(resource, properties, ctx)),
-                    ctx.engine()::resolveNode, ctx.engine().stackTagKeys(), ctx.region());
+            asked = new Create(resource.getResourceType(), SystemTags.without(applied(resource, properties, ctx)));
+            requireCreate(asked, null, ctx);
+            if (generatedName != null) {
+                requireCreate(asked, generatedName, ctx);
+            }
         }
+    }
+
+    /**
+     * Requires what creating the resource under {@code name} needs, which the provisioner generated for it: before the
+     * service is called, whether the create itself was asked for by now or is asked for next.
+     */
+    void requireNamed(String name, ProvisionContext ctx) {
+        generatedName = name;
+        if (asked != null) {
+            requireCreate(asked, name, ctx);
+        }
+    }
+
+    private void requireCreate(Create create, String name, ProvisionContext ctx) {
+        handlers.requireCreate(create.type(), create.properties(), ctx.engine()::resolveNode,
+                ctx.engine().stackTagKeys(), ctx.region(), name);
+    }
+
+    /** What creating the resource was asked for with. */
+    private record Create(String type, JsonNode properties) {
     }
 
     /**

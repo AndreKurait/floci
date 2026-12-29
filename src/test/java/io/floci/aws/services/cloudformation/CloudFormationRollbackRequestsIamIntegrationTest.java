@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -140,7 +141,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), one.replace("\"PermissionModel\"",
                 "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"PermissionModel\""), untag);
         continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        assertThat(stackEvents(), containsString(refusalOf(update)));
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
         deleteStack(root);
     }
@@ -156,7 +157,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), resource("AWS::Amplify::App", app
                 + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), untag);
         continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        assertThat(stackEvents(), containsString(refusalOf(update)));
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
         deleteStack(root);
     }
@@ -337,7 +338,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String with = resource(type, kept + ", " + removed);
         deploy("CreateStack", root, with, "CREATE_COMPLETE");
         deploy("UpdateStack", caller(ALL, statement("Deny", take, "*")), without, "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertThat(stackEvents(), containsString(refusalOf(take)));
         deploy("UpdateStack", caller(ALL, statement("Deny", give, "*")), without, "UPDATE_COMPLETE");
 
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", take, "*")), with, take);
@@ -357,14 +358,14 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         // One of the two actions the update of the key needs is refused.
         deploy("UpdateStack", caller(ALL, statement("Deny", enable, "*"), statement("Deny", describe, "*")), disabled,
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + describe));
+        assertThat(stackEvents(), containsString(refusalOf(describe)));
         // Another resource fails before the key's turn.
         deploy("UpdateStack", caller(ALL, NO_TOPIC, statement("Deny", enable, "*")), disabled.replace(
                 "\"Resources\":{\"Resource\":{", "\"Resources\":{\"Before\":{\"Type\":\"AWS::SNS::Topic\"},"
                         + "\"Resource\":{\"DependsOn\":\"Before\","), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: sns:CreateTopic"));
-        assertThat(stackEvents(), not(containsString("is not authorized to perform: " + enable)));
+        assertThat(stackEvents(), containsString(refusalOf("sns:CreateTopic")));
+        assertThat(stackEvents(), not(containsString(refusalOf(enable))));
         deleteStack(root);
     }
 
@@ -381,7 +382,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", root, resource(type, name), "CREATE_COMPLETE");
 
         deploy("UpdateStack", mayNot, halfWay, "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertThat(stackEvents(), containsString(refusalOf(take)));
         assertEquals("aws:kms", encryption());
         continueRollback(mayNot, "UPDATE_ROLLBACK_FAILED");
         assertEquals("aws:kms", encryption());
@@ -411,7 +412,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")), half, "UPDATE_ROLLBACK_COMPLETE");
         assertThat(stackEvents(), containsString("DELETE_FAILED"));
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + delete));
+        assertThat(stackEvents(), containsString(refusalOf(delete)));
         // What failed the update comes first, the delete it led to after it.
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")), not(containsString(delete)));
         assertThat(stackEvents(), not(containsString("DELETE_COMPLETE")));
@@ -437,7 +438,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(tagsAndTargets(stack + "-b"), containsString("failed"));
 
         deploy("UpdateStack", caller(ALL, statement("Deny", take, "*")), cleared, "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertThat(stackEvents(), containsString(refusalOf(take)));
         assertThat(tagsAndTargets(stack + "-b"), containsString("failed"));
 
         deploy("UpdateStack", root, cleared, "UPDATE_COMPLETE");
@@ -470,7 +471,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 + ", \"EncryptionConfiguration\": {\"SSEAlgorithm\": \"aws:kms\", "
                 + "\"KMSKeyArn\": \"" + key() + "\"}, "
                 + "\"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertThat(stackEvents(), containsString(refusalOf(take)));
         assertEquals("aws:kms", encryption());
         updateWithoutRollback(mayNot, resource(type, name), "UPDATE_FAILED");
         assertEquals("aws:kms", encryption());
@@ -498,7 +499,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         updateWithoutRollback(mayNot, resource(type, name
                 + ", \"StorageClassConfiguration\": {\"StorageClass\": \"NONE\"}"), "UPDATE_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + give));
+        assertThat(stackEvents(), containsString(refusalOf(give)));
         assertEquals("AES256", encryption());
         updateWithoutRollback(mayNot, encrypted, "UPDATE_FAILED");
         assertEquals("AES256", encryption());
@@ -519,7 +520,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(stackEvents(), not(containsString("is not authorized to perform")));
 
         updateWithoutRollback(caller(ALL, statement("Deny", action, "*")), before, "UPDATE_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+        assertThat(stackEvents(), containsString(refusalOf(action)));
 
         updateWithoutRollback(root, before, "UPDATE_COMPLETE");
         deleteStack(root);
@@ -534,12 +535,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", root, before, "CREATE_COMPLETE");
         updateWithoutRollback(caller(ALL, statement("Deny", "sqs:UntagQueue", "*")),
                 resource(type, "\"VisibilityTimeout\": 99999" + tags("blue", "more")), "UPDATE_FAILED");
-        String refused = "is not authorized to perform: ";
-        assertThat(stackEvents(), containsString(refused + "sqs:UntagQueue"));
-        int refusals = stackEvents().split(refused + action, -1).length;
+        assertThat(stackEvents(), containsString(refusalOf("sqs:UntagQueue")));
+        String refused = refusalOf(action);
+        int refusals = stackEvents().split(refused, -1).length;
 
         updateWithoutRollback(caller(ALL, statement("Deny", action, "*")), before, "UPDATE_FAILED");
-        assertThat(stackEvents().split(refused + action, -1).length, greaterThan(refusals));
+        assertThat(stackEvents().split(refused, -1).length, greaterThan(refusals));
 
         updateWithoutRollback(root, before, "UPDATE_COMPLETE");
         deleteStack(root);
@@ -561,11 +562,11 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", root, template.formatted(one), "CREATE_COMPLETE");
         updateWithoutRollback(caller(ALL, NO_TOPIC), failingAfter("Resource", template.formatted(two)),
                 "UPDATE_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: sns:CreateTopic"));
+        assertThat(stackEvents(), containsString(refusalOf("sns:CreateTopic")));
 
         cfn("RollbackStack", caller(ALL, statement("Deny", action, "*"))).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+        assertThat(stackEvents(), containsString(refusalOf(action)));
 
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
         deleteStack(root);
@@ -593,7 +594,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         read(delete);
         cfn("RollbackStack", caller(ALL, statement("Deny", update, "*"))).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
-        String refused = "is not authorized to perform: " + update;
+        String refused = refusalOf(update);
         assertThat(stackEvents(), containsString(refused));
         int refusals = stackEvents().split(refused, -1).length;
         continueRollback(root, "UPDATE_ROLLBACK_FAILED");
@@ -724,7 +725,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String reason = CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason();
         assertThat(reason,
                 startsWith("The following resource(s) are still as an earlier update left them: [Resource]."));
-        assertThat(reason, containsString("is not authorized to perform: " + undo.split(",")[0]));
+        assertThat(reason, containsString(refusalOf(undo.split(",")[0])));
 
         deploy("UpdateStack", caller(ALL, mayNotWrite), next, "UPDATE_ROLLBACK_COMPLETE");
 
@@ -993,7 +994,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         cfn("DeleteStack", caller(ALL, statement("Deny", leave, "*"))).when().post("/").then().statusCode(200);
 
         assertEquals("DELETE_FAILED", terminal());
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        assertThat(stackEvents(), containsString(refusalOf(leave)));
         deleteStack(root);
     }
 
@@ -1013,7 +1014,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("CreateStack", caller(ALL, statement("Deny", leave, "*")), resource(type, "\"Name\": \"" + stack
                 + "\", \"PatchGroups\": [\"" + stack + "\", \"" + stack + "-taken\"]"), "ROLLBACK_FAILED");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        assertThat(stackEvents(), containsString(refusalOf(leave)));
         String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
                 + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
         assertEquals(List.of(stack), JsonPath.from(read(baseline)).getList("PatchGroups"));
@@ -1216,7 +1217,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + refused));
+        assertThat(stackEvents(), containsString(refusalOf(refused)));
         assertThat(read(request), containsString(kept));
 
         deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", next), "UPDATE_ROLLBACK_COMPLETE");
@@ -1375,7 +1376,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                         + "\"SecurityGroupEgress\": [{\"IpProtocol\": \"tcp\", \"FromPort\": 80, \"ToPort\": 80, "
                         + "\"CidrIp\": \"10.0.0.0/8\"}]"), "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + revoke));
+        assertThat(stackEvents(), containsString(refusalOf(revoke)));
         assertThat(stackEvents(), not(containsString("ec2:DeleteTags")));
         deleteStack(root);
     }
@@ -1408,7 +1409,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", set, "*")), resource(type, without), set);
         continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        assertThat(stackEvents(), containsString(refusalOf(update)));
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
         deleteStack(root);
     }
@@ -1446,7 +1447,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(accessPolicy(), containsString("es:ESHttpGet"));
         String update = "es:UpdateDomainConfig";
         continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        assertThat(stackEvents(), containsString(refusalOf(update)));
         assertThat(accessPolicy(), containsString("es:ESHttpGet"));
 
         continueRollback(caller(ALL, statement("Deny", "es:AddTags", "*")), "UPDATE_ROLLBACK_COMPLETE");

@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,7 +80,7 @@ class StackSetAutoDeploymentOperationTest {
         stack.setStatus("CREATE_COMPLETE");
         when(cloudFormation.describeStacks(anyString(), anyString(), anyString())).thenReturn(List.of(stack));
         service = new StackSetService(cloudFormation, new InMemoryStorageFactory(MANAGEMENT), organizations,
-                new RegionResolver(REGION, MANAGEMENT));
+                new RegionResolver(REGION, MANAGEMENT), AllowingAuthorizers.allowStackRoles());
         service.activateOrganizationsAccess();
         service.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null,
                 "SERVICE_MANAGED", true, false, false);

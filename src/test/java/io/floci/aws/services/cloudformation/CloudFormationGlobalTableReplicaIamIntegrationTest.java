@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -392,7 +393,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
 
         // The table was updated, so what is undone is its tags.
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
-                containsString("is not authorized to perform: sns:CreateTopic"));
+                containsString(refusalOf("sns:CreateTopic")));
         assertEquals(Map.of("team", "red"), tags());
         deleteStack(root);
     }

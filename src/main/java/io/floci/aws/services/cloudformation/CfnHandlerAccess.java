@@ -77,6 +77,8 @@ public final class CfnHandlerAccess {
     private static final String HIDDEN_PREFIX = "__Floci";
     /** What a request names a resource by that may be any one. */
     private static final String OPEN = "*";
+    /** Stands for the property with the name of a resource whose template gives it none. */
+    private static final String GENERATED = "generated name";
     private static final String TAG_KEYS = CfnResourceAccess.TAG_KEYS;
     private static final String REQUEST_TAG = CfnRequestTags.REQUEST_TAG;
     /** What the template says of the resource where the template is not at hand, as on a rollback. */
@@ -119,21 +121,50 @@ public final class CfnHandlerAccess {
      */
     public void requireCreate(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve,
                               Set<String> stackTagKeys, String region) {
+        requireCreate(resourceType, properties, resolve, stackTagKeys, region, null);
+    }
+
+    /**
+     * As {@link #requireCreate(String, JsonNode, UnaryOperator, Set, String)}, of a resource that gets {@code name}
+     * where its template gives it none: AWS checks the request under the name it is made with. A type whose requests
+     * are on no ARN with its name needs nothing more than without one.
+     *
+     * @param name the name the stack generated, or null while there is none, which leaves it open
+     * @throws AwsException {@code AccessDenied} when it is not allowed
+     */
+    public void requireCreate(String resourceType, JsonNode properties, UnaryOperator<JsonNode> resolve,
+                              Set<String> stackTagKeys, String region, String name) {
         List<Need> needs = CfnHandlerRequests.needs(resourceType, Work.CREATE);
         if (needs.isEmpty() || !enforces() || asksItself.test(resourceType)) {
             return;
         }
         Function<String, JsonNode> given = CfnPropertyValues.given(properties, resolve);
         needs = making(needs, given);
+        if (name == null) {
+            requireMaking(resourceType, needs, given, stackTagKeys, region);
+            return;
+        }
+        Set<String> unnamed = new HashSet<>();
+        List<Need> naming = naming(resourceType, needs, given, unnamed);
+        if (!unnamed.isEmpty()) {
+            JsonNode generated = JsonNodeFactory.instance.stringNode(name);
+            requireMaking(resourceType, naming, property -> unnamed.contains(property) ? generated
+                    : given.apply(property), stackTagKeys, region);
+        }
+    }
+
+    /** Requires what one of {@code needs}, those of a create, needs with what {@code given} gives each property. */
+    private void requireMaking(String resourceType, List<Need> needs, Function<String, JsonNode> given,
+                               Set<String> stackTagKeys, String region) {
         Optional<Map<String, String>> tags = CfnHandlerRequests.tags(resourceType, given);
         Map<String, List<String>> known = IamConditionContextResolver.requestTagKeys(tags.orElse(Map.of()));
         List<String> open = tags.isEmpty() ? ANY_TAGS : openTags(stackTagKeys);
-        refuse(anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(),
+        refuse(resourceType, null, anyRefusal(needs, need -> refusal(new Needed(need.action(), need.call(), null, null, List.of(),
                 tagged(known, need.requestTags()), mayHave(need, open, given)), bodiesOfNew(need, given, region),
                 region)));
         Need create = needs.getFirst();
         String call = needs.size() == 1 ? create.call() : null;
-        refuse(besideRefusal(call, bodies(create, given), region));
+        refuse(resourceType, call, besideRefusal(call, bodies(create, given), region));
         for (String property : CfnHandlerRequests.granting(resourceType)) {
             JsonNode value = given.apply(CfnPropertyValues.property(property));
             JsonNode whole = value == null ? CfnHandlerRequests.missing(resourceType, property) : value;
@@ -142,23 +173,49 @@ public final class CfnHandlerAccess {
             List<Need> granting = CfnHandlerRequests.needs(resourceType, property, Grant.CREATE);
             if (values.stream().anyMatch(each -> gives(each)
                     && granting.stream().noneMatch(need -> isDefault(each, need.unless())))) {
-                refuse(anyRefusal(granting, need -> refusal(create, need, call, given, region)));
+                refuse(resourceType, null, anyRefusal(granting, need -> refusal(create, need, call, given, region)));
             }
         }
         CfnHandlerRequests.creating(resourceType).forEach((property, own) -> {
             JsonNode value = given.apply(property);
             if (value != null && CfnPropertyValues.sets(value)) {
-                refuse(anyRefusal(own, need -> refusal(create, need, call, given, region)));
+                refuse(resourceType, null, anyRefusal(own, need -> refusal(create, need, call, given, region)));
             }
         });
         // Tags that cannot be read, as two of one key, are tags too.
         if (tags.isPresent() && known.isEmpty() || needs.stream().anyMatch(Need::tagsIncluded)) {
             return;
         }
-        refuse(anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
+        refuse(resourceType, create.action(), anyRefusal(CfnHandlerRequests.needs(resourceType, Work.TAG), tagging -> refusal(
                 new Needed(create.action(), tagging.apart() ? null : call, tagging.action(), null, List.of(),
                         tagged(known, TaggingApiActions.requestKeys(tagging.action()).filter(RequestKeys::tagKeys)
                                 .isPresent()), open), bodies(create, given), region)));
+    }
+
+    /**
+     * {@code needs} with {@link #GENERATED} giving each member that has the name of the resource and that
+     * {@code given} has no value for. It is added to {@code unnamed}, and so are the properties that would give those.
+     */
+    private static List<Need> naming(String resourceType, List<Need> needs, Function<String, JsonNode> given,
+                                     Set<String> unnamed) {
+        List<String> identifier = CfnHandlerRequests.identifier(resourceType);
+        List<Need> naming = new ArrayList<>();
+        for (Need need : needs) {
+            Map<String, String> members = need.members();
+            Set<String> identifying = members.entrySet().stream().filter(member ->
+                    identifier.contains(member.getValue())).map(Map.Entry::getKey).collect(Collectors.toSet());
+            // The name is that of a member no property gives only where no other member is left for it.
+            boolean elsewhere = identifying.stream().anyMatch(member -> isBlank(given.apply(members.get(member))));
+            List<String> names = RequestResources.ownNames(need.call(), members::containsKey, identifying::contains)
+                    .stream().filter(member -> members.containsKey(member)
+                            ? isBlank(given.apply(members.get(member))) : !elsewhere).toList();
+            if (!names.isEmpty()) {
+                unnamed.add(GENERATED);
+                names.stream().map(members::get).filter(Objects::nonNull).forEach(unnamed::add);
+            }
+            naming.add(names.isEmpty() ? need : need.naming(names, GENERATED));
+        }
+        return naming;
     }
 
     /**
@@ -241,7 +298,7 @@ public final class CfnHandlerAccess {
             }
             refused = refused.or(() -> reason);
         }
-        refuse(refused);
+        refuse(null, null, refused);
     }
 
     /** The keys the request of {@code need} may have beside those it is known to, {@code tags} among them. */
@@ -315,6 +372,11 @@ public final class CfnHandlerAccess {
         return !text.isBlank() && !("UseLatestRestorableTime".equals(property) && "false".equalsIgnoreCase(text));
     }
 
+    /** Whether {@code value} names nothing, as a stack generates the name for one that is blank too. */
+    private static boolean isBlank(JsonNode value) {
+        return value == null || value.asString("").isBlank();
+    }
+
     /** Whether a property has a value: {@code AWS::NoValue} resolves to nothing, and an empty list is none. */
     private static boolean gives(JsonNode value) {
         return value != null && !value.isNull() && !value.isMissingNode()
@@ -341,7 +403,7 @@ public final class CfnHandlerAccess {
             // One action that does both takes tags away by a request of which no table says what it has.
             boolean tagging = (work == Work.TAG || work == Work.UNTAG)
                     && !CfnHandlerRequests.needs(resourceType, work).isEmpty();
-            refuse(refusal(resourceType, needs(resourceType, work), physicalId, attributes,
+            refuse(resourceType, null, refusal(resourceType, needs(resourceType, work), physicalId, attributes,
                     template(properties, resolve),
                     tagging ? CfnUpdatedValues.of(tags, work) : CfnUpdatedValues.NONE, region));
         }
@@ -360,7 +422,7 @@ public final class CfnHandlerAccess {
         written.entrySet().stream().flatMap(property -> property.getValue().stream()
                         .map(grant -> Written.of(property.getKey(),
                                 CfnHandlerRequests.writing(resourceType, property.getKey(), grant)))).distinct()
-                .forEach(each -> refuse(refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
+                .forEach(each -> refuse(resourceType, null, refusal(resourceType, new ArrayList<>(each.needs()), physicalId, attributes,
                         template(properties, resolve), updated.of(each.property()), region)));
     }
 
@@ -396,7 +458,7 @@ public final class CfnHandlerAccess {
                 needs.addAll(CfnHandlerRequests.needs(resourceType, property, Grant.GIVE));
             }
             CfnUpdatedValues changed = updated.of(property);
-            refuse(refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
+            refuse(resourceType, null, refusal(resourceType, needs, physicalId, attributes, template(properties, resolve),
                     needs.removeIf(changed::givesFirst) ? changed.ofFirst() : changed, region));
         }));
     }
@@ -730,9 +792,10 @@ public final class CfnHandlerAccess {
                 + String.join(", ", actions) + ".");
     }
 
-    private static void refuse(Optional<String> refusal) {
+    /** @param operation the call that is refused, or null for the one the refusal names the action of */
+    private static void refuse(String resourceType, String operation, Optional<String> refusal) {
         refusal.ifPresent(reason -> {
-            throw CfnResourceAccess.denied(reason);
+            throw new CfnRequestRefusedException(resourceType, operation, reason);
         });
     }
 }

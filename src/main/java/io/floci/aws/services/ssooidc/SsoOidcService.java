@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IdentityContexts;
+import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssoadmin.SsoResourceType;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -51,10 +52,11 @@ public class SsoOidcService implements Resettable, IdentityContexts {
     private final StorageBackend<String, DeviceAuthorization> deviceAuthorizations;
     private final StorageBackend<String, AuthorizationCode> authorizationCodes;
     private final StorageBackend<String, TokenSession> tokenSessions;
+    private final IdentityStoreService identityStore;
     private final String baseUrl;
 
     @Inject
-    public SsoOidcService(StorageFactory storageFactory, EmulatorConfig config) {
+    public SsoOidcService(StorageFactory storageFactory, IdentityStoreService identityStore, EmulatorConfig config) {
         this(storageFactory.create("ssooidc", "ssooidc-registered-clients.json",
                         new TypeReference<Map<String, RegisteredClient>>() {}),
                 storageFactory.create("ssooidc", "ssooidc-device-authorizations.json",
@@ -63,18 +65,20 @@ public class SsoOidcService implements Resettable, IdentityContexts {
                         new TypeReference<Map<String, AuthorizationCode>>() {}),
                 storageFactory.create("ssooidc", "ssooidc-token-sessions.json",
                         new TypeReference<Map<String, TokenSession>>() {}),
-                trimTrailingSlash(config.effectiveBaseUrl()));
+                identityStore, trimTrailingSlash(config.effectiveBaseUrl()));
     }
 
     SsoOidcService(StorageBackend<String, RegisteredClient> clients,
                    StorageBackend<String, DeviceAuthorization> deviceAuthorizations,
                    StorageBackend<String, AuthorizationCode> authorizationCodes,
                    StorageBackend<String, TokenSession> tokenSessions,
+                   IdentityStoreService identityStore,
                    String baseUrl) {
         this.clients = clients;
         this.deviceAuthorizations = deviceAuthorizations;
         this.authorizationCodes = authorizationCodes;
         this.tokenSessions = tokenSessions;
+        this.identityStore = identityStore;
         this.baseUrl = trimTrailingSlash(baseUrl);
     }
 
@@ -166,6 +170,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         if (userCode == null || userCode.isBlank()) {
             throw new SsoOidcException("invalid_request", "user_code is required", 400);
         }
+        requireSignInAllowed(principalId);
         DeviceAuthorization authorization = deviceAuthorizations.scan(key -> true).stream()
                 .filter(item -> userCode.equals(item.userCode()))
                 .findFirst()
@@ -210,6 +215,7 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         if (codeChallenge == null || codeChallenge.isBlank()) {
             throw new SsoOidcException("invalid_request", "code_challenge is required", 400);
         }
+        requireSignInAllowed(principalId);
         String code = randomToken();
         AuthorizationCode authorizationCode = new AuthorizationCode(
                 code, clientId, redirectUri, codeChallenge,
@@ -390,6 +396,9 @@ public class SsoOidcService implements Resettable, IdentityContexts {
             revokeTokenPair(session);
             throw new SsoOidcException("expired_token", "Access token has expired", 400);
         }
+        if (identityStore.lostAccess(session.principalId())) {
+            throw new SsoOidcException("invalid_grant", "Access token is invalid", 400);
+        }
         return session;
     }
 
@@ -426,11 +435,15 @@ public class SsoOidcService implements Resettable, IdentityContexts {
         Optional<TokenSession> session = tokenSessions instanceof AccountAwareStorageBackend<TokenSession> aware
                 ? aware.findAnyAccount(key) : tokenSessions.get(key);
         return session.filter(issued ->
-                issued.accessTokenExpiresAtEpochSeconds() > System.currentTimeMillis() / 1000L).isPresent();
+                issued.accessTokenExpiresAtEpochSeconds() > System.currentTimeMillis() / 1000L
+                        && !identityStore.lostAccess(issued.principalId())).isPresent();
     }
 
     private TokenSession issueToken(String clientId, List<String> scopes, boolean issueRefreshToken,
                                     String principalId) {
+        if (identityStore.lostAccess(principalId)) {
+            throw new SsoOidcException("invalid_grant", "The user has no access to IAM Identity Center", 400);
+        }
         long now = System.currentTimeMillis() / 1000L;
         String accessToken = randomToken();
         String refreshToken = issueRefreshToken ? randomToken() : null;
@@ -444,6 +457,12 @@ public class SsoOidcService implements Resettable, IdentityContexts {
             tokenSessions.put("refresh:" + refreshToken, session);
         }
         return session;
+    }
+
+    private void requireSignInAllowed(String principalId) {
+        if (identityStore.lostAccess(principalId)) {
+            throw new SsoOidcException("access_denied", "The user has no access to IAM Identity Center", 403);
+        }
     }
 
     public RegisteredClient requireClient(String clientId) {

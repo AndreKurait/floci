@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.CfnHandlerRequests.Account;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Grant;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.Need;
@@ -54,6 +55,13 @@ class CfnHandlerRequestsTest {
     }
 
     @Test
+    void aTypeWhoseHandlerAccountsForAWithheldCallHasItsClientAndStatus() {
+        assertEquals(Optional.of(new Account("CloudWatchLogs", 400)),
+                CfnHandlerRequests.account("AWS::Logs::LogStream"));
+        assertEquals(Optional.empty(), CfnHandlerRequests.account("AWS::SQS::Queue"));
+    }
+
+    @Test
     void aHandlerThatMakesSeveralCallsOrIsNotPublishedHasNone() {
         assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::Kinesis::Stream", Handler.CREATE));
         assertEquals(Optional.empty(), CfnHandlerRequests.of("AWS::EC2::VPC", Handler.CREATE));
@@ -73,6 +81,8 @@ class CfnHandlerRequestsTest {
             "AWS::CloudWatch::Alarm, DELETE, arn:aws:cloudwatch:us-east-1:111111111111:alarm:v",
             "AWS::Logs::LogGroup, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::LogStream, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v:log-stream:v",
+            "AWS::Logs::LogGroup, LIST, arn:aws:logs:us-east-1:111111111111:log-group::log-stream:",
+            "AWS::Logs::LogStream, LIST, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::Destination, CREATE, arn:aws:logs:us-east-1:111111111111:destination:v",
             "AWS::Scheduler::ScheduleGroup, CREATE, arn:aws:scheduler:us-east-1:111111111111:schedule-group/v",
             "AWS::StepFunctions::StateMachine, CREATE, arn:aws:states:us-east-1:111111111111:stateMachine:v",
@@ -112,8 +122,8 @@ class CfnHandlerRequestsTest {
     @Test
     void aWorkNeedsTheActionsAHandlerCannotDoWithout() {
         assertEquals(List.of(new Need("s3tables:DeleteTableBucket", "s3tables:DeleteTableBucket",
-                Map.of("tableBucketARN", "TableBucketARN"), Map.of(), Map.of(), null, Map.of(), Map.of(), false, false,
-                null, null, false, List.of(), List.of(), Map.of())),
+                Map.of("tableBucketARN", "TableBucketARN"), Map.of(), Map.of(), List.of(), null, Map.of(), Map.of(),
+                false, false, null, null, false, List.of(), List.of(), Map.of())),
                 CfnHandlerRequests.needs("AWS::S3Tables::TableBucket", Work.DELETE));
         assertEquals(List.of("wafv2:TagResource"),
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.TAG).stream().map(Need::action).toList());
@@ -121,8 +131,8 @@ class CfnHandlerRequestsTest {
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.UNTAG).stream().map(Need::action).toList());
         assertEquals(List.of(true),
                 CfnHandlerRequests.needs("AWS::WAFv2::IPSet", Work.CREATE).stream().map(Need::requestTags).toList());
-        assertEquals(new Need("apigateway:SetWebACL", null, Map.of(), Map.of(), Map.of(), null, Map.of(), Map.of(),
-                        false, false, "ResourceArn", null, false, List.of(), List.of(), Map.of()),
+        assertEquals(new Need("apigateway:SetWebACL", null, Map.of(), Map.of(), Map.of(), List.of(), null, Map.of(),
+                        Map.of(), false, false, "ResourceArn", null, false, List.of(), List.of(), Map.of()),
                 CfnHandlerRequests.needs("AWS::WAFv2::WebACLAssociation", Work.DELETE).stream()
                         .filter(need -> need.action().startsWith("apigateway:")).findFirst().orElseThrow());
         assertEquals(List.of(Map.of("ResourceType", "PatchBaseline")),

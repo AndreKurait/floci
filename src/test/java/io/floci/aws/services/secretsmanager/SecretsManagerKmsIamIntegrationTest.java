@@ -1,17 +1,10 @@
 package io.floci.aws.services.secretsmanager;
 
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.ServiceKeyTestSupport;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.regions.Region;
@@ -23,11 +16,8 @@ import software.amazon.awssdk.services.secretsmanager.model.BatchGetSecretValueR
 import software.amazon.awssdk.services.secretsmanager.model.ReplicationStatusType;
 import software.amazon.awssdk.services.secretsmanager.model.SecretsManagerException;
 
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -45,29 +35,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class SecretsManagerKmsIamIntegrationTest {
+class SecretsManagerKmsIamIntegrationTest extends ServiceKeyTestSupport<SecretsManagerClient> {
 
-    private static final String ALLOW_ALL = "{\"Effect\":\"Allow\",\"Action\":[\"secretsmanager:*\",\"kms:*\"],"
-            + "\"Resource\":\"*\"}";
-    private static final String ALLOWED = "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + "]}";
-    private static final String SECRETS_ONLY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-            + "\"Action\":\"secretsmanager:*\",\"Resource\":\"*\"}]}";
     private static final Region REPLICA = Region.EU_WEST_1;
 
-    /** The account holding the secret, the key and the alias another account's user reads the secret through. */
-    private static final String OWNER = "000000004812";
-
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @Inject
-    IamService iam;
+    SecretsManagerKmsIamIntegrationTest() {
+        super(SecretsManagerClient::builder, "secretsmanager:*");
+    }
 
     @Test
-    void aDecryptDenyOnTheKeyRefusesReadingTheSecret() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesReadingTheSecret() {
         String key = key();
         String secret = secret(key);
         asUser(denied("kms:Decrypt", key), user -> {
@@ -78,7 +55,7 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void aDecryptDenyOnTheKeyRefusesThatSecretOfABatch() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesThatSecretOfABatch() {
         String key = key();
         String secret = secret(key);
         String other = secret(null);
@@ -91,7 +68,7 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void aDecryptDenyOnTheKeyRefusesThatSecretOfAFilteredBatch() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesThatSecretOfAFilteredBatch() {
         String key = key();
         String secret = secret(key);
         String name = secret.substring(secret.indexOf(":secret:") + 8, secret.lastIndexOf('-'));
@@ -105,7 +82,7 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void aGenerateDataKeyDenyRefusesStoringAValueUnderTheKey() throws Exception {
+    void aGenerateDataKeyDenyRefusesStoringAValueUnderTheKey() {
         String key = key();
         String existing = secret(key);
         String refused = "cmk-" + UUID.randomUUID();
@@ -116,7 +93,7 @@ class SecretsManagerKmsIamIntegrationTest {
             assertEquals("ResourceNotFoundException", assertThrows(SecretsManagerException.class,
                     () -> user.describeSecret(r -> r.secretId(refused))).awsErrorDetails().errorCode());
         });
-        assertEquals("value", asAdmin(admin -> admin.getSecretValue(r -> r.secretId(existing)).secretString()));
+        assertEquals("value", admin.getSecretValue(r -> r.secretId(existing)).secretString());
     }
 
     /**
@@ -125,7 +102,7 @@ class SecretsManagerKmsIamIntegrationTest {
      * validate that the caller has permission to use the KMS key for these operations."
      */
     @Test
-    void aDenyOnTheKeyRefusesCreatingASecretUnderIt() throws Exception {
+    void aDenyOnTheKeyRefusesCreatingASecretUnderIt() {
         String key = key();
         for (String action : List.of("kms:GenerateDataKey", "kms:Decrypt")) {
             asUser(denied(action, key), user -> {
@@ -141,10 +118,10 @@ class SecretsManagerKmsIamIntegrationTest {
      * for a value its version's ID.
      */
     @Test
-    void theRequestCarriesTheVersionInItsEncryptionContext() throws Exception {
+    void theRequestCarriesTheVersionInItsEncryptionContext() {
         String key = key();
         String secret = secret(key);
-        String version = asAdmin(admin -> admin.describeSecret(r -> r.secretId(secret))).versionIdsToStages().keySet()
+        String version = admin.describeSecret(r -> r.secretId(secret)).versionIdsToStages().keySet()
                 .iterator().next();
         asUser(allowedForVersions(key, version), user -> {
             assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString());
@@ -164,12 +141,12 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** A CreateSecret repeating a token answers a caller who may not read the value the same whatever it sends. */
     @Test
-    void aDecryptDenyOnTheKeyRefusesRepeatingACreatesToken() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesRepeatingACreatesToken() {
         String key = key();
         String name = "cmk-" + UUID.randomUUID();
         String token = UUID.randomUUID().toString();
-        asAdmin(admin -> admin.createSecret(r -> r.name(name).kmsKeyId(key).secretString("value")
-                .clientRequestToken(token)));
+        admin.createSecret(r -> r.name(name).kmsKeyId(key).secretString("value")
+                .clientRequestToken(token));
         asUser(denied("kms:Decrypt", key), user -> {
             for (String value : List.of("value", "a guess")) {
                 assertDenied(() -> user.createSecret(r -> r.name(name).secretString(value).clientRequestToken(token)));
@@ -182,11 +159,11 @@ class SecretsManagerKmsIamIntegrationTest {
      * decrypts the existing secret value and compares it to the secret value in the request").
      */
     @Test
-    void aDecryptDenyOnTheKeyRefusesRepeatingAVersionsToken() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesRepeatingAVersionsToken() {
         String key = key();
         String secret = secret(key);
         String token = UUID.randomUUID().toString();
-        asAdmin(admin -> admin.putSecretValue(r -> r.secretId(secret).secretString("next").clientRequestToken(token)));
+        admin.putSecretValue(r -> r.secretId(secret).secretString("next").clientRequestToken(token));
         asUser(denied("kms:Decrypt", key), user -> {
             assertDenied(() -> user.putSecretValue(r -> r.secretId(secret).secretString("next")
                     .clientRequestToken(token)));
@@ -201,7 +178,7 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void aDecryptDenyOnTheNewKeyRefusesMovingTheSecretToIt() throws Exception {
+    void aDecryptDenyOnTheNewKeyRefusesMovingTheSecretToIt() {
         String secret = secret(null);
         String key = key();
         asUser(denied("kms:Decrypt", key), user ->
@@ -214,7 +191,7 @@ class SecretsManagerKmsIamIntegrationTest {
      * versions with the new key"): a version it may not read stays under its key, and so unreadable to it.
      */
     @Test
-    void changingTheKeyLeavesAValueTheCallerMayNotDecryptUnderItsOwnKey() throws Exception {
+    void changingTheKeyLeavesAValueTheCallerMayNotDecryptUnderItsOwnKey() {
         String key = key();
         String secret = secret(key);
         String next = key();
@@ -235,21 +212,21 @@ class SecretsManagerKmsIamIntegrationTest {
      * version is encrypted with the new key alone.
      */
     @Test
-    void changingTheKeyLetsEitherKeyReadTheLabelledVersionsForACallerAllowedBothKeys() throws Exception {
+    void changingTheKeyLetsEitherKeyReadTheLabelledVersionsForACallerAllowedBothKeys() {
         String key = key();
         String secret = secret(key);
         String next = key();
         asUser(denied("kms:Encrypt", next), user -> user.updateSecret(r -> r.secretId(secret).kmsKeyId(next)));
         asUser(denied("kms:Decrypt", key), user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(secret))));
 
-        asAdmin(admin -> admin.updateSecret(r -> r.secretId(secret).kmsKeyId(next)));
+        admin.updateSecret(r -> r.secretId(secret).kmsKeyId(next));
 
         for (String unreadable : List.of(key, next)) {
             asUser(denied("kms:Decrypt", unreadable), user ->
                     assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString()));
         }
 
-        asAdmin(admin -> admin.putSecretValue(r -> r.secretId(secret).secretString("next")));
+        admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
 
         asUser(denied("kms:Decrypt", key), user ->
                 assertEquals("next", user.getSecretValue(r -> r.secretId(secret)).secretString()));
@@ -262,18 +239,18 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** UpdateSecret naming a key and a value stores the value under that key, as one change. */
     @Test
-    void anUpdateRefusedTheValuesKeyChangesNothing() throws Exception {
+    void anUpdateRefusedTheValuesKeyChangesNothing() {
         String key = key();
         String secret = secret(key);
         String next = key();
         asUser(denied("kms:GenerateDataKey", next), user -> assertDenied(() -> user.updateSecret(
                 r -> r.secretId(secret).kmsKeyId(next).description("changed").secretString("next"))));
 
-        assertEquals("value", asAdmin(admin -> admin.getSecretValue(r -> r.secretId(secret))).secretString());
-        assertEquals(key, asAdmin(admin -> admin.describeSecret(r -> r.secretId(secret))).kmsKeyId());
-        assertNull(asAdmin(admin -> admin.describeSecret(r -> r.secretId(secret))).description());
+        assertEquals("value", admin.getSecretValue(r -> r.secretId(secret)).secretString());
+        assertEquals(key, admin.describeSecret(r -> r.secretId(secret)).kmsKeyId());
+        assertNull(admin.describeSecret(r -> r.secretId(secret)).description());
 
-        asUser(ALLOWED, user -> user.updateSecret(r -> r.secretId(secret).kmsKeyId(next).secretString("next")));
+        asUser(everything(), user -> user.updateSecret(r -> r.secretId(secret).kmsKeyId(next).secretString("next")));
         asUser(denied("kms:Decrypt", next), user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(secret))));
         asUser(denied("kms:Decrypt", key), user ->
                 assertEquals("next", user.getSecretValue(r -> r.secretId(secret)).secretString()));
@@ -281,19 +258,19 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** A secret naming its key by an alias keeps each value under the key the alias pointed at as it was stored. */
     @Test
-    void anAliasPointedElsewhereOrDeletedLeavesTheValueUnderItsKey() throws Exception {
+    void anAliasPointedElsewhereOrDeletedLeavesTheValueUnderItsKey() {
         String key = key();
         String other = key();
         String alias = "alias/sm-kms-" + UUID.randomUUID();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(key)));
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
         String secret = secret(alias);
         asUser(denied("kms:Decrypt", key), user -> {
             assertDenied(() -> user.getSecretValue(r -> r.secretId(secret)));
-            kms(kms -> kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other)));
+            kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other));
             assertDenied(() -> user.getSecretValue(r -> r.secretId(secret)));
             user.putSecretValue(r -> r.secretId(secret).secretString("next"));
             assertEquals("next", user.getSecretValue(r -> r.secretId(secret)).secretString());
-            kms(kms -> kms.deleteAlias(r -> r.aliasName(alias)));
+            kms.deleteAlias(r -> r.aliasName(alias));
             assertDenied(() -> user.getSecretValue(r -> r.secretId(secret).versionStage("AWSPREVIOUS")));
             assertEquals("EncryptionFailure", assertThrows(SecretsManagerException.class,
                     () -> user.putSecretValue(r -> r.secretId(secret).secretString("last"))).awsErrorDetails()
@@ -306,13 +283,10 @@ class SecretsManagerKmsIamIntegrationTest {
      * the caller; AWS reports a key it may not use as that Region's failure, in these words.
      */
     @Test
-    void replicatingNeedsTheSecretsKeyAndTheReplicasKey() throws Exception {
+    void replicatingNeedsTheSecretsKeyAndTheReplicasKey() {
         String key = key();
         String secret = secret(key);
-        String replicaKey;
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", REPLICA, endpoint)) {
-            replicaKey = kms.createKey().keyMetadata().arn();
-        }
+        String replicaKey = account.client(KmsClient.builder(), REPLICA).createKey().keyMetadata().arn();
         for (String denied : List.of(denied("kms:Decrypt", key), denied("kms:GenerateDataKey", replicaKey),
                 denied("kms:Encrypt", replicaKey))) {
             asUser(denied, user -> {
@@ -329,13 +303,9 @@ class SecretsManagerKmsIamIntegrationTest {
                 r -> r.secretId(secret).addReplicaRegions(to -> to.region(REPLICA.id()))).replicationStatus()
                 .getFirst().statusAsString()));
 
-        asAdmin(admin -> {
-            assertEquals("InProgress", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                    to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))).replicationStatus().getFirst()
-                    .statusAsString());
-            assertInSync(replicaKey, admin, secret);
-            return null;
-        });
+        assertEquals("InProgress", admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))).replicationStatus().getFirst().statusAsString());
+        assertInSync(replicaKey, admin, secret);
         String replica = secret.replace("us-east-1", REPLICA.id());
         asUser(denied("kms:Decrypt", key), REPLICA, user ->
                 assertEquals("value", user.getSecretValue(r -> r.secretId(replica)).secretString()));
@@ -345,34 +315,31 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** Refusing one caller, or a key KMS doesn't use, must not stop the replica the secret already has. */
     @Test
-    void aRefusedReplicationLeavesTheReplicaTheRegionHasInSync() throws Exception {
+    void aRefusedReplicationLeavesTheReplicaTheRegionHasInSync() {
         String key = key();
         String secret = secret(key);
         String replica = secret.replace("us-east-1", REPLICA.id());
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", REPLICA, endpoint)) {
-            String replicaKey = kms.createKey().keyMetadata().arn();
-            String disabled = kms.createKey().keyMetadata().arn();
-            kms.disableKey(r -> r.keyId(disabled));
-            asAdmin(admin -> admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                    to -> to.region(REPLICA.id()).kmsKeyId(replicaKey))));
+        KmsClient replicaKms = account.client(KmsClient.builder(), REPLICA);
+        String replicaKey = replicaKms.createKey().keyMetadata().arn();
+        String disabled = replicaKms.createKey().keyMetadata().arn();
+        replicaKms.disableKey(r -> r.keyId(disabled));
+        admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                to -> to.region(REPLICA.id()).kmsKeyId(replicaKey)));
 
-            asUser(denied("kms:Decrypt", key), user -> {
-                user.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                        to -> to.region(REPLICA.id())));
-                assertInSync(replicaKey, user, secret);
-            });
-            asAdmin(admin -> {
-                admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                        to -> to.region(REPLICA.id()).kmsKeyId(disabled)));
-                assertInSync(replicaKey, admin, secret);
-                return admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
-            });
+        asUser(denied("kms:Decrypt", key), user -> {
+            user.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                    to -> to.region(REPLICA.id())));
+            assertInSync(replicaKey, user, secret);
+        });
+        admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                to -> to.region(REPLICA.id()).kmsKeyId(disabled)));
+        assertInSync(replicaKey, admin, secret);
+        admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
 
-            asUser(denied("kms:Decrypt", key), REPLICA, user ->
-                    assertEquals("next", user.getSecretValue(r -> r.secretId(replica)).secretString()));
-            asUser(denied("kms:Decrypt", replicaKey), REPLICA, user ->
-                    assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
-        }
+        asUser(denied("kms:Decrypt", key), REPLICA, user ->
+                assertEquals("next", user.getSecretValue(r -> r.secretId(replica)).secretString()));
+        asUser(denied("kms:Decrypt", replicaKey), REPLICA, user ->
+                assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
     }
 
     private static void assertInSync(String key, SecretsManagerClient client, String secret) {
@@ -384,27 +351,26 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** A replica naming its key by an alias keeps the values it holds under the key the alias pointed at. */
     @Test
-    void aReplicasAliasPointedElsewhereLeavesItsValuesUnderTheirKey() throws Exception {
+    void aReplicasAliasPointedElsewhereLeavesItsValuesUnderTheirKey() {
         String secret = secret(null);
         String alias = "alias/sm-kms-" + UUID.randomUUID();
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", REPLICA, endpoint)) {
-            String key = kms.createKey().keyMetadata().arn();
-            String other = kms.createKey().keyMetadata().arn();
-            kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
-            asAdmin(admin -> admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
-                    to -> to.region(REPLICA.id()).kmsKeyId(alias))));
-            kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other));
-            asAdmin(admin -> admin.updateSecret(r -> r.secretId(secret).description("changed")));
-            String replica = secret.replace("us-east-1", REPLICA.id());
-            asUser(denied("kms:Decrypt", key), REPLICA, user ->
-                    assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
+        KmsClient replicaKms = account.client(KmsClient.builder(), REPLICA);
+        String key = replicaKms.createKey().keyMetadata().arn();
+        String other = replicaKms.createKey().keyMetadata().arn();
+        replicaKms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+        admin.replicateSecretToRegions(r -> r.secretId(secret).addReplicaRegions(
+                to -> to.region(REPLICA.id()).kmsKeyId(alias)));
+        replicaKms.updateAlias(r -> r.aliasName(alias).targetKeyId(other));
+        admin.updateSecret(r -> r.secretId(secret).description("changed"));
+        String replica = secret.replace("us-east-1", REPLICA.id());
+        asUser(denied("kms:Decrypt", key), REPLICA, user ->
+                assertDenied(() -> user.getSecretValue(r -> r.secretId(replica))));
 
-            asAdmin(admin -> admin.putSecretValue(r -> r.secretId(secret).secretString("next")));
-            asUser(denied("kms:Decrypt", key), REPLICA, user -> {
-                assertEquals("next", user.getSecretValue(r -> r.secretId(replica)).secretString());
-                assertDenied(() -> user.getSecretValue(r -> r.secretId(replica).versionStage("AWSPREVIOUS")));
-            });
-        }
+        admin.putSecretValue(r -> r.secretId(secret).secretString("next"));
+        asUser(denied("kms:Decrypt", key), REPLICA, user -> {
+            assertEquals("next", user.getSecretValue(r -> r.secretId(replica)).secretString());
+            assertDenied(() -> user.getSecretValue(r -> r.secretId(replica).versionStage("AWSPREVIOUS")));
+        });
     }
 
     /**
@@ -412,10 +378,10 @@ class SecretsManagerKmsIamIntegrationTest {
      * on it needs no KMS permission of the caller's own; an explicit Deny overrides that, as it does any allow.
      */
     @Test
-    void aSecretOnTheAwsManagedKeyNeedsNoPermissionButHonoursADeny() throws Exception {
+    void aSecretOnTheAwsManagedKeyNeedsNoPermissionButHonoursADeny() {
         String secret = secret(null);
         String named = secret("alias/aws/secretsmanager");
-        asUser(SECRETS_ONLY, user -> {
+        asUser(service(), user -> {
             assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString());
             assertEquals("value", user.getSecretValue(r -> r.secretId(named)).secretString());
             user.putSecretValue(r -> r.secretId(named).secretString("next"));
@@ -428,9 +394,9 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void aSecretOnACustomerManagedKeyNeedsThePermission() throws Exception {
+    void aSecretOnACustomerManagedKeyNeedsThePermission() {
         String secret = secret(key());
-        asUser(SECRETS_ONLY, user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(secret))));
+        asUser(service(), user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(secret))));
     }
 
     /**
@@ -439,16 +405,14 @@ class SecretsManagerKmsIamIntegrationTest {
      * an EncryptionFailure, each with KMS's own refusal.
      */
     @Test
-    void aKeyKmsNoLongerUsesRefusesReadingAndStoringTheValue() throws Exception {
+    void aKeyKmsNoLongerUsesRefusesReadingAndStoringTheValue() {
         String disabled = key();
         String secret = secret(disabled);
         String doomed = key();
         String scheduled = secret(doomed);
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            kms.disableKey(r -> r.keyId(disabled));
-            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
-        }
-        asUser(ALLOWED, user -> {
+        kms.disableKey(r -> r.keyId(disabled));
+        kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        asUser(everything(), user -> {
             AwsErrorDetails read = assertThrows(SecretsManagerException.class,
                     () -> user.getSecretValue(r -> r.secretId(secret))).awsErrorDetails();
             assertEquals("DecryptionFailure", read.errorCode());
@@ -466,19 +430,16 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** Recorded for CreateSecret, and for UpdateSecret with a disabled key. */
     @Test
-    void aRequestNamingAKeyKmsMakesNoDataKeyWithIsRefused() throws Exception {
+    void aRequestNamingAKeyKmsMakesNoDataKeyWithIsRefused() {
         String key = key();
         String secret = secret(key);
         String disabled = key();
         String doomed = key();
-        String asymmetric;
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            kms.disableKey(r -> r.keyId(disabled));
-            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
-            asymmetric = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
-                    .keyMetadata().arn();
-        }
-        asUser(ALLOWED, user -> {
+        kms.disableKey(r -> r.keyId(disabled));
+        kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        String asymmetric = kms.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
+                .keyMetadata().arn();
+        asUser(everything(), user -> {
             assertKeyRefused(user, secret, disabled, "InvalidParameterException",
                     "The operation failed because the specified KMS key is disabled.");
             assertKeyRefused(user, secret, doomed, "PreconditionNotMetException", doomed + " is pending deletion.");
@@ -500,15 +461,11 @@ class SecretsManagerKmsIamIntegrationTest {
     }
 
     @Test
-    void theRequestCarriesTheSecretsArnAsItsEncryptionContext() throws Exception {
+    void theRequestCarriesTheSecretsArnAsItsEncryptionContext() {
         String key = key();
         String secret = secret(key);
         String other = secret(key);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":\"secretsmanager:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key + "\","
-                + "\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:SecretARN\":\"" + secret + "\"}}}]}";
-        asUser(policy, user -> {
+        asUser(service(allowed("kms:Decrypt", key, equal("kms:EncryptionContext:SecretARN", secret))), user -> {
             assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString());
             assertDenied(() -> user.getSecretValue(r -> r.secretId(other)));
         });
@@ -516,36 +473,28 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** A create's requests carry the ARN the new secret gets. */
     @Test
-    void aCreatesRequestCarriesTheNewSecretsArn() throws Exception {
+    void aCreatesRequestCarriesTheNewSecretsArn() {
         String key = key();
         String prefix = "ctx-" + UUID.randomUUID();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":\"secretsmanager:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Allow\",\"Action\":\"kms:*\",\"Resource\":\"" + key + "\","
-                + "\"Condition\":{\"StringLike\":{\"kms:EncryptionContext:SecretARN\":\"*:secret:" + prefix
-                + "*\"}}}]}";
-        asUser(policy, user -> {
+        asUser(service(allowed("kms:*", key, equal("kms:EncryptionContext:SecretARN", "*:secret:" + prefix + "*"))
+                .replace("StringEquals", "StringLike")), user -> {
             user.createSecret(r -> r.name(prefix + "-a").kmsKeyId(key).secretString("value"));
             assertDenied(() -> user.createSecret(r -> r.name("other-" + prefix).kmsKeyId(key).secretString("value")));
         });
     }
 
     @Test
-    void theRequestIsMadeViaSecretsManager() throws Exception {
+    void theRequestIsMadeViaSecretsManager() {
         String key = key();
         String secret = secret(key);
-        String viaAnother = "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + ",{\"Effect\":\"Deny\","
-                + "\"Action\":\"kms:*\",\"Resource\":\"*\",\"Condition\":{\"ForAllValues:StringNotEquals\":{"
-                + "\"aws:CalledVia\":\"%s.amazonaws.com\"}}}]}";
+        String viaAnother = deniedWhen("kms:*",
+                "{\"ForAllValues:StringNotEquals\":{\"aws:CalledVia\":\"%s.amazonaws.com\"}}");
         asUser(viaAnother.formatted("secretsmanager"), user ->
                 assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString()));
         asUser(viaAnother.formatted("dynamodb"), user ->
                 assertDenied(() -> user.getSecretValue(r -> r.secretId(secret))));
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":\"secretsmanager:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key + "\","
-                + "\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"secretsmanager.us-east-1.amazonaws.com\"}}}]}";
-        asUser(policy, user -> assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString()));
+        asUser(service(allowed("kms:Decrypt", key, equal("kms:ViaService", "secretsmanager.us-east-1.amazonaws.com"))),
+                user -> assertEquals("value", user.getSecretValue(r -> r.secretId(secret)).secretString()));
     }
 
     /**
@@ -553,33 +502,27 @@ class SecretsManagerKmsIamIntegrationTest {
      * names by an alias of its own account, from the key policy and the user's own.
      */
     @Test
-    void anotherAccountsSecretNeedsItsKey() throws Exception {
-        AccessKey owner = SignedIamUsers.createUser(iam, cleanup, OWNER,
-                "sm-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
+    void anotherAccountsSecretNeedsItsKey() {
         String alias = "alias/sm-kms-" + UUID.randomUUID();
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
-                    owner.getSecretAccessKey(), Region.US_EAST_1, endpoint);
-                SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(),
-                        owner.getAccessKeyId(), owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            String key = kms.createKey(r -> r.description("shared")).keyMetadata().arn();
-            kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
-            String shared = shared(secrets, alias);
-            asUser(ALLOWED, user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(shared))));
+        KmsClient keys = owner.client(KmsClient.builder());
+        SecretsManagerClient secrets = owner.client(SecretsManagerClient.builder());
+        String key = keys.createKey().keyMetadata().arn();
+        keys.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+        String shared = shared(secrets, alias);
+        asUser(everything(), user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(shared))));
 
-            kms.putKeyPolicy(r -> r.keyId(key).policy("{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"arn:aws:iam::" + OWNER + ":root\","
-                    + "\"arn:aws:iam::000000000000:root\"]},\"Action\":\"kms:*\",\"Resource\":\"*\"}]}"));
-            asUser(ALLOWED, user -> assertEquals("value", user.getSecretValue(r -> r.secretId(shared)).secretString()));
-            asUser(denied("kms:Decrypt", key), user -> {
-                assertDenied(() -> user.getSecretValue(r -> r.secretId(shared)));
-                assertEquals("AccessDeniedException", user.batchGetSecretValue(r -> r.secretIdList(shared)).errors()
-                        .getFirst().errorCode());
-            });
+        keys.putKeyPolicy(r -> r.keyId(key).policy(keyPolicy(owner, account)));
+        asUser(everything(), user ->
+                assertEquals("value", user.getSecretValue(r -> r.secretId(shared)).secretString()));
+        asUser(denied("kms:Decrypt", key), user -> {
+            assertDenied(() -> user.getSecretValue(r -> r.secretId(shared)));
+            assertEquals("AccessDeniedException", user.batchGetSecretValue(r -> r.secretIdList(shared)).errors()
+                    .getFirst().errorCode());
+        });
 
-            // "You can't use the AWS managed key (aws/secretsmanager) for cross-account access."
-            String unshareable = shared(secrets, null);
-            asUser(ALLOWED, user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(unshareable))));
-        }
+        // "You can't use the AWS managed key (aws/secretsmanager) for cross-account access."
+        String unshareable = shared(secrets, null);
+        asUser(everything(), user -> assertDenied(() -> user.getSecretValue(r -> r.secretId(unshareable))));
     }
 
     /**
@@ -589,15 +532,15 @@ class SecretsManagerKmsIamIntegrationTest {
      * served.
      */
     @Test
-    void aDenyOnTheKeyARequestNamesRefusesCreatingAndUpdatingASecretUnderIt() throws Exception {
+    void aDenyOnTheKeyARequestNamesRefusesCreatingAndUpdatingASecretUnderIt() {
         String key = key();
         String other = key();
         String alias = "alias/sm-kms-" + UUID.randomUUID();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(key)));
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
         String existing = secret(null);
         String keyId = key.substring(key.lastIndexOf('/') + 1);
         for (String named : List.of(key, keyId, alias, key.substring(0, key.indexOf(":key/") + 1) + alias)) {
-            for (String condition : List.of(equal("KmsKeyArn", key), equal("KmsKeyId", named))) {
+            for (String condition : List.of(where("KmsKeyArn", key), where("KmsKeyId", named))) {
                 String refused = "cmk-" + UUID.randomUUID();
                 asUser(deniedWhen("secretsmanager:*", condition), user -> {
                     assertRefused("secretsmanager:CreateSecret",
@@ -615,7 +558,7 @@ class SecretsManagerKmsIamIntegrationTest {
             }
         }
         // The key a replica Region is given is not the secret's.
-        asUser(deniedWhen("secretsmanager:*", equal("KmsKeyArn", key)), user -> user.createSecret(r -> r
+        asUser(deniedWhen("secretsmanager:*", where("KmsKeyArn", key)), user -> user.createSecret(r -> r
                 .name("cmk-" + UUID.randomUUID()).kmsKeyId(other).secretString("value")
                 .addReplicaRegions(to -> to.region(REPLICA.id()).kmsKeyId(key))));
     }
@@ -625,17 +568,16 @@ class SecretsManagerKmsIamIntegrationTest {
      * naming the AWS managed key, by its ARN, and creating a secret naming none.
      */
     @Test
-    void thePolicyRequiringACustomerManagedKeyRefusesTheAwsManagedKeyAndNone() throws Exception {
+    void thePolicyRequiringACustomerManagedKeyRefusesTheAwsManagedKeyAndNone() {
         String managed = "alias/aws/secretsmanager";
-        String[] arn = new String[1];
-        kms(kms -> arn[0] = kms.describeKey(r -> r.keyId(managed)).keyMetadata().arn());
+        String arn = kms.describeKey(r -> r.keyId(managed)).keyMetadata().arn();
         String key = key();
         String existing = secret(key);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL
-                + ",{\"Effect\":\"Deny\",\"Action\":[\"secretsmanager:CreateSecret\",\"secretsmanager:UpdateSecret\"],"
-                + "\"Resource\":\"*\",\"Condition\":{\"StringLikeIfExists\":{\"secretsmanager:KmsKeyArn\":\"" + arn[0]
-                + "\"}}},{\"Effect\":\"Deny\",\"Action\":\"secretsmanager:CreateSecret\",\"Resource\":\"*\","
-                + "\"Condition\":{\"Null\":{\"secretsmanager:KmsKeyArn\":\"true\"}}}]}";
+        String policy = service(allowed("kms:*", "*"), """
+                {"Effect":"Deny","Action":["secretsmanager:CreateSecret","secretsmanager:UpdateSecret"],"Resource":"*",
+                  "Condition":{"StringLikeIfExists":{"secretsmanager:KmsKeyArn":"%s"}}}""".formatted(arn), """
+                {"Effect":"Deny","Action":"secretsmanager:CreateSecret","Resource":"*",
+                  "Condition":{"Null":{"secretsmanager:KmsKeyArn":"true"}}}""");
         asUser(policy, user -> {
             assertRefused("secretsmanager:CreateSecret", () -> user.createSecret(r -> r.name("cmk-" + UUID.randomUUID())
                     .kmsKeyId(managed).secretString("value")));
@@ -653,27 +595,19 @@ class SecretsManagerKmsIamIntegrationTest {
 
     /** An alias names the key of the account the secret is in, which the condition holds the ARN of. */
     @Test
-    void aDenyOnAnotherAccountsKeyRefusesMovingItsSecretToTheKeyByAlias() throws Exception {
-        AccessKey owner = SignedIamUsers.createUser(iam, cleanup, OWNER,
-                "sm-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
+    void aDenyOnAnotherAccountsKeyRefusesMovingItsSecretToTheKeyByAlias() {
         String alias = "alias/sm-kms-" + UUID.randomUUID();
         String mine = key();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(mine)));
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
-                    owner.getSecretAccessKey(), Region.US_EAST_1, endpoint);
-                SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(),
-                        owner.getAccessKeyId(), owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            String key = kms.createKey(r -> r.description("shared").policy("{\"Version\":\"2012-10-17\","
-                    + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":["
-                    + "\"arn:aws:iam::" + OWNER + ":root\",\"arn:aws:iam::000000000000:root\"]},"
-                    + "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}")).keyMetadata().arn();
-            kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
-            String shared = shared(secrets, key);
-            asUser(deniedWhen("secretsmanager:UpdateSecret", equal("KmsKeyArn", key)), user -> assertRefused(
-                    "secretsmanager:UpdateSecret", () -> user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias))));
-            asUser(deniedWhen("secretsmanager:UpdateSecret", equal("KmsKeyArn", mine)), user ->
-                    user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias)));
-        }
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(mine));
+        KmsClient keys = owner.client(KmsClient.builder());
+        SecretsManagerClient secrets = owner.client(SecretsManagerClient.builder());
+        String key = keys.createKey(r -> r.description("shared").policy(keyPolicy(owner, account))).keyMetadata().arn();
+        keys.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+        String shared = shared(secrets, key);
+        asUser(deniedWhen("secretsmanager:UpdateSecret", where("KmsKeyArn", key)), user -> assertRefused(
+                "secretsmanager:UpdateSecret", () -> user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias))));
+        asUser(deniedWhen("secretsmanager:UpdateSecret", where("KmsKeyArn", mine)), user ->
+                user.updateSecret(r -> r.secretId(shared).kmsKeyId(alias)));
     }
 
     /**
@@ -681,7 +615,7 @@ class SecretsManagerKmsIamIntegrationTest {
      * {@code secretsmanager:ModifyRotationRules} "whether the rotation rules of the secret are to be modified".
      */
     @Test
-    void aDenyOnAReplicaRegionOrOnModifyingTheRotationRulesRefusesTheRequest() throws Exception {
+    void aDenyOnAReplicaRegionOrOnModifyingTheRotationRulesRefusesTheRequest() {
         String existing = secret(null);
         asUser(deniedWhen("secretsmanager:*", "{\"ForAnyValue:StringEquals\":{\"secretsmanager:AddReplicaRegions\":\""
                 + REPLICA.id() + "\"}}"), user -> {
@@ -710,30 +644,16 @@ class SecretsManagerKmsIamIntegrationTest {
         return secret;
     }
 
-    /** A policy allowing every Secrets Manager and KMS action, and denying {@code action} on {@code resource}. */
-    private static String denied(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\""
-                + action + "\",\"Resource\":\"" + resource + "\"}]}";
-    }
-
     /** A policy allowing every KMS action on {@code key} for the encryption context of {@code versions} alone. */
-    private static String allowedForVersions(String key, String... versions) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":\"secretsmanager:*\",\"Resource\":\"*\"},"
-                + "{\"Effect\":\"Allow\",\"Action\":\"kms:*\",\"Resource\":\"" + key + "\","
-                + "\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:SecretVersionId\":[\""
-                + String.join("\",\"", versions) + "\"]}}}]}";
-    }
-
-    /** A policy allowing every Secrets Manager and KMS action, and denying {@code action} under {@code condition}. */
-    private static String deniedWhen(String action, String condition) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\""
-                + action + "\",\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
+    private String allowedForVersions(String key, String... versions) {
+        return service("""
+                {"Effect":"Allow","Action":"kms:*","Resource":"%s","Condition":{"StringEquals":{
+                  "kms:EncryptionContext:SecretVersionId":["%s"]}}}""".formatted(key, String.join("\",\"", versions)));
     }
 
     /** The condition that Secrets Manager's own key {@code key} is {@code value}. */
-    private static String equal(String key, String value) {
-        return "{\"StringEquals\":{\"secretsmanager:" + key + "\":\"" + value + "\"}}";
+    private static String where(String key, String value) {
+        return "{\"StringEquals\":{" + equal("secretsmanager:" + key, value) + "}}";
     }
 
     /** Refused {@code action} by the policy's Deny. */
@@ -750,40 +670,9 @@ class SecretsManagerKmsIamIntegrationTest {
         assertEquals("Access to KMS is not allowed", refused.awsErrorDetails().errorMessage());
     }
 
-    private void asUser(String policy, Consumer<SecretsManagerClient> body) throws Exception {
-        asUser(policy, Region.US_EAST_1, body);
-    }
-
-    private void asUser(String policy, Region region, Consumer<SecretsManagerClient> body) throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "sm-kms-", "p", policy);
-                SecretsManagerClient client = AwsTestClients.create(SecretsManagerClient.builder(), user.accessKeyId(),
-                        user.secretAccessKey(), region, endpoint)) {
-            body.accept(client);
-        }
-    }
-
-    private <T> T asAdmin(Function<SecretsManagerClient, T> body) {
-        try (SecretsManagerClient admin = AwsTestClients.create(SecretsManagerClient.builder(), "test",
-                Region.US_EAST_1, endpoint)) {
-            return body.apply(admin);
-        }
-    }
-
-    private void kms(Consumer<KmsClient> body) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            body.accept(kms);
-        }
-    }
-
-    private String key() {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            return kms.createKey(r -> r.description("secret key")).keyMetadata().arn();
-        }
-    }
-
     /** A secret of the account holding "value", under {@code key}, or the AWS managed key for null. */
     private String secret(String key) {
-        return asAdmin(admin -> admin.createSecret(r -> r.name("sm-kms-" + UUID.randomUUID()).kmsKeyId(key)
-                .secretString("value")).arn());
+        return admin.createSecret(r -> r.name("sm-kms-" + UUID.randomUUID()).kmsKeyId(key)
+                .secretString("value")).arn();
     }
 }

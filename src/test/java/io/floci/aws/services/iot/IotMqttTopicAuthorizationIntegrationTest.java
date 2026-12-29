@@ -4,6 +4,7 @@ import io.floci.aws.testing.IotMqttTlsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
@@ -16,10 +17,15 @@ import org.eclipse.paho.mqttv5.common.MqttMessage;
 import org.eclipse.paho.mqttv5.common.packet.MqttProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -33,6 +39,7 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,6 +49,8 @@ class IotMqttTopicAuthorizationIntegrationTest {
 
     private static final Path TLS_DIR = Path.of(IotMqttTlsProfile.TLS_DIR);
     private static final int NOT_AUTHORIZED = 0x87;
+    private static final String EVERYTHING = "{\"Version\":\"2012-10-17\",\"Statement\":["
+            + "{\"Effect\":\"Allow\",\"Action\":\"iot:*\",\"Resource\":\"*\"}]}";
     private static final String THING_TOPICS_ONLY = "{\"Version\":\"2012-10-17\",\"Statement\":["
             + "{\"Effect\":\"Allow\",\"Action\":\"iot:Connect\",\"Resource\":\"arn:aws:iot:*:*:client/${iot:Connection.Thing.ThingName}\"},"
             + "{\"Effect\":\"Allow\",\"Action\":[\"iot:Publish\",\"iot:Receive\"],"
@@ -301,6 +310,57 @@ class IotMqttTopicAuthorizationIntegrationTest {
                 closeV3(publisher);
             }
             closeV3(subscriber);
+        }
+    }
+
+    // Catches: a device that stays connected, publishing and receiving, once its certificate is no longer ACTIVE.
+    @ParameterizedTest
+    @ValueSource(strings = {"INACTIVE", "REVOKED"})
+    void aCertificateThatLeavesActiveEndsTheSessionsItOpened(String status) throws Exception {
+        String topic = "certificate/" + System.nanoTime();
+        String mqtt3Id = "v3-" + System.nanoTime();
+        String mqtt5Id = "v5-" + System.nanoTime();
+        IotDeviceIdentity device = IotDeviceIdentity.provision(true, cleanup);
+        device.attachNewPolicy(EVERYTHING, cleanup);
+        IotDeviceIdentity other = IotDeviceIdentity.provision(true, cleanup);
+        other.attachNewPolicy(EVERYTHING, cleanup);
+        MqttConnectOptions options = mqtt3Options(device.sslContext(TLS_DIR).getSocketFactory(), true);
+        options.setWill(topic, "will".getBytes(StandardCharsets.UTF_8), 1, false);
+        DisconnectRecorder recorder = new DisconnectRecorder();
+        MqttClient listener = connectPlain("listener-" + System.nanoTime());
+        MqttClient mqtt3 = new MqttClient("ssl://127.0.0.1:" + IotMqttTlsProfile.TLS_PORT, mqtt3Id, null);
+        MqttAsyncClient mqtt5 = connectV5(device, mqtt5Id, recorder);
+        MqttClient kept = connectTls(other, "kept-" + System.nanoTime());
+        try {
+            BlockingQueue<String> ended = new LinkedBlockingQueue<>();
+            for (String clientId : List.of(mqtt3Id, mqtt5Id)) {
+                listener.subscribe("$aws/events/presence/disconnected/" + clientId, 1, (event, message) -> ended.add(
+                        clientId + " " + JsonPath.from(new String(message.getPayload(), StandardCharsets.UTF_8))
+                                .getString("disconnectReason")));
+            }
+            BlockingQueue<String> received = new LinkedBlockingQueue<>();
+            listener.subscribe(topic, 1,
+                    (sent, message) -> received.add(new String(message.getPayload(), StandardCharsets.UTF_8)));
+            mqtt3.connect(options);
+
+            given().queryParam("newStatus", status)
+                    .when().put("/certificates/" + device.certificateId).then().statusCode(200);
+
+            Set<String> reasons = new HashSet<>();
+            reasons.add(ended.poll(10, TimeUnit.SECONDS));
+            reasons.add(ended.poll(10, TimeUnit.SECONDS));
+            assertEquals(Set.of(mqtt3Id + " AUTH_ERROR", mqtt5Id + " AUTH_ERROR"), reasons);
+            assertEquals("will", received.poll(10, TimeUnit.SECONDS));
+            assertNotNull(recorder.disconnects.poll(10, TimeUnit.SECONDS), "the device's connection is closed");
+            assertThrows(MqttException.class,
+                    () -> mqtt3.publish(topic, "late".getBytes(StandardCharsets.UTF_8), 1, false));
+            kept.publish(topic, "kept".getBytes(StandardCharsets.UTF_8), 1, false);
+            assertEquals("kept", received.poll(10, TimeUnit.SECONDS));
+        } finally {
+            closeV3(kept);
+            closeV5(mqtt5);
+            closeV3(mqtt3);
+            closeV3(listener);
         }
     }
 

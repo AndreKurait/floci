@@ -3,6 +3,7 @@ package io.floci.aws.services.iot;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.StringWriter;
 import java.security.KeyPair;
@@ -1075,6 +1078,28 @@ class IotIntegrationTest {
         .then()
             .statusCode(200)
             .body("version", equalTo(expectedVersionAfter));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ACTIVE", "INACTIVE"})
+    void aRevokedCertificateStaysRevoked(String status) {
+        String certificateId = given().queryParam("setAsActive", true).when().post("/keys-and-certificate")
+                .then().statusCode(200).extract().path("certificateId");
+        updateCertificate(certificateId, "REVOKED").statusCode(200);
+
+        updateCertificate(certificateId, status)
+                .statusCode(406)
+                .body("__type", equalTo("CertificateStateException"))
+                .body("message", equalTo("Not allowed to update from REVOKED status using UpdateCertificate call"));
+        updateCertificate(certificateId, "REVOKED").statusCode(200);
+
+        given().when().get("/certificates/" + certificateId)
+                .then().body("certificateDescription.status", equalTo("REVOKED"));
+        given().when().delete("/certificates/" + certificateId).then().statusCode(200);
+    }
+
+    private static ValidatableResponse updateCertificate(String certificateId, String status) {
+        return given().queryParam("newStatus", status).when().put("/certificates/" + certificateId).then();
     }
 
     private String createThingAndReturnArn(String thingName) {

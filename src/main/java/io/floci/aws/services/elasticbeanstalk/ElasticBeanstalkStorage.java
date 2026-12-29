@@ -5,6 +5,8 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
@@ -12,6 +14,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** What Elastic Beanstalk keeps in the account's S3 buckets. */
@@ -27,15 +31,59 @@ class ElasticBeanstalkStorage {
     private final RegionResolver regionResolver;
     private final IamEnforcementFilter enforcement;
     private final IamConditionContextResolver conditions;
+    private final RoleResourceAccessAuthorizer roleAccess;
 
     @Inject
     ElasticBeanstalkStorage(S3Service s3Service, LifecycleServiceRole serviceRole, RegionResolver regionResolver,
-                            IamEnforcementFilter enforcement, IamConditionContextResolver conditions) {
+                            IamEnforcementFilter enforcement, IamConditionContextResolver conditions,
+                            RoleResourceAccessAuthorizer roleAccess) {
         this.s3Service = s3Service;
         this.serviceRole = serviceRole;
         this.regionResolver = regionResolver;
         this.enforcement = enforcement;
         this.conditions = conditions;
+        this.roleAccess = roleAccess;
+    }
+
+    /**
+     * Requires that the signer of the request may read the source bundle of the version it creates, which AWS asks S3
+     * for with HeadObject. One that is not there is taken.
+     *
+     * @throws AwsException {@code InvalidParameterCombination} when the bundle may not be read
+     */
+    void requireReadable(String bucket, String key) {
+        if (bucket == null || key == null) {
+            return;
+        }
+        try {
+            requireMay("HeadObject", bucket, key);
+        } catch (AwsException e) {
+            throw "AccessDenied".equals(e.getErrorCode()) ? unreadable(bucket, key) : e;
+        }
+    }
+
+    /**
+     * As the method above, for {@code creator}, the identity a CloudFormation stack in {@code region} acts as.
+     *
+     * @throws AwsException {@code InvalidParameterCombination} when the bundle may not be read
+     */
+    void requireReadable(Caller creator, String bucket, String key, String region) {
+        if (bucket == null || key == null || !enforcement.enforces()) {
+            return;
+        }
+        String action = S3ObjectActions.forOperation("HeadObject");
+        String object = object(bucket, key);
+        if (!(creator instanceof Caller.Session session) || session.policies() == null || session.session() == null
+                || roleAccess.sessionRefusal(session.policies(), session.session(), action, object, region,
+                        conditions.withResourceContext(asBeanstalk(action, object), action, object), null)
+                        .isPresent()) {
+            throw unreadable(bucket, key);
+        }
+    }
+
+    private static AwsException unreadable(String bucket, String key) {
+        return new AwsException("InvalidParameterCombination", "Unable to download from S3 location (Bucket: " + bucket
+                + "  Key: " + key + "). Reason: Forbidden: S3Bucket=" + bucket + ", S3Key=" + key, 400);
     }
 
     /**
@@ -95,9 +143,18 @@ class ElasticBeanstalkStorage {
             return;
         }
         String action = S3ObjectActions.forOperation(operation);
-        String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
-        enforcement.authorizeDelegatedResource(action, object, IamEnforcementFilter.withForwardedCall(
-                conditions.objectVersionConditions(action, object, null), ELASTIC_BEANSTALK));
+        String object = object(bucket, key);
+        enforcement.authorizeDelegatedResource(action, object, asBeanstalk(action, object));
+    }
+
+    private String object(String bucket, String key) {
+        return S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+    }
+
+    /** The condition keys of {@code action} on {@code object} that Elastic Beanstalk calls for its caller. */
+    private Map<String, List<String>> asBeanstalk(String action, String object) {
+        return IamEnforcementFilter.withForwardedCall(conditions.objectVersionConditions(action, object, null),
+                ELASTIC_BEANSTALK);
     }
 
     private boolean ownsBucket(String bucket) {

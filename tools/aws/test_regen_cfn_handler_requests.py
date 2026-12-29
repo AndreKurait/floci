@@ -27,6 +27,7 @@ def fill(variable, member, **more):
 
 PERMISSIONS = ["Test:CreateThing", "test:DeleteThing"]
 NO_METHODS = {"authorizedByMethod": {}}, {"models": {}}
+REFUSALS = {"deniedCall": "Access denied for operation '{call}'.", "deniedCallStatus": 403}
 
 
 def test_a_member_is_given_by_the_property_of_its_name():
@@ -350,6 +351,45 @@ def test_only_an_update_has_members_it_gives_where_their_property_changes():
                                                             (None, None)]
 
 
+def test_an_update_keeps_what_the_model_requires_of_a_request_that_changes_something_else():
+    need = {"action": "test:UpdateThing", "call": "test:UpdateThing", "changed": {
+        "Kinds[]": "Kinds", "Size": "Size", "Key.Type": "Key/Type"}}
+    required = {("test:UpdateThing", member) for member in ("Kinds[]", "Key.Type")}
+    requires = lambda call, member: (call, member) in required
+    assert r.kept(need, {}, requires) == ["Kinds[]", "Key.Type"]
+    assert r.kept(need, {"test:UpdateThing": ["Kinds", "Size"], "test:PutKey": ["Key"]}, requires) == [
+        "Kinds[]", "Key.Type"]
+    # What writes nothing else of its own is made for that property, and one that takes one attribute has no other.
+    assert r.kept(need, {"test:UpdateThing": ["Kinds", "Force"], "test:ModifyThing": ["Force"]}, requires) == [
+        "Key.Type"]
+    assert r.kept(need, {"test:ModifyThing": ["Kinds"]}, requires) == []
+    assert r.kept({**need, "oneOf": "test:Attribute/"}, {}, requires) == []
+
+
+def test_what_a_structure_or_the_entries_of_a_list_require_is_required_where_they_are():
+    shapes = {
+        "Text": {"type": "string"}, "Rules": {"type": "list", "member": {"shape": "Rule"}},
+        "Rule": {"type": "structure", "required": ["Kind", "Next"],
+                 "members": {"Kind": {"shape": "Text"}, "Next": {"shape": "Rules"}}},
+        "Optional": {"type": "structure", "required": ["Kind"], "members": {"Kind": {"shape": "Text"}}}}
+    taken = {"type": "structure", "required": ["Rules"], "members": {
+        "Rules": {"shape": "Rules"}, "Other": {"shape": "Optional"}}}
+    assert r.required_members(shapes, taken) == {"Rules", "Rules.Kind"}
+
+
+@pytest.mark.parametrize("resource_type, action, kept", [
+    ("AWS::Oam::Link", "oam:UpdateLink", ["ResourceTypes[]"]),
+    ("AWS::WAFv2::LoggingConfiguration", "wafv2:PutLoggingConfiguration",
+     ["LoggingConfiguration.LogDestinationConfigs[]"]),
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer", "elasticloadbalancing:SetSecurityGroups", ["SecurityGroups[]"]),
+    ("AWS::S3Tables::TableBucket", "s3tables:PutTableBucketEncryption", ["encryptionConfiguration.sseAlgorithm"]),
+    ("AWS::AutoScaling::AutoScalingGroup", "autoscaling:AttachTrafficSources", None),
+    ("AWS::Events::Rule", "events:PutTargets", None)])
+def test_an_update_of_the_table_keeps_what_its_request_requires(resource_type, action, kept):
+    needed = json.loads(r.OUTPUT.read_text())["types"][resource_type]["needs"]["update"]
+    assert next(need for need in needed if need["action"] == action).get("kept") == kept
+
+
 def test_a_changed_property_that_the_sdk_keeps_out_of_its_logs_or_whose_value_no_key_reads_is_a_secret():
     types = json.loads(r.OUTPUT.read_text())["types"]
     assert {name: entry["secrets"] for name, entry in types.items() if "secrets" in entry} == {
@@ -448,12 +488,26 @@ def test_a_name_the_schema_does_not_require_is_one_a_create_may_generate():
     made = {**entry(properties=("ParentId", "ThingName")), "required": ["ParentId"]}
     resources = table({"type": "thing", "fill": {"ParentId": "ParentId", "ThingName": "Name"}})
 
-    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": []},
+    built = r.build({"types": {"AWS::Test::Thing": made}, "unread": [], "refusals": REFUSALS},
                     {"types": {"AWS::Test::Thing": {"handlers": {"create": PERMISSIONS}}}},
                     {"operations": resources}, {"members": {}},
                     {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}}, {"operations": {}}, *NO_METHODS, {})
 
     assert built["types"]["AWS::Test::Thing"]["operations"]["create"]["generated"] == ["ThingName"]
+    assert built["refusals"] == REFUSALS
+
+
+def test_every_handler_the_emulator_gives_calls_for_is_read_with_the_account_it_gives_of_a_withheld_call():
+    listing = {**entry("list", ["test:ListThings"]), "required": [], "account": {"client": "Test", "status": 400}}
+
+    built = r.build({"types": {"AWS::Test::Thing": listing}, "unread": [], "refusals": REFUSALS},
+                    {"types": {"AWS::Test::Thing": {"handlers": {"list": ["test:ListThings"]}}}},
+                    {"operations": {"test:ListThings": {"action": "test:ListThings", "types": [], "resources": []}}},
+                    {"members": {}}, {"writes": {}, "tagging": {}, "permissions": {}, "unknown": {}},
+                    {"operations": {}}, *NO_METHODS, {})
+
+    assert built["types"]["AWS::Test::Thing"]["operations"] == {"list": {"call": "test:ListThings", "members": {}}}
+    assert built["types"]["AWS::Test::Thing"]["account"] == {"client": "Test", "status": 400}
 
 
 THING = "AWS::Test::Thing"
@@ -473,7 +527,7 @@ def needs(handlers, resource_type=THING, operations=None, identifier=("ThingArn"
     given = {action: {"action": action, "types": [], "resources": []} for action in actions}
     given |= {call: {"action": call, "types": ["thing"], "resources": resources}
               for call, resources in (operations or {}).items()}
-    built = r.build({"types": {}, "unread": []}, {"types": {resource_type: entry}},
+    built = r.build({"types": {}, "unread": [], "refusals": REFUSALS}, {"types": {resource_type: entry}},
                     {"operations": given, "unreadActions": unread or {}},
                     {"members": keys or {}, "associatedKeys": associated or {}, "keyValues": values or {}},
                     {"writes": writes, "tagging": tags, "permissions": {name: list(grants) for name in writes},
@@ -816,9 +870,10 @@ def test_ids_listed_whatever_they_are_of_are_the_resources():
              "tagging": {"property": "/properties/Tags", "permissions": ["test:TagThings"]}}
     listing = {"action": "test:TagThings", "types": ["thing"], "resources": [], "targets": {"member": "Resources[]"}}
 
-    built = r.build({"types": {}, "unread": []}, {"types": {THING: entry}}, {"operations": {"test:TagThings": listing}},
-                    {"members": {}}, {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {},
-                                      "unknown": {}}, {"operations": {}}, *NO_METHODS, {THING: []})
+    built = r.build({"types": {}, "unread": [], "refusals": REFUSALS}, {"types": {THING: entry}},
+                    {"operations": {"test:TagThings": listing}}, {"members": {}},
+                    {"writes": {}, "tagging": {"test": ["TagThings"]}, "permissions": {}, "unknown": {}},
+                    {"operations": {}}, *NO_METHODS, {THING: []})
 
     assert built["types"][THING]["needs"]["tag"] == [
         {"action": "test:TagThings", "call": "test:TagThings", "members": {"Resources[]": "Id"}}]

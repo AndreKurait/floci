@@ -941,7 +941,8 @@ final class CfnProvisionerFixture {
             discovered.add(new PrometheusScraperCfnProvisioner(mock(ApsScraperService.class), mock(ApsService.class)));
             discovered.add(new ElasticBeanstalkCfnProvisioner(mock(ElasticBeanstalkService.class),
                     mock(CfnResourceAccess.class)));
-            discovered.add(new ElasticBeanstalkVersionCfnProvisioner(mock(ElasticBeanstalkService.class)));
+            discovered.add(new ElasticBeanstalkVersionCfnProvisioner(mock(ElasticBeanstalkService.class),
+                    mock(CfnOperationCaller.class)));
             discovered.add(new S3TablesTableCfnProvisioner(mock(S3TablesService.class), mock(CfnResourceAccess.class)));
             discovered.add(new S3TablesPolicyCfnProvisioner(
                     mock(S3TablesService.class), mock(CfnResourceAccess.class)));

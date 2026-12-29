@@ -1,12 +1,12 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,20 +20,14 @@ import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceAutomatedBackup;
-import software.amazon.awssdk.services.rds.model.RdsException;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * With IAM enforcement on, a request that makes a database, a snapshot or a backup under a customer managed key, one
@@ -186,11 +180,9 @@ class RdsStorageKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("rds:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(770000000000L, 779999999999L));
-    private final String elsewhere = Long.toString(Long.parseLong(account) + 10_000_000_000L);
-    private final String user = uniqueName("rds-");
+    private final String elsewhere = TestAccounts.randomId();
     private RdsClient root;
     private RdsClient west;
     private RdsClient caller;
@@ -200,15 +192,12 @@ class RdsStorageKeyIamIntegrationTest {
 
     @BeforeEach
     void open() {
-        root = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1);
-        west = AwsTestClients.create(RdsClient.builder(), account, Region.US_WEST_2);
-        kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
-        caller = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
-                credentials.secretAccessKey(), Region.US_EAST_1);
-        key = kms.createKey().keyMetadata().arn();
-        sourcesKey = kms.createKey().keyMetadata().arn();
+        root = user.admin(RdsClient.builder());
+        west = user.admin(RdsClient.builder(), Region.US_WEST_2);
+        kms = user.admin(KmsClient.builder());
+        caller = user.client(RdsClient.builder());
+        key = user.key();
+        sourcesKey = user.key();
         root.createDBCluster(request -> request.dbClusterIdentifier("source").engine("aurora-postgresql")
                 .masterUsername("dbadmin").masterUserPassword("password123").storageEncrypted(true)
                 .kmsKeyId(sourcesKey));
@@ -237,24 +226,20 @@ class RdsStorageKeyIamIntegrationTest {
         root.describeDBClusters().dbClusters().forEach(cluster -> root.deleteDBCluster(request -> request
                 .dbClusterIdentifier(cluster.dbClusterIdentifier()).skipFinalSnapshot(true)));
         west.deleteDBInstance(request -> request.dbInstanceIdentifier("source").skipFinalSnapshot(true));
-        root.close();
-        west.close();
-        caller.close();
-        kms.close();
     }
 
     // Catches: a request that names the key of what it makes and does not ask for the permissions on it.
     @ParameterizedTest
     @EnumSource
     void aRequestThatNamesAKeyNeedsBothPermissionsOnTheKey(Request request) {
-        allow();
+        user.allow();
         refused(request, key);
-        allow(statement("Allow", DESCRIBE, key));
+        user.allow(statement("Allow", DESCRIBE, key));
         refused(request, key);
-        allow(statement("Allow", GRANT, key));
+        user.allow(statement("Allow", GRANT, key));
         refused(request, key);
 
-        allow(statement("Allow", DESCRIBE, key), statement("Allow", GRANT, key));
+        user.allow(statement("Allow", List.of(DESCRIBE, GRANT), key));
         assertEquals(key, request.send(caller, key));
     }
 
@@ -264,14 +249,14 @@ class RdsStorageKeyIamIntegrationTest {
     @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = {"CREATE_CLUSTER", "CREATE_INSTANCE",
             "CREATE_DOCUMENT_CLUSTER", "REPLICATE_BACKUPS"})
     void whatKeepsTheKeyOfItsSourceNeedsBothOnThatKey(Request request) {
-        allow(statement("Allow", "kms:*", key));
+        user.allow(statement("Allow", "kms:*", key));
         refusedUnderTheSourcesKey(request);
-        allow(statement("Allow", DESCRIBE, sourcesKey));
+        user.allow(statement("Allow", DESCRIBE, sourcesKey));
         refusedUnderTheSourcesKey(request);
-        allow(statement("Allow", GRANT, sourcesKey));
+        user.allow(statement("Allow", GRANT, sourcesKey));
         refusedUnderTheSourcesKey(request);
 
-        allow(statement("Allow", DESCRIBE, sourcesKey), statement("Allow", GRANT, sourcesKey));
+        user.allow(statement("Allow", List.of(DESCRIBE, GRANT), sourcesKey));
         assertEquals(sourcesKey, request.send(caller, null));
     }
 
@@ -286,11 +271,10 @@ class RdsStorageKeyIamIntegrationTest {
                 .targetDBInstanceIdentifier("made").sourceDBInstanceAutomatedBackupsArn(backup)
                 .useLatestRestorableTime(true)).dbInstance().kmsKeyId();
         for (String half : List.of(DESCRIBE, GRANT)) {
-            allow(statement("Allow", half, key));
-            assertEquals("KMSKeyNotAccessibleFault", assertThrows(RdsException.class, restore::get).awsErrorDetails()
-                    .errorCode());
+            user.allow(statement("Allow", half, key));
+            AwsSdkErrors.assertAwsError("KMSKeyNotAccessibleFault", 400, restore::get);
         }
-        allow(statement("Allow", DESCRIBE, key), statement("Allow", GRANT, key));
+        user.allow(statement("Allow", List.of(DESCRIBE, GRANT), key));
         assertEquals(key, restore.get());
     }
 
@@ -299,15 +283,15 @@ class RdsStorageKeyIamIntegrationTest {
     @Test
     void aPermissionOnTheKeyIsReadWithTheServiceItIsUsedThrough() {
         String viaEcr = "\"StringEquals\":{\"kms:ViaService\":\"ecr.us-east-1.amazonaws.com\"}";
-        allow(onKey(DESCRIBE, viaEcr), onKey(GRANT, viaEcr));
+        user.allow(onKey(DESCRIBE, viaEcr), onKey(GRANT, viaEcr));
         refused(Request.CREATE_CLUSTER, key);
-        allow(statement("Allow", "kms:*", key), """
+        user.allow(statement("Allow", "kms:*", key), """
                 {"Effect":"Deny","Action":"%s","Resource":"*","Condition":{"StringNotLike":
                  {"kms:GranteePrincipal":"rds*"}}}""".formatted(GRANT));
         refused(Request.CREATE_CLUSTER, key);
 
         String viaRds = "\"StringEquals\":{\"kms:ViaService\":\"rds.us-east-1.amazonaws.com\"}";
-        allow(onKey(DESCRIBE, viaRds),
+        user.allow(onKey(DESCRIBE, viaRds),
                 onKey(GRANT, viaRds + ",\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"}"));
         assertEquals(key, Request.CREATE_CLUSTER.send(caller, key));
     }
@@ -316,8 +300,8 @@ class RdsStorageKeyIamIntegrationTest {
     // another account's key that is looked up in its own account when it is restored or replicated.
     @Test
     void theKeysOwnPolicyIsHeard() {
-        allow(statement("Allow", "kms:*", "*"));
-        policy(kms, key, "\"Deny\"", account);
+        user.allow(statement("Allow", "kms:*", "*"));
+        policy(kms, key, "\"Deny\"", user.account());
         refused(Request.CREATE_CLUSTER, key);
 
         try (KmsClient other = AwsTestClients.create(KmsClient.builder(), elsewhere, Region.US_EAST_1)) {
@@ -333,9 +317,8 @@ class RdsStorageKeyIamIntegrationTest {
             assertEquals(foreign, caller.createDBInstanceReadReplica(request -> request
                     .dbInstanceIdentifier("replica").sourceDBInstanceIdentifier("made")).dbInstance().kmsKeyId());
             // the key's policy names the user alone
-            assertEquals("KMSKeyNotAccessibleFault", assertThrows(RdsException.class, () ->
-                    root.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier("another")
-                            .sourceDBInstanceIdentifier("made"))).awsErrorDetails().errorCode());
+            AwsSdkErrors.assertAwsError("KMSKeyNotAccessibleFault", 400, () -> root.createDBInstanceReadReplica(
+                    request -> request.dbInstanceIdentifier("another").sourceDBInstanceIdentifier("made")));
         }
     }
 
@@ -343,7 +326,7 @@ class RdsStorageKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void anotherAccountsAwsManagedKeyIsRefused(Request request) {
-        allow(statement("Allow", "kms:*", "*"));
+        user.allow(statement("Allow", "kms:*", "*"));
         String alias = "arn:aws:kms:us-east-1:" + elsewhere + ":alias/aws/rds";
         try (KmsClient other = AwsTestClients.create(KmsClient.builder(), elsewhere, Region.US_EAST_1)) {
             refused(request, other.describeKey(described -> described.keyId("alias/aws/rds")).keyMetadata().arn());
@@ -354,7 +337,7 @@ class RdsStorageKeyIamIntegrationTest {
     // Catches: a permission asked for that the guide does not ask for, on the key of RDS itself.
     @Test
     void theAwsManagedKeyNeedsNoPermission() {
-        allow();
+        user.allow();
         String managed = kms.describeKey(request -> request.keyId("alias/aws/rds")).keyMetadata().arn();
         assertEquals(managed, Request.CREATE_CLUSTER.send(caller, "alias/aws/rds"));
         root.deleteDBCluster(request -> request.dbClusterIdentifier("made").skipFinalSnapshot(true));
@@ -375,11 +358,9 @@ class RdsStorageKeyIamIntegrationTest {
     }
 
     private void refused(Request request, String named, String key) {
-        RdsException refused = assertThrows(RdsException.class, () -> request.send(caller, named));
-        assertEquals(List.of("KMSKeyNotAccessibleFault", 400, request.words + " KMS key [" + key + "] does not exist"
-                        + ", is not enabled or you do not have permissions to access it."),
-                List.of(refused.awsErrorDetails().errorCode(), refused.statusCode(),
-                        refused.awsErrorDetails().errorMessage()));
+        AwsSdkErrors.assertAwsError("KMSKeyNotAccessibleFault", 400, request.words + " KMS key [" + key + "] does not "
+                + "exist, is not enabled or you do not have permissions to access it.",
+                () -> request.send(caller, named));
         assertEquals(List.of("documents", "source"), root.describeDBClusters().dbClusters().stream()
                 .map(DBCluster::dbClusterIdentifier).sorted().toList());
         assertEquals(List.of("source"), root.describeDBInstances().dbInstances().stream()
@@ -388,13 +369,6 @@ class RdsStorageKeyIamIntegrationTest {
         assertEquals(1, root.describeDBSnapshots(all -> all.snapshotType("manual")).dbSnapshots().size());
         assertEquals(List.of("us-east-1"), root.describeDBInstanceAutomatedBackups().dbInstanceAutomatedBackups()
                 .stream().map(DBInstanceAutomatedBackup::region).toList());
-    }
-
-    /** Gives the calling user RDS's own permissions and {@code statements}, replacing what it had. */
-    private void allow(String... statements) {
-        String own = statement("Allow", "rds:*", "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "rds",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
     }
 
     private String onKey(String action, String condition) {
@@ -407,7 +381,7 @@ class RdsStorageKeyIamIntegrationTest {
         owner.putKeyPolicy(request -> request.keyId(named).policy("""
                 {"Version":"2012-10-17","Statement":[
                  {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
-                 {"Effect":%s,"Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":["%s","%s"],"Resource":"*"}]}"""
-                .formatted(ownerAccount, effect, account, user, DESCRIBE, GRANT)));
+                 {"Effect":%s,"Principal":{"AWS":"%s"},"Action":["%s","%s"],"Resource":"*"}]}"""
+                .formatted(ownerAccount, effect, user.userArn(), DESCRIBE, GRANT)));
     }
 }

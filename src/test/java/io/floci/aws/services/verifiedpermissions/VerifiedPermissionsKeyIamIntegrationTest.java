@@ -1,8 +1,7 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,7 +17,6 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFixture.NEEDED;
 import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFixture.createKey;
@@ -26,10 +24,7 @@ import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFi
 import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFixture.kms;
 import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFixture.serviceStatement;
 import static io.floci.aws.services.verifiedpermissions.VerifiedPermissionsKeyFixture.store;
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -46,8 +41,8 @@ import static org.hamcrest.Matchers.not;
 class VerifiedPermissionsKeyIamIntegrationTest {
 
     private static final String DENIED = "Service or caller is not authorized to use the provided AWS KMS key, because "
-            + "the resource does not exist in this Region, no resource-based policies allow access, or a resource-based "
-            + "policy explicitly denies access";
+            + "the resource does not exist in this Region, no resource-based policies allow access, or a "
+            + "resource-based policy explicitly denies access";
     private static final String POOL = "arn:aws:cognito-idp:us-east-1:111122223333:userpool/us-east-1_example";
 
     /** Takes the entity type of an identity source, which the Cedar container would read. */
@@ -55,11 +50,10 @@ class VerifiedPermissionsKeyIamIntegrationTest {
     CedarSidecarClient cedar;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("verifiedpermissions:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(790000000000L, 799999999999L));
-    private final String root = auth(account, "verifiedpermissions");
-    private final String user = uniqueName("policies-");
+    private final String account = user.account();
+    private final String root = user.rootAuth("verifiedpermissions");
     private String caller;
 
     @BeforeAll
@@ -69,8 +63,7 @@ class VerifiedPermissionsKeyIamIntegrationTest {
 
     @BeforeEach
     void createUser() {
-        caller = auth(EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
-                .accessKeyId(), "verifiedpermissions");
+        caller = user.auth("verifiedpermissions");
     }
 
     // Catches: a permission of the guide's policy that is not asked for, or asked for with another service's or
@@ -79,14 +72,14 @@ class VerifiedPermissionsKeyIamIntegrationTest {
     void aPolicyStoreUnderAKeyNeedsThePermissionsTheGuideLists() {
         String key = createKey(account, serviceStatement(account));
         for (String missing : NEEDED) {
-            allow(statement("Allow", NEEDED.stream().filter(action -> !action.equals(missing)).toList(), key));
+            user.allow(statement("Allow", NEEDED.stream().filter(action -> !action.equals(missing)).toList(), key));
             assertDenied(call(caller, "CreatePolicyStore", store(key, "")));
         }
-        allow(through("verifiedpermissions.us-west-2.amazonaws.com"));
+        user.allow(through("verifiedpermissions.us-west-2.amazonaws.com"));
         assertDenied(call(caller, "CreatePolicyStore", store(key, "")));
         call(root, "ListPolicyStores", "{}").statusCode(200).body("policyStores", hasSize(0));
 
-        allow(through("verifiedpermissions.us-east-1.amazonaws.com"));
+        user.allow(through("verifiedpermissions.us-east-1.amazonaws.com"));
         String created = call(caller, "CreatePolicyStore", store(key, "")).statusCode(200)
                 .extract().path("policyStoreId");
         call(root, "GetPolicyStore", on(created, "")).statusCode(200)
@@ -118,7 +111,7 @@ class VerifiedPermissionsKeyIamIntegrationTest {
     @Test
     void theEncryptionContextHoldsTheStoreAndThePairsItWasCreatedWith() {
         String key = createKey(account, serviceStatement(account));
-        allow(statement("Allow", "kms:DescribeKey", "*"), conditioned(statement("Allow", NEEDED, "*"), """
+        user.allow(statement("Allow", "kms:DescribeKey", "*"), conditioned(statement("Allow", NEEDED, "*"), """
                 {"StringEquals":{"kms:EncryptionContext:policy_owner":"Tim"},
                  "ArnLike":{"kms:EncryptionContext:aws:verifiedpermissions:policy-store-arn":
                    "arn:aws:verifiedpermissions::%s:policy-store/*"}}""".formatted(account)));
@@ -131,7 +124,7 @@ class VerifiedPermissionsKeyIamIntegrationTest {
 
         call(caller, "ListPolicies", on(tims, "")).statusCode(200);
         assertDenied(call(caller, "ListPolicies", on(anns, "")));
-        allow(conditioned(statement("Allow", "kms:Decrypt", key), """
+        user.allow(conditioned(statement("Allow", "kms:Decrypt", key), """
                 {"StringLike":{"kms:EncryptionContext:aws:verifiedpermissions:policy-store-arn":"*/%s"}}"""
                 .formatted(anns)));
         assertDenied(call(caller, "ListPolicies", on(tims, "")));
@@ -148,7 +141,7 @@ class VerifiedPermissionsKeyIamIntegrationTest {
                 .extract().path("identitySourceId");
         Map<String, String> inside = inside(source);
 
-        allow();
+        user.allow();
         inside.forEach((action, body) -> assertDenied(call(caller, action, on(store, body))));
         String batch = "{\"requests\": [" + on(store, "\"policyId\": \"SPnone\"") + "]}";
         assertDenied(call(caller, "BatchGetPolicy", batch));
@@ -156,13 +149,13 @@ class VerifiedPermissionsKeyIamIntegrationTest {
             assertDenied(call(caller, action, on(store, "")));
         }
 
-        allow(statement("Allow", "kms:Decrypt", key));
+        user.allow(statement("Allow", "kms:Decrypt", key));
         inside.forEach((action, body) -> call(caller, action, on(store, body)).body(not(containsString(DENIED))));
         call(caller, "BatchGetPolicy", batch).statusCode(200).body("errors[0].code", equalTo("POLICY_NOT_FOUND"));
         call(root, "GetIdentitySource", on(store, "\"identitySourceId\": \"" + source + "\"")).statusCode(400)
                 .body("__type", containsString("ResourceNotFoundException"));
 
-        allow();
+        user.allow();
         call(caller, "GetPolicyStore", on(store, "")).statusCode(200);
         call(caller, "ListPolicyStores", "{}").statusCode(200).body("policyStores", hasSize(1));
         call(caller, "DeletePolicyStore", on(store, "")).statusCode(200);
@@ -177,10 +170,10 @@ class VerifiedPermissionsKeyIamIntegrationTest {
         try (KmsClient kms = kms(account)) {
             kms.disableKey(disable -> disable.keyId(key));
         }
-        allow(statement("Allow", NEEDED, key));
+        user.allow(statement("Allow", NEEDED, key));
         assertUnusable(call(caller, "ListPolicies", on(store, "")));
         assertUnusable(call(caller, "CreatePolicyStore", store(key, "")));
-        allow();
+        user.allow();
         assertDenied(call(caller, "ListPolicies", on(store, "")));
         assertDenied(call(caller, "CreatePolicyStore", store(key, "")));
     }
@@ -188,7 +181,7 @@ class VerifiedPermissionsKeyIamIntegrationTest {
     // Catches: a permission on a key asked for where the policy store has none of its own.
     @Test
     void aPolicyStoreWithoutAKeyNeedsNoPermissionOnOne() {
-        allow();
+        user.allow();
         String store = call(caller, "CreatePolicyStore", "{\"validationSettings\": {\"mode\": \"OFF\"}}")
                 .statusCode(200).extract().path("policyStoreId");
         call(caller, "ListPolicies", on(store, "")).statusCode(200);
@@ -252,10 +245,4 @@ class VerifiedPermissionsKeyIamIntegrationTest {
         return statement.substring(0, statement.lastIndexOf('}')) + ",\"Condition\":" + condition + "}";
     }
 
-    /** Gives the calling user Verified Permissions' own permissions and {@code statements}, replacing what it had. */
-    private void allow(String... statements) {
-        String own = statement("Allow", "verifiedpermissions:*", "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "policies",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
-    }
 }

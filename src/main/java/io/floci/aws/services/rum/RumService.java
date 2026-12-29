@@ -123,19 +123,24 @@ public class RumService implements ResourceProvider, TagHandler {
      * any other ARN, or a monitor RUM does not hold.
      */
     public Map<String, String> storedTags(String arn) {
+        return findByArn(arn)
+                .map(AppMonitor::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    /** The app monitor the ARN names, read as {@link #storedTags} reads its tags; empty for any other ARN. */
+    Optional<AppMonitor> findByArn(String arn) {
         if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
-            return Map.of();
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String prefix = RumResourceType.APP_MONITOR.prefix();
         if (!parsed.resource().startsWith(prefix)) {
-            return Map.of();
+            return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(monitorStore, parsed.accountId(),
-                        storageKey(parsed.region(), parsed.resource().substring(prefix.length())))
-                .map(AppMonitor::getTags)
-                .<Map<String, String>>map(LinkedHashMap::new)
-                .orElse(Map.of());
+                storageKey(parsed.region(), parsed.resource().substring(prefix.length())));
     }
 
     public AppMonitor getAppMonitor(String region, String name) {
@@ -150,8 +155,12 @@ public class RumService implements ResourceProvider, TagHandler {
 
     /** The ARN of the caller's app monitor of the id in the Region; empty when it holds none. */
     public Optional<String> findAppMonitorArn(String region, String id) {
-        return findAppMonitorById(region, id).map(monitor -> regionResolver.buildArn(SERVICE, region,
-                RumResourceType.APP_MONITOR.resource(monitor.getName())));
+        return findAppMonitorById(region, id).map(monitor -> arnOf(region, monitor));
+    }
+
+    /** The ARN of an app monitor of the caller's account in the Region. */
+    String arnOf(String region, AppMonitor monitor) {
+        return regionResolver.buildArn(SERVICE, region, RumResourceType.APP_MONITOR.resource(monitor.getName()));
     }
 
     private Optional<AppMonitor> findAppMonitorById(String region, String id) {

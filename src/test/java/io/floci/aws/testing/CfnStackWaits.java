@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -274,6 +275,17 @@ public final class CfnStackWaits {
                     + ": " + state.reason());
         }
         return false;
+    }
+
+    /** What a stack's reason says of the refused {@code action}, which SNS and SQS write in a form of their own. */
+    public static String refusalOf(String action) {
+        return "is not authorized to perform: " + spelled(action);
+    }
+
+    /** {@code action} as the service it is of writes it where it refuses a request. */
+    public static String spelled(String action) {
+        return action.startsWith("sqs:") ? action.toLowerCase(Locale.ROOT)
+                : action.startsWith("sns:") ? "SNS:" + action.substring("sns:".length()) : action;
     }
 
     /**

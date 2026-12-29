@@ -92,7 +92,8 @@ public class ElbV2TrustStoreCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             ctx.requireCreate(r, props);
             String name = values.hasNonNull("Name") ? text(values, "Name")
-                    : ctx.generatePhysicalName(r.getLogicalId(), MAX_NAME_LENGTH, false).replaceAll("-{2,}", "-");
+                    : ctx.generatePhysicalName(r.getLogicalId(), MAX_NAME_LENGTH, false,
+                            generated -> generated.replaceAll("-{2,}", "-"));
             create(STORE, name, "DuplicateTrustStoreName", () -> r.setPhysicalId(
                     elb.createTrustStore(region, name, documents.read(bundle, region), tags).trustStoreArn()));
         } else {

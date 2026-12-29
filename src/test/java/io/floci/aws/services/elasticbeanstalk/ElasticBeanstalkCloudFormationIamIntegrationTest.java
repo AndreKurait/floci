@@ -30,7 +30,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on: the roles a stack gives Elastic Beanstalk, and who may change a resource's tags. */
+/**
+ * With IAM enforcement on: the roles a stack gives Elastic Beanstalk, the source it creates a version from, and who may
+ * change a resource's tags.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class ElasticBeanstalkCloudFormationIamIntegrationTest {
@@ -87,6 +90,46 @@ class ElasticBeanstalkCloudFormationIamIntegrationTest {
             assertReason(stack);
             CfnStackWaits.deleteStack(caller, stack);
         }
+    }
+
+    @Test
+    void theVersionOfAStackNeedsToReadItsSource() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("source-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String anything = statement("Allow", "*", "*");
+            allow(iam, user, anything + "," + statement("Deny", "s3:GetObject", "arn:aws:s3:::sources/v1.zip"));
+            String refused = uniqueName("refused-");
+            CfnStackWaits.createStack(caller, refused, version("v1.zip", "one"), "ROLLBACK_COMPLETE");
+            assertSourceReason(refused);
+            CfnStackWaits.deleteStack(caller, refused);
+
+            String stack = uniqueName("source-");
+            CfnStackWaits.createStack(caller, stack, version("v2.zip", "one"), "CREATE_COMPLETE");
+            CfnStackWaits.updateStack(caller, stack, version("v1.zip", "one"), "UPDATE_ROLLBACK_COMPLETE");
+            assertSourceReason(stack);
+
+            // A description alone makes no version, so its source is not read.
+            allow(iam, user, anything + "," + statement("Deny", "s3:GetObject", "*"));
+            CfnStackWaits.updateStack(caller, stack, version("v2.zip", "two"), "UPDATE_COMPLETE");
+            CfnStackWaits.deleteStack(caller, stack);
+        }
+    }
+
+    private static String version(String key, String description) {
+        return """
+                {"Resources": {
+                  "App": {"Type": "AWS::ElasticBeanstalk::Application"},
+                  "Version": {"Type": "AWS::ElasticBeanstalk::ApplicationVersion", "Properties": {
+                    "ApplicationName": {"Ref": "App"}, "Description": "%s",
+                    "SourceBundle": {"S3Bucket": "sources", "S3Key": "%s"}}}}}""".formatted(description, key);
+    }
+
+    private static void assertSourceReason(String stack) {
+        assertThat(CfnStackWaits.failedResourceReason(stack, auth(ACCOUNT, "cloudformation")), containsString(
+                "Unable to download from S3 location (Bucket: sources  Key: v1.zip). Reason: Forbidden"));
     }
 
     @Test

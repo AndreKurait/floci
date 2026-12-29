@@ -325,7 +325,7 @@ class EventBridgeLambdaPermissionTest {
         when(roleService.resolvePrincipalContext(ROLE))
                 .thenReturn(new CallerContext(List.of(ALLOW), null, attached ? ALLOW : null));
         when(lambda.policyStatements(SOURCE, REGION, "receiver")).thenReturn(List.of(Map.of(
-                "Effect", "Deny", "NotPrincipal", Map.of("AWS", List.of("arn:aws:iam::" + SOURCE + ":root", ROLE)),
+                "Effect", "Deny", "NotPrincipal", Map.of("AWS", "*"),
                 "Action", "lambda:InvokeFunction", "Resource", function)));
         dispatch(roleTarget(function));
         verifyCalls(function, calls);

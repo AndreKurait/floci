@@ -3859,6 +3859,9 @@ public class CloudFormationService implements ResourceProvider {
         if (found == null) {
             throw new AwsException("ValidationError", CONTINUE_STACK_MISSING.formatted(stackNameOrArn), 400);
         }
+        // The role a request names is refused before the stack's status is.
+        stackOutputRoles.validateExecutionRole(roleArn, accountId, found.getStackId(),
+                AwsRegions.partitionFor(region));
         String stackName = found.getStackName();
         StackMutationSnapshot[] snapshot = new StackMutationSnapshot[1];
         StackEvent[] start = new StackEvent[1];

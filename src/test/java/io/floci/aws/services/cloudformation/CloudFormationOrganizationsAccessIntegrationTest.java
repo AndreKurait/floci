@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -176,7 +177,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         String changed = failing(policy("s3:*", second), "Policy").replace("\"Name\": \"cfn-access\"", """
                 "Name": "renamed", "Description": "changed", "Tags": [{"Key": "k", "Value": "v"}]""");
         CfnStackWaits.updateStack(deployer, stack, changed, "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertReason("CREATE_FAILED", refusalOf("sns:CreateTopic"));
         assertEquals(before, describePolicy());
         assertEquals(List.of(first), targets());
         assertEquals(List.of(), tags(physicalId("Policy")));
@@ -215,7 +216,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
 
         CfnStackWaits.updateStack(deployer, stack, failing(policy("ec2:*", third), "Policy"),
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertReason("CREATE_FAILED", refusalOf("sns:CreateTopic"));
         assertEquals(Set.of(first, second), Set.copyOf(targets()));
 
         CfnStackWaits.updateStack(deployer, stack, policy("ec2:*", third), "UPDATE_COMPLETE");
@@ -256,7 +257,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         grant("organizations:*");
         CfnStackWaits.createStack(deployer, stack, unit("before", "kept"), "CREATE_COMPLETE");
         CfnStackWaits.updateStack(deployer, stack, failing(unit("after", "added"), "Unit"), "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertReason("CREATE_FAILED", refusalOf("sns:CreateTopic"));
         String id = physicalId("Unit");
         assertEquals("before", organizations.request(ACCOUNT, "DescribeOrganizationalUnit",
                 "{\"OrganizationalUnitId\":\"" + id + "\"}").post("/").then().statusCode(200).extract()
@@ -271,7 +272,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
         String before = describeResourcePolicy();
         CfnStackWaits.updateStack(deployer, stack, failing(delegation("List*", "added"), "Delegation"),
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertReason("CREATE_FAILED", refusalOf("sns:CreateTopic"));
         assertEquals(before, describeResourcePolicy());
         assertEquals(List.of("kept"), tags(physicalId("Delegation")));
     }
@@ -329,7 +330,7 @@ class CloudFormationOrganizationsAccessIntegrationTest {
                 + "\",\"Tags\":[{\"Key\":\"outside\",\"Value\":\"v\"}]}").post("/").then().statusCode(200);
 
         CfnStackWaits.updateStack(deployer, stack, failing(untagged, logicalId), "UPDATE_ROLLBACK_COMPLETE");
-        assertReason("CREATE_FAILED", "sns:CreateTopic");
+        assertReason("CREATE_FAILED", refusalOf("sns:CreateTopic"));
         assertEquals(Set.of("kept", "outside"), Set.copyOf(tags(id)), logicalId);
 
         CfnStackWaits.updateStack(deployer, stack, untagged, "UPDATE_COMPLETE");

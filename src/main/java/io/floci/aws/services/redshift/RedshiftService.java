@@ -41,6 +41,7 @@ import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.services.redshift.model.EndpointAccess;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
@@ -153,6 +154,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
+    private volatile EndpointVpcs endpointVpcs = (accountId, region, clusterIdentifier) -> List.of();
     // The accounts closed since the last reset: nothing takes a lock of theirs to change a resource any more.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     // What changes a resource does so inside, so that a reset or a purge can wait for it.
@@ -1386,6 +1388,16 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         clusterRemovalListeners.add(listener);
     }
 
+    /** The endpoints that lead to a cluster from other VPCs, as its listener asks for them on each connection. */
+    @FunctionalInterface
+    interface EndpointVpcs {
+        List<EndpointAccess> leadingTo(String accountId, String region, String clusterIdentifier);
+    }
+
+    void endpointVpcs(EndpointVpcs endpointVpcs) {
+        this.endpointVpcs = endpointVpcs;
+    }
+
     /** Registers the store of the resources whose ARN carries {@code resourceType}, such as {@code usagelimit}. */
     public void registerTagStore(String resourceType, TagStore store) {
         tagStores.put(resourceType, store);
@@ -1420,6 +1432,11 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             return List.of(requireCluster(identifier));
         }
         return regionalClusters();
+    }
+
+    /** The caller's cluster {@code identifier}, when the request's Region has it. */
+    public Optional<Cluster> findCluster(String identifier) {
+        return regionalCluster(identifier);
     }
 
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
@@ -4986,8 +5003,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     }
 
     /**
-     * Where a cluster is: in its subnet group's VPC, or without one in the default VPC, as Redshift puts it. A group
-     * that is not there tells no VPC. Null for a publicly accessible one, which any VPC reaches.
+     * Where a cluster is: in its subnet group's VPC, or without one in the default VPC, as Redshift puts it, and in
+     * the VPC of each endpoint that leads to it, which reports its address. A group that is not there tells no VPC.
+     * Null for a publicly accessible one, which any VPC reaches.
      */
     private VpcResource clusterVpc(String accountId, String clusterIdentifier) {
         Cluster cluster = clusters.getForAccount(accountId, clusterIdentifier).orElse(null);
@@ -4998,7 +5016,15 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
             return null;
         }
         String region = clusterRegion(cluster);
-        String name = cluster.getClusterSubnetGroupName();
+        VpcResource vpc = subnetGroupVpc(accountId, region, cluster.getClusterSubnetGroupName());
+        for (EndpointAccess endpoint : endpointVpcs.leadingTo(accountId, region, clusterIdentifier)) {
+            vpc = vpc.and(vpcResources.in(accountId, region, endpoint.getVpcId(), endpoint.getNetworkInterfaces()
+                    .stream().map(EndpointAccess.NetworkInterface::subnetId).toList()));
+        }
+        return vpc;
+    }
+
+    private VpcResource subnetGroupVpc(String accountId, String region, String name) {
         if (name == null || name.isBlank()) {
             return vpcResources.in(accountId, region, null, List.of());
         }

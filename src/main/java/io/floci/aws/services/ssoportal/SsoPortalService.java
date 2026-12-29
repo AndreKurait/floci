@@ -126,8 +126,10 @@ public class SsoPortalService {
         String roleArn = role.getArn();
         // IAM Identity Center names the role session after the user, as GetCallerIdentity and EKS then report it.
         String sessionName = ssoAdminService.portalSessionName(assignment, userId).orElse(null);
+        // With the role's ID the session ends with the role, and has the role's tags.
+        String assumedRoleId = sessionName == null ? null : role.getRoleId() + ":" + sessionName;
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
-                roleArn, expiration, null, sessionName);
+                roleArn, expiration, null, sessionName, assumedRoleId);
         return new PortalRoleCredentials(accessKeyId, expiration.toEpochMilli(), secretAccessKey, sessionToken);
     }
 

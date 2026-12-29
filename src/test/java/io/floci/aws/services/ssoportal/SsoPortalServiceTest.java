@@ -83,7 +83,7 @@ class SsoPortalServiceTest {
         ArgumentCaptor<String> roleArn = ArgumentCaptor.forClass(String.class);
         // The role session is named after the Identity Store user, as IAM Identity Center names it.
         verify(iamService).registerSessionForAccount(eq(accountId), any(), any(), any(), roleArn.capture(), any(), eq(null),
-                eq("alice@example.com"));
+                eq("alice@example.com"), eq("AROAidentity:alice@example.com"));
         assertEquals(provisionedArn, roleArn.getValue());
     }
 
@@ -101,7 +101,7 @@ class SsoPortalServiceTest {
         service.roleCredentials("user", accountId, wanted);
 
         verify(iamService).registerSessionForAccount(eq(accountId), any(), any(), any(), eq(roleArn), any(), eq(null),
-                eq(null));
+                eq(null), eq(null));
     }
 
     @Test

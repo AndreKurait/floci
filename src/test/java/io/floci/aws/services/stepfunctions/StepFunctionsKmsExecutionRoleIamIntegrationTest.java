@@ -117,6 +117,35 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
         assertEquals(200, start(operation, allowed).statusCode());
     }
 
+    /**
+     * Step Functions assumes the role for the state machine, whose account and ARN the role's trust policy can ask for
+     * (behavioral/kms__stepfunctions/check_sfn_execution_role_trust_source_account_mismatch_blocks_cmk_execution.py in
+     * AWS's evaluation suite).
+     */
+    @ParameterizedTest
+    @CsvSource({"STANDARD,StartExecution", "EXPRESS,StartExecution", "EXPRESS,StartSyncExecution"})
+    void aRoleStepFunctionsCannotAssumeForTheStateMachineStartsNothing(String type, String operation) {
+        String permissions = allow(key, "kms:Decrypt", "kms:GenerateDataKey");
+        String refusedRole = states.role(ACCOUNT, "kms-role-", statesTrustFor("999999999999"), permissions);
+        String refused = encryptedMachine(type, refusedRole);
+
+        Response response = start(operation, refused);
+
+        assertEquals(400, response.statusCode());
+        assertTrue(response.jsonPath().getString("__type").endsWith("KmsAccessDeniedException"), response.asString());
+        assertEquals("com.amazonaws.sfn.invoker.sts.AssumeRoleFailedCacheableException: The principal "
+                + "states.amazonaws.com is not authorized to assume the provided role. (role: " + refusedRole + ")",
+                response.jsonPath().getString("message"));
+        if ("STANDARD".equals(type)) {
+            assertEquals(List.of(), states.request(ACCOUNT, "ListExecutions", Map.of("stateMachineArn", refused))
+                    .jsonPath().getList("executions"));
+        }
+
+        String allowed = encryptedMachine(type,
+                states.role(ACCOUNT, "kms-role-", statesTrustFor(ACCOUNT), permissions));
+        assertEquals(200, start(operation, allowed).statusCode());
+    }
+
     /** A grant can be limited to a state machine, which a role's requests name as their encryption context. */
     @Test
     void aRolesRequestsCarryTheStateMachineAndNoViaServiceKey() {
@@ -276,6 +305,36 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     }
 
     /**
+     * A {@code .sync} task reads what its child ended with as its own role
+     * (behavioral/kms__stepfunctions/check_nested_sync_parent_role_without_child_key_decrypt_denied.py in AWS's
+     * evaluation suite).
+     */
+    @ParameterizedTest
+    @CsvSource({".sync,succeeding", ".sync:2,succeeding", ".sync:2,failing"})
+    void aTaskWaitingForItsChildNeedsTheChildsKey(String mode, String outcome) throws Exception {
+        String definition = "succeeding".equals(outcome) ? DEFINITION : """
+                {"StartAt":"Stop","States":{"Stop":{"Type":"Fail","Error":"SecretError","Cause":"secret cause"}}}""";
+        String child = states.createMachine(ACCOUNT, "child-", definition, "STANDARD",
+                role(allow(key, "kms:Decrypt", "kms:GenerateDataKey")));
+        states.encrypt(ACCOUNT, child, definition, key);
+
+        Response refused = runSync(mode, child, allow("*", "states:StartExecution"));
+        assertEquals("FAILED", refused.jsonPath().getString("status"));
+        assertEquals("States.TaskFailed", refused.jsonPath().getString("error"));
+        String cause = refused.jsonPath().getString("cause");
+        assertTrue(cause.contains(" is not authorized to perform: kms:Decrypt on resource: " + key
+                + " because no identity-based policy allows the kms:Decrypt action"), cause);
+        assertFalse(cause.contains("SecretError") || cause.contains("secret cause"), cause);
+
+        Response allowed = runSync(mode, child, allow("*", "states:StartExecution", "kms:Decrypt"));
+        if ("succeeding".equals(outcome)) {
+            assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        } else {
+            assertTrue(allowed.jsonPath().getString("cause").contains("secret cause"), allowed.asString());
+        }
+    }
+
+    /**
      * A task's role is the caller of the Step Functions API the task names, so it needs what any caller of
      * StartSyncExecution does on the other state machine's key, through Step Functions, unless it asks for no data.
      */
@@ -350,6 +409,14 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
                 + taskRole.substring(taskRole.lastIndexOf('/') + 1)), refused.asString());
     }
 
+    private Response runSync(String mode, String child, String policy) throws Exception {
+        String parent = states.createMachine(ACCOUNT, "parent-", """
+                {"StartAt":"Run","States":{"Run":{"Type":"Task","End":true,
+                 "Resource":"arn:aws:states:::states:startExecution%s",
+                 "Parameters":{"StateMachineArn":"%s"}}}}""".formatted(mode, child), "STANDARD", role(policy));
+        return states.terminal(ACCOUNT, states.start(ACCOUNT, parent, "{}"), SECONDS);
+    }
+
     private Response runStartSync(String child, String parameters, String policy) throws Exception {
         String parent = states.createMachine(ACCOUNT, "parent-", startSync(child, parameters, ""), "STANDARD",
                 role(policy));
@@ -409,6 +476,15 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
 
     private Map<String, Object> encryptedWithKey() {
         return Map.of("type", "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId", key);
+    }
+
+    /** A trust policy that lets Step Functions assume the role for the state machines of {@code account}. */
+    private static String statesTrustFor(String account) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                 "Principal":{"Service":"states.amazonaws.com"},
+                 "Condition":{"StringEquals":{"aws:SourceAccount":"%s"}}}]}
+                """.formatted(account);
     }
 
     private String role(String policy) {

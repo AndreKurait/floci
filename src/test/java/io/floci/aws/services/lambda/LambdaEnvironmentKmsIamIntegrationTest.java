@@ -1,23 +1,19 @@
 package io.floci.aws.services.lambda;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaCodeFixtures;
-import io.floci.aws.testing.PartitionCleanup;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.ServiceKeyTestSupport;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.CreateFunctionResponse;
@@ -30,14 +26,11 @@ import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 
-import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,37 +51,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
-class LambdaEnvironmentKmsIamIntegrationTest {
+class LambdaEnvironmentKmsIamIntegrationTest extends ServiceKeyTestSupport<LambdaClient> {
 
-    private static final String ACCOUNT = "741681410021";
-    private static final String OWNER = "741681410022";
-    private static final Region REGION = Region.US_EAST_1;
     private static final Map<String, String> VARIABLES = Map.of("SECRET", "value");
-
-    private static final String ALLOW_ALL = "{\"Effect\":\"Allow\",\"Action\":[\"lambda:*\",\"kms:*\","
-            + "\"iam:PassRole\"],\"Resource\":\"*\"}";
-    private static final String ALLOW_LAMBDA = "{\"Effect\":\"Allow\",\"Action\":[\"lambda:*\",\"iam:PassRole\"],"
-            + "\"Resource\":\"*\"}";
-    private static final String ALLOWED = policy(ALLOW_ALL);
-
-    @TestHTTPResource("/")
-    URI endpoint;
 
     @Inject
     DockerClient dockerClient;
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    /** The functions of a test that Docker runs. */
+    private final List<String> run = new ArrayList<>();
+
+    LambdaEnvironmentKmsIamIntegrationTest() {
+        super(LambdaClient::builder, "lambda:*", "iam:PassRole");
+    }
+
+    @AfterEach
+    void deleteFunctions() {
+        run.forEach(name -> admin.deleteFunction(r -> r.functionName(name)));
+    }
 
     @Test
-    void aDecryptDenyOnTheKeyWithholdsTheVariablesFromEveryResponse() throws Exception {
+    void aDecryptDenyOnTheKeyWithholdsTheVariablesFromEveryResponse() {
         String key = key();
         String name = function(key, VARIABLES);
-        admin(lambda -> {
-            lambda.publishVersion(r -> r.functionName(name));
-            lambda.createAlias(r -> r.functionName(name).name("live").functionVersion("1"));
-            return null;
-        });
+        admin.publishVersion(r -> r.functionName(name));
+        admin.createAlias(r -> r.functionName(name).name("live").functionVersion("1"));
         asUser(denied("kms:Decrypt", key), user -> {
             assertWithheld(user.getFunction(r -> r.functionName(name)).configuration().environment());
             assertWithheld(user.getFunction(r -> r.functionName(name).qualifier("1")).configuration().environment());
@@ -113,10 +100,10 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void aCallerAllowedTheKeyGetsTheVariables() throws Exception {
+    void aCallerAllowedTheKeyGetsTheVariables() {
         String key = key();
         String name = function(key, VARIABLES);
-        asUser(ALLOWED, user -> {
+        asUser(everything(), user -> {
             assertEquals(VARIABLES, user.getFunction(r -> r.functionName(name)).configuration().environment()
                     .variables());
             assertEquals(VARIABLES, user.getFunctionConfiguration(r -> r.functionName(name)).environment()
@@ -129,10 +116,10 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void aCallerWithNoAllowOnTheKeyIsWithheldTheVariablesAndMayNotSetTheKey() throws Exception {
+    void aCallerWithNoAllowOnTheKeyIsWithheldTheVariablesAndMayNotSetTheKey() {
         String key = key();
         String name = function(key, VARIABLES);
-        asUser(policy(ALLOW_LAMBDA), user -> {
+        asUser(service(), user -> {
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(name)).environment());
             assertWithheld(of(user.listFunctions().functions(), name).environment());
             assertDenied(() -> create(user, "keyed-" + suffix(), key, VARIABLES), "kms:");
@@ -140,7 +127,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void aCreateByACallerDeniedDecryptCarriesTheErrorInItsResponse() throws Exception {
+    void aCreateByACallerDeniedDecryptCarriesTheErrorInItsResponse() {
         String key = key();
         String name = "created-" + suffix();
         asUser(denied("kms:Decrypt", key), user -> {
@@ -153,7 +140,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
 
     /** Lambda "uses your permissions to create a grant on the key", and encrypts the variables with it. */
     @Test
-    void settingAKeyNeedsCreateGrantAndEncryptOnIt() throws Exception {
+    void settingAKeyNeedsCreateGrantAndEncryptOnIt() {
         String key = key();
         String plain = function(null, VARIABLES);
         for (String action : List.of("kms:CreateGrant", "kms:Encrypt")) {
@@ -163,9 +150,9 @@ class LambdaEnvironmentKmsIamIntegrationTest {
                 assertDenied(() -> user.updateFunctionConfiguration(r -> r.functionName(plain).kmsKeyArn(key)),
                         action);
             });
-            admin(lambda -> assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(
-                    r -> r.functionName(name))));
-            assertNull(admin(lambda -> lambda.getFunctionConfiguration(r -> r.functionName(plain)).kmsKeyArn()));
+            assertThrows(ResourceNotFoundException.class, () -> admin.getFunction(
+                    r -> r.functionName(name)));
+            assertNull(admin.getFunctionConfiguration(r -> r.functionName(plain)).kmsKeyArn());
         }
         asUser(denied("kms:Decrypt", key), user -> {
             assertEquals(key, user.updateFunctionConfiguration(r -> r.functionName(plain).kmsKeyArn(key)).kmsKeyArn());
@@ -173,7 +160,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void changingTheVariablesUnderTheKeyNeedsEncryptOnIt() throws Exception {
+    void changingTheVariablesUnderTheKeyNeedsEncryptOnIt() {
         String key = key();
         String name = function(key, VARIABLES);
         asUser(denied("kms:Encrypt", key), user -> {
@@ -193,7 +180,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * kept, which takes {@code kms:Decrypt} on that key; sending others does not.
      */
     @Test
-    void takingTheVariablesOutOfAKeyNeedsDecryptOnIt() throws Exception {
+    void takingTheVariablesOutOfAKeyNeedsDecryptOnIt() {
         String key = key();
         String next = key();
         String name = function(key, VARIABLES);
@@ -209,7 +196,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
                     .environment(e -> e.variables(Map.of("OTHER", "new")))).kmsKeyArn());
         });
         assertEquals(Map.of("OTHER", "new"), variables(name));
-        asUser(ALLOWED, user -> assertEquals(key, user.updateFunctionConfiguration(r -> r.functionName(name)
+        asUser(everything(), user -> assertEquals(key, user.updateFunctionConfiguration(r -> r.functionName(name)
                 .kmsKeyArn(key)).kmsKeyArn()));
     }
 
@@ -218,18 +205,18 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * pointed elsewhere later must not release what a deny on that key keeps.
      */
     @Test
-    void anAliasIsRecordedAsTheKeyItNamed() throws Exception {
+    void anAliasIsRecordedAsTheKeyItNamed() {
         String key = key();
         String other = key();
         String alias = "alias/lambda-env-" + suffix();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(key)));
-        String name = function("arn:aws:kms:" + REGION.id() + ":" + ACCOUNT + ":" + alias, VARIABLES);
-        assertEquals(key, admin(lambda -> lambda.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn()));
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(key));
+        String name = function("arn:aws:kms:us-east-1:" + account.id() + ":" + alias, VARIABLES);
+        assertEquals(key, admin.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
         asUser(denied("kms:Decrypt", key), user -> {
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(name)).environment());
-            kms(kms -> kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other)));
+            kms.updateAlias(r -> r.aliasName(alias).targetKeyId(other));
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(name)).environment());
-            kms(kms -> kms.deleteAlias(r -> r.aliasName(alias)));
+            kms.deleteAlias(r -> r.aliasName(alias));
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(name)).environment());
         });
     }
@@ -239,31 +226,28 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * where it is the key's account that the caller's does not own.
      */
     @Test
-    void aKeyOfAnotherAccountNeedsItsKeyPolicy() throws Exception {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), OWNER, REGION, endpoint)) {
-            String key = kms.createKey().keyMetadata().arn();
-            String name = "shared-" + suffix();
-            asUser(ALLOWED, user -> assertDenied(() -> create(user, name, key, VARIABLES), "kms:"));
-            admin(lambda -> assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(
-                    r -> r.functionName(name))));
+    void aKeyOfAnotherAccountNeedsItsKeyPolicy() {
+        KmsClient keys = owner.client(KmsClient.builder());
+        String key = keys.createKey().keyMetadata().arn();
+        String name = "shared-" + suffix();
+        asUser(everything(), user -> assertDenied(() -> create(user, name, key, VARIABLES), "kms:"));
+        assertThrows(ResourceNotFoundException.class, () -> admin.getFunction(
+                r -> r.functionName(name)));
 
-            kms.putKeyPolicy(r -> r.keyId(key).policy("{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"arn:aws:iam::" + OWNER + ":root\","
-                    + "\"arn:aws:iam::" + ACCOUNT + ":root\"]},\"Action\":\"kms:*\",\"Resource\":\"*\"}]}"));
-            asUser(ALLOWED, user -> assertEquals(VARIABLES, create(user, name, key, VARIABLES).environment()
-                    .variables()));
-            asUser(denied("kms:Decrypt", key), user -> assertWithheld(user.getFunctionConfiguration(
-                    r -> r.functionName(name)).environment()));
-            asUser(policy(ALLOW_LAMBDA), user -> assertWithheld(user.getFunctionConfiguration(
-                    r -> r.functionName(name)).environment()));
-        }
+        keys.putKeyPolicy(r -> r.keyId(key).policy(keyPolicy(owner, account)));
+        asUser(everything(), user -> assertEquals(VARIABLES, create(user, name, key, VARIABLES).environment()
+                .variables()));
+        asUser(denied("kms:Decrypt", key), user -> assertWithheld(user.getFunctionConfiguration(
+                r -> r.functionName(name)).environment()));
+        asUser(service(), user -> assertWithheld(user.getFunctionConfiguration(
+                r -> r.functionName(name)).environment()));
     }
 
     /** A function with no key of its own is on Lambda's AWS managed key, which asks nothing of the caller. */
     @Test
-    void aFunctionWithoutAKeyNeedsNoKmsPermission() throws Exception {
+    void aFunctionWithoutAKeyNeedsNoKmsPermission() {
         String name = function(null, VARIABLES);
-        asUser(policy(ALLOW_LAMBDA), user -> {
+        asUser(service(), user -> {
             assertEquals(VARIABLES, user.getFunctionConfiguration(r -> r.functionName(name)).environment()
                     .variables());
             assertEquals(VARIABLES, create(user, "managed-" + suffix(), null, VARIABLES).environment().variables());
@@ -275,23 +259,23 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void theRequestIsMadeViaLambda() throws Exception {
+    void theRequestIsMadeViaLambda() {
         String key = key();
         String name = function(key, VARIABLES);
-        asUser(allowing(key, "{\"StringEquals\":{\"kms:ViaService\":\"lambda." + REGION.id() + ".amazonaws.com\"}}"),
+        asUser(service(allowed("kms:Decrypt", key, equal("kms:ViaService", "lambda.us-east-1.amazonaws.com"))),
                 user -> assertEquals(VARIABLES, user.getFunctionConfiguration(r -> r.functionName(name))
                         .environment().variables()));
-        asUser(allowing(key, "{\"StringEquals\":{\"kms:ViaService\":\"lambda.eu-west-1.amazonaws.com\"}}"),
+        asUser(service(allowed("kms:Decrypt", key, equal("kms:ViaService", "lambda.eu-west-1.amazonaws.com"))),
                 user -> assertWithheld(user.getFunctionConfiguration(r -> r.functionName(name)).environment()));
     }
 
     /** The request is made for the caller, so a policy sees {@code aws:CalledVia} name Lambda. */
     @Test
-    void theRequestIsMadeOnTheCallersBehalfViaLambda() throws Exception {
+    void theRequestIsMadeOnTheCallersBehalfViaLambda() {
         String key = key();
         String name = function(key, VARIABLES);
-        String viaOnly = policy(ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\"kms:*\",\"Resource\":\"*\","
-                + "\"Condition\":{\"ForAllValues:StringNotEquals\":{\"aws:CalledVia\":\"%s.amazonaws.com\"}}}");
+        String viaOnly = deniedWhen("kms:*",
+                "{\"ForAllValues:StringNotEquals\":{\"aws:CalledVia\":\"%s.amazonaws.com\"}}");
         asUser(viaOnly.formatted("lambda"), user -> assertEquals(VARIABLES, user.getFunctionConfiguration(
                 r -> r.functionName(name)).environment().variables()));
         asUser(viaOnly.formatted("dynamodb"), user -> {
@@ -301,14 +285,14 @@ class LambdaEnvironmentKmsIamIntegrationTest {
     }
 
     @Test
-    void theRequestCarriesTheFunctionsArnAsItsEncryptionContext() throws Exception {
+    void theRequestCarriesTheFunctionsArnAsItsEncryptionContext() {
         String key = key();
         String name = function(key, VARIABLES);
         String other = function(key, VARIABLES);
-        String arn = admin(lambda -> lambda.getFunctionConfiguration(r -> r.functionName(name)).functionArn());
-        admin(lambda -> lambda.publishVersion(r -> r.functionName(name)));
-        asUser(allowing(key, "{\"StringEquals\":{\"kms:EncryptionContext:aws:lambda:FunctionArn\":\"" + arn
-                + "\"}}"), user -> {
+        String arn = admin.getFunctionConfiguration(r -> r.functionName(name)).functionArn();
+        admin.publishVersion(r -> r.functionName(name));
+        String context = "kms:EncryptionContext:aws:lambda:FunctionArn";
+        asUser(service(allowed("kms:Decrypt", key, equal(context, arn))), user -> {
             assertEquals(VARIABLES, user.getFunctionConfiguration(r -> r.functionName(name)).environment()
                     .variables());
             // A version is read with the context of the function it belongs to.
@@ -323,17 +307,14 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * "KMSInvalidStateException" of Invoke, in the words AWS's page gives them.
      */
     @Test
-    void aKeyKmsNoLongerUsesWithholdsTheVariablesFromEveryone() throws Exception {
+    void aKeyKmsNoLongerUsesWithholdsTheVariablesFromEveryone() {
         String disabled = key();
         String doomed = key();
         String disabledName = function(disabled, VARIABLES);
         String doomedName = function(doomed, VARIABLES);
-        kms(kms -> {
-            kms.disableKey(r -> r.keyId(disabled));
-            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
-            return null;
-        });
-        asUser(ALLOWED, user -> {
+        kms.disableKey(r -> r.keyId(disabled));
+        kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        asUser(everything(), user -> {
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(disabledName)).environment(),
                     "KMSDisabledException", "the AWS KMS key used is disabled");
             assertWithheld(user.getFunctionConfiguration(r -> r.functionName(doomedName)).environment(),
@@ -347,18 +328,15 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * Invoke whoever invokes, and a DryRun, which runs nothing, does not.
      */
     @Test
-    void anInvocationOfAFunctionWhoseKeyKmsNoLongerUsesGivesTheKmsErrorOfInvoke() throws Exception {
+    void anInvocationOfAFunctionWhoseKeyKmsNoLongerUsesGivesTheKmsErrorOfInvoke() {
         String disabled = key();
         String doomed = key();
         String disabledName = function(disabled, VARIABLES);
         String doomedName = function(doomed, VARIABLES);
-        admin(lambda -> lambda.publishVersion(r -> r.functionName(disabledName)));
-        kms(kms -> {
-            kms.disableKey(r -> r.keyId(disabled));
-            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
-            return null;
-        });
-        for (String policy : List.of(ALLOWED, policy(ALLOW_LAMBDA))) {
+        admin.publishVersion(r -> r.functionName(disabledName));
+        kms.disableKey(r -> r.keyId(disabled));
+        kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        for (String policy : List.of(everything(), service())) {
             asUser(policy, user -> {
                 assertInvokeRefused(user, disabledName, null, "KMSDisabledException",
                         "the AWS KMS key used is disabled");
@@ -374,7 +352,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
 
     /** Needs a container runtime: the invocations that are not refused run the function. */
     @Test
-    void anInvocationRunsWhateverTheCallerIsAllowedOnTheKeyAndWhateverTheKeysOfOtherFunctionsAre() throws Exception {
+    void anInvocationRunsWhateverTheCallerIsAllowedOnTheKeyAndWhateverTheKeysOfOtherFunctionsAre() {
         Assumptions.assumeTrue(DockerAvailability.answers(dockerClient),
                 "Docker daemon must be available to run a function");
         String enabled = key();
@@ -382,7 +360,7 @@ class LambdaEnvironmentKmsIamIntegrationTest {
         String keyless = runnableFunction(null);
         String keyed = runnableFunction(enabled);
         String stopped = runnableFunction(disabled);
-        kms(kms -> kms.disableKey(r -> r.keyId(disabled)));
+        kms.disableKey(r -> r.keyId(disabled));
         asUser(denied("kms:*", "*"), user -> {
             for (String name : List.of(keyless, keyed)) {
                 InvokeResponse invoked = user.invoke(r -> r.functionName(name));
@@ -395,18 +373,15 @@ class LambdaEnvironmentKmsIamIntegrationTest {
 
     /** A key KMS holds nothing under cannot be set on a function, so the check never has to answer for one. */
     @Test
-    void aKeyKmsHoldsNothingUnderCannotBeSetOnAFunction() throws Exception {
-        String gone = "arn:aws:kms:" + REGION.id() + ":" + ACCOUNT + ":key/" + UUID.randomUUID();
+    void aKeyKmsHoldsNothingUnderCannotBeSetOnAFunction() {
+        String gone = "arn:aws:kms:us-east-1:" + account.id() + ":key/" + UUID.randomUUID();
         String name = function(null, VARIABLES);
         String created = "gone-" + suffix();
-        admin(lambda -> {
-            assertThrows(InvalidParameterValueException.class, () -> create(lambda, created, gone, VARIABLES));
-            assertThrows(InvalidParameterValueException.class, () -> lambda.updateFunctionConfiguration(
-                    r -> r.functionName(name).kmsKeyArn(gone)));
-            assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(r -> r.functionName(created)));
-            assertNull(lambda.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
-            return null;
-        });
+        assertThrows(InvalidParameterValueException.class, () -> create(admin, created, gone, VARIABLES));
+        assertThrows(InvalidParameterValueException.class, () -> admin.updateFunctionConfiguration(
+                r -> r.functionName(name).kmsKeyArn(gone)));
+        assertThrows(ResourceNotFoundException.class, () -> admin.getFunction(r -> r.functionName(created)));
+        assertNull(admin.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
     }
 
     /**
@@ -416,36 +391,27 @@ class LambdaEnvironmentKmsIamIntegrationTest {
      * its code and its text.
      */
     @Test
-    void aKeyKmsNoLongerUsesCannotBeSetOnAFunctionOrHaveVariablesPutUnderIt() throws Exception {
+    void aKeyKmsNoLongerUsesCannotBeSetOnAFunctionOrHaveVariablesPutUnderIt() {
         String disabled = key();
         String doomed = key();
         String held = key();
         String name = function(held, VARIABLES);
         String created = "stopped-" + suffix();
-        kms(kms -> {
-            kms.disableKey(r -> r.keyId(disabled));
-            kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
-            return null;
-        });
-        admin(lambda -> {
-            assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> create(lambda, created, disabled,
-                    VARIABLES));
-            assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> lambda.updateFunctionConfiguration(
-                    r -> r.functionName(name).kmsKeyArn(disabled)));
-            assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.", () -> create(lambda,
-                    created, doomed, VARIABLES));
-            assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.",
-                    () -> lambda.updateFunctionConfiguration(r -> r.functionName(name).kmsKeyArn(doomed)));
-            assertThrows(ResourceNotFoundException.class, () -> lambda.getFunction(r -> r.functionName(created)));
-            assertEquals(held, lambda.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
-            return null;
-        });
-        kms(kms -> kms.disableKey(r -> r.keyId(held)));
-        admin(lambda -> {
-            assertKmsRefusal("DisabledException", held + " is disabled.", () -> lambda.updateFunctionConfiguration(
-                    r -> r.functionName(name).environment(e -> e.variables(Map.of("OTHER", "value")))));
-            return null;
-        });
+        kms.disableKey(r -> r.keyId(disabled));
+        kms.scheduleKeyDeletion(r -> r.keyId(doomed).pendingWindowInDays(7));
+        assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> create(admin, created, disabled,
+                VARIABLES));
+        assertKmsRefusal("DisabledException", disabled + " is disabled.", () -> admin.updateFunctionConfiguration(
+                r -> r.functionName(name).kmsKeyArn(disabled)));
+        assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.", () -> create(admin,
+                created, doomed, VARIABLES));
+        assertKmsRefusal("KMSInvalidStateException", doomed + " is pending deletion.",
+                () -> admin.updateFunctionConfiguration(r -> r.functionName(name).kmsKeyArn(doomed)));
+        assertThrows(ResourceNotFoundException.class, () -> admin.getFunction(r -> r.functionName(created)));
+        assertEquals(held, admin.getFunctionConfiguration(r -> r.functionName(name)).kmsKeyArn());
+        kms.disableKey(r -> r.keyId(held));
+        assertKmsRefusal("DisabledException", held + " is disabled.", () -> admin.updateFunctionConfiguration(
+                r -> r.functionName(name).environment(e -> e.variables(Map.of("OTHER", "value")))));
     }
 
     private static void assertKmsRefusal(String errorCode, String kmsMessage, Executable request) {
@@ -457,18 +423,15 @@ class LambdaEnvironmentKmsIamIntegrationTest {
 
     private String runnableFunction(String key) {
         String name = "kms-env-run-" + suffix();
-        admin(lambda -> create(lambda, name, key, VARIABLES, "nodejs20.x"));
+        create(admin, name, key, VARIABLES, "nodejs20.x");
+        run.add(name);
         return name;
-    }
-
-    private String key() {
-        return kms(kms -> kms.createKey(r -> r.description("function key")).keyMetadata().arn());
     }
 
     /** A function of the account holding {@code variables} under {@code key}, or Lambda's own key for null. */
     private String function(String key, Map<String, String> variables) {
         String name = "kms-env-" + suffix();
-        admin(lambda -> create(lambda, name, key, variables));
+        create(admin, name, key, variables);
         return name;
     }
 
@@ -479,8 +442,9 @@ class LambdaEnvironmentKmsIamIntegrationTest {
 
     private CreateFunctionResponse create(LambdaClient lambda, String name, String key,
                                           Map<String, String> variables, String runtime) {
-        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
-        CreateFunctionResponse created = lambda.createFunction(r -> {
+        String role = account.role(IamTestPolicies.LAMBDA_TRUST_POLICY, IamTestPolicies.EMPTY_POLICY_DOCUMENT)
+                .arn();
+        return lambda.createFunction(r -> {
             r.functionName(name).runtime(runtime).handler("index.handler").role(role).code(code ->
                     code.zipFile(zip()));
             if (key != null) {
@@ -490,12 +454,10 @@ class LambdaEnvironmentKmsIamIntegrationTest {
                 r.environment(e -> e.variables(variables));
             }
         });
-        cleanup.register(() -> admin(cleanupLambda -> cleanupLambda.deleteFunction(r -> r.functionName(name))));
-        return created;
     }
 
     private Map<String, String> variables(String name) {
-        return admin(lambda -> lambda.getFunctionConfiguration(r -> r.functionName(name)).environment().variables());
+        return admin.getFunctionConfiguration(r -> r.functionName(name)).environment().variables();
     }
 
     private static SdkBytes zip() {
@@ -540,42 +502,4 @@ class LambdaEnvironmentKmsIamIntegrationTest {
                 refused.awsErrorDetails().errorMessage());
     }
 
-    private static String policy(String statements) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
-    }
-
-    /** Every action of Lambda and KMS allowed, but {@code action} denied on {@code resource}. */
-    private static String denied(String action, String resource) {
-        return policy(ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource
-                + "\"}");
-    }
-
-    /** Lambda allowed, and {@code kms:Decrypt} on {@code key} only where {@code condition} holds. */
-    private static String allowing(String key, String condition) {
-        return policy(ALLOW_LAMBDA + ",{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key
-                + "\",\"Condition\":" + condition + "}");
-    }
-
-    private void asUser(String policy, Consumer<LambdaClient> body) throws Exception {
-        String user = "kms-env-" + suffix();
-        String authorization = auth(ACCOUNT, REGION.id(), "iam");
-        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, user);
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, user, "p", policy);
-        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), credentials.accessKeyId(),
-                credentials.secretAccessKey(), REGION, endpoint)) {
-            body.accept(lambda);
-        }
-    }
-
-    private <T> T admin(Function<LambdaClient, T> body) {
-        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION, endpoint)) {
-            return body.apply(lambda);
-        }
-    }
-
-    private <T> T kms(Function<KmsClient, T> body) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, REGION, endpoint)) {
-            return body.apply(kms);
-        }
-    }
 }

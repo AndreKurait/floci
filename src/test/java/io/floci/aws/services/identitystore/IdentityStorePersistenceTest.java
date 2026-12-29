@@ -39,7 +39,7 @@ class IdentityStorePersistenceTest {
         return request;
     }
 
-    private record Seeded(User user, Group group, Membership membership) {}
+    private record Seeded(User user, Group group, Membership membership, User deleted) {}
 
     private Seeded seed(IdentityStoreService service) {
         ObjectNode userRequest = mapper.createObjectNode();
@@ -66,7 +66,11 @@ class IdentityStorePersistenceTest {
         storeRequest.putObject("NetworkConfiguration").put("VpceAccessRequired", true)
                 .putArray("ApiAllowSourceIps").add("203.0.113.0/24");
         service.updateIdentityStore(storeRequest);
-        return new Seeded(user, group, membership);
+
+        User deleted = service.createUser(mapper.createObjectNode().put("IdentityStoreId", STORE)
+                .put("UserName", "bob"));
+        service.deleteUser(idRequest("UserId", deleted.userId()));
+        return new Seeded(user, group, membership, deleted);
     }
 
     private void assertReloaded(IdentityStoreService reloaded, Seeded seeded) {
@@ -77,6 +81,8 @@ class IdentityStorePersistenceTest {
         assertEquals("Liddell", user.attributes().path("Name").path("FamilyName").asString());
         assertEquals(seeded.user().createdAt(), user.createdAt());
         assertEquals(1, reloaded.listUsers(idRequest("IdentityStoreId", STORE)).items().size());
+        assertFalse(reloaded.lostAccess(user.userId()));
+        assertTrue(reloaded.lostAccess(seeded.deleted().userId()));
 
         Group group = reloaded.describeGroup(idRequest("GroupId", seeded.group().groupId()));
         assertEquals("Admins", group.displayName());
@@ -136,7 +142,7 @@ class IdentityStorePersistenceTest {
             try (Stream<Path> files = Files.list(dirB)) {
                 wals = files.filter(path -> path.getFileName().toString().endsWith(".wal")).toList();
             }
-            assertEquals(4, wals.size());
+            assertEquals(5, wals.size());
             for (Path wal : wals) {
                 assertTrue(Files.size(wal) > 0, wal + " must hold the journaled records");
             }

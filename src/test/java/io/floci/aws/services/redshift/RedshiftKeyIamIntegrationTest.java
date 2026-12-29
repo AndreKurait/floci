@@ -3,25 +3,22 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.redshift.RedshiftClient;
+import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 
 import java.util.List;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,26 +58,13 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
         }
     }
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private final String user = uniqueName("encrypts");
-    private String accessKeyId;
     private Sender caller;
     private String key;
 
     @BeforeEach
     void open() {
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
-        accessKeyId = credentials.accessKeyId();
-        caller = sender(accessKeyId, credentials.secretAccessKey());
-        key = key(Region.US_EAST_1);
-    }
-
-    @AfterEach
-    void close() {
-        caller.close();
+        caller = new Sender(user.client(RedshiftClient.builder()), user.client(RedshiftServerlessClient.builder()));
+        key = user.key();
     }
 
     // Catches: something encrypted for a caller who may not use the key, or one of the permissions not asked for.
@@ -89,11 +73,11 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     void whoeverNamesAKeyNeedsWhatAwssHandlersNeedOnIt(Request request) {
         prepare(request);
         for (String missing : request.needed()) {
-            allow(statement("Allow", request.needed().stream().filter(action -> !action.equals(missing)).toList(),
+            user.allow(statement("Allow", request.needed().stream().filter(action -> !action.equals(missing)).toList(),
                     key));
             assertNotAllowed(request, missing);
         }
-        allow(statement("Allow", request.needed(), key));
+        user.allow(statement("Allow", request.needed(), key));
         send(request, caller, key);
         assertEquals(key, keyOf(request));
     }
@@ -103,10 +87,10 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     @EnumSource(names = {"CREATE_CLUSTER", "RESTORE_CLUSTER", "MODIFY_CLUSTER", "CREATE_INTEGRATION"})
     void theKeyIsUsedThroughRedshiftInTheRegion(Request request) {
         prepare(request);
-        allow(onlyWith("kms:*", "kms:ViaService", "redshift.us-west-2.amazonaws.com"));
+        user.allow(onlyWith("kms:*", "kms:ViaService", "redshift.us-west-2.amazonaws.com"));
         assertNotAllowed(request, request.needed().getFirst());
 
-        allow(onlyWith("kms:*", "kms:ViaService", THROUGH_REDSHIFT));
+        user.allow(onlyWith("kms:*", "kms:ViaService", THROUGH_REDSHIFT));
         send(request, caller, key);
         assertEquals(key, keyOf(request));
     }
@@ -118,13 +102,13 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     void aClustersRequestsCarryItsArn(Request request) {
         prepare(request);
         String others = statement("Allow", List.of("kms:CreateGrant", "kms:DescribeKey"), key);
-        String arn = "arn:aws:redshift:us-east-1:" + account + ":cluster:" + name;
-        allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:arn", arn + "-other"));
+        String arn = "arn:aws:redshift:us-east-1:" + user.account() + ":cluster:" + name;
+        user.allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:arn", arn + "-other"));
         assertNotAllowed(request, "kms:GenerateDataKey");
-        allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:createtime", "20150206T1832Z"));
+        user.allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:createtime", "20150206T1832Z"));
         assertNotAllowed(request, "kms:GenerateDataKey");
 
-        allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:arn", arn));
+        user.allow(others, onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:arn", arn));
         send(request, caller, key);
         assertEquals(key, keyOf(request));
     }
@@ -136,14 +120,14 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     void aNamespacesKeyIsUsedThroughRedshiftServerlessInTheRegion(Request request) {
         prepare(request);
         for (String other : List.of(THROUGH_REDSHIFT, "redshift-serverless.us-west-2.amazonaws.com")) {
-            allow(onlyWith("kms:*", "kms:ViaService", other));
+            user.allow(onlyWith("kms:*", "kms:ViaService", other));
             assertNotAllowed(request, "kms:GenerateDataKey");
         }
-        allow(statement("Allow", List.of("kms:CreateGrant", "kms:DescribeKey"), key),
+        user.allow(statement("Allow", List.of("kms:CreateGrant", "kms:DescribeKey"), key),
                 onlyWith("kms:*", "kms:EncryptionContext:aws:redshift:arn", "*"));
         assertNotAllowed(request, "kms:GenerateDataKey");
 
-        allow(onlyWith("kms:*", "kms:ViaService", "redshift-serverless.us-east-1.amazonaws.com"));
+        user.allow(onlyWith("kms:*", "kms:ViaService", "redshift-serverless.us-east-1.amazonaws.com"));
         send(request, caller, key);
         assertEquals(key, keyOf(request));
     }
@@ -154,8 +138,8 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     @EnumSource
     void aKeyRedshiftCannotUseIsRefused(Request request) {
         prepare(request);
-        allow(statement("Allow", "kms:*", "*"));
-        for (String unusable : List.of("alias/none", key(Region.US_WEST_2), asymmetricKey(), disabledKey())) {
+        user.allow(statement("Allow", "kms:*", "*"));
+        for (String unusable : user.unusableKeys(Region.US_EAST_1)) {
             AwsServiceException refused = refusal(request, caller, unusable);
             assertEquals(request.unusable(), refused.awsErrorDetails().errorCode());
             assertTrue(refused.awsErrorDetails().errorMessage().endsWith("The key '" + unusable
@@ -169,7 +153,7 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     @EnumSource
     void theKeyOfRedshiftItselfNeedsNoPermission(Request request) {
         prepare(request);
-        allow();
+        user.allow();
         send(request, caller, "alias/aws/redshift");
         assertEquals("alias/aws/redshift", keyOf(request));
     }
@@ -180,24 +164,24 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     @EnumSource
     void aStackNeedsThemOfItsCaller(Stacked stacked) {
         String target = stacked == Stacked.INTEGRATION ? prepareIntegration() : "";
-        String stacks = auth(account, "cloudformation");
+        String stacks = user.rootAuth("cloudformation");
         List<String> needed = stacked.request.needed();
-        allow(statement("Allow", needed.subList(1, needed.size()), key));
+        user.allow(statement("Allow", needed.subList(1, needed.size()), key));
         stack("CreateStack", stacked, key, 2, target);
         assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(name, stacks).status());
         assertReason(needed.getFirst(), key);
         assertNull(keyOf(stacked.request));
         CfnStackWaits.deleteStack(name, stacks);
 
-        allow(statement("Allow", needed, key));
+        user.allow(statement("Allow", needed, key));
         stack("CreateStack", stacked, key, 2, target);
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(name, stacks).status());
         assertEquals(key, keyOf(stacked.request));
 
-        allow();
+        user.allow();
         stack("UpdateStack", stacked, key, 3, target);
         assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(name, stacks).status());
-        String other = key(Region.US_EAST_1);
+        String other = user.key();
         stack("UpdateStack", stacked, other, 4, target);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(name, stacks).status());
         assertReason(needed.getFirst(), other);
@@ -208,45 +192,28 @@ class RedshiftKeyIamIntegrationTest extends RedshiftKeyTestSupport {
     // Catches: a permission asked for that AWS's handler of a snapshot copy grant does not list.
     @Test
     void aSnapshotCopyGrantNeedsNoneOfItsCaller() {
-        allow();
+        user.allow();
         assertEquals(key, caller.redshift().createSnapshotCopyGrant(create -> create.snapshotCopyGrantName(name)
                 .kmsKeyId(key)).snapshotCopyGrant().kmsKeyId());
         root.redshift().deleteSnapshotCopyGrant(delete -> delete.snapshotCopyGrantName(name));
     }
 
     private void stack(String action, Stacked stacked, String named, int number, String target) {
-        EnforcementFixtures.query(RestAssured.port, auth(accessKeyId, "cloudformation"), action, "StackName", name,
+        EnforcementFixtures.query(RestAssured.port, user.auth("cloudformation"), action, "StackName", name,
                 "TemplateBody", "{\"Resources\": {\"Made\": {"
-                        + stacked.resource.formatted(name, named, number, target, account) + "}}}}").statusCode(200);
+                        + stacked.resource.formatted(name, named, number, target, user.account()) + "}}}}")
+                .statusCode(200);
     }
 
     private void assertReason(String action, String named) {
-        String reason = CfnStackWaits.failedResourceReason(name, auth(account, "cloudformation"));
-        assertTrue(reason.contains(refusal(action, named)), reason);
+        String reason = CfnStackWaits.failedResourceReason(name, user.rootAuth("cloudformation"));
+        assertTrue(reason.contains(user.refusal(action, named)), reason);
     }
 
     private void assertNotAllowed(Request request, String action) {
         AwsServiceException refused = refusal(request, caller, key);
         assertEquals(request.denied(), refused.awsErrorDetails().errorCode());
-        assertTrue(refused.awsErrorDetails().errorMessage().contains(refusal(action, key)), refused.getMessage());
+        assertTrue(refused.awsErrorDetails().errorMessage().contains(user.refusal(action, key)), refused.getMessage());
         assertNull(keyOf(request));
-    }
-
-    private String refusal(String action, String named) {
-        return "user/" + user + " is not authorized to perform: " + action + " on resource: " + named;
-    }
-
-    private static String onlyWith(String action, String conditionKey, String value) {
-        return """
-                {"Effect":"Allow","Action":"%s","Resource":"*","Condition":{"StringEquals":{"%s":"%s"}}}"""
-                .formatted(action, conditionKey, value);
-    }
-
-    /** Gives the user the permissions of Redshift, what it works on and CloudFormation and {@code statements} alone. */
-    private void allow(String... statements) {
-        String own = statement("Allow", List.of("redshift:*", "redshift-serverless:*", "s3:*", "ec2:*", "iam:*",
-                "cloudformation:*"), "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
     }
 }

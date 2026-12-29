@@ -1,9 +1,8 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -13,15 +12,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
-import static io.floci.aws.testing.EnforcementFixtures.serviceTrust;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
@@ -65,25 +59,17 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
         CREATE, UPDATE_KEY, UPDATE_ROLE
     }
 
+    /** Has no permission on the key: the gateway's role is asked for them. */
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("bedrock-agentcore:*", "iam:PassRole");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(750000000000L, 759999999999L));
-    private String caller;
     private String key;
     private String first;
     private String gateway;
 
     @BeforeEach
     void open() {
-        String user = uniqueName("gateways-");
-        caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user).accessKeyId();
-        // Not a permission on the key: the gateway's role is asked for them.
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "gateways",
-                policyOf(statement("Allow", List.of("bedrock-agentcore:*", "iam:PassRole"), "*")));
-        try (KmsClient kms = kms()) {
-            key = kms.createKey().keyMetadata().arn();
-        }
+        key = user.key();
         first = role(AGENTCORE, statement("Allow", NEEDED, "*"));
     }
 
@@ -106,7 +92,7 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
     @Test
     void theKeyPolicyOfTheGuideAllowsWhatItSays() {
         String role = role(AGENTCORE);
-        String mine = "arn:aws:bedrock-agentcore:us-east-1:" + account + ":gateway/tools-*";
+        String mine = "arn:aws:bedrock-agentcore:us-east-1:" + user.account() + ":gateway/tools-*";
         for (String[] changed : new String[][] {
                 {mine, mine.replace("tools-", "others-"), "kms:GenerateDataKey"},
                 {"bedrock-agentcore.us-east-1", "bedrock-agentcore.us-west-2", "kms:GenerateDataKey"},
@@ -134,9 +120,10 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
     void aRoleThatDoesNotTrustAgentCoreUsesNoKey(Request request) {
         prepare(request);
         for (String role : List.of(role("events.amazonaws.com", statement("Allow", "*", "*")),
-                "arn:aws:iam::" + account + ":role/" + uniqueName("none-"))) {
+                "arn:aws:iam::" + user.account() + ":role/" + uniqueName("none-"))) {
             send(request, role).statusCode(400).header("X-Amzn-Errortype", "ValidationException")
-                    .body("message", equalTo("Gateway service is not authorized to perform AssumeRole on Gateway role"));
+                    .body("message",
+                            equalTo("Gateway service is not authorized to perform AssumeRole on Gateway role"));
             assertNothingChanged(request);
         }
     }
@@ -144,9 +131,7 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
     // Catches: a refusal for the key's state that a policy could explain, or the other way round.
     @Test
     void aDisabledKeyIsNamedOnlyToARoleThatMayUseIt() {
-        try (KmsClient kms = kms()) {
-            kms.disableKey(disable -> disable.keyId(key));
-        }
+        user.disable(key);
         assertRefused(Request.CREATE, role(AGENTCORE), NEEDED.getFirst());
         send(Request.CREATE, first).statusCode(403).header("X-Amzn-Errortype", "AccessDeniedException")
                 .body("message", equalTo(key + " is disabled."));
@@ -158,7 +143,7 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
     void anUpdateOfNeitherKeyNorRoleAndAGatewayWithoutAKeyNeedNoPermission() {
         String role = role(AGENTCORE, statement("Allow", NEEDED, key));
         assertGiven(Request.CREATE, role);
-        EnforcementFixtures.query(RestAssured.port, auth(account, "iam"), "PutRolePolicy", "RoleName",
+        EnforcementFixtures.query(RestAssured.port, user.rootAuth("iam"), "PutRolePolicy", "RoleName",
                 role.substring(role.lastIndexOf('/') + 1), "PolicyName", "p", "PolicyDocument",
                 policyOf(statement("Deny", "kms:*", "*"))).statusCode(200);
 
@@ -186,7 +171,7 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
 
     private void assertNothingChanged(Request request) {
         if (request == Request.CREATE) {
-            given().header("Authorization", auth(account, "bedrock-agentcore")).get("/gateways/").then()
+            given().header("Authorization", user.rootAuth("bedrock-agentcore")).get("/gateways/").then()
                     .statusCode(200).body("items", hasSize(0));
             return;
         }
@@ -210,35 +195,27 @@ class BedrockAgentCoreGatewayKeyIamIntegrationTest {
     }
 
     private ValidatableResponse post(String body) {
-        return given().contentType("application/json").header("Authorization", auth(caller, "bedrock-agentcore"))
+        return given().contentType("application/json").header("Authorization", user.auth("bedrock-agentcore"))
                 .body(body).post("/gateways/").then();
     }
 
     private ValidatableResponse put(String body) {
-        return given().contentType("application/json").header("Authorization", auth(caller, "bedrock-agentcore"))
+        return given().contentType("application/json").header("Authorization", user.auth("bedrock-agentcore"))
                 .body(body).put("/gateways/" + gateway + "/").then();
     }
 
     private ValidatableResponse read() {
-        return given().header("Authorization", auth(account, "bedrock-agentcore")).get("/gateways/" + gateway + "/")
+        return given().header("Authorization", user.rootAuth("bedrock-agentcore")).get("/gateways/" + gateway + "/")
                 .then().statusCode(200);
     }
 
     private String role(String trusted, String... statements) {
-        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/", uniqueName("gateway-role-"),
-                serviceTrust(trusted), policyOf(String.join(",", statements)));
+        return user.role(trusted, statements).arn();
     }
 
     /** Gives the key {@code statements} beside the account's own use of it to manage the key. */
     private void keyPolicy(String statements) {
-        try (KmsClient kms = kms()) {
-            kms.putKeyPolicy(put -> put.keyId(key).policyName("default").policy(policyOf("""
-                    {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},%s"""
-                    .formatted(account, statements))));
-        }
+        user.setKeyPolicy(key, statements);
     }
 
-    private KmsClient kms() {
-        return AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1);
-    }
 }

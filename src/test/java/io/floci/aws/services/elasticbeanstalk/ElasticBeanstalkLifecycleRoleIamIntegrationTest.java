@@ -20,11 +20,13 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it, who may
- * delete a version's source, and who may give an environment an operations role.
+ * create a version from a source and delete it, and who may give an environment an operations role.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -148,15 +150,83 @@ class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
         source("HEAD", bucket).statusCode(404);
     }
 
+    @Test
+    void aCallerWhoCreatesAVersionNeedsToReadItsSource() {
+        String user = uniqueName("eb-");
+        String caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
+                .accessKeyId();
+        String bucket = uniqueName("sources-");
+        EnforcementFixtures.createBucket(cleanup, RestAssured.port, auth(account, "s3"), bucket);
+        source("PUT", bucket).statusCode(200);
+        create(account, "shop").statusCode(200);
+        String versions = statement("Allow", "elasticbeanstalk:*", "*");
+        String object = "arn:aws:s3:::" + bucket + "/v1.zip";
+        String read = statement("Allow", "s3:GetObject", object);
+
+        allow(user, versions);
+        assertSourceRefused(caller, bucket, "v1.zip");
+        // A version without a source reads none.
+        beanstalk(caller, "CreateApplicationVersion", "ApplicationName", "shop", "VersionLabel", "plain")
+                .statusCode(200);
+        allow(user, versions + "," + when(read, "Bool", "aws:ViaAWSService", "false"));
+        assertSourceRefused(caller, bucket, "v1.zip");
+
+        allow(user, versions + "," + when(read, "ForAnyValue:StringEquals", "aws:CalledVia", BEANSTALK));
+        assertSourceRefused(caller, bucket, "absent.zip");
+        createFrom(caller, "shop", "allowed", bucket, "v1.zip").statusCode(200);
+
+        // The bucket's policy decides beside the caller's own, for the account's root too.
+        bucketPolicy(bucket, """
+                {"Effect": "Deny", "Principal": "*", "Action": "s3:GetObject", "Resource": "%s"}""".formatted(object));
+        assertSourceRefused(caller, bucket, "v1.zip");
+        assertSourceRefused(account, bucket, "v1.zip");
+        given().header("Authorization", auth(account, "s3")).queryParam("policy", "").delete("/" + bucket)
+                .then().statusCode(204);
+        createFrom(caller, "shop", "again", bucket, "v1.zip").statusCode(200);
+        assertEquals(List.of("again", "allowed", "plain"), labels("shop").stream().sorted().toList());
+    }
+
+    private void bucketPolicy(String bucket, String statement) {
+        given().header("Authorization", auth(account, "s3")).queryParam("policy", "").body(policyOf(statement))
+                .put("/" + bucket).then().statusCode(200);
+    }
+
+    /** Neither a version is made, nor the application the request would create with it. */
+    private void assertSourceRefused(String caller, String bucket, String key) {
+        String message = "Unable to download from S3 location (Bucket: " + bucket + "  Key: " + key
+                + "). Reason: Forbidden: S3Bucket=" + bucket + ", S3Key=" + key;
+        createFrom(caller, "shop", "refused", bucket, key).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterCombination"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+        assertFalse(labels("shop").contains("refused"));
+
+        createFrom(caller, "unmade", "refused", bucket, key, "AutoCreateApplication", "true").statusCode(400)
+                .body(containsString(message));
+        assertEquals(List.of(), beanstalk(account, "DescribeApplications", "ApplicationNames.member.1", "unmade")
+                .statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'ApplicationName' }", String.class));
+    }
+
+    private static ValidatableResponse createFrom(String caller, String application, String label, String bucket,
+                                                  String key, String... settings) {
+        return beanstalk(caller, "CreateApplicationVersion", with("ApplicationName", application,
+                with("VersionLabel", label, with("SourceBundle.S3Bucket", bucket,
+                        with("SourceBundle.S3Key", key, settings)))));
+    }
+
+    private List<String> labels(String application) {
+        return beanstalk(account, "DescribeApplicationVersions", "ApplicationName", application)
+                .statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'VersionLabel' }", String.class);
+    }
+
     /** The version is deleted, and its source is not: what {@code action} is needed for is refused. */
     private void assertSourceStays(String caller, String bucket, String action) {
         deleteWithSource(caller, bucket).statusCode(400)
                 .body(containsString("SourceBundleDeletionFailure"))
                 .body(containsString("Application version deleted but unable to delete S3 source bundle: "))
                 .body(containsString("not authorized to perform: " + action + " on resource: "));
-        assertEquals(List.of(), beanstalk(account, "DescribeApplicationVersions", "ApplicationName", "shop")
-                .statusCode(200).extract().xmlPath()
-                .getList("**.findAll { it.name() == 'VersionLabel' }", String.class));
+        assertEquals(List.of(), labels("shop"));
         source("HEAD", bucket).statusCode(200);
     }
 
@@ -192,9 +262,7 @@ class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
             beanstalk(account, "CreateApplicationVersion", "ApplicationName", application, "VersionLabel", label,
                     "SourceBundle.S3Bucket", bucket, "SourceBundle.S3Key", label + ".zip").statusCode(200);
         }
-        assertEquals(kept, beanstalk(account, "DescribeApplicationVersions", "ApplicationName", application)
-                .statusCode(200).extract().xmlPath()
-                .getList("**.findAll { it.name() == 'VersionLabel' }", String.class));
+        assertEquals(kept, labels(application));
         given().header("Authorization", auth(account, "s3")).head("/" + bucket + "/v1.zip")
                 .then().statusCode(firstSource);
         given().header("Authorization", auth(account, "s3")).head("/" + bucket + "/v2.zip").then().statusCode(200);

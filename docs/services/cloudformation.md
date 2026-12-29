@@ -733,8 +733,17 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 | `Custom::DynamoDBReplica` | `dynamodb:UpdateTable`, and what [adding a replica](dynamodb.md#iam-enforcement) needs on the table in the replica's Region, as Floci makes the request itself and does not call the function, whose role needs them on AWS | the same | `dynamodb:UpdateTable`, and what a replica that is removed needs there |
 | `AWS::CloudFormation::CustomResource`, `Custom::*` | `lambda:InvokeFunction` on the function `ServiceToken` names, or `sns:Publish` on the topic | the same | the same |
 
-- A refusal fails the resource with `AccessDenied` and the reason the direct request is given, and the stack rolls
-  back. A refused delete ends in `DELETE_FAILED`, with the resource kept.
+- A refusal fails the resource and the stack rolls back. A refused delete ends in `DELETE_FAILED`, with the resource
+  kept. The reason is worded as CloudFormation words it: `Resource handler returned message: "User:
+  arn:aws:sts::<account>:assumed-role/<role>/AWSCloudFormation is not authorized to perform: sqs:createqueue on
+  resource: <arn> because no identity-based policy allows the sqs:createqueue action (Service: Sqs, Status Code: 403,
+  Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`. The service's name,
+  the shape of its part in parentheses, the status and the spelling of the action follow
+  `src/main/resources/aws/cfn-handler-refusals.json`, which `make cfn-handler-refusals-fetch` vendors from AWS's
+  emulator of CloudFormation and from what AWS's evaluation suite records on AWS. A refused tagging call has
+  `HandlerErrorCode: UnauthorizedTaggingOperation` and the sentence CloudFormation puts before it, a role that may not
+  be passed has no part in parentheses, and the types of the file's `ownWords`, which CloudFormation reports in its own
+  words, have the refusal as it reads.
 - An update needs permission for what it changes alone: a role whose template did not change needs none. A
   replacement needs those of a create and a delete.
 - A rollback acts with the same permissions, so it also needs those that undo a change. A role that may put an inline
@@ -760,9 +769,10 @@ server certificate, cluster, access entry, secret, queue, topic, stream, layer v
 - `aws:RequestedRegion` is the stack's Region, and for a service with one endpoint in the partition, as Route 53 and
   Amazon CloudFront are, [the Region of that endpoint](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
   For what a DynamoDB replica needs in its Region it is [that Region](dynamodb.md#iam-enforcement).
-- A resource the template gives no name is checked on any resource of its type. An Allow for some names of the type
-  (`replicationgroup:team-*`) is enough, and a Deny counts only where it covers every name. An Allow on another type
-  alone, `arn:aws:elasticache:*:*:subnetgroup:*` for a replication group, is not enough.
+- A resource the template gives no name is checked under the name the stack generates, which begins with the names of
+  the stack and the resource: a policy for `replicationgroup:shop-*` allows the replication groups of the stack `shop`.
+- A resource with an ID that its service makes is checked on any resource of its type when it is created. An Allow for
+  some IDs is enough, and a Deny counts only where it covers every one. An Allow on another type alone is not enough.
 - `AWS::CloudFormation::StackSet` instances act as the [execution role of their account](#stack-output-references-fngetstackoutput).
 - A Cloud Control API create or delete acts as its `RoleArn`, or as its caller.
 
@@ -873,6 +883,7 @@ A role the template gives to a resource of another service needs
 | `AWS::ECS::CapacityProvider` | `InfrastructureRoleArn` of its `ManagedInstancesProvider` | `ecs` |
 | `AWS::ECS::Service` | those of its `TaskDefinition`; `Role` and the infrastructure roles of its load balancers, volumes, hooks and TLS | `ecs-tasks`; `ecs` |
 | `AWS::ECS::TaskDefinition` | `TaskRoleArn`, `ExecutionRoleArn` | `ecs-tasks` |
+| `AWS::ECS::TaskSet` | those of its `TaskDefinition` | `ecs-tasks` |
 | `AWS::EFS::FileSystem` | `RoleArn` of its replication destinations | `elasticfilesystem` |
 | `AWS::EKS::Addon` | `ServiceAccountRoleArn`; the `RoleArn` of each of its `PodIdentityAssociations` | `eks` |
 | `AWS::EKS::Cluster` | `RoleArn`; `NodeRoleArn` of its `ComputeConfig` | `eks`; `ec2` |
@@ -905,8 +916,9 @@ A role the template gives to a resource of another service needs
 
 - These are the types whose
   [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists
-  `iam:PassRole` among the permissions of its create or update handler, and `AWS::EC2::LaunchTemplate`, whose role an
-  instance launched from it gets. A role is asked for whether or not Floci applies the property.
+  `iam:PassRole` among the permissions of its create or update handler, `AWS::EC2::LaunchTemplate`, whose role an
+  instance launched from it gets, and `AWS::ECS::TaskSet`, as `CreateTaskSet` needs it for the roles its tasks run with.
+  A role is asked for whether or not Floci applies the property.
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
 - An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A
@@ -1203,8 +1215,14 @@ are all it may need, more than one request takes, so Floci asks for less:
   `OptionalFields`. Where one action
   adds entries of a list and another takes them away, as of the `Principals` of a resource share, each is checked with
   the entries it adds or takes away. What an update leaves as it is refuses nothing, but for the `VpcConfig` and `Layers`
-  of a function that gets another of either. The rollback of an update is checked with the values it puts back, but for
-  a secret such as the `Token` of a source credential, which the stack doesn't keep.
+  of a function that gets another of either, and for a member that the AWS SDKs require of the request, which has it
+  whatever else changes: the `LogDestinationConfigs` of a web ACL's logging, the `AuthorizationType` of an API Gateway
+  method, the `ServerType` and `AuthType` of a source credential, the `ResourceTypes` of an `AWS::Oam::Link`, the
+  `SyncType` of a resource data sync, the `DefaultCapacityProviderStrategy` of an ECS cluster whose capacity providers
+  change, the `SecurityGroups` of a load balancer whose `SetSecurityGroups` is needed and the `SSEAlgorithm` of a table
+  bucket whose encryption changes. The rollback of an update is checked with the values it
+  puts back and those its request has all the same, but for a secret such as the `Token` of a source credential, which
+  the stack doesn't keep.
 - The tags of the template and [those of the stack](#tags-of-the-stack) are `aws:RequestTag` keys of a create, and a tag
   that neither has is missing, so a `Deny` of creates without it holds in a stack too. Both take the tagging action, so
   who may create a resource and not tag it creates it only in a stack without tags. The keys of both are among its
@@ -1277,7 +1295,7 @@ StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` 
 
 With `AutoDeployment` enabled, a service-managed stack set follows its organization. An account created in, invited into or moved under a targeted root or OU gets an instance in every Region of the targets that now cover it, and an account moved out of every target or removed from the organization loses its instances; their stacks stay when `RetainStacksOnAccountRemoval` is set. Account placement changes are reconciled asynchronously, each stack set in its own Region whatever Region the Organizations call was sent to, so Organizations calls do not wait for deployments and deployment failures do not undo completed account changes. A second `CreateStackInstances` for a target already recorded adds its Regions to the earlier ones. Automatic creates and deletes are recorded in `ListStackSetOperations` and `DescribeStackSetOperation`, with their timestamps and success or failure status. An account move that needs no instance changes records no operation. A returning account uses a distinct backing-stack name when its previous name remains occupied; the retained stack is not reassociated.
 
-A template can declare `AWS::CloudFormation::StackSet` with required `StackSetName` and `PermissionModel` properties. Missing or blank values fail resource creation. Floci creates the stack set and an instance in every account, or account under every root and OU, and Region of its `StackInstancesGroup`. An update applies the template, parameters and settings to every instance, deploys to the targets and Regions the template adds, and removes the instances of a target it drops or of a Region or account it drops from a target it keeps. One that changes `StackInstancesGroup` alone leaves the stack set as it is, with what was changed of it outside the stack, unless it has a `TemplateURL`; deleting the resource deletes every instance and then the stack set. `Ref` and `Fn::GetAtt StackSetId` return the stack set id. Resource updates require that original id; deleting a resource whose original id is gone succeeds. Changing `StackSetName` or `PermissionModel` replaces the resource. `UpdateReplacePolicy: Retain` preserves the displaced set; replacement rollback restores the previous identity and removes the replacement. In-place rollback restores the saved configuration, deployment targets and instances. A failed restore keeps its snapshot for `ContinueUpdateRollback`. `AdministrationRoleARN` and `ExecutionRoleName` are stored and returned by `DescribeStackSet`, kept by an update that leaves them out and restored by an in-place rollback, and neither role is assumed. `OperationPreferences` holds for every operation the resource starts, except those of a rollback, which tolerate no failure; the resource fails where one of its operations does. A `StackInstancesGroup`'s `ParameterOverrides` are given to the instances it creates, and an update that changes them updates the instances they are for; an override changed outside the stack stays until the template changes it. A rollback gives every instance back what it had. `Accounts` beside `OrganizationalUnitIds` need an `AccountFilterType` of `INTERSECTION`, for these accounts of the units alone, or `DIFFERENCE`, for all but these; `AccountsUrl` is refused. As in [the type's published handler](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Validator.java), two groups cannot name the same instance, and where one of them has a filter they can name the same unit only with the same `ParameterOverrides`. The automatic deployment [does not go by the filter](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html). `CallAs` is not applied.
+A template can declare `AWS::CloudFormation::StackSet` with required `StackSetName` and `PermissionModel` properties. Missing or blank values fail resource creation. Floci creates the stack set and an instance in every account, or account under every root and OU, and Region of its `StackInstancesGroup`. An update applies the template, parameters and settings to every instance, deploys to the targets and Regions the template adds, and removes the instances of a target it drops or of a Region or account it drops from a target it keeps. One that changes `StackInstancesGroup` alone leaves the stack set as it is, with what was changed of it outside the stack, unless it has a `TemplateURL`; deleting the resource deletes every instance and then the stack set. `Ref` and `Fn::GetAtt StackSetId` return the stack set id. Resource updates require that original id; deleting a resource whose original id is gone succeeds. Changing `StackSetName` or `PermissionModel` replaces the resource. `UpdateReplacePolicy: Retain` preserves the displaced set; replacement rollback restores the previous identity and removes the replacement. In-place rollback restores the saved configuration, deployment targets and instances. A failed restore keeps its snapshot for `ContinueUpdateRollback`. `AdministrationRoleARN` and `ExecutionRoleName` are stored and returned by `DescribeStackSet`, kept by an update that leaves them out and restored by an in-place rollback, and neither role is used for the deployment. With IAM enforcement on, an administration role CloudFormation cannot assume is refused like a [service role](#stack-output-references-fngetstackoutput), with the stack set's ARN as `aws:SourceArn`; the update of a stack that names the one its stack set has already refuses nothing. `OperationPreferences` holds for every operation the resource starts, except those of a rollback, which tolerate no failure; the resource fails where one of its operations does. A `StackInstancesGroup`'s `ParameterOverrides` are given to the instances it creates, and an update that changes them updates the instances they are for; an override changed outside the stack stays until the template changes it. A rollback gives every instance back what it had. `Accounts` beside `OrganizationalUnitIds` need an `AccountFilterType` of `INTERSECTION`, for these accounts of the units alone, or `DIFFERENCE`, for all but these; `AccountsUrl` is refused. As in [the type's published handler](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Validator.java), two groups cannot name the same instance, and where one of them has a filter they can name the same unit only with the same `ParameterOverrides`. The automatic deployment [does not go by the filter](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-orgs-manage-auto-deployment.html). `CallAs` is not applied.
 
 `CreateStackInstances`, `UpdateStackInstances` and `UpdateStackSet` execute the backing CloudFormation stacks in each target account. When a resource fails, a backing stack being created is deleted, as if its `CreateStack` had `OnFailure` set to `DELETE`, and one being updated is rolled back. The stack instance is then `OUTDATED` with detailed status `FAILED`, and the StackSet operation is `FAILED` unless its `OperationPreferences` tolerate the failure (see [StackSets](#stacksets)). The next `CreateStackInstances` for the instance, or `UpdateStackSet`, creates a deleted backing stack again.
 
@@ -3188,7 +3206,10 @@ operations; creating or deleting an unexecuted change set does not replace it.
 existing role, including on `UsePreviousTemplate` updates.
 
 With IAM enforcement enabled, the role must belong to the stack's account and
-partition and trust CloudFormation. The ordinary request authorization filter
+partition and trust CloudFormation. One that does not fails the request with
+`ValidationError` "Role <arn> is invalid or cannot be assumed", as AWS's emulator refuses
+it, before anything changes; Floci's log has the reason. So does an `AdministrationRoleARN`
+of `CreateStackSet` or `UpdateStackSet`, which is assumed for the stack set. The ordinary request authorization filter
 enforces `iam:PassRole` when a request supplies a role. Reusing the associated role
 does not require passing it again. Before submitting asynchronous execution, Floci
 captures the selected role or the API caller's identity and session restrictions.

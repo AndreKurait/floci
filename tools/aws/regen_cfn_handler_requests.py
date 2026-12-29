@@ -6,7 +6,8 @@ the services behind their resources, from vendored sources. Cloud Control API ru
   type's primary identifier;
 - tools/aws/sources/iam-action-levels.json, which of those actions change something (fetch_iam_action_levels.py);
 - tools/aws/sources/cloudcontrol-handler-calls.json, the calls AWS's emulator says each handler makes, with the
-  resource type's properties and primary identifier (tools/aws/fetch_cloudcontrol_handler_calls.py);
+  resource type's properties and primary identifier, and how it words a refused call
+  (tools/aws/fetch_cloudcontrol_handler_calls.py);
 - src/main/resources/aws/iam-request-resources.json, the members a request for the call names its resource by;
 - src/main/resources/aws/request-condition-keys.json, the members a request for the call gives its condition keys by;
 - src/main/resources/aws/iam-tag-on-create.json, what a request for the call needs for the tags it gives;
@@ -23,16 +24,18 @@ The table answers two questions, each from what its sources can say:
 
     "<resource type>": {
       "client": "<the SDK client the handler relays a refusal of, where it relays one>",
+      "account": {"client": "<the SDK client of the account it gives of a withheld call>", "status": <its status>},
       "identifier": ["<property>", ...],
-      "operations": {"<create, read, update or delete>": {"call": "<service>:<Operation>",
-                                                          "members": {"<request member>": "<property>"},
-                                                          "conditions": {"<request member>": "<property>"},
-                                                          "generated": ["<property>", ...]}},
+      "operations": {"<create, read, update, delete or list>": {"call": "<service>:<Operation>",
+                                                                "members": {"<request member>": "<property>"},
+                                                                "conditions": {"<request member>": "<property>"},
+                                                                "generated": ["<property>", ...]}},
       "needs": {"<create, update, delete, tag or untag>": [{"action": "<service>:<Action>",
                                                             "call": "<service>:<Operation>",
                                                             "members": {"<request member>": "<property>"},
                                                             "conditions": {"<request member>": "<property>"},
                                                             "changed": {"<request member>": "<property>"},
+                                                            "kept": ["<request member>", ...],
                                                             "oneOf": "<what their condition keys start with>",
                                                             "added": {"<request member>": "<property>"},
                                                             "taken": {"<request member>": "<property>"},
@@ -189,6 +192,8 @@ connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an 
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
 leaves as it is, so its request is known to have the member only where the property changes. A structure that a key reads
 several members of together is given whole there: `LaunchTemplate`, by `autoscaling:LaunchTemplateVersionSpecified`.
+Those of them in `kept` the SDK's model requires of a request that changes more than their property: it has them with the
+value the resource has too, as the `ResourceTypes` of an UpdateLink that changes the configuration of a Link.
 `secrets` are the properties giving those members that the SDK's model marks as sensitive (`Token`, of a
 SourceCredential), or of which a key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their
 values are not to be kept anywhere.
@@ -198,8 +203,11 @@ values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
 given a generated name.
 
-`members` is empty for a call the Service Reference gives no resource type, which is checked on `*`. A listing names no
-resource, and none of the sources says what its call is checked on, so it is not given.
+`members` is empty for a call the Service Reference gives no resource type, which is checked on `*`: a listing's call
+mostly. A listing's members are read as any other operation's but a create's, from the properties of the primary
+identifier its request's resource model gives (`logGroupName`, by `LogGroupName`).
+
+`refusals` is how AWS's emulator words a refused handler call, as the handler calls source has it.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_cfn_handler_requests.py            # rewrite the table from the vendored sources
@@ -234,7 +242,6 @@ AUTHORIZED = AWS / "iam-authorized-actions.json"
 ROUTES = AWS / "rest-routes.json"
 SOURCES = (CALLS, PERMISSIONS, REQUESTS, CONDITIONS, LEVELS, TAG_ON_CREATE, AUTHORIZED, ROUTES)
 CREATE, UPDATE, DELETE = "create", "update", "delete"
-OPERATIONS = (CREATE, "read", UPDATE, DELETE)
 LISTED = "[]"
 # A step into each entry of a list or a map, with where its shape names what the entries are.
 ENTRIES = {"*": ("list", "member"), "{}": ("map", "value")}
@@ -1757,6 +1764,20 @@ class Api:
         return sorted(call for call, method in self.actions.items() if method == action)
 
 
+def required_members(shapes: dict[str, dict], held: dict, above: tuple[str, ...] = ()) -> set[str]:
+    """The path of each member that a value of the shape `held` has to have, those in others it has to have too."""
+    found = set()
+    for member in held.get("required", ()):
+        name = held["members"][member]["shape"]
+        if name in above:
+            continue
+        found.add(member)
+        shape = shapes[name]
+        inside = shapes[shape["member"]["shape"]] if shape["type"] == "list" else shape
+        found |= {f"{member}.{each}" for each in required_members(shapes, inside, (*above, name))}
+    return found
+
+
 class Models:
     """The requests of the SDK's calls, by the namespace that authorizes them: the client's, or its signature's."""
 
@@ -1775,7 +1796,7 @@ class Models:
                 for namespace in {client.name, model["metadata"]["endpointPrefix"],
                                   model["metadata"].get("signingName", client.name)}:
                     self.requests.setdefault(namespace, {}).setdefault(name, {}).update(members)
-                    self.required.setdefault(f"{namespace}:{name}", set()).update(taken.get("required", ()))
+                    self.required.setdefault(f"{namespace}:{name}", set()).update(required_members(shapes, taken))
                     self.secrets |= {(f"{namespace}:{name}", member) for member, held in given.items()
                                      if shapes[held["shape"]].get("sensitive")}
 
@@ -1785,8 +1806,8 @@ class Models:
         return self.requests.get(namespace, {}).get(name, {})
 
     def requires(self, call: str, member: str) -> bool:
-        """Whether the call's request has to have the member."""
-        return member in self.required.get(call, ())
+        """Whether the call's request has to have the member, and what it is in."""
+        return member.replace(LISTED, "") in self.required.get(call, ())
 
     def secret(self, call: str, member: str) -> bool:
         """Whether the SDK keeps the member of the call's request, or the structure it is in, out of its logs."""
@@ -2538,6 +2559,18 @@ def joins(action: str, type_name: str, operation: str) -> bool:
     return False
 
 
+def kept(need: dict, writes: dict[str, list[str]], requires: Callable[[str, str], bool]) -> list[str]:
+    """The members of `changed` that the request has whatever else it changes. Of a type with several requests, one is
+    known to be made for something else where that is written by no other: a DetachLoadBalancers has nothing else."""
+    changed = need.get("changed", {})
+    if "oneOf" in need or writes and need["action"] not in writes:
+        return []
+    others = {each for action, given in writes.items() if action != need["action"] for each in given}
+    own = {*writes.get(need["action"], ())} - others
+    return [member for member, given in changed.items() if requires(need["call"], member)
+            and (not writes or "." in member or own - {re.split(r"[/\[{]", given)[0]})]
+
+
 def removed(resource_type: str, written: dict, granting: dict, requires: Callable[[str, str], bool]) -> list[str]:
     """The properties that no action takes away that writes them."""
     valued = VALUED.get(resource_type, {})
@@ -2560,9 +2593,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
     for resource_type, entry in calls["types"].items():
         handlers = permissions["types"][resource_type]["handlers"]
         found = {}
-        for operation in OPERATIONS:
-            if operation not in entry["calls"]:
-                continue
+        for operation in entry["calls"]:
             made = request(operation, entry, handlers.get(operation, []), requests["operations"])
             if isinstance(made, str):
                 left_out[f"{resource_type} {operation}"] = made
@@ -2577,6 +2608,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
                                 **({"generated": sorted(optional)} if optional else {})}
         if found:
             types[resource_type] = {**({"client": entry["client"]} if "client" in entry else {}),
+                                    **({"account": entry["account"]} if "account" in entry else {}),
                                     "identifier": entry["identifier"], "operations": found}
     needs = Needs(permissions, levels, requests, condition_keys, tag_on_create, authorized, routes, properties, members,
                   shapes or {})
@@ -2608,6 +2640,9 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             if creating:
                 entry["creating"] = creating
             needs.enter(resource_type, found.get(UPDATE, []), written, granting, creating)
+            for need in found.get(UPDATE, ()):
+                if always := kept(need, written.get("writes", {}), requires):
+                    need["kept"] = always
             updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
                                                  for need in each.get(kind, ()))]
             secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()
@@ -2627,6 +2662,7 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
         "types": dict(sorted(types.items())),
         "leftOut": dict(sorted(left_out.items())),
         "unasked": dict(sorted(unasked.items())),
+        "refusals": calls["refusals"],
     }
 
 

@@ -218,6 +218,17 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.policy(f.allowOnBucket("s3:GetBucketCORS", "s3:GetMetricsConfiguration"));
         f.user().queryParam("cors", "").queryParam("metrics", "").queryParam("id", "1")
                 .when().get("/" + f.bucket).then().statusCode(403).body(containsString("AccessDenied"));
+
+        // S3's own answer where it was recorded, a GET of an object, and for no other pair or method.
+        f.seed("a/doc");
+        f.policy(f.allow("s3:GetObjectAcl", "s3:GetObjectTagging", "s3:GetObjectRetention", "s3:PutObjectAcl",
+                "s3:PutObjectTagging"));
+        f.user().queryParam("acl", "").queryParam("tagging", "").when().get(f.path("a/doc"))
+                .then().statusCode(400).body(containsString("Conflicting query string parameters: acl, tagging"));
+        f.user().queryParam("acl", "").queryParam("tagging", "").queryParam("retention", "").when().get(f.path("a/doc"))
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        f.user().queryParam("acl", "").queryParam("tagging", "").when().put(f.path("a/doc"))
+                .then().statusCode(403).body(containsString("AccessDenied"));
     }
 
     @Test

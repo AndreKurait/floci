@@ -1,478 +1,238 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.AwsSdkErrors;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
-import software.amazon.awssdk.services.apigateway.model.ApiGatewayException;
+import software.amazon.awssdk.services.apigateway.model.Authorizer;
+import software.amazon.awssdk.services.apigateway.model.CreateAuthorizerRequest;
 import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
-import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
-import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.apigatewayv2.model.CreateIntegrationRequest;
+import software.amazon.awssdk.services.apigatewayv2.model.Integration;
+import software.amazon.awssdk.services.apigatewayv2.model.Route;
 import software.amazon.awssdk.services.iam.model.AccessKey;
-import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.sts.StsClient;
-import software.amazon.awssdk.services.sts.model.Credentials;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
-import java.util.UUID;
+import java.util.List;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Signed management requests use the shared IAM check before changing stored credentials. */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class ApiGatewayPassRoleIntegrationTest {
-
-    @TestHTTPResource("/")
-    URI endpoint;
+    private static final String NAME = "passes-role";
+    private static final String API_GATEWAY = "apigateway.amazonaws.com";
+    private static final String LOGGING_ROLE = "/cloudwatchRoleArn";
+    private static final String ANY_METHOD = "x-amazon-apigateway-any-method";
+    private static final String CALLER_CREDENTIALS = "arn:aws:iam::*:user/*";
+    private static final String MANAGES_APIS = IamTestPolicies.allow("\"apigateway:*\"", "*");
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
+    private final String role = account.role(IamTestPolicies.trustService(API_GATEWAY),
+            IamTestPolicies.EMPTY_POLICY_DOCUMENT).arn();
+    private final AccessKey user = account.user(MANAGES_APIS);
+    private final ApiGatewayClient rest = account.client(ApiGatewayClient.builder(), user);
+    private final ApiGatewayV2Client v2 = account.client(ApiGatewayV2Client.builder(), user);
+    private final String function = "arn:aws:lambda:us-east-1:" + account.id() + ":function:management-only";
+    private final String uri =
+            "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/" + function + "/invocations";
 
     @Test
     void restIntegrationAssignmentAndReplacementNeedPassRoleButRemovalDoesNot() {
-        try (Fixture f = new Fixture()) {
-            String api = f.rest.createRestApi(b -> b.name(f.name)).id();
-            cleanup.register(() -> {
-                try (ApiGatewayClient admin = f.adminRest()) {
-                    admin.deleteRestApi(b -> b.restApiId(api));
-                }
-            });
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().getFirst().id();
-            f.rest.putMethod(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").authorizationType("NONE"));
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putIntegration(b -> b
-                    .restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
-                    .integrationHttpMethod("POST").uri(f.uri()).credentials(f.role))).statusCode());
-            f.policy("lambda.amazonaws.com");
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putIntegration(b -> b
-                    .restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
-                    .integrationHttpMethod("POST").uri(f.uri()).credentials(f.role))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            f.rest.putIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
-                    .integrationHttpMethod("POST").uri(f.uri()).credentials(f.role));
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.updateIntegration(b -> b
-                    .restApiId(api).resourceId(resource).httpMethod("GET").patchOperations(PatchOperation.builder()
-                            .op(Op.REPLACE).path("/credentials").value(f.role + "other").build()))).statusCode());
-            assertEquals(f.role, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET"))
-                    .credentials());
-            assertEquals(400, assertThrows(ApiGatewayException.class, () -> f.rest.updateIntegration(b -> b
-                    .restApiId(api).resourceId(resource).httpMethod("GET").patchOperations(
-                            PatchOperation.builder().op(Op.REMOVE).path("/credentials").build()))).statusCode());
-        }
+        String api = rest.createRestApi(b -> b.name(NAME)).id();
+        String resource = methodOf(api);
+        assertNeedsPassRole(() -> integrate(rest, api, resource));
+        integrate(rest, api, resource);
+        passRoleTo(null);
+        assertRefused(() -> rest.updateIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET")
+                .patchOperations(patch(Op.REPLACE, "/credentials", role + "other"))));
+        assertEquals(role, rest.getIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET"))
+                .credentials());
+        assertInvalid(() -> rest.updateIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET")
+                .patchOperations(patch(Op.REMOVE, "/credentials", null))));
     }
 
     @Test
     void restAuthorizerAssignmentNeedsPassRoleAndDeniedPatchPreservesName() {
-        try (Fixture f = new Fixture()) {
-            String api = f.rest.createRestApi(b -> b.name(f.name)).id();
-            cleanup.register(() -> {
-                try (ApiGatewayClient admin = f.adminRest()) {
-                    admin.deleteRestApi(b -> b.restApiId(api));
-                }
-            });
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.createAuthorizer(b -> b
-                    .restApiId(api).name("guard").type("TOKEN").identitySource("method.request.header.Authorization")
-                    .authorizerUri(f.uri()).authorizerCredentials(f.role))).statusCode());
-            assertEquals(0, f.rest.getAuthorizers(b -> b.restApiId(api)).items().size());
-            f.policy("apigateway.amazonaws.com");
-            String authorizer = f.rest.createAuthorizer(b -> b.restApiId(api).name("guard").type("TOKEN")
-                    .identitySource("method.request.header.Authorization").authorizerUri(f.uri())
-                    .authorizerCredentials(f.role)).id();
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.updateAuthorizer(b -> b
-                    .restApiId(api).authorizerId(authorizer).patchOperations(
-                            PatchOperation.builder().op(Op.REPLACE).path("/name").value("changed").build(),
-                            PatchOperation.builder().op(Op.REPLACE).path("/authorizerCredentials").value(f.role).build())))
-                    .statusCode());
-            assertEquals("guard", f.rest.getAuthorizer(b -> b.restApiId(api).authorizerId(authorizer)).name());
-        }
+        String api = rest.createRestApi(b -> b.name(NAME)).id();
+        CreateAuthorizerRequest guard = CreateAuthorizerRequest.builder().restApiId(api).name("guard").type("TOKEN")
+                .identitySource("method.request.header.Authorization").authorizerUri(uri)
+                .authorizerCredentials(role).build();
+        assertNeedsPassRole(() -> rest.createAuthorizer(guard));
+        assertEquals(List.of(), rest.getAuthorizers(b -> b.restApiId(api)).items());
+        String authorizer = rest.createAuthorizer(guard).id();
+        passRoleTo(null);
+        assertRefused(() -> rest.updateAuthorizer(b -> b.restApiId(api).authorizerId(authorizer).patchOperations(
+                patch(Op.REPLACE, "/name", "changed"), patch(Op.REPLACE, "/authorizerCredentials", role))));
+        assertEquals("guard", rest.getAuthorizer(b -> b.restApiId(api).authorizerId(authorizer)).name());
     }
 
     @Test
     void v2IntegrationCreationAndUpdateNeedPassRole() {
-        try (Fixture f = new Fixture()) {
-            String api = f.v2.createApi(b -> b.name(f.name).protocolType("HTTP")).apiId();
-            cleanup.register(() -> {
-                try (ApiGatewayV2Client admin = f.adminV2()) {
-                    admin.deleteApi(b -> b.apiId(api));
-                }
-            });
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.createIntegration(b -> b.apiId(api)
-                    .integrationType("AWS_PROXY").integrationUri(f.uri()).credentialsArn(f.role))).statusCode());
-            assertEquals(0, f.v2.getIntegrations(b -> b.apiId(api)).items().size());
-            f.policy("apigateway.amazonaws.com");
-            String id = f.v2.createIntegration(b -> b.apiId(api).integrationType("AWS_PROXY")
-                    .integrationUri(f.uri()).credentialsArn(f.role)).integrationId();
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.updateIntegration(b -> b.apiId(api)
-                    .integrationId(id).integrationUri(f.uri() + "changed").credentialsArn(f.role))).statusCode());
-            assertEquals(f.uri(), f.v2.getIntegration(b -> b.apiId(api).integrationId(id)).integrationUri());
-            f.v2.updateIntegration(b -> b.apiId(api).integrationId(id).integrationUri(f.uri()));
-        }
+        String api = v2.createApi(b -> b.name(NAME).protocolType("HTTP")).apiId();
+        CreateIntegrationRequest integration = CreateIntegrationRequest.builder().apiId(api)
+                .integrationType("AWS_PROXY").integrationUri(uri).credentialsArn(role).build();
+        assertNeedsPassRole(() -> v2.createIntegration(integration));
+        assertEquals(List.of(), v2.getIntegrations(b -> b.apiId(api)).items());
+        String id = v2.createIntegration(integration).integrationId();
+        passRoleTo(null);
+        assertRefused(() -> v2.updateIntegration(b -> b.apiId(api).integrationId(id).integrationUri(uri + "changed")
+                .credentialsArn(role)));
+        assertEquals(uri, v2.getIntegration(b -> b.apiId(api).integrationId(id)).integrationUri());
+        v2.updateIntegration(b -> b.apiId(api).integrationId(id).integrationUri(uri));
     }
 
     @Test
     void v2AuthorizerCreationAndUpdateNeedPassRole() {
-        try (Fixture f = new Fixture()) {
-            String api = f.v2.createApi(b -> b.name(f.name).protocolType("WEBSOCKET")
-                    .routeSelectionExpression("$request.body.action")).apiId();
-            cleanup.register(() -> {
-                try (ApiGatewayV2Client admin = f.adminV2()) {
-                    admin.deleteApi(b -> b.apiId(api));
-                }
-            });
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.createAuthorizer(b -> b.apiId(api)
-                    .name("guard").authorizerType("REQUEST").identitySource("route.request.header.Authorization")
-                    .authorizerUri(f.uri()).authorizerCredentialsArn(f.role))).statusCode());
-            assertEquals(0, f.v2.getAuthorizers(b -> b.apiId(api)).items().size());
-            f.policy("apigateway.amazonaws.com");
-            String id = f.v2.createAuthorizer(b -> b.apiId(api).name("guard").authorizerType("REQUEST")
-                    .identitySource("route.request.header.Authorization").authorizerUri(f.uri())
-                    .authorizerCredentialsArn(f.role)).authorizerId();
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.updateAuthorizer(b -> b.apiId(api)
-                    .authorizerId(id).name("changed").authorizerCredentialsArn(f.role))).statusCode());
-            assertEquals("guard", f.v2.getAuthorizer(b -> b.apiId(api).authorizerId(id)).name());
-        }
+        String api = v2.createApi(b -> b.name(NAME).protocolType("WEBSOCKET")
+                .routeSelectionExpression("$request.body.action")).apiId();
+        Supplier<String> guard = () -> v2.createAuthorizer(b -> b.apiId(api).name("guard").authorizerType("REQUEST")
+                .identitySource("route.request.header.Authorization").authorizerUri(uri)
+                .authorizerCredentialsArn(role)).authorizerId();
+        assertNeedsPassRole(guard::get);
+        assertEquals(List.of(), v2.getAuthorizers(b -> b.apiId(api)).items());
+        String id = guard.get();
+        passRoleTo(null);
+        assertRefused(() -> v2.updateAuthorizer(b -> b.apiId(api).authorizerId(id).name("changed")
+                .authorizerCredentialsArn(role)));
+        assertEquals("guard", v2.getAuthorizer(b -> b.apiId(api).authorizerId(id)).name());
     }
 
     @Test
     void issuedRoleSessionPolicyMustAllowPassingTheIntegrationRole() {
-        try (Fixture f = new Fixture(); StsClient sts = AwsTestClients.create(
-                StsClient.builder(), "test", Region.US_EAST_1)) {
-            String api = f.rest.createRestApi(b -> b.name(f.name)).id();
-            cleanup.register(() -> {
-                try (ApiGatewayClient admin = f.adminRest()) {
-                    admin.deleteRestApi(b -> b.restApiId(api));
-                }
-            });
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().getFirst().id();
-            f.rest.putMethod(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").authorizationType("NONE"));
-            String callerName = f.name + "-caller";
-            cleanup.register(() -> {
-                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
-                    admin.deleteRolePolicy(b -> b.roleName(callerName).policyName("access"));
-                    admin.deleteRole(b -> b.roleName(callerName));
-                }
-            });
-            String callerRole = f.iam.createRole(b -> b.roleName(callerName).path("/callers/api/")
-                    .assumeRolePolicyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                            + "\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:root\"},\"Action\":\"sts:AssumeRole\"}]}"))
-                    .role().arn();
-            String all = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Action\":[\"apigateway:*\",\"iam:PassRole\"],\"Resource\":\"*\"}]}";
-            String apiOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Action\":\"apigateway:*\",\"Resource\":\"*\"}]}";
-            f.iam.putRolePolicy(b -> b.roleName(callerName).policyName("access").policyDocument(all));
-            Credentials restricted = sts.assumeRole(b -> b.roleArn(callerRole).roleSessionName("restricted")
-                    .policy(apiOnly)).credentials();
-            try (ApiGatewayClient client = sessionClient(restricted)) {
-                assertEquals(403, assertThrows(ApiGatewayException.class, () -> client.putIntegration(b -> b
-                        .restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
-                        .integrationHttpMethod("POST").uri(f.uri()).credentials(f.role))).statusCode());
-            }
-            Credentials allowed = sts.assumeRole(b -> b.roleArn(callerRole).roleSessionName("allowed").policy(all))
-                    .credentials();
-            try (ApiGatewayClient client = sessionClient(allowed)) {
-                client.putIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
-                        .integrationHttpMethod("POST").uri(f.uri()).credentials(f.role));
+        String api = rest.createRestApi(b -> b.name(NAME)).id();
+        String resource = methodOf(api);
+        String all = IamTestPolicies.allow("[\"apigateway:*\",\"iam:PassRole\"]", "*");
+        String caller = account.role(IamTestPolicies.trust(account.id(), "\"sts:AssumeRole\""), all).arn();
+        StsClient sts = account.client(StsClient.builder());
+        for (String policy : List.of(MANAGES_APIS, all)) {
+            ApiGatewayClient session = account.client(ApiGatewayClient.builder(), sts.assumeRole(b -> b
+                    .roleArn(caller).roleSessionName("restricted").policy(policy)).credentials());
+            if (all.equals(policy)) {
+                integrate(session, api, resource);
+            } else {
+                assertRefused(() -> integrate(session, api, resource));
             }
         }
     }
 
     @Test
     void accountLoggingRoleRequiresPassRoleAndRevocationPreservesState() {
-        try (Fixture f = new Fixture()) {
-            String original = f.rest.getAccount().cloudwatchRoleArn();
-            cleanup.register(() -> {
-                try (ApiGatewayClient admin = f.adminRest()) {
-                    admin.updateAccount(b -> b.patchOperations(PatchOperation.builder()
-                            .op(original == null ? Op.REMOVE : Op.REPLACE).path("/cloudwatchRoleArn")
-                            .value(original).build()));
-                }
-            });
-            PatchOperation assignment = PatchOperation.builder().op(Op.REPLACE)
-                    .path("/cloudwatchRoleArn").value(f.role).build();
-            assertEquals(403, assertThrows(ApiGatewayException.class,
-                    () -> f.rest.updateAccount(b -> b.patchOperations(assignment))).statusCode());
-            assertEquals(original, f.rest.getAccount().cloudwatchRoleArn());
-            f.policy("lambda.amazonaws.com");
-            assertEquals(403, assertThrows(ApiGatewayException.class,
-                    () -> f.rest.updateAccount(b -> b.patchOperations(assignment))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            assertEquals(f.role, f.rest.updateAccount(b -> b.patchOperations(assignment)).cloudwatchRoleArn());
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.updateAccount(b -> b.patchOperations(
-                    assignment,
-                    PatchOperation.builder().op(Op.REPLACE).path("/cloudwatchRoleArn").value(f.role + "other").build()
-            ))).statusCode());
-            assertEquals(f.role, f.rest.getAccount().cloudwatchRoleArn());
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.updateAccount(b -> b.patchOperations(
-                    PatchOperation.builder().op(Op.REPLACE).path("/cloudwatchRoleArn").value(f.role + "other").build(),
-                    assignment))).statusCode());
-            assertEquals(f.role, f.rest.getAccount().cloudwatchRoleArn());
-            assertEquals(null, f.rest.updateAccount(b -> b.patchOperations(PatchOperation.builder()
-                    .op(Op.REMOVE).path("/cloudwatchRoleArn").build())).cloudwatchRoleArn());
-            PatchOperation addition = PatchOperation.builder().op(Op.ADD)
-                    .path("/cloudwatchRoleArn").value(f.role).build();
-            assertEquals(403, assertThrows(ApiGatewayException.class,
-                    () -> f.rest.updateAccount(b -> b.patchOperations(addition))).statusCode());
-            assertEquals(null, f.rest.getAccount().cloudwatchRoleArn());
-            f.policy("apigateway.amazonaws.com");
-            assertEquals(f.role, f.rest.updateAccount(b -> b.patchOperations(addition)).cloudwatchRoleArn());
-        }
+        PatchOperation assignment = patch(Op.REPLACE, LOGGING_ROLE, role);
+        PatchOperation other = patch(Op.REPLACE, LOGGING_ROLE, role + "other");
+        assertNeedsPassRole(() -> loggingRole(assignment));
+        assertNull(rest.getAccount().cloudwatchRoleArn());
+        assertEquals(role, loggingRole(assignment));
+        assertRefused(() -> loggingRole(assignment, other));
+        assertEquals(role, rest.getAccount().cloudwatchRoleArn());
+        passRoleTo(null);
+        assertRefused(() -> loggingRole(other, assignment));
+        assertEquals(role, rest.getAccount().cloudwatchRoleArn());
+        assertNull(loggingRole(patch(Op.REMOVE, LOGGING_ROLE, null)));
+        PatchOperation addition = patch(Op.ADD, LOGGING_ROLE, role);
+        assertRefused(() -> loggingRole(addition));
+        assertNull(rest.getAccount().cloudwatchRoleArn());
+        passRoleTo(API_GATEWAY);
+        assertEquals(role, loggingRole(addition));
     }
 
     @Test
     void quickCreateLambdaRequiresPassRoleBeforeCreatingAnyApi() {
-        try (Fixture f = new Fixture()) {
-            cleanup.register(() -> {
-                try (ApiGatewayV2Client admin = f.adminV2()) {
-                    admin.getApis().items().stream().filter(api -> f.name.equals(api.name()))
-                            .forEach(api -> admin.deleteApi(b -> b.apiId(api.apiId())));
-                }
-            });
-            String target = "arn:aws:lambda:us-east-1:000000000000:function:management-only";
-            int initial = f.v2.getApis().items().size();
-            for (String requestedTarget : new String[] {target, "arn:incomplete"}) {
-                assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.createApi(b -> b
-                        .name(f.name).protocolType("HTTP").target(requestedTarget).credentialsArn(f.role))).statusCode());
-                assertEquals(initial, f.v2.getApis().items().size());
-            }
-            f.policy("lambda.amazonaws.com");
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.createApi(b -> b
-                    .name(f.name).protocolType("HTTP").target(target).credentialsArn(f.role))).statusCode());
-            assertEquals(initial, f.v2.getApis().items().size());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.v2.createApi(b -> b.name(f.name).protocolType("HTTP").target(target)
-                    .credentialsArn(f.role)).apiId();
-            assertEquals(target, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().integrationUri());
-            assertEquals(f.role, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
-            assertEquals(1, f.v2.getRoutes(b -> b.apiId(api)).items().size());
-            assertEquals(1, f.v2.getStages(b -> b.apiId(api)).items().size());
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class, () -> f.v2.createApi(b -> b
-                    .name(f.name).protocolType("HTTP").target(target).credentialsArn(f.role))).statusCode());
-            assertEquals(initial + 1, f.v2.getApis().items().size());
-        }
+        assertRefused(() -> quickCreate("arn:incomplete"));
+        assertNeedsPassRole(() -> quickCreate(function));
+        assertEquals(List.of(), v2.getApis().items());
+        String api = quickCreate(function);
+        Integration integration = v2.getIntegrations(b -> b.apiId(api)).items().getFirst();
+        assertEquals(function, integration.integrationUri());
+        assertEquals(role, integration.credentialsArn());
+        assertEquals(1, v2.getRoutes(b -> b.apiId(api)).items().size());
+        assertEquals(1, v2.getStages(b -> b.apiId(api)).items().size());
+        passRoleTo(null);
+        assertRefused(() -> quickCreate(function));
+        assertEquals(1, v2.getApis().items().size());
     }
 
     @Test
     void quickCreateUnusedCredentialsDoNotRequirePassRole() {
-        try (Fixture f = new Fixture()) {
-            cleanup.register(() -> {
-                try (ApiGatewayV2Client admin = f.adminV2()) {
-                    admin.getApis().items().stream().filter(api -> f.name.equals(api.name()))
-                            .forEach(api -> admin.deleteApi(b -> b.apiId(api.apiId())));
-                }
-            });
-            String plain = f.v2.createApi(b -> b.name(f.name).protocolType("HTTP").credentialsArn(f.role)).apiId();
-            assertEquals(0, f.v2.getIntegrations(b -> b.apiId(plain)).items().size());
-            String proxy = f.v2.createApi(b -> b.name(f.name).protocolType("HTTP")
-                    .target("https://example.com").credentialsArn(f.role)).apiId();
-            assertEquals("HTTP_PROXY", f.v2.getIntegrations(b -> b.apiId(proxy)).items().getFirst().integrationTypeAsString());
-        }
+        String plain = quickCreate(null);
+        assertEquals(List.of(), v2.getIntegrations(b -> b.apiId(plain)).items());
+        String proxy = quickCreate("https://example.com");
+        assertEquals("HTTP_PROXY",
+                v2.getIntegrations(b -> b.apiId(proxy)).items().getFirst().integrationTypeAsString());
     }
 
-    @Test
-    void importedRestIntegrationsRequirePassRoleBeforeCreation() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = importDocument(f, f.role, "get", "3.0.1");
-            int initial = f.rest.getRestApis().items().size();
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            assertEquals(initial, f.rest.getRestApis().items().size());
-            f.policy("lambda.amazonaws.com");
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().stream()
-                    .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
-            assertEquals(f.role, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource)
-                    .httpMethod("GET")).credentials());
-        }
-    }
-
-    @Test
-    void importedSwaggerAnyIntegrationUsesTheSameRoleCheck() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = importDocument(f, f.role, "x-amazon-apigateway-any-method", "2.0");
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().stream()
-                    .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
-            assertEquals(f.role, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource)
-                    .httpMethod("ANY")).credentials());
-        }
+    @ParameterizedTest
+    @ValueSource(strings = {"openapi", "swagger any method", "yaml with variables"})
+    void importedRestIntegrationsRequirePassRoleBeforeCreation(String form) {
+        String document = switch (form) {
+            case "openapi" -> document("3.0.1", path("/imported", "get", role), "");
+            case "swagger any method" -> document("2.0", path("/imported", ANY_METHOD, role), "");
+            default -> yamlPath("get", withVariables(role));
+        };
+        assertNeedsPassRole(() -> importRest(document));
+        assertEquals(List.of(), rest.getRestApis().items());
+        assertEquals(role, importedRole(importRest(document), form.startsWith("swagger") ? "ANY" : "GET"));
     }
 
     @Test
     void deniedRestImportMergeAndOverwritePreserveExistingState() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            f.policy("apigateway.amazonaws.com");
-            String spec = importDocument(f, f.role, "get", "3.0.1");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            f.policy(null);
-            for (String mode : new String[] {"merge", "overwrite"}) {
-                String changed = spec.replace("/imported", "/replacement");
-                assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putRestApi(b -> b
-                        .restApiId(api).mode(mode).body(SdkBytes.fromUtf8String(changed)))).statusCode());
-                assertEquals(2, f.rest.getResources(b -> b.restApiId(api)).items().size());
-                String resource = f.rest.getResources(b -> b.restApiId(api)).items().stream()
-                        .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
-                assertEquals(f.role, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource)
-                        .httpMethod("GET")).credentials());
-            }
-            String cleared = spec.replace("\"credentials\":\"" + f.role + "\",", "");
-            f.rest.putRestApi(b -> b.restApiId(api).mode("overwrite").body(SdkBytes.fromUtf8String(cleared)));
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().stream()
-                    .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
-            assertEquals(null, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource)
-                    .httpMethod("GET")).credentials());
+        passRoleTo(API_GATEWAY);
+        String api = importRest(document("3.0.1", path("/imported", "get", role), ""));
+        passRoleTo(null);
+        for (String mode : List.of("merge", "overwrite")) {
+            assertRefused(() -> putRest(api, mode, document("3.0.1", path("/replacement", "get", role), "")));
+            assertEquals(2, rest.getResources(b -> b.restApiId(api)).items().size());
+            assertEquals(role, importedRole(api, "GET"));
         }
-    }
-
-    @Test
-    void yamlImportResolvesAwsVariablesBeforeRoleAuthorization() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = """
-                    openapi: 3.0.1
-                    info:
-                      title: %s
-                      version: '1'
-                    paths:
-                      /imported:
-                        get:
-                          responses:
-                            '200':
-                              description: OK
-                          x-amazon-apigateway-integration:
-                            type: aws_proxy
-                            httpMethod: POST
-                            uri: %s
-                            credentials: '%s'
-                    """.formatted(f.name, f.uri(), f.role.replace("arn:aws:iam::000000000000:",
-                            "arn:${AWS::Partition}:iam::${AWS::AccountId}:"));
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            String resource = f.rest.getResources(b -> b.restApiId(api)).items().stream()
-                    .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
-            assertEquals(f.role, f.rest.getIntegration(b -> b.restApiId(api).resourceId(resource)
-                    .httpMethod("GET")).credentials());
-        }
+        putRest(api, "overwrite", document("3.0.1", path("/imported", "get", role)
+                .replace("\"credentials\":\"" + role + "\",", ""), ""));
+        assertNull(importedRole(api, "GET"));
     }
 
     @Test
     void importIgnoresUnconsumedRoleLookalikesAndCallerCredentials() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = importDocument(f, "arn:aws:iam::*:user/*", "get", "3.0.1")
-                    .replace("\"info\":", "\"x-unused\":{\"credentials\":\"" + f.role + "\"},\"info\":");
-            f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec)));
-            String unknown = importDocument(f, f.role, "get", "3.0.1").replace("aws_proxy", "unknown");
-            f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(unknown)));
-            assertEquals(400, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String("invalid")))).statusCode());
-        }
+        importRest(document("3.0.1", path("/imported", "get", CALLER_CREDENTIALS), "")
+                .replace("\"info\":", "\"x-unused\":{\"credentials\":\"" + role + "\"},\"info\":"));
+        importRest(document("3.0.1", path("/imported", "get", role), "").replace("aws_proxy", "unknown"));
+        assertInvalid(() -> importRest("invalid"));
     }
 
     @Test
-    void everyImportedIntegrationRoleIsCheckedBeforeAnyResourceChanges() throws Exception {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            f.policy("apigateway.amazonaws.com");
-            String spec = importDocument(f, f.role, "get", "3.0.1");
-            ObjectMapper mapper = JacksonConfig.jsonMapper();
-            ObjectNode document = (ObjectNode) mapper.readTree(spec);
-            ObjectNode paths = (ObjectNode) document.get("paths");
-            ObjectNode rejected =(ObjectNode)  (ObjectNode) paths.get("/imported").deepCopy();
-            rejected.withObject("/get/x-amazon-apigateway-integration").put("credentials", f.role + "other");
-            paths.set("/rejected", rejected);
-            String multiple = mapper.writeValueAsString(document);
-            int initial = f.rest.getRestApis().items().size();
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(multiple)))).statusCode());
-            assertEquals(initial, f.rest.getRestApis().items().size());
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putRestApi(b -> b
-                    .restApiId(api).mode("overwrite").body(SdkBytes.fromUtf8String(multiple)))).statusCode());
-            assertEquals(2, f.rest.getResources(b -> b.restApiId(api)).items().size());
-        }
+    void everyImportedIntegrationRoleIsCheckedBeforeAnyResourceChanges() {
+        passRoleTo(API_GATEWAY);
+        String allowed = path("/imported", "get", role);
+        String multiple = document("3.0.1", allowed + "," + path("/rejected", "get", role + "other"), "");
+        assertRefused(() -> importRest(multiple));
+        assertEquals(List.of(), rest.getRestApis().items());
+        String api = importRest(document("3.0.1", allowed, ""));
+        assertRefused(() -> putRest(api, "overwrite", multiple));
+        assertEquals(2, rest.getResources(b -> b.restApiId(api)).items().size());
     }
 
-    @Test
-    void importedLambdaAuthorizersRequirePassRoleBeforeCreation() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            for (String type : new String[] {"token", "request"}) {
-                String spec = authorizerDocument(f, f.role, type, false);
-                int initial = f.rest.getRestApis().items().size();
-                f.policy(null);
-                assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                        .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-                assertEquals(initial, f.rest.getRestApis().items().size());
-                f.policy("lambda.amazonaws.com");
-                assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                        .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-                f.policy("apigateway.amazonaws.com");
-                String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-                assertEquals(f.role, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst()
-                        .authorizerCredentials());
-            }
-        }
-    }
-
-    @Test
-    void swaggerAuthorizerAssignmentsUseNormalizedSecurityDefinitions() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = authorizerDocument(f, f.role, "token", true);
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            assertEquals(f.role, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst()
-                    .authorizerCredentials());
-        }
-    }
-
-    @Test
-    void yamlAuthorizerAssignmentResolvesAwsVariables() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String spec = """
+    @ParameterizedTest
+    @ValueSource(strings = {"token", "request", "swagger", "yaml with variables"})
+    void importedLambdaAuthorizersRequirePassRoleBeforeCreation(String form) {
+        String document = switch (form) {
+            case "swagger" -> document("2.0", "", authorizer("guard", "token", role));
+            case "yaml with variables" -> """
                     openapi: 3.0.1
                     info:
-                      title: %s
+                      title: imported
                       version: '1'
                     paths: {}
                     components:
@@ -485,370 +245,233 @@ class ApiGatewayPassRoleIntegrationTest {
                             type: token
                             authorizerUri: '%s'
                             authorizerCredentials: '%s'
-                    """.formatted(f.name, f.uri(), f.role.replace("arn:aws:iam::000000000000:",
-                            "arn:${AWS::Partition}:iam::${AWS::AccountId}:"));
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(spec)))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            assertEquals(f.role, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst()
-                    .authorizerCredentials());
-        }
+                    """.formatted(uri, withVariables(role));
+            default -> document("3.0.1", "", authorizer("guard", form, role));
+        };
+        assertNeedsPassRole(() -> importRest(document));
+        assertEquals(List.of(), rest.getRestApis().items());
+        assertEquals(role, authorizerOf(importRest(document)).authorizerCredentials());
     }
 
     @Test
     void deniedAuthorizerMergeAndOverwritePreserveCredentialsAndClearNeedsNoPassRole() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            f.policy("apigateway.amazonaws.com");
-            String spec = authorizerDocument(f, f.role, "request", false);
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            String id = f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst().id();
-            f.policy(null);
-            for (String mode : new String[] {"merge", "overwrite"}) {
-                assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putRestApi(b -> b
-                        .restApiId(api).mode(mode).body(SdkBytes.fromUtf8String(spec)))).statusCode());
-                assertEquals(id, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst().id());
-                assertEquals(f.role, f.rest.getAuthorizer(b -> b.restApiId(api).authorizerId(id))
-                        .authorizerCredentials());
-            }
-            String omitted = spec.replace("\"authorizerCredentials\":\"" + f.role + "\",", "");
-            f.rest.putRestApi(b -> b.restApiId(api).mode("merge").body(SdkBytes.fromUtf8String(omitted)));
-            assertEquals(f.role, f.rest.getAuthorizer(b -> b.restApiId(api).authorizerId(id)).authorizerCredentials());
-            String cleared = spec.replace("\"authorizerCredentials\":\"" + f.role + "\"",
-                    "\"authorizerCredentials\":null");
-            f.rest.putRestApi(b -> b.restApiId(api).mode("merge").body(SdkBytes.fromUtf8String(cleared)));
-            assertEquals(null, f.rest.getAuthorizer(b -> b.restApiId(api).authorizerId(id)).authorizerCredentials());
+        passRoleTo(API_GATEWAY);
+        String document = document("3.0.1", "", authorizer("guard", "request", role));
+        String api = importRest(document);
+        String id = authorizerOf(api).id();
+        passRoleTo(null);
+        for (String mode : List.of("merge", "overwrite")) {
+            assertRefused(() -> putRest(api, mode, document));
+            assertEquals(id, authorizerOf(api).id());
+            assertEquals(role, authorizerOf(api).authorizerCredentials());
         }
+        putRest(api, "merge", document.replace("\"authorizerCredentials\":\"" + role + "\",", ""));
+        assertEquals(role, authorizerOf(api).authorizerCredentials());
+        putRest(api, "merge", document.replace("\"" + role + "\"", "null"));
+        assertEquals(id, authorizerOf(api).id());
+        assertNull(authorizerOf(api).authorizerCredentials());
     }
 
     @Test
-    void everyImportedAuthorizerRoleIsCheckedBeforeAnyMutation() throws Exception {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            f.policy("apigateway.amazonaws.com");
-            String spec = authorizerDocument(f, f.role, "token", false);
-            ObjectMapper mapper = JacksonConfig.jsonMapper();
-            ObjectNode document = (ObjectNode) mapper.readTree(spec);
-            ObjectNode schemes = (ObjectNode) document.get("components").get("securitySchemes");
-            ObjectNode rejected = (ObjectNode) schemes.get("guard").deepCopy();
-            ((ObjectNode) rejected.get("x-amazon-apigateway-authorizer"))
-                    .put("authorizerCredentials", f.role + "other");
-            schemes.set("rejected", rejected);
-            String multiple = mapper.writeValueAsString(document);
-            int initial = f.rest.getRestApis().items().size();
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(multiple)))).statusCode());
-            assertEquals(initial, f.rest.getRestApis().items().size());
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(spec))).id();
-            assertEquals(403, assertThrows(ApiGatewayException.class, () -> f.rest.putRestApi(b -> b
-                    .restApiId(api).mode("overwrite").body(SdkBytes.fromUtf8String(multiple)))).statusCode());
-            assertEquals(1, f.rest.getAuthorizers(b -> b.restApiId(api)).items().size());
-            assertEquals(f.role, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst().authorizerCredentials());
-        }
+    void everyImportedAuthorizerRoleIsCheckedBeforeAnyMutation() {
+        passRoleTo(API_GATEWAY);
+        String allowed = authorizer("guard", "token", role);
+        String multiple = document("3.0.1", "", allowed + "," + authorizer("rejected", "token", role + "other"));
+        assertRefused(() -> importRest(multiple));
+        assertEquals(List.of(), rest.getRestApis().items());
+        String api = importRest(document("3.0.1", "", allowed));
+        assertRefused(() -> putRest(api, "overwrite", multiple));
+        assertEquals(1, rest.getAuthorizers(b -> b.restApiId(api)).items().size());
+        assertEquals(role, authorizerOf(api).authorizerCredentials());
     }
 
     @Test
     void authorizerImportIgnoresUnusedFieldsAndRejectsMalformedCredentialsWithoutMutation() {
-        try (Fixture f = new Fixture()) {
-            registerImportedApis(f);
-            String plain = authorizerDocument(f, f.role, "token", false)
-                    .replace("authorizerCredentials", "unusedCredentials");
-            String api = f.rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(plain))).id();
-            assertEquals(null, f.rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst().authorizerCredentials());
-            String malformed = authorizerDocument(f, f.role, "token", false)
-                    .replace("\"authorizerCredentials\":\"" + f.role + "\"", "\"authorizerCredentials\":42");
-            int initial = f.rest.getRestApis().items().size();
-            assertEquals(400, assertThrows(ApiGatewayException.class, () -> f.rest.importRestApi(b -> b
-                    .body(SdkBytes.fromUtf8String(malformed)))).statusCode());
-            assertEquals(initial, f.rest.getRestApis().items().size());
-        }
-    }
-
-    private static String authorizerDocument(Fixture f, String role, String type, boolean swagger) {
-        String schemes = """
-                {"guard":{"type":"apiKey","name":"Authorization","in":"header",
-                  "x-amazon-apigateway-authorizer":{"type":"%s","authorizerCredentials":"%s",
-                    "identitySource":"method.request.header.Authorization","authorizerUri":"%s"}}}
-                """.formatted(type, role, f.uri());
-        String definitions = swagger ? "\"securityDefinitions\":" + schemes
-                : "\"components\":{\"securitySchemes\":" + schemes + "}";
-        return "{\"" + (swagger ? "swagger\":\"2.0" : "openapi\":\"3.0.1")
-                + "\",\"info\":{\"title\":\"" + f.name + "\",\"version\":\"1\"},\"paths\":{}," + definitions + "}";
-    }
-
-    private void registerImportedApis(Fixture f) {
-        cleanup.register(() -> {
-            try (ApiGatewayClient admin = f.adminRest()) {
-                admin.getRestApisPaginator().items().stream().filter(api -> f.name.equals(api.name()))
-                        .forEach(api -> admin.deleteRestApi(b -> b.restApiId(api.id())));
-            }
-        });
-    }
-
-    private static String importDocument(Fixture f, String role, String method, String version) {
-        String field = "2.0".equals(version) ? "swagger" : "openapi";
-        return """
-                {"%s":"%s","info":{"title":"%s","version":"1"},"paths":{"/imported":{
-                  "%s":{"responses":{"200":{"description":"OK"}},
-                    "x-amazon-apigateway-integration":{"type":"aws_proxy","httpMethod":"POST",
-                      "credentials":"%s","uri":"%s"}}}}}
-                """.formatted(field, version, f.name, method, role, f.uri());
+        String document = document("3.0.1", "", authorizer("guard", "token", role));
+        String api = importRest(document.replace("authorizerCredentials", "unusedCredentials"));
+        assertNull(authorizerOf(api).authorizerCredentials());
+        assertInvalid(() -> importRest(document.replace("\"" + role + "\"", "42")));
+        assertEquals(1, rest.getRestApis().items().size());
     }
 
     @Test
     void httpImportIntegrationRequiresPassRoleAndRevocationPreservesReimport() {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            String document = importDocument(f, f.role, "get", "3.0.1");
-            int initial = f.v2.getApis().items().size();
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.importApi(b -> b.body(document))).statusCode());
-            assertEquals(initial, f.v2.getApis().items().size());
-            f.policy("lambda.amazonaws.com");
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.importApi(b -> b.body(document))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.v2.importApi(b -> b.body(document)).apiId();
-            String integration = f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().integrationId();
-            assertEquals(f.role, f.v2.getIntegration(b -> b.apiId(api).integrationId(integration)).credentialsArn());
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.reimportApi(b -> b.apiId(api).body(document))).statusCode());
-            assertEquals(integration, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().integrationId());
-            String cleared = document.replace("\"credentials\":\"" + f.role + "\"", "\"credentials\":null");
-            f.v2.reimportApi(b -> b.apiId(api).body(cleared));
-            assertEquals(null, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
-        }
+        String document = document("3.0.1", path("/imported", "get", role), "");
+        assertNeedsPassRole(() -> importHttp(document));
+        assertEquals(List.of(), v2.getApis().items());
+        String api = importHttp(document);
+        Integration integration = v2.getIntegrations(b -> b.apiId(api)).items().getFirst();
+        assertEquals(role, integration.credentialsArn());
+        passRoleTo(null);
+        assertRefused(() -> v2.reimportApi(b -> b.apiId(api).body(document)));
+        assertEquals(List.of(integration), v2.getIntegrations(b -> b.apiId(api)).items());
+        v2.reimportApi(b -> b.apiId(api).body(document.replace("\"" + role + "\"", "null")));
+        assertNull(v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
     }
 
     @Test
     void httpImportUnreferencedRequestAuthorizerRequiresPassRole() {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            String document = authorizerDocument(f, f.role, "request", false)
-                    .replace("method.request.header.Authorization", "$request.header.Authorization");
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.importApi(b -> b.body(document))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.v2.importApi(b -> b.body(document)).apiId();
-            String authorizer = f.v2.getAuthorizers(b -> b.apiId(api)).items().getFirst().authorizerId();
-            assertEquals(f.role, f.v2.getAuthorizer(b -> b.apiId(api).authorizerId(authorizer))
-                    .authorizerCredentialsArn());
-            f.policy(null);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.reimportApi(b -> b.apiId(api).body(document))).statusCode());
-            assertEquals(authorizer, f.v2.getAuthorizers(b -> b.apiId(api)).items().getFirst().authorizerId());
-        }
+        String document = document("3.0.1", "", authorizer("guard", "request", role))
+                .replace("method.request.header.Authorization", "$request.header.Authorization");
+        assertNeedsPassRole(() -> importHttp(document));
+        String api = importHttp(document);
+        assertEquals(role, v2.getAuthorizers(b -> b.apiId(api)).items().getFirst().authorizerCredentialsArn());
+        List<?> authorizers = v2.getAuthorizers(b -> b.apiId(api)).items();
+        passRoleTo(null);
+        assertRefused(() -> v2.reimportApi(b -> b.apiId(api).body(document)));
+        assertEquals(authorizers, v2.getAuthorizers(b -> b.apiId(api)).items());
     }
 
     @Test
-    void httpImportChecksEveryRoleBeforeCreatingAnyResources() throws Exception {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            f.policy("apigateway.amazonaws.com");
-            ObjectMapper mapper = JacksonConfig.jsonMapper();
-            ObjectNode document = (ObjectNode) mapper.readTree(importDocument(f, f.role, "get", "3.0.1"));
-            ObjectNode other = (ObjectNode) mapper.readTree(authorizerDocument(f, f.role + "other", "request", false));
-            document.set("components", other.get("components"));
-            String body = mapper.writeValueAsString(document);
-            int initial = f.v2.getApis().items().size();
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.importApi(b -> b.body(body))).statusCode());
-            assertEquals(initial, f.v2.getApis().items().size());
-        }
+    void httpImportChecksEveryRoleBeforeCreatingAnyResources() {
+        passRoleTo(API_GATEWAY);
+        assertRefused(() -> importHttp(document("3.0.1", path("/imported", "get", role),
+                authorizer("guard", "request", role + "other"))));
+        assertEquals(List.of(), v2.getApis().items());
     }
 
     @Test
     void httpImportYamlAnyMethodUsesTheSameRolePlan() {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            String body = """
-                    openapi: 3.0.1
-                    info:
-                      title: %s
-                      version: '1'
-                    paths:
-                      /imported:
-                        x-amazon-apigateway-any-method:
-                          responses:
-                            '200':
-                              description: OK
-                          x-amazon-apigateway-integration:
-                            type: aws_proxy
-                            httpMethod: POST
-                            uri: '%s'
-                            credentials: '%s'
-                    """.formatted(f.name, f.uri(), f.role);
-            assertEquals(403, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.importApi(b -> b.body(body))).statusCode());
-            f.policy("apigateway.amazonaws.com");
-            String api = f.v2.importApi(b -> b.body(body)).apiId();
-            assertEquals("ANY /imported", f.v2.getRoutes(b -> b.apiId(api)).items().getFirst().routeKey());
-            assertEquals(f.role, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
-        }
+        String document = yamlPath(ANY_METHOD, role);
+        assertNeedsPassRole(() -> importHttp(document));
+        String api = importHttp(document);
+        assertEquals("ANY /imported", v2.getRoutes(b -> b.apiId(api)).items().getFirst().routeKey());
+        assertEquals(role, v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
     }
 
     @Test
     void httpImportCallerAndUnusedCredentialsDoNotPassRoles() {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            String caller = importDocument(f, "arn:aws:iam::*:user/*", "get", "3.0.1");
-            f.v2.importApi(b -> b.body(caller));
-            String unused = importDocument(f, f.role, "get", "3.0.1")
-                    .replace("\"credentials\"", "\"unusedCredentials\"");
-            String api = f.v2.importApi(b -> b.body(unused)).apiId();
-            assertEquals(null, f.v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
-            String http = importDocument(f, f.role, "get", "3.0.1").replace("aws_proxy", "http_proxy");
-            f.v2.importApi(b -> b.body(http));
-        }
+        importHttp(document("3.0.1", path("/imported", "get", CALLER_CREDENTIALS), ""));
+        String document = document("3.0.1", path("/imported", "get", role), "");
+        String api = importHttp(document.replace("\"credentials\"", "\"unusedCredentials\""));
+        assertNull(v2.getIntegrations(b -> b.apiId(api)).items().getFirst().credentialsArn());
+        importHttp(document.replace("aws_proxy", "http_proxy"));
     }
 
     @Test
     void httpImportMalformedAuthorizerLeavesExistingApiUntouched() {
-        try (Fixture f = new Fixture()) {
-            registerHttpImports(f);
-            String plain = importDocument(f, "arn:aws:iam::*:user/*", "get", "3.0.1");
-            String api = f.v2.importApi(b -> b.body(plain)).apiId();
-            String route = f.v2.getRoutes(b -> b.apiId(api)).items().getFirst().routeId();
-            String invalid = authorizerDocument(f, f.role, "token", false);
-            assertEquals(400, assertThrows(ApiGatewayV2Exception.class,
-                    () -> f.v2.reimportApi(b -> b.apiId(api).body(invalid))).statusCode());
-            assertEquals(route, f.v2.getRoutes(b -> b.apiId(api)).items().getFirst().routeId());
-        }
+        String api = importHttp(document("3.0.1", path("/imported", "get", CALLER_CREDENTIALS), ""));
+        List<Route> routes = v2.getRoutes(b -> b.apiId(api)).items();
+        assertInvalid(() -> v2.reimportApi(b -> b.apiId(api)
+                .body(document("3.0.1", "", authorizer("guard", "token", role)))));
+        assertEquals(routes, v2.getRoutes(b -> b.apiId(api)).items());
     }
 
-    private void registerHttpImports(Fixture f) {
-        cleanup.register(() -> {
-            try (ApiGatewayV2Client admin = f.adminV2()) {
-                admin.getApis().items().stream().filter(api -> f.name.equals(api.name()))
-                        .forEach(api -> admin.deleteApi(b -> b.apiId(api.apiId())));
-            }
-        });
+    /** Lets the user pass the role to {@code service} alone, or to none. */
+    private void passRoleTo(String service) {
+        account.setPolicy(user, service == null ? MANAGES_APIS : IamTestPolicies.both(MANAGES_APIS,
+                IamTestPolicies.on(role, IamTestPolicies.allowIf(
+                        IamTestPolicies.equal("iam:PassedToService", service), "\"iam:PassRole\""))));
     }
 
-    private ApiGatewayClient sessionClient(Credentials credentials) {
-        return ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsSessionCredentials.create(
-                        credentials.accessKeyId(), credentials.secretAccessKey(), credentials.sessionToken()))).build();
+    /** {@code call} is refused to who may not pass the role to API Gateway. Afterwards the user may. */
+    private void assertNeedsPassRole(Executable call) {
+        assertRefused(call);
+        passRoleTo("lambda.amazonaws.com");
+        assertRefused(call);
+        passRoleTo(API_GATEWAY);
     }
 
-    @Test
-    void rejectedFixtureRoleCreationDoesNotDeleteAnExistingRole() {
-        UUID fixed = UUID.fromString("4a832f42-0101-4a01-8101-000000000001");
-        String name = "apigw-passrole-" + fixed.toString().substring(0, 8);
-        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
-            String arn = admin.createRole(b -> b.roleName(name).assumeRolePolicyDocument(
-                    "{\"Version\":\"2012-10-17\",\"Statement\":[]}")).role().arn();
-            try {
-                assertEquals(409, assertThrows(IamException.class, () -> new Fixture(name)).statusCode());
-                drainFixtureCleanup();
-                assertEquals(arn, admin.getRole(b -> b.roleName(name)).role().arn());
-            } finally {
-                try {
-                    admin.deleteRole(b -> b.roleName(name));
-                } catch (IamException expected) {
-                    // The old-source control may have already deleted this test-owned role.
-                    assertEquals(404, expected.statusCode());
-                }
-            }
-        }
+    private static void assertRefused(Executable call) {
+        AwsSdkErrors.assertAwsError("AccessDeniedException", 403, call);
     }
 
-    @Test
-    void successfulFixtureCreationStillDeletesItsOwnedRole() {
-        String name;
-        try (Fixture fixture = new Fixture()) {
-            name = fixture.name;
-        }
-        drainFixtureCleanup();
-        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
-            assertEquals(404, assertThrows(IamException.class,
-                    () -> admin.getRole(b -> b.roleName(name))).statusCode());
-        }
+    private static void assertInvalid(Executable call) {
+        AwsSdkErrors.assertAwsError("BadRequestException", 400, call);
     }
 
-    private void drainFixtureCleanup() {
-        ExtensionContext context = mock(ExtensionContext.class);
-        when(context.getDisplayName()).thenReturn("PassRole fixture ownership regression");
-        cleanup.afterEach(context);
+    /** The root resource of {@code api}, which has a GET method now. */
+    private String methodOf(String api) {
+        String resource = rest.getResources(b -> b.restApiId(api)).items().getFirst().id();
+        rest.putMethod(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").authorizationType("NONE"));
+        return resource;
     }
 
-    private final class Fixture implements AutoCloseable {
-        private final String name;
-        private final IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
-        private final ApiGatewayClient rest;
-        private final ApiGatewayV2Client v2;
-        private final String role;
+    private void integrate(ApiGatewayClient caller, String api, String resource) {
+        caller.putIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod("GET").type("AWS_PROXY")
+                .integrationHttpMethod("POST").uri(uri).credentials(role));
+    }
 
-        private Fixture() {
-            this("apigw-passrole-" + UUID.randomUUID().toString().substring(0, 8));
-        }
+    private static PatchOperation patch(Op op, String path, String value) {
+        return PatchOperation.builder().op(op).path(path).value(value).build();
+    }
 
-        private Fixture(String name) {
-            this.name = name;
-            role = iam.createRole(b -> b.roleName(name).path("/teams/api/")
-                    .assumeRolePolicyDocument("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                            + "\"Principal\":{\"Service\":\"apigateway.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"))
-                    .role().arn();
-            cleanup.register(() -> {
-                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
-                    admin.deleteRole(b -> b.roleName(name));
-                }
-            });
-            iam.createUser(b -> b.userName(name));
-            cleanup.register(() -> {
-                try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1)) {
-                    admin.deleteUserPolicy(b -> b.userName(name).policyName("access"));
-                    for (String keyId : admin.listAccessKeys(b -> b.userName(name)).accessKeyMetadata().stream()
-                            .map(key -> key.accessKeyId()).toList()) {
-                        admin.deleteAccessKey(b -> b.userName(name).accessKeyId(keyId));
-                    }
-                    admin.deleteUser(b -> b.userName(name));
-                }
-            });
-            AccessKey key = iam.createAccessKey(b -> b.userName(name)).accessKey();
-            StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
-                    AwsBasicCredentials.create(key.accessKeyId(), key.secretAccessKey()));
-            rest = ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(credentials).build();
-            v2 = ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(credentials).build();
-            policy(null);
-        }
+    private String loggingRole(PatchOperation... operations) {
+        return rest.updateAccount(b -> b.patchOperations(operations)).cloudwatchRoleArn();
+    }
 
-        private void policy(String service) {
-            String statement = "{\"Effect\":\"Allow\",\"Action\":\"apigateway:*\",\"Resource\":\"*\"}";
-            if (service != null) {
-                statement += ",{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + role
-                        + "\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"" + service + "\"}}}";
-            }
-            String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statement + "]}";
-            iam.putUserPolicy(b -> b.userName(name).policyName("access").policyDocument(document));
-        }
+    private String quickCreate(String target) {
+        return v2.createApi(b -> b.name(NAME).protocolType("HTTP").target(target).credentialsArn(role)).apiId();
+    }
 
-        private String uri() {
-            return "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
-                    + "arn:aws:lambda:us-east-1:000000000000:function:management-only/invocations";
-        }
+    private String importRest(String document) {
+        return rest.importRestApi(b -> b.body(SdkBytes.fromUtf8String(document))).id();
+    }
 
-        private ApiGatewayClient adminRest() {
-            return ApiGatewayClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                    .build();
-        }
+    private void putRest(String api, String mode, String document) {
+        rest.putRestApi(b -> b.restApiId(api).mode(mode).body(SdkBytes.fromUtf8String(document)));
+    }
 
-        private ApiGatewayV2Client adminV2() {
-            return ApiGatewayV2Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                    .build();
-        }
+    private String importHttp(String document) {
+        return v2.importApi(b -> b.body(document)).apiId();
+    }
 
-        @Override
-        public void close() {
-            rest.close();
-            v2.close();
-            iam.close();
-        }
+    private String importedRole(String api, String method) {
+        String resource = rest.getResources(b -> b.restApiId(api)).items().stream()
+                .filter(item -> "/imported".equals(item.path())).findFirst().orElseThrow().id();
+        return rest.getIntegration(b -> b.restApiId(api).resourceId(resource).httpMethod(method)).credentials();
+    }
+
+    private Authorizer authorizerOf(String api) {
+        return rest.getAuthorizers(b -> b.restApiId(api)).items().getFirst();
+    }
+
+    /** {@code arn}, with the partition and the account given as the variables an import fills in. */
+    private String withVariables(String arn) {
+        return arn.replace("arn:aws:iam::" + account.id() + ":", "arn:${AWS::Partition}:iam::${AWS::AccountId}:");
+    }
+
+    private static String document(String version, String paths, String authorizers) {
+        boolean swagger = "2.0".equals(version);
+        return "{\"" + (swagger ? "swagger" : "openapi") + "\":\"" + version
+                + "\",\"info\":{\"title\":\"imported\",\"version\":\"1\"},\"paths\":{" + paths + "},"
+                + (swagger ? "\"securityDefinitions\":{" + authorizers + "}"
+                : "\"components\":{\"securitySchemes\":{" + authorizers + "}}") + "}";
+    }
+
+    private String path(String path, String method, String credentials) {
+        return """
+                "%s":{"%s":{"responses":{"200":{"description":"OK"}},
+                  "x-amazon-apigateway-integration":{"type":"aws_proxy","httpMethod":"POST",
+                    "credentials":"%s","uri":"%s"}}}
+                """.formatted(path, method, credentials, uri);
+    }
+
+    private String authorizer(String name, String type, String credentials) {
+        return """
+                "%s":{"type":"apiKey","name":"Authorization","in":"header",
+                  "x-amazon-apigateway-authorizer":{"type":"%s","authorizerCredentials":"%s",
+                    "identitySource":"method.request.header.Authorization","authorizerUri":"%s"}}
+                """.formatted(name, type, credentials, uri);
+    }
+
+    private String yamlPath(String method, String credentials) {
+        return """
+                openapi: 3.0.1
+                info:
+                  title: imported
+                  version: '1'
+                paths:
+                  /imported:
+                    %s:
+                      responses:
+                        '200':
+                          description: OK
+                      x-amazon-apigateway-integration:
+                        type: aws_proxy
+                        httpMethod: POST
+                        uri: '%s'
+                        credentials: '%s'
+                """.formatted(method, uri, credentials);
     }
 }

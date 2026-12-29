@@ -1,199 +1,114 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.AwsSdkErrors;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.iam.IamClient;
-import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.ssm.SsmClient;
-import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.sts.StsClient;
-import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 import software.amazon.awssdk.services.sts.model.AssumeRoleResponse;
 import software.amazon.awssdk.services.sts.model.Credentials;
-import software.amazon.awssdk.services.sts.model.StsException;
 
-import java.net.URI;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class AssumeRoleSourceIdentityChainingIntegrationTest {
-    private static final String ACCOUNT = "000000000000";
-    private static final String ALL = "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"sts:*\",\"Resource\":\"*\"}}";
-    private static final String TRUST = "{\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
-            + ACCOUNT + "\"},\"Action\":\"sts:*\"}}";
-    @TestHTTPResource("/")
-    URI endpoint;
+    private static final String ALL = IamTestPolicies.allow("\"sts:*\"", "*");
+    private static final String ORIGINAL = IamTestPolicies.equal("sts:SourceIdentity", "original");
+    private static final String BOTH_KEYS =
+            "{\"StringEquals\":{\"sts:SourceIdentity\":\"original\",\"aws:SourceIdentity\":\"original\"}}";
+
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
     @Inject
     IamService iam;
 
     @ParameterizedTest
-    @ValueSource(strings = {"direct", "absent", "trust-missing", "identity-missing", "trust-condition",
-            "identity-condition", "chain", "chain-changed", "chain-trust-missing", "chain-identity-missing",
-            "downstream-deny", "invalid-value", "wrong-token", "required-missing", "chain-same", "chain-both-keys"})
-    void signedIssuanceAndChainingPreserveSourceIdentity(String scenario) throws Exception {
-        String identity = "identity-missing".equals(scenario) ? ALL.replace("sts:*", "sts:AssumeRole") : ALL;
-        if ("identity-condition".equals(scenario)) {
-            identity = ALL.replace("\"Resource\":\"*\"", "\"Resource\":\"*\","
-                    + "\"Condition\":{\"StringEquals\":{\"sts:SourceIdentity\":\"original\"}}");
+    @CsvSource(nullValues = "-", value = {
+            // Scenario, the source identity asked for, and the status and code of the refusal.
+            "direct, original, -, -", "absent, -, -, -", "trust-condition, original, -, -",
+            "identity-condition, original, -, -", "downstream-deny, original, -, -",
+            "trust-missing, original, 403, AccessDenied", "identity-missing, original, 403, AccessDenied",
+            "required-missing, -, 403, AccessDenied", "invalid-value, bad value, 400, ValidationError"})
+    void signedIssuancePreservesSourceIdentity(String scenario, String source, Integer status, String code) {
+        StsClient user = account.userClient(StsClient.builder(), switch (scenario) {
+            case "identity-missing" -> IamTestPolicies.allow("\"sts:AssumeRole\"", "*");
+            case "identity-condition" -> IamTestPolicies.allowIf(ORIGINAL, "\"sts:*\"");
+            default -> ALL;
+        });
+        Role role = account.role(switch (scenario) {
+            case "trust-missing" -> trust("\"sts:AssumeRole\"");
+            case "trust-condition", "required-missing" -> IamTestPolicies.trustIf(ORIGINAL, account.id(), "\"sts:*\"");
+            default -> trust("\"sts:*\"");
+        }, reads(switch (scenario) {
+            case "absent" -> "{\"Null\":{\"aws:SourceIdentity\":\"true\"}}";
+            case "downstream-deny" -> IamTestPolicies.equal("aws:SourceIdentity", "other");
+            default -> IamTestPolicies.equal("aws:SourceIdentity", "original");
+        }));
+        if (status != null) {
+            AwsSdkErrors.assertAwsError(code, status, () -> assume(user, role, source));
+            return;
         }
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "source-id-", "assume", identity);
-             IamClient admin = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                     .build();
-             StsClient sts = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                     .credentialsProvider(StaticCredentialsProvider.create(
-                             AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build();
-             Resources resources = new Resources(admin)) {
-            String trust = "trust-missing".equals(scenario) ? TRUST.replace("sts:*", "sts:AssumeRole") : TRUST;
-            if ("trust-condition".equals(scenario) || "required-missing".equals(scenario)) {
-                trust = TRUST.replace("\"Action\":\"sts:*\"", "\"Action\":\"sts:*\","
-                        + "\"Condition\":{\"StringEquals\":{\"sts:SourceIdentity\":\"original\"}}");
-            }
-            Role first = resources.role(trust);
-            String source = ("absent".equals(scenario) || "required-missing".equals(scenario)) ? null : "invalid-value".equals(scenario) ? "bad value" : "original";
-            AssumeRoleRequest request = AssumeRoleRequest.builder().roleArn(first.arn()).roleSessionName("first")
-                    .sourceIdentity(source).build();
-            if (List.of("trust-missing", "identity-missing", "invalid-value", "required-missing").contains(scenario)) {
-                StsException error = assertThrows(StsException.class, () -> resources.issue(sts, request));
-                assertEquals("invalid-value".equals(scenario) ? 400 : 403, error.statusCode());
-                return;
-            }
-            AssumeRoleResponse issued = resources.issue(sts, request);
-            assertEquals(source, issued.sourceIdentity());
-            Credentials credentials = issued.credentials();
-            assertEquals(source, iam.findSourceIdentity(credentials.accessKeyId(), credentials.sessionToken()));
-            assertNull(iam.findSourceIdentity(credentials.accessKeyId(), "wrong"));
-            if (scenario.startsWith("chain") || "wrong-token".equals(scenario)) {
-                String secondTrust = "chain-trust-missing".equals(scenario)
-                        ? TRUST.replace("sts:*", "sts:AssumeRole") : TRUST;
-                if ("chain-both-keys".equals(scenario)) {
-                    secondTrust = TRUST.replace("\"Action\":\"sts:*\"", "\"Action\":\"sts:*\","
-                            + "\"Condition\":{\"StringEquals\":{\"sts:SourceIdentity\":\"original\","
-                            + "\"aws:SourceIdentity\":\"original\"}}");
-                }
-                Role second = resources.role(secondTrust);
-                resources.policy(first, "chain-identity-missing".equals(scenario)
-                        ? ALL.replace("sts:*", "sts:AssumeRole") : ALL);
-                try (StsClient chained = StsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                        .credentialsProvider(StaticCredentialsProvider.create(AwsSessionCredentials.create(
-                                credentials.accessKeyId(), credentials.secretAccessKey(), "wrong-token".equals(scenario)
-                                        ? "wrong" : credentials.sessionToken()))).build()) {
-                    AssumeRoleRequest next = AssumeRoleRequest.builder().roleArn(second.arn()).roleSessionName("second")
-                            .sourceIdentity("chain-changed".equals(scenario) ? "changed"
-                                    : "chain-same".equals(scenario) ? "original" : null).build();
-                    if (!List.of("chain", "chain-same", "chain-both-keys").contains(scenario)) {
-                        StsException refusal = assertThrows(StsException.class, () -> resources.issue(chained, next));
-                        assertEquals("chain-changed".equals(scenario) ? 400 : 403, refusal.statusCode());
-                        if ("chain-changed".equals(scenario)) {
-                            assertEquals("ValidationError", refusal.awsErrorDetails().errorCode());
-                        }
-                        return;
-                    }
-                    AssumeRoleResponse nextSession = resources.issue(chained, next);
-                    assertEquals("original", nextSession.sourceIdentity());
-                    credentials = nextSession.credentials();
-                    first = second;
-                }
-            }
-            String expected = "downstream-deny".equals(scenario) ? "other" : "original";
-            String condition = "absent".equals(scenario)
-                    ? "\"Null\":{\"aws:SourceIdentity\":\"true\"}"
-                    : "\"StringEquals\":{\"aws:SourceIdentity\":\"" + expected + "\"}";
-            resources.policy(first, "{\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"ssm:DescribeParameters\","
-                    + "\"Resource\":\"*\",\"Condition\":{" + condition + "}}}");
-            try (SsmClient ssm = SsmClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                    .credentialsProvider(StaticCredentialsProvider.create(AwsSessionCredentials.create(
-                            credentials.accessKeyId(), credentials.secretAccessKey(), credentials.sessionToken()))).build()) {
-                if ("downstream-deny".equals(scenario)) {
-                    assertEquals("AccessDeniedException", assertThrows(SsmException.class,
-                            () -> ssm.describeParameters()).awsErrorDetails().errorCode());
-                } else {
-                    assertDoesNotThrow(() -> ssm.describeParameters());
-                }
-            }
+        SsmClient session = account.client(SsmClient.builder(), issued(assume(user, role, source), source));
+        if ("downstream-deny".equals(scenario)) {
+            AwsSdkErrors.assertAwsError("AccessDeniedException", 400, session::describeParameters);
+        } else {
+            session.describeParameters();
         }
     }
 
-    private final class Resources implements AutoCloseable {
-        private final IamClient admin;
-        private final List<String> names = new ArrayList<>();
-        private final List<Credentials> sessions = new ArrayList<>();
-        private final List<String> policies = new ArrayList<>();
-
-        private Resources(IamClient admin) {
-            this.admin = admin;
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+            "chain, -, -, -", "chain-same, original, -, -", "chain-both-keys, -, -, -",
+            "chain-changed, changed, 400, ValidationError", "chain-trust-missing, -, 403, AccessDenied",
+            "chain-identity-missing, -, 403, AccessDenied", "wrong-token, -, 403, InvalidClientTokenId"})
+    void signedChainingPreservesSourceIdentity(String scenario, String asked, Integer status, String code) {
+        Role first = account.role(trust("\"sts:*\""), "chain-identity-missing".equals(scenario)
+                ? IamTestPolicies.allow("\"sts:AssumeRole\"", "*") : ALL);
+        Role second = account.role(switch (scenario) {
+            case "chain-trust-missing" -> trust("\"sts:AssumeRole\"");
+            case "chain-both-keys" -> IamTestPolicies.trustIf(BOTH_KEYS, account.id(), "\"sts:*\"");
+            default -> trust("\"sts:*\"");
+        }, reads(IamTestPolicies.equal("aws:SourceIdentity", "original")));
+        Credentials session = issued(
+                assume(account.userClient(StsClient.builder(), ALL), first, "original"), "original");
+        StsClient chained = account.client(StsClient.builder(), "wrong-token".equals(scenario)
+                ? session.toBuilder().sessionToken("wrong").build() : session);
+        if (status != null) {
+            AwsSdkErrors.assertAwsError(code, status, () -> assume(chained, second, asked));
+            return;
         }
+        account.client(SsmClient.builder(), issued(assume(chained, second, asked), "original")).describeParameters();
+    }
 
-        private Role role(String trust) {
-            String name = "source-id-" + UUID.randomUUID();
-            names.add(name);
-            return admin.createRole(b -> b.roleName(name).path("/source/identity/").assumeRolePolicyDocument(trust)).role();
-        }
+    private String trust(String actions) {
+        return IamTestPolicies.trust(account.id(), actions);
+    }
 
-        private void policy(Role role, String document) {
-            if (!policies.contains(role.roleName())) {
-                policies.add(role.roleName());
-            }
-            admin.putRolePolicy(b -> b.roleName(role.roleName()).policyName("source").policyDocument(document));
-        }
+    private static String reads(String condition) {
+        return IamTestPolicies.allowIf(condition, "\"ssm:DescribeParameters\"");
+    }
 
-        private AssumeRoleResponse issue(StsClient sts, AssumeRoleRequest request) {
-            AssumeRoleResponse response = sts.assumeRole(request);
-            sessions.add(response.credentials());
-            return response;
-        }
+    private static AssumeRoleResponse assume(StsClient caller, Role role, String source) {
+        return caller.assumeRole(request -> request.roleArn(role.arn()).roleSessionName("source")
+                .sourceIdentity(source));
+    }
 
-        @Override
-        public void close() {
-            List<Throwable> failures = new ArrayList<>();
-            for (Credentials session : sessions.reversed()) {
-                try {
-                    iam.unregisterSession(ACCOUNT, session.accessKeyId());
-                    assertTrue(iam.resolveCallerArns(session.accessKeyId()).isEmpty());
-                } catch (RuntimeException | AssertionError failure) {
-                    failures.add(failure);
-                }
-            }
-            for (String name : names.reversed()) {
-                if (policies.contains(name)) {
-                    try {
-                        admin.deleteRolePolicy(b -> b.roleName(name).policyName("source"));
-                    } catch (NoSuchEntityException expected) {
-                        // A rejected policy assignment has nothing to delete.
-                    } catch (RuntimeException | AssertionError failure) {
-                        failures.add(failure);
-                    }
-                }
-                try {
-                    admin.deleteRole(b -> b.roleName(name));
-                    assertTrue(iam.findRole(ACCOUNT, name).isEmpty());
-                } catch (NoSuchEntityException expected) {
-                    // The registered unique name might not have been created by a rejected request.
-                } catch (RuntimeException | AssertionError failure) {
-                    failures.add(failure);
-                }
-            }
-            if (!failures.isEmpty()) {
-                AssertionError failure = new AssertionError("Source identity fixture cleanup failed");
-                failures.forEach(failure::addSuppressed);
-                throw failure;
-            }
-        }
+    /** The credentials in {@code response}, whose session has {@code source}. */
+    private Credentials issued(AssumeRoleResponse response, String source) {
+        assertEquals(source, response.sourceIdentity());
+        Credentials credentials = response.credentials();
+        assertEquals(source, iam.findSourceIdentity(credentials.accessKeyId(), credentials.sessionToken()));
+        assertNull(iam.findSourceIdentity(credentials.accessKeyId(), "wrong"));
+        return credentials;
     }
 }

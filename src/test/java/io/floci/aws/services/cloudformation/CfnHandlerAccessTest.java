@@ -19,6 +19,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.RedshiftStoredResourceArns;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.WafV2StoredResourceArns;
+import io.floci.aws.testing.CfnStackWaits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1050,8 +1051,7 @@ class CfnHandlerAccessTest {
         for (String action : List.of(creates, tags)) {
             String ofRed = deny.formatted(action, "StringEquals", "red");
             AwsException refused = assertRefused(() -> create(ofRed, resource, red, Set.of()));
-            assertTrue(refused.getMessage().contains("is not authorized to perform: " + action),
-                    refused.getMessage());
+            assertTrue(refused.getMessage().contains(CfnStackWaits.refusalOf(action)), refused.getMessage());
             assertDoesNotThrow(() -> create(ofRed, resource, blue, Set.of()));
             assertDoesNotThrow(() -> create(ofRed, resource, untagged, Set.of("team")));
         }
@@ -1260,6 +1260,130 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(catalog + "," + on("Allow", action, own + "database/shop-*"), type, unnamed));
         assertRefused(() -> create(all + on("Deny", action, own + "database/*"), type, unnamed));
         assertDoesNotThrow(() -> create(all + on("Deny", action, own + "database/shop"), type, unnamed));
+    }
+
+    /**
+     * Once the stack has generated the name, the request is on the ARN with that name: also where the action takes one
+     * type alone, where what the resource is in has a default or is named another way, and where no property has it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            SQS::Queue | sqs:CreateQueue | {} | sqs:us-east-1:000000000000: |
+            SQS::Queue | sqs:CreateQueue | {"QueueName": " "} | sqs:us-east-1:000000000000: |
+            Kinesis::Stream | kinesis:CreateStream | {} | kinesis:us-east-1:000000000000:stream/ |
+            S3::Bucket | s3:CreateBucket | {} | s3::: |
+            SecretsManager::Secret | secretsmanager:CreateSecret | {} \
+            | secretsmanager:us-east-1:000000000000:secret: | -*
+            Events::Rule | events:PutRule | {"ScheduleExpression": "rate(1 day)"} \
+            | events:us-east-1:000000000000:rule/ |
+            Events::Rule | events:PutRule | {"EventBusName": "orders"} | events:us-east-1:000000000000:rule/orders/ |
+            Scheduler::Schedule | scheduler:CreateSchedule | {"GroupName": "orders"} \
+            | scheduler:us-east-1:000000000000:schedule/orders/ |
+            ECS::Cluster | ecs:CreateCluster | {} | ecs:us-east-1:000000000000:cluster/ |
+            ECS::Service | ecs:CreateService | {"Cluster": "orders"} | ecs:us-east-1:000000000000:service/orders/ |
+            Glue::Database | glue:CreateDatabase | {"DatabaseInput": {}} \
+            | glue:us-east-1:000000000000:database/ |
+            RDS::DBCluster | rds:RestoreDBClusterFromSnapshot | {"SnapshotIdentifier": "s"} \
+            | rds:us-east-1:000000000000:cluster: |
+            ElasticBeanstalk::ApplicationVersion | elasticbeanstalk:CreateApplicationVersion \
+            | {"ApplicationName": "shop"} | elasticbeanstalk:us-east-1:000000000000:applicationversion/shop/ |
+            ElasticLoadBalancingV2::TargetGroup | elasticloadbalancing:CreateTargetGroup | {} \
+            | elasticloadbalancing:us-east-1:000000000000:targetgroup/ | /*
+            S3Vectors::Index | s3vectors:CreateIndex | {"VectorBucketName": "shop"} \
+            | s3vectors:us-east-1:000000000000:bucket/shop/index/ |
+            Lambda::Function | lambda:CreateFunction | {} | lambda:us-east-1:000000000000:function: |
+            """)
+    void aCreateIsCheckedUnderTheNameTheStackGenerates(String type, String action, String properties, String prefix,
+                                                       String minted) {
+        String resource = "AWS::" + type;
+        String made = "arn:aws:" + prefix;
+        String end = minted == null ? "" : minted;
+        String beside = Stream.of("arn:aws:glue:*:*:catalog", "arn:aws:rds:*:*:snapshot:*",
+                "arn:aws:rds:*:*:cluster-snapshot:*", "arn:aws:elasticbeanstalk:*:*:application/*")
+                .map(named -> on("Allow", action, named) + ",").collect(Collectors.joining());
+        String other = beside + on("Allow", action, made + "other-*");
+
+        assertDoesNotThrow(() -> create(other, resource, properties));
+        AwsException refused = assertRefused(() -> createNamed(other, resource, properties, "stack-one"));
+        assertTrue(refused.getMessage().contains(CfnStackWaits.refusalOf(action) + " on resource: " + made
+                + "stack-one"), refused.getMessage());
+        assertDoesNotThrow(() -> createNamed(beside + on("Allow", action, made + "stack-one" + end), resource,
+                properties, "stack-one"));
+        assertRefused(() -> createNamed(statement("Allow", action) + "," + on("Deny", action, made + "stack-*"),
+                resource, properties, "stack-one"));
+    }
+
+    /** What the template leaves to its service's default is that, beside the name the stack generates. */
+    @ParameterizedTest
+    @CsvSource({"scheduler, Scheduler::Schedule, CreateSchedule, schedule-group/default, schedule/default/",
+        "ecs, ECS::Service, CreateService, cluster/default, service/default/"})
+    void aGeneratedNameIsInTheDefaultOfTheService(String service, String type, String operation, String standard,
+                                                  String made) {
+        String own = "arn:aws:" + service + ":us-east-1:" + CfnResourceAccesses.ACCOUNT + ":";
+        String action = service + ":" + operation;
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.namespace()).thenReturn(service);
+        when(stored.findDefault(standard.split("/")[0], REGION)).thenReturn(Optional.of(own + standard));
+
+        assertDoesNotThrow(() -> createNamed(on("Allow", action, own + made + "stack-*"), type, stored));
+        AwsException refused = assertRefused(() -> createNamed(on("Allow", action, own + made + "other-*"), type,
+                stored));
+        assertTrue(refused.getMessage().contains(" on resource: " + own + made + "stack-one"), refused.getMessage());
+    }
+
+    private static void createNamed(String statements, String type, StoredResourceArns stored) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements), stored)).requireCreate("AWS::" + type,
+                JacksonConfig.jsonMapper().createObjectNode(), UnaryOperator.identity(), null, REGION, "stack-one");
+    }
+
+    /** A load balancer of any kind is named by what its template would name it by; the classic kind is another type. */
+    @Test
+    void aLoadBalancerIsCheckedUnderTheNameTheStackGeneratesAsUnderItsOwn() {
+        String action = "elasticloadbalancing:CreateLoadBalancer";
+        String type = "AWS::ElasticLoadBalancingV2::LoadBalancer";
+        String made = "arn:aws:elasticloadbalancing:us-east-1:" + CfnResourceAccesses.ACCOUNT + ":loadbalancer/";
+        for (String kind : new String[] {"application app", "network net", "gateway gwy"}) {
+            String properties = "{\"Type\": \"" + kind.split(" ")[0] + "\"}";
+            String prefix = made + kind.split(" ")[1] + "/";
+            assertDoesNotThrow(() -> createNamed(on("Allow", action, prefix + "stack-*"), type, properties,
+                    "stack-one"), kind);
+            AwsException refused = assertRefused(() -> createNamed(on("Allow", action, prefix + "other-*"), type,
+                    properties, "stack-one"));
+            assertTrue(refused.getMessage().contains("/stack-one"), refused.getMessage());
+        }
+    }
+
+    /** What the stack generates is the name of the resource, and not of what it is in or refers to. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            EC2::SecurityGroup | ec2:CreateSecurityGroup | {} | arn:aws:ec2:*:*:vpc/vpc-*, arn:aws:ec2:*:*:security-group/*
+            Athena::NamedQuery | athena:CreateNamedQuery | {} | arn:aws:athena:*:*:workgroup/primary
+            Config::ConfigRule | config:PutConfigRule | {} | arn:aws:config:*:*:config-rule/config-rule-*
+            SQS::Queue | sqs:CreateQueue | {"QueueName": "orders"} | arn:aws:sqs:*:*:orders
+            """)
+    void aGeneratedNameIsNotThatOfWhatTheTemplateLeavesToADefaultOrNames(String type, String action,
+                                                                         String properties, String allowed) {
+        String statements = Stream.of(allowed.split(", ")).map(resource -> on("Allow", action, resource))
+                .collect(Collectors.joining(","));
+
+        assertDoesNotThrow(() -> createNamed(statements, "AWS::" + type, properties, "stack-one"));
+    }
+
+    /** What a bucket gets beside its create, and its tags, is asked for on the bucket that is made. */
+    @Test
+    void whatACreateDoesBesideIsCheckedUnderTheGeneratedNameToo() {
+        String made = "arn:aws:s3:::";
+        String create = statement("Allow", "s3:CreateBucket") + ",";
+        String shared = "{\"CorsConfiguration\": {\"CorsRules\": []}}";
+        String tagged = "{\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+
+        for (String[] beside : new String[][] {{"s3:PutBucketCORS", shared},
+                {"s3:PutBucketTagging", tagged}}) {
+            String other = create + on("Allow", beside[0], made + "other-*");
+            String own = create + on("Allow", beside[0], made + "stack-*");
+            assertDoesNotThrow(() -> createNamed(own, "AWS::S3::Bucket", beside[1], "stack-one"), beside[0]);
+            assertRefused(() -> createNamed(other, "AWS::S3::Bucket", beside[1], "stack-one"));
+        }
     }
 
     /**
@@ -1783,7 +1907,7 @@ class CfnHandlerAccessTest {
     void aChangedPropertyNeedsAnActionThatWritesIt(String type, String property, String needed, String other) {
         assertDoesNotThrow(() -> write(needed, type, Grant.GIVE, property));
         AwsException refused = assertRefused(() -> write(other, type, Grant.GIVE, property));
-        assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+        assertTrue(refused.getMessage().contains(CfnStackWaits.spelled(needed)), refused.getMessage());
         assertDoesNotThrow(() -> write(other, type, Grant.GIVE, "NamedInNoTable"));
         assertRefused(() -> write(other, type, Grant.GIVE, "NamedInNoTable", property));
     }
@@ -2508,6 +2632,11 @@ class CfnHandlerAccessTest {
     private static void create(String statements, String type, String properties, Set<String> stackTagKeys) {
         new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).requireCreate(type,
                 JacksonConfig.jsonMapper().readTree(properties), UnaryOperator.identity(), stackTagKeys, REGION);
+    }
+
+    private static void createNamed(String statements, String type, String properties, String name) {
+        new CfnHandlerAccess(CfnResourceAccesses.enforcing(policy(statements))).requireCreate(type,
+                JacksonConfig.jsonMapper().readTree(properties), UnaryOperator.identity(), null, REGION, name);
     }
 
     private static void change(String statements, Work work) {

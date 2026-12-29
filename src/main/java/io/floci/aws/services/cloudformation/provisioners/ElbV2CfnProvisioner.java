@@ -1449,7 +1449,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && !prior.isBlank()) {
             return prior;
         }
-        return generateElbName(ctx.stackName(), logicalId);
+        return ctx.requireNamed(generateElbName(ctx.stackName(), logicalId));
     }
 
     /** ELBv2 names: at most 32 characters of {@code [A-Za-z0-9-]}, no leading or trailing hyphen. */

@@ -37,6 +37,7 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -107,7 +108,7 @@ class CfnUndeletedCreateTest {
         assertEquals(Set.of("Kept-1", "Added-2"), queues);
         StackResource added = resource("Added");
         assertEquals("DELETE_FAILED", added.getStatus());
-        assertTrue(added.getStatusReason().contains(mayDelete ? "Not now" : "sqs:DeleteQueue"),
+        assertTrue(added.getStatusReason().contains(mayDelete ? "Not now" : refusalOf("sqs:DeleteQueue")),
                 added.getStatusReason());
         assertEquals(List.of(added.getStatusReason()), service.describeStackEvents(STACK, REGION).stream()
                 .filter(event -> "DELETE_FAILED".equals(event.getResourceStatus())

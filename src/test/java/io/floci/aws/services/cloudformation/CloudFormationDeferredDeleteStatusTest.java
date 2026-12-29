@@ -36,6 +36,7 @@ class CloudFormationDeferredDeleteStatusTest {
 
     private static final String NAME = "deferred-delete";
     private static final String REGION = "us-east-1";
+    private static final String DELETER_ROLE = "arn:aws:iam::000000000000:role/deleter";
     private static final String TEMPLATE = """
             {
               "Conditions": {
@@ -101,6 +102,20 @@ class CloudFormationDeferredDeleteStatusTest {
         delete.get(10, TimeUnit.SECONDS);
         assertEquals("DELETE_COMPLETE", service.reportedStackStatus(stack));
         assertNull(stack.getStatusReason());
+    }
+
+    // Catches: a delete accepted while the stack's execution runs giving the stack its role at once, so the rest of the
+    // execution, its cleanup and its rollback act as the deleter.
+    @Test
+    void deleteAcceptedWhileTheCreateRunsTakesItsRoleOnlyOnceItBegins() throws Exception {
+        Future<?> delete = service.deleteStackWithRole(NAME, List.of(), REGION, DELETER_ROLE, "delete-token");
+        assertNull(stack.getRoleArn());
+        release.countDown();
+        create.get(10, TimeUnit.SECONDS);
+        delete.get(10, TimeUnit.SECONDS);
+        assertAll(
+                () -> assertEquals("DELETE_COMPLETE", service.reportedStackStatus(stack)),
+                () -> assertEquals(DELETER_ROLE, stack.getRoleArn()));
     }
 
     private void assertDescribeReportsDeleteWithoutPreviousReason() {

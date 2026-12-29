@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -134,7 +135,7 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
         cfn("DeleteStack", caller).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + SET));
+        assertThat(stackEvents(), containsString(refusalOf(SET)));
         assertThat(stackEvents(), containsString(theirTopic));
         assertEquals(ownerOnly, policy(theirs, theirTopic));
         assertThat(policy(own, ownTopic), containsString("first"));
@@ -181,7 +182,7 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
                 + CfnStackWaits.failingResourceAfter("Resource") + "}}";
         deploy("UpdateStack", caller, failing, "UPDATE_ROLLBACK_FAILED");
 
-        assertThat(stackEvents(), containsString("is not authorized to perform: " + SET));
+        assertThat(stackEvents(), containsString(refusalOf(SET)));
         assertThat(policy(theirs, theirTopic), containsString("second"));
     }
 
@@ -212,7 +213,7 @@ class CloudFormationTopicPolicyOfAnotherAccountIntegrationTest extends CloudForm
 
     private void assertRefused(String topic) {
         String reason = CfnStackWaits.failedResourceReason(stack, root.get("Authorization"));
-        assertThat(reason, containsString("is not authorized to perform: " + SET));
+        assertThat(reason, containsString(refusalOf(SET)));
         assertThat(reason, containsString(topic));
     }
 

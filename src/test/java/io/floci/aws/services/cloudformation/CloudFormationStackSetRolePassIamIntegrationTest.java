@@ -69,6 +69,9 @@ class CloudFormationStackSetRolePassIamIntegrationTest {
         assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
         CfnStackWaits.deleteStack(root, name);
 
+        EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/", "first", """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole",
+                  "Principal": {"Service": "cloudformation.amazonaws.com"}}]}""", policyOf(STACKS));
         allow(STACKS + "," + pass(FIRST));
         caller.createStack(request -> request.stackName(name).templateBody(template(FIRST)));
         CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");

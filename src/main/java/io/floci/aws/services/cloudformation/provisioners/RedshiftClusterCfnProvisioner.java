@@ -687,8 +687,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
         String id;
         if (createOnlyChanged && (explicitName == null || explicitName.equals(ctx.priorPhysicalId()))) {
-            String base = explicitName != null && !explicitName.isBlank() ? explicitName : r.getLogicalId();
-            id = replacementId(base, METADATA_NAME_MAX_LENGTH, false);
+            id = explicitName != null && !explicitName.isBlank()
+                    ? replacementId(explicitName, METADATA_NAME_MAX_LENGTH, false)
+                    : ctx.requireNamed(replacementId(r.getLogicalId(), METADATA_NAME_MAX_LENGTH, false));
         } else {
             id = ctx.stablePhysicalName(explicitName, r.getLogicalId(), METADATA_NAME_MAX_LENGTH, false);
         }

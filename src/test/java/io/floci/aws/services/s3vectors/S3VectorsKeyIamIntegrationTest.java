@@ -1,21 +1,16 @@
 package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.testing.AwsSdkErrors;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import io.restassured.RestAssured;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3vectors.S3VectorsClient;
 import software.amazon.awssdk.services.s3vectors.model.EncryptionConfiguration;
@@ -26,12 +21,10 @@ import software.amazon.awssdk.services.s3vectors.model.VectorBucketSummary;
 import software.amazon.awssdk.services.s3vectors.model.VectorData;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
-import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
+import static io.floci.aws.testing.KeyCaller.unless;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -47,7 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class S3VectorsKeyIamIntegrationTest {
 
-    private static final Region REGION = Region.US_EAST_1;
     private static final String REQUEST_ID = " \\(kms_request_id=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\)";
     private static final String NOT_INDEXABLE = "Insufficient access to perform asynchronous indexing. ";
 
@@ -90,46 +82,34 @@ class S3VectorsKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller user = new KeyCaller("s3vectors:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(790000000000L, 799999999999L));
-    private final String user = uniqueName("vectors-");
     private S3VectorsClient root;
     private S3VectorsClient caller;
     private KmsClient kms;
 
     @BeforeEach
     void open() {
-        root = AwsTestClients.create(S3VectorsClient.builder(), account, REGION);
-        kms = AwsTestClients.create(KmsClient.builder(), account, REGION);
-        EnforcementFixtures.UserCredentials credentials =
-                EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user);
-        caller = AwsTestClients.create(S3VectorsClient.builder(), credentials.accessKeyId(),
-                credentials.secretAccessKey(), REGION);
-    }
-
-    @AfterEach
-    void close() {
-        root.close();
-        caller.close();
-        kms.close();
+        root = user.admin(S3VectorsClient.builder());
+        kms = user.admin(KmsClient.builder());
+        caller = user.client(S3VectorsClient.builder());
     }
 
     // Catches: a vector bucket made under a key its creator may not encrypt with, one that asks for the permission
     // with another kms:ViaService or encryption context than the guide's key policy, or one a refused request leaves.
     @Test
     void aVectorBucketUnderAKeyNeedsTheRightToEncryptWithIt() {
-        String key = key(maintained("bucket/*"));
-        allow(statement("Allow", "kms:Decrypt", key));
+        String key = maintainedKey();
+        user.allow(statement("Allow", "kms:Decrypt", key));
         assertRefused(() -> bucket(caller, key), "kms:GenerateDataKey");
         String all = statement("Allow", "kms:GenerateDataKey", key);
-        allow(all, unlessThrough("s3vectors.us-west-2.amazonaws.com"));
+        user.allow(all, unless("kms:ViaService", "s3vectors.us-west-2.amazonaws.com"));
         assertRefused(() -> bucket(caller, key), "kms:GenerateDataKey");
-        allow(asTheGuide("aws:s3:arn", "kms:GenerateDataKey"));
+        user.allow(asTheGuide("aws:s3:arn", "kms:GenerateDataKey"));
         assertRefused(() -> bucket(caller, key), "kms:GenerateDataKey");
         assertEquals(List.of(), buckets());
 
-        allow(asTheGuide("aws:s3vectors:arn", "kms:GenerateDataKey"));
+        user.allow(asTheGuide("aws:s3vectors:arn", "kms:GenerateDataKey"));
         bucket(caller, key);
         assertEquals(List.of("vectors"), buckets());
     }
@@ -137,15 +117,15 @@ class S3VectorsKeyIamIntegrationTest {
     // Catches: a permission of AWS's create handler not asked for on the key an index names.
     @Test
     void anIndexThatNamesItsKeyNeedsTheRightToEncryptAndDecryptWithIt() {
-        String key = key(maintained("bucket/*"));
+        String key = maintainedKey();
         bucket(root, null);
-        allow(statement("Allow", "kms:GenerateDataKey", key));
+        user.allow(statement("Allow", "kms:GenerateDataKey", key));
         assertRefused(() -> index(caller, encryption(key)), "kms:Decrypt");
-        allow(statement("Allow", "kms:Decrypt", key));
+        user.allow(statement("Allow", "kms:Decrypt", key));
         assertRefused(() -> index(caller, encryption(key)), "kms:GenerateDataKey");
         assertEquals(List.of(), indexes());
 
-        allow(asTheGuide("aws:s3vectors:resource-id", "kms:GenerateDataKey", "kms:Decrypt"));
+        user.allow(asTheGuide("aws:s3vectors:resource-id", "kms:GenerateDataKey", "kms:Decrypt"));
         index(caller, encryption(key));
         assertEquals(List.of("index"), indexes());
     }
@@ -154,21 +134,21 @@ class S3VectorsKeyIamIntegrationTest {
     // or a permission asked of the caller for the latter.
     @Test
     void theServicePrincipalNeedsTheKeyOfAnIndex() {
-        String key = key();
+        String key = user.key();
         bucket(root, key);
-        allow();
+        user.allow();
         assertRefused(() -> index(caller, null), NOT_INDEXABLE);
         assertRefused(() -> index(root, encryption(key)), NOT_INDEXABLE);
-        policyOfKey(key, maintained("bucket/another*"));
+        user.setKeyPolicy(key, maintained("bucket/another*"));
         assertRefused(() -> index(caller, null), NOT_INDEXABLE);
-        policyOfKey(key, maintained("bucket/*").replace(account + "\"}", "111122223333\"}"));
+        user.setKeyPolicy(key, maintained("bucket/*").replace(user.account() + "\"}", "111122223333\"}"));
         assertRefused(() -> index(caller, null), NOT_INDEXABLE);
-        policyOfKey(key, maintained("bucket/*").replace("aws:s3vectors:arn", "aws:s3:arn")
+        user.setKeyPolicy(key, maintained("bucket/*").replace("aws:s3vectors:arn", "aws:s3:arn")
                 .replace("aws:s3vectors:resource-id", "aws:s3:id"));
         assertRefused(() -> index(caller, null), NOT_INDEXABLE);
         assertEquals(List.of(), indexes());
 
-        policyOfKey(key, maintained("bucket/*"));
+        user.setKeyPolicy(key, maintained("bucket/*"));
         index(caller, null);
         assertEquals(key, root.getIndex(request -> request.vectorBucketName("vectors").indexName("index")).index()
                 .encryptionConfiguration().kmsKeyArn());
@@ -179,17 +159,15 @@ class S3VectorsKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void anOperationOnVectorsNeedsTheRightToDecryptWithTheKeyOfTheIndex(OnVectors operation) {
-        String key = key(maintained("bucket/*"));
+        String key = maintainedKey();
         storeOneVector(key);
-        allow(statement("Allow", "kms:GenerateDataKey", key));
+        user.allow(statement("Allow", "kms:GenerateDataKey", key));
         assertRefused(() -> operation.send(caller), "kms:Decrypt");
-        allow("""
-                {"Effect":"Allow","Action":"kms:Decrypt","Resource":"*","Condition":{
-                 "StringLike":{"kms:EncryptionContext:aws:s3vectors:arn":"*"}}}""");
+        user.allow(onlyWith("kms:Decrypt", "kms:EncryptionContext:aws:s3vectors:arn", "*"));
         assertRefused(() -> operation.send(caller), "kms:Decrypt");
         assertEquals(List.of("east"), vectors());
 
-        allow(asTheGuide("aws:s3vectors:arn", "kms:Decrypt"));
+        user.allow(asTheGuide("aws:s3vectors:arn", "kms:Decrypt"));
         operation.send(caller);
         assertEquals(switch (operation) {
             case PUT -> List.of("east", "north");
@@ -203,9 +181,9 @@ class S3VectorsKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aKeyThatIsNotEnabledRefusesAnOperationOnVectors(OnVectors operation) {
-        String key = key(maintained("bucket/*"));
+        String key = maintainedKey();
         storeOneVector(key);
-        allow(statement("Allow", "kms:Decrypt", key));
+        user.allow(statement("Allow", "kms:Decrypt", key));
         kms.disableKey(request -> request.keyId(key));
         assertUnusable(operation, "KmsDisabledException", key + " is disabled.");
         kms.scheduleKeyDeletion(request -> request.keyId(key).pendingWindowInDays(7));
@@ -220,8 +198,8 @@ class S3VectorsKeyIamIntegrationTest {
     // bucket with a key.
     @Test
     void s3sOwnEncryptionNeedsNoKey() {
-        allow();
-        bucket(root, key(maintained("bucket/*")));
+        user.allow();
+        bucket(root, maintainedKey());
         index(caller, EncryptionConfiguration.builder().sseType("AES256").build());
         for (OnVectors operation : OnVectors.values()) {
             operation.send(caller);
@@ -283,19 +261,11 @@ class S3VectorsKeyIamIntegrationTest {
                 .map(ListOutputVector::key).toList();
     }
 
-    /** A new key of the account, whose policy has {@code statements} beside the account's own. */
-    private String key(String... statements) {
-        String key = kms.createKey().keyMetadata().arn();
-        policyOfKey(key, statements);
+    /** A new key that S3 Vectors may use itself for the account's vector buckets. */
+    private String maintainedKey() {
+        String key = user.key();
+        user.setKeyPolicy(key, maintained("bucket/*"));
         return key;
-    }
-
-    private void policyOfKey(String key, String... statements) {
-        String own = """
-                {"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"}"""
-                .formatted(account);
-        kms.putKeyPolicy(request -> request.keyId(key).policyName("default").policy(policyOf(
-                statements.length == 0 ? own : own + "," + String.join(",", statements))));
     }
 
     /** The statement of the guide's key policy for S3 Vectors itself, for the {@code sources} of the account. */
@@ -305,7 +275,7 @@ class S3VectorsKeyIamIntegrationTest {
                  "Resource":"*","Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:s3vectors:us-east-1:%s:%s"},
                  "ForAnyValue:StringEquals":{"kms:EncryptionContextKeys":[
                   "aws:s3vectors:arn","aws:s3vectors:resource-id"]},
-                 "StringEquals":{"aws:SourceAccount":"%s"}}}""".formatted(account, sources, account);
+                 "StringEquals":{"aws:SourceAccount":"%s"}}}""".formatted(user.account(), sources, user.account());
     }
 
     /** What the statement of the guide's key policy for an application allows, for one {@code context} key. */
@@ -315,18 +285,5 @@ class S3VectorsKeyIamIntegrationTest {
                  "StringEquals":{"kms:ViaService":"s3vectors.us-east-1.amazonaws.com"},
                  "ForAnyValue:StringEquals":{"kms:EncryptionContextKeys":["%s"]}}}""".formatted(
                 String.join("\",\"", actions), context);
-    }
-
-    private static String unlessThrough(String service) {
-        return """
-                {"Effect":"Deny","Action":"kms:*","Resource":"*",
-                 "Condition":{"StringNotEquals":{"kms:ViaService":"%s"}}}""".formatted(service);
-    }
-
-    /** Gives the calling user S3 Vectors' own permissions and {@code statements}, replacing what it had. */
-    private void allow(String... statements) {
-        String own = statement("Allow", "s3vectors:*", "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "vectors",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
     }
 }

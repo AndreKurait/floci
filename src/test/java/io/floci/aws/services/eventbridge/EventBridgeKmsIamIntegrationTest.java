@@ -1,30 +1,21 @@
 package io.floci.aws.services.eventbridge;
 
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.KmsKeyFixtures;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.ServiceKeyTestSupport;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 import software.amazon.awssdk.services.kms.KmsClient;
 
-import java.net.URI;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,79 +28,64 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
-class EventBridgeKmsIamIntegrationTest {
+class EventBridgeKmsIamIntegrationTest extends ServiceKeyTestSupport<EventBridgeClient> {
 
     private static final String RULE = "orders-rule";
     private static final String PATTERN = "{\"source\":[\"kms.test\"]}";
-    private static final String TARGET_ARN = "arn:aws:sqs:us-east-1:000000000000:kms-iam-target";
-    private static final String ALLOW_ALL = "{\"Effect\":\"Allow\",\"Action\":[\"events:*\",\"kms:*\"],"
-            + "\"Resource\":\"*\"}";
-    private static final String ALLOWED = "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + "]}";
-    private static final String EVENTS_ONLY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-            + "\"Action\":\"events:*\",\"Resource\":\"*\"}]}";
 
-    /** The account holding the key of the cross-account assertions. */
-    private static final String OWNER = "000000004814";
+    private final String targetArn = "arn:aws:sqs:us-east-1:" + account.id() + ":kms-iam-target";
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @TestHTTPResource("/")
-    URI endpoint;
-
-    @Inject
-    IamService iam;
+    EventBridgeKmsIamIntegrationTest() {
+        super(EventBridgeClient::builder, "events:*");
+    }
 
     @Test
-    void aDecryptDenyOnTheKeyRefusesTheRuleOperationsTheGuideLists() throws Exception {
+    void aDecryptDenyOnTheKeyRefusesTheRuleOperationsTheGuideLists() {
         String key = key();
         String bus = bus(key);
         asUser(denied("kms:Decrypt", key), events -> assertRefused(ruleOperations(events, bus)));
-        asUser(ALLOWED, events -> assertAll(ruleOperations(events, bus)));
+        asUser(everything(), events -> assertAll(ruleOperations(events, bus)));
     }
 
     @Test
-    void aCallerAllowedEventsAloneIsRefusedOnACustomerManagedKey() throws Exception {
+    void aCallerAllowedEventsAloneIsRefusedOnACustomerManagedKey() {
         String bus = bus(key());
-        asUser(EVENTS_ONLY, events -> assertRefused(ruleOperations(events, bus)));
+        asUser(service(), events -> assertRefused(ruleOperations(events, bus)));
     }
 
     @Test
-    void anAllowOnTheKeyLetsTheCallerUseTheRuleOperations() throws Exception {
+    void anAllowOnTheKeyLetsTheCallerUseTheRuleOperations() {
         String key = key();
         String bus = bus(key);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"events:*\","
-                + "\"Resource\":\"*\"},{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key
-                + "\"}]}";
-        asUser(policy, events -> assertAll(ruleOperations(events, bus)));
+        asUser(service(allowed("kms:Decrypt", key)), events -> assertAll(ruleOperations(events, bus)));
     }
 
     @Test
-    void aBusNamedByItsArnIsCheckedOnItsKey() throws Exception {
+    void aBusNamedByItsArnIsCheckedOnItsKey() {
         String key = key();
         String arn = arn(bus(key));
         asUser(denied("kms:Decrypt", key), events -> assertRefused(ruleOperations(events, arn)));
-        asUser(ALLOWED, events -> assertAll(ruleOperations(events, arn)));
+        asUser(everything(), events -> assertAll(ruleOperations(events, arn)));
     }
 
     /** The key a bus names by an alias is the one the alias points at when the operation runs. */
     @Test
-    void aBusNamedByAnAliasIsCheckedOnTheKeyItResolvesTo() throws Exception {
+    void aBusNamedByAnAliasIsCheckedOnTheKeyItResolvesTo() {
         String first = key();
         String second = key();
         String alias = "alias/events-kms-" + UUID.randomUUID();
-        kms(kms -> kms.createAlias(r -> r.aliasName(alias).targetKeyId(first)));
+        kms.createAlias(r -> r.aliasName(alias).targetKeyId(first));
         String bus = bus(alias);
         asUser(denied("kms:Decrypt", first), events -> assertRefused(ruleOperations(events, bus)));
 
-        kms(kms -> kms.updateAlias(r -> r.aliasName(alias).targetKeyId(second)));
+        kms.updateAlias(r -> r.aliasName(alias).targetKeyId(second));
 
         asUser(denied("kms:Decrypt", first), events -> assertAll(ruleOperations(events, bus)));
         asUser(denied("kms:Decrypt", second), events -> assertRefused(ruleOperations(events, bus)));
     }
 
     @Test
-    void aBusWithoutACustomerManagedKeyAndTheDefaultBusNeedNoKmsPermission() throws Exception {
+    void aBusWithoutACustomerManagedKeyAndTheDefaultBusNeedNoKmsPermission() {
         String plain = bus(null);
         String rule = name("default-rule");
         asUser(denied("kms:*", "*"), events -> {
@@ -125,7 +101,7 @@ class EventBridgeKmsIamIntegrationTest {
      * operations that need one ("These actions include") names none of these.
      */
     @Test
-    void theOperationsTheGuideDoesNotListAreNotChecked() throws Exception {
+    void theOperationsTheGuideDoesNotListAreNotChecked() {
         String key = key();
         String bus = bus(key);
         asUser(denied("kms:*", key), events -> {
@@ -139,28 +115,26 @@ class EventBridgeKmsIamIntegrationTest {
 
     /** The requests are made via EventBridge, the value of kms:ViaService the guide gives for a bus's key. */
     @Test
-    void theRequestsAreMadeViaEvents() throws Exception {
+    void theRequestsAreMadeViaEvents() {
         String key = key();
         String bus = bus(key);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"events:*\","
-                + "\"Resource\":\"*\"},{\"Effect\":\"Allow\",\"Action\":\"kms:*\",\"Resource\":\"" + key + "\","
-                + "\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"%s\"}}}]}";
-        asUser(policy.formatted("events.us-east-1.amazonaws.com"), events -> assertAll(ruleOperations(events, bus)));
-        asUser(policy.formatted("sqs.us-east-1.amazonaws.com"), events -> assertRefused(ruleOperations(events, bus)));
+        asUser(service(allowed("kms:*", key, equal("kms:ViaService", "events.us-east-1.amazonaws.com"))),
+                events -> assertAll(ruleOperations(events, bus)));
+        asUser(service(allowed("kms:*", key, equal("kms:ViaService", "sqs.us-east-1.amazonaws.com"))),
+                events -> assertRefused(ruleOperations(events, bus)));
     }
 
     /** The requests carry the bus's ARN as the encryption context, which the key policy conditions on. */
     @Test
-    void theRequestsCarryTheBusArnAsTheEncryptionContext() throws Exception {
+    void theRequestsCarryTheBusArnAsTheEncryptionContext() {
         String key = key();
         String bus = bus(key);
         String arn = arn(bus);
-        String condition = "\"Condition\":{\"StringEquals\":{\"kms:EncryptionContext:aws:events:event-bus:arn\":\"%s\"}}";
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"events:*\","
-                + "\"Resource\":\"*\"},{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key + "\","
-                + condition + "}]}";
-        asUser(policy.formatted(arn), events -> assertAll(ruleOperations(events, bus)));
-        asUser(policy.formatted(arn + "-other"), events -> assertRefused(ruleOperations(events, bus)));
+        String context = "kms:EncryptionContext:aws:events:event-bus:arn";
+        asUser(service(allowed("kms:Decrypt", key, equal(context, arn))),
+                events -> assertAll(ruleOperations(events, bus)));
+        asUser(service(allowed("kms:Decrypt", key, equal(context, arn + "-other"))),
+                events -> assertRefused(ruleOperations(events, bus)));
     }
 
     /**
@@ -168,31 +142,27 @@ class EventBridgeKmsIamIntegrationTest {
      * allow it.
      */
     @Test
-    void anotherAccountsKeyNeedsItsKeysPolicy() throws Exception {
-        AccessKey owner = SignedIamUsers.createUser(iam, cleanup, OWNER,
-                "events-kms-owner-" + UUID.randomUUID().toString().substring(0, 8), "p", ALLOWED);
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), owner.getAccessKeyId(),
-                owner.getSecretAccessKey(), Region.US_EAST_1, endpoint)) {
-            String shared = "{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":[\"arn:aws:iam::" + OWNER + ":root\","
-                    + "\"arn:aws:iam::000000000000:root\"],\"Service\":\"events.amazonaws.com\"},"
-                    + "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
-            String key = kms.createKey(r -> r.description("shared").policy(shared)).keyMetadata().arn();
-            String bus = bus(key);
-            kms.putKeyPolicy(r -> r.keyId(key).policy(usedByEvents(OWNER)));
+    void anotherAccountsKeyNeedsItsKeysPolicy() {
+        KmsClient keys = owner.client(KmsClient.builder());
+        String shared = policyOf("""
+                {"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::%s:root","arn:aws:iam::%s:root"],
+                  "Service":"events.amazonaws.com"},"Action":"kms:*","Resource":"*"}"""
+                .formatted(owner.id(), account.id()));
+        String key = keys.createKey(r -> r.policy(shared)).keyMetadata().arn();
+        String bus = bus(key);
+        keys.putKeyPolicy(r -> r.keyId(key).policy(usedByEvents(owner)));
 
-            asUser(ALLOWED, events -> assertRefused(ruleOperations(events, bus)));
+        asUser(everything(), events -> assertRefused(ruleOperations(events, bus)));
 
-            kms.putKeyPolicy(r -> r.keyId(key).policy(shared));
+        keys.putKeyPolicy(r -> r.keyId(key).policy(shared));
 
-            asUser(ALLOWED, events -> assertAll(ruleOperations(events, bus)));
-            asUser(denied("kms:Decrypt", key), events -> assertRefused(ruleOperations(events, bus)));
-            asUser(EVENTS_ONLY, events -> assertRefused(ruleOperations(events, bus)));
-        }
+        asUser(everything(), events -> assertAll(ruleOperations(events, bus)));
+        asUser(denied("kms:Decrypt", key), events -> assertRefused(ruleOperations(events, bus)));
+        asUser(service(), events -> assertRefused(ruleOperations(events, bus)));
     }
 
     @Test
-    void aRefusalCarriesTheKmsWordsAndTheAccessDeniedCode() throws Exception {
+    void aRefusalCarriesTheKmsWordsAndTheAccessDeniedCode() {
         String key = key();
         String bus = bus(key);
         asUser(denied("kms:Decrypt", key), events -> {
@@ -205,7 +175,7 @@ class EventBridgeKmsIamIntegrationTest {
     }
 
     /** One call of each of the eight operations the guide lists, on the bus {@code bus} names. */
-    private static List<Executable> ruleOperations(EventBridgeClient events, String bus) {
+    private List<Executable> ruleOperations(EventBridgeClient events, String bus) {
         return List.of(
                 () -> events.describeRule(r -> r.name(RULE).eventBusName(bus)),
                 () -> events.disableRule(r -> r.name(RULE).eventBusName(bus)),
@@ -213,9 +183,9 @@ class EventBridgeKmsIamIntegrationTest {
                 () -> events.listRules(r -> r.eventBusName(bus)),
                 () -> events.listTargetsByRule(r -> r.rule(RULE).eventBusName(bus)),
                 () -> events.putRule(r -> r.name(RULE).eventBusName(bus).eventPattern(PATTERN)),
-                () -> events.listRuleNamesByTarget(r -> r.targetArn(TARGET_ARN).eventBusName(bus)),
+                () -> events.listRuleNamesByTarget(r -> r.targetArn(targetArn).eventBusName(bus)),
                 () -> events.putTargets(r -> r.rule(RULE).eventBusName(bus)
-                        .targets(target -> target.id("q").arn(TARGET_ARN))));
+                        .targets(target -> target.id("q").arn(targetArn))));
     }
 
     private static void assertRefused(List<Executable> operations) {
@@ -227,47 +197,18 @@ class EventBridgeKmsIamIntegrationTest {
         }
     }
 
-    /** A policy allowing every EventBridge and KMS action, and denying {@code action} on {@code resource}. */
-    private static String denied(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + ALLOW_ALL + ",{\"Effect\":\"Deny\",\"Action\":\""
-                + action + "\",\"Resource\":\"" + resource + "\"}]}";
-    }
-
-    private void asUser(String policy, Consumer<EventBridgeClient> body) throws Exception {
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "events-kms-", "p", policy);
-                EventBridgeClient client = AwsTestClients.create(EventBridgeClient.builder(), user.accessKeyId(),
-                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
-            body.accept(client);
-        }
-    }
-
-    private <T> T asAdmin(Function<EventBridgeClient, T> body) {
-        try (EventBridgeClient admin = AwsTestClients.create(EventBridgeClient.builder(), "test", Region.US_EAST_1,
-                endpoint)) {
-            return body.apply(admin);
-        }
-    }
-
-    private void kms(Consumer<KmsClient> body) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            body.accept(kms);
-        }
-    }
-
-    private String key() {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            return kms.createKey(r -> r.description("event bus key").policy(usedByEvents("000000000000")))
-                    .keyMetadata().arn();
-        }
+    @Override
+    protected String key() {
+        return kms.createKey(r -> r.policy(usedByEvents(account))).keyMetadata().arn();
     }
 
     /** The policy of a key of {@code account} that an event bus can be given: EventBridge may use it. */
-    private static String usedByEvents(String account) {
-        return KmsKeyFixtures.allowing(account, "events.amazonaws.com", List.of("kms:*"));
+    private static String usedByEvents(TestAccount account) {
+        return KmsKeyFixtures.allowing(account.id(), "events.amazonaws.com", List.of("kms:*"));
     }
 
     private String arn(String bus) {
-        return asAdmin(events -> events.describeEventBus(r -> r.name(bus)).arn());
+        return admin.describeEventBus(r -> r.name(bus)).arn();
     }
 
     private static String name(String prefix) {
@@ -279,17 +220,10 @@ class EventBridgeKmsIamIntegrationTest {
      * holding the rule {@link #RULE} with the target {@code q}, and the name the bus is addressed by.
      */
     private String bus(String keyId) {
-        return asAdmin(events -> {
-            String name = name("kms-bus");
-            events.createEventBus(r -> {
-                r.name(name);
-                if (keyId != null) {
-                    r.kmsKeyIdentifier(keyId);
-                }
-            });
-            events.putRule(r -> r.name(RULE).eventBusName(name).eventPattern(PATTERN));
-            events.putTargets(r -> r.rule(RULE).eventBusName(name).targets(target -> target.id("q").arn(TARGET_ARN)));
-            return name;
-        });
+        String name = name("kms-bus");
+        admin.createEventBus(r -> r.name(name).kmsKeyIdentifier(keyId));
+        admin.putRule(r -> r.name(RULE).eventBusName(name).eventPattern(PATTERN));
+        admin.putTargets(r -> r.rule(RULE).eventBusName(name).targets(target -> target.id("q").arn(targetArn)));
+        return name;
     }
 }

@@ -530,6 +530,22 @@ public class IotMqttBrokerService implements Resettable {
         return true;
     }
 
+    /**
+     * Ends every session a device certificate opened in its account and region, each as one that lost its
+     * authorization: with the reason {@code AUTH_ERROR} and its will published.
+     */
+    void disconnectCertificate(String accountId, String region, String certificateId) {
+        List<ClientSession> opened;
+        synchronized (sessionLock) {
+            opened = sessionsByClient.values().stream()
+                    .filter(session -> certificateId.equals(session.principalIdentifier())
+                            && accountId.equals(session.accountId()) && region.equals(session.region()))
+                    .toList();
+            opened.forEach(session -> endSession(session, AUTH_ERROR));
+        }
+        opened.forEach(IotMqttBrokerService::closeEndpoint);
+    }
+
     // Vert.x MQTT reports an endpoint that is already closed with an IllegalStateException up to 4.x and an
     // IllegalArgumentException from 5.0.
     private static void closeEndpoint(ClientSession session) {

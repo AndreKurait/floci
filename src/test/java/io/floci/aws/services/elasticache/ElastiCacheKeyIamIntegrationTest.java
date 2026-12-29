@@ -1,10 +1,9 @@
 package io.floci.aws.services.elasticache;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.KeyCaller;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -16,17 +15,12 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.kms.KmsClient;
-import software.amazon.awssdk.services.kms.model.KeySpec;
-import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.KeyCaller.onlyWith;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -45,8 +39,7 @@ class ElastiCacheKeyIamIntegrationTest {
 
     private static final String GRANT = "kms:CreateGrant";
     private static final String DESCRIBE = "kms:DescribeKey";
-    private static final String BOTH = """
-            ["elasticache.us-east-1.amazonaws.com", "dax.us-east-1.amazonaws.com"]""";
+    private static final String[] BOTH = {"elasticache.us-east-1.amazonaws.com", "dax.us-east-1.amazonaws.com"};
 
     /** The requests that take a key, with what each says is missing once the key may be used. */
     enum Request {
@@ -76,18 +69,14 @@ class ElastiCacheKeyIamIntegrationTest {
     }
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final KeyCaller caller = new KeyCaller("elasticache:*", "cloudformation:*");
 
-    private final String account = Long.toString(ThreadLocalRandom.current().nextLong(760000000000L, 769999999999L));
-    private final String user = uniqueName("caches");
     private final String name = uniqueName("keyed");
-    private String caller;
     private String key;
 
     @BeforeEach
     void open() {
-        caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user).accessKeyId();
-        key = key(Region.US_EAST_1);
+        key = caller.key();
     }
 
     // Catches: a cache or a backup encrypted for a caller who may not use the key, or a condition on the service the
@@ -95,30 +84,30 @@ class ElastiCacheKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void whatIsEncryptedWithAKeyNeedsWhatAwsHandlersNeedOnIt(Request request) {
-        allow(statement("Allow", List.of("kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", DESCRIBE), key));
+        caller.allow(statement("Allow", List.of("kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", DESCRIBE), key));
         assertRefused(request, GRANT);
-        allow(statement("Allow", GRANT, key));
+        caller.allow(statement("Allow", GRANT, key));
         assertRefused(request, DESCRIBE);
         for (String one : List.of("elasticache", "dax")) {
-            allow(statement("Allow", DESCRIBE, key),
-                    onlyWith(GRANT, "kms:ViaService", "\"" + one + ".us-east-1.amazonaws.com\""));
+            caller.allow(statement("Allow", DESCRIBE, key),
+                    onlyWith(GRANT, "kms:ViaService", one + ".us-east-1.amazonaws.com"));
             assertRefused(request, GRANT);
         }
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "\"false\""));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "false"));
         assertRefused(request, GRANT);
 
-        allow(onlyWith(DESCRIBE, "kms:ViaService", BOTH), onlyWith(GRANT, "kms:ViaService", BOTH));
+        caller.allow(onlyWith(DESCRIBE, "kms:ViaService", BOTH), onlyWith(GRANT, "kms:ViaService", BOTH));
         assertPastTheKey(request, key);
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "\"true\""));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantIsForAWSResource", "true"));
         assertPastTheKey(request, key);
     }
 
     // Catches: a condition on what no page says of the grant taken as met.
     @Test
     void aConditionOnWhatNoPageSaysOfTheGrantRefuses() {
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GranteePrincipal", "\"*\""));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GranteePrincipal", "*"));
         assertRefused(Request.CREATE_SERVERLESS_CACHE, GRANT);
-        allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantOperations", "\"*\""));
+        caller.allow(statement("Allow", DESCRIBE, key), onlyWith(GRANT, "kms:GrantOperations", "*"));
         assertRefused(Request.CREATE_SERVERLESS_CACHE, GRANT);
     }
 
@@ -127,14 +116,8 @@ class ElastiCacheKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void aKeyThatCannotEncryptIsRefused(Request request) {
-        allow(statement("Allow", "kms:*", "*"));
-        String asymmetric;
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.US_EAST_1)) {
-            asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
-                    .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn();
-            kms.disableKey(disable -> disable.keyId(key));
-        }
-        for (String unusable : List.of("alias/none", key(Region.US_WEST_2), asymmetric, key)) {
+        caller.allow(statement("Allow", "kms:*", "*"));
+        for (String unusable : caller.unusableKeys(Region.US_EAST_1)) {
             send(request, unusable).statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
                     .body("ErrorResponse.Error.Message", equalTo("KMS key does not exist with key id: " + unusable));
@@ -145,7 +128,7 @@ class ElastiCacheKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource
     void noKeyNeedsNoPermission(Request request) {
-        allow();
+        caller.allow();
         assertPastTheKey(request, null);
     }
 
@@ -153,17 +136,17 @@ class ElastiCacheKeyIamIntegrationTest {
     @ParameterizedTest
     @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "CREATE_SERVERLESS_CACHE_SNAPSHOT")
     void aStackNeedsThemOfItsCaller(Request request) {
-        allow(statement("Allow", DESCRIBE, key));
-        assertThat(reasonOfAStack(request), containsString(refusal(GRANT)));
-        allow(statement("Allow", List.of(GRANT, DESCRIBE), key));
+        caller.allow(statement("Allow", DESCRIBE, key));
+        assertThat(reasonOfAStack(request), containsString(caller.refusal(GRANT, key)));
+        caller.allow(statement("Allow", List.of(GRANT, DESCRIBE), key));
         assertThat(reasonOfAStack(request), containsString(name + " not found"));
     }
 
     private String reasonOfAStack(Request request) {
-        String stacks = auth(account, "cloudformation");
+        String stacks = caller.rootAuth("cloudformation");
         String template = "{\"Resources\": {\"Cache\": {\"Type\": \"AWS::ElastiCache::" + request.type
                 + "\", \"Properties\": {" + request.members.formatted(name) + ", \"KmsKeyId\": \"" + key + "\"}}}}";
-        EnforcementFixtures.query(RestAssured.port, auth(caller, "cloudformation"), "CreateStack",
+        EnforcementFixtures.query(RestAssured.port, caller.auth("cloudformation"), "CreateStack",
                 "StackName", name, "TemplateBody", template).statusCode(200);
         assertThat(CfnStackWaits.awaitTerminal(name, stacks).status(), equalTo("ROLLBACK_COMPLETE"));
         String reason = CfnStackWaits.failedResourceReason(name, stacks);
@@ -174,19 +157,15 @@ class ElastiCacheKeyIamIntegrationTest {
 
     private void assertRefused(Request request, String action) {
         send(request, key).statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
-                .body("ErrorResponse.Error.Message", containsString(refusal(action)));
+                .body("ErrorResponse.Error.Message", containsString(caller.refusal(action, key)));
     }
 
     private void assertPastTheKey(Request request, String named) {
         send(request, named).body("ErrorResponse.Error.Code", equalTo(request.missing));
     }
 
-    private String refusal(String action) {
-        return "user/" + user + " is not authorized to perform: " + action + " on resource: " + key;
-    }
-
     private ValidatableResponse send(Request request, String named) {
-        RequestSpecification sent = given().header("Authorization", auth(caller, "elasticache"))
+        RequestSpecification sent = given().header("Authorization", caller.auth("elasticache"))
                 .contentType("application/x-www-form-urlencoded").formParam("Action", request.action);
         for (String member : request.members.formatted(name).split(",\\s*")) {
             String[] sides = member.replace("\"", "").split(": ");
@@ -198,22 +177,4 @@ class ElastiCacheKeyIamIntegrationTest {
         return sent.post("/").then();
     }
 
-    private String key(Region region) {
-        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, region)) {
-            return kms.createKey().keyMetadata().arn();
-        }
-    }
-
-    private static String onlyWith(String action, String conditionKey, String values) {
-        return """
-                {"Effect":"Allow","Action":"%s","Resource":"*","Condition":{"ForAnyValue:StringLike":{"%s":%s}}}"""
-                .formatted(action, conditionKey, values);
-    }
-
-    /** Gives the calling user ElastiCache's and CloudFormation's permissions and {@code statements} alone. */
-    private void allow(String... statements) {
-        String own = statement("Allow", List.of("elasticache:*", "cloudformation:*"), "*");
-        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(account, "iam"), user, "only",
-                policyOf(statements.length == 0 ? own : own + "," + String.join(",", statements)));
-    }
 }

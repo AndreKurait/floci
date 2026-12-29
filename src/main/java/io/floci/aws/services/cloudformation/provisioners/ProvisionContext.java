@@ -761,17 +761,21 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     NamedChange changes(String resourceType, JsonNode props, String explicitName, String logicalId,
                         int maxLength, boolean lowercase, UnaryOperator<String> normalizeName, boolean priorIsStub) {
-        return changes(resourceType, props, explicitName, () -> generatePhysicalName(logicalId, maxLength, lowercase),
-                normalizeName, priorIsStub);
+        return changes(resourceType, props, explicitName,
+                () -> generatePhysicalName(stackName, logicalId, maxLength, lowercase), normalizeName, priorIsStub);
     }
 
     /** Uses the supplied generator for a resource type whose generated name has its own AWS format. */
     NamedChange changes(String resourceType, JsonNode props, String explicitName, Supplier<String> generatedName,
                         UnaryOperator<String> normalizeName, boolean priorIsStub) {
         boolean decided = isUpdate() && changes(resourceType, props).requiresReplacement();
-        String name = normalizeName.apply((decided || priorIsStub) && (explicitName == null || explicitName.isBlank())
-                ? generatedName.get()
+        boolean generates = (explicitName == null || explicitName.isBlank())
+                && (decided || priorIsStub || !isUpdate());
+        String name = normalizeName.apply(generates ? generatedName.get()
                 : stablePhysicalName(explicitName, generatedName));
+        if (generates) {
+            requireNamed(name);
+        }
         if (decided && reusesPriorEntity(name)) {
             throw CfnExceptions.customNamedReplacement(name);
         }
@@ -1114,7 +1118,29 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * name is known, so those lose only the end of the whole.
      */
     public String generatePhysicalName(String logicalId, int maxLength, boolean lowercase) {
-        return generatePhysicalName(stackName, logicalId, maxLength, lowercase);
+        return generatePhysicalName(logicalId, maxLength, lowercase, UnaryOperator.identity());
+    }
+
+    /**
+     * The same for a type whose names are written another way than the generated one, which {@code written} gives.
+     *
+     * @throws AwsException {@code AccessDenied} when the resource may not be created under that name
+     */
+    String generatePhysicalName(String logicalId, int maxLength, boolean lowercase, UnaryOperator<String> written) {
+        return requireNamed(written.apply(generatePhysicalName(stackName, logicalId, maxLength, lowercase)));
+    }
+
+    /**
+     * {@code name}, which the resource gets because its template gives it none: every name that a provisioner
+     * generates in a form of its own goes through here, for the create to be asked for under it.
+     *
+     * @throws AwsException {@code AccessDenied} when the resource may not be created under that name
+     */
+    String requireNamed(String name) {
+        if (handlerWork != null) {
+            handlerWork.requireNamed(name, this);
+        }
+        return name;
     }
 
     /** {@link #generatePhysicalName(String, int, boolean)} for a resource of the stack {@code stackName}. */

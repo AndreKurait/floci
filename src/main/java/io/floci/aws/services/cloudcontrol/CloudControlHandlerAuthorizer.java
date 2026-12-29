@@ -6,15 +6,15 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SentRequest;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnPropertyValues;
+import io.floci.aws.services.cloudformation.CloudFormationServiceRole;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -43,16 +43,15 @@ import java.util.function.UnaryOperator;
 class CloudControlHandlerAuthorizer {
 
     private static final Logger LOG = Logger.getLogger(CloudControlHandlerAuthorizer.class);
-    /** The service that assumes a request's role: Cloud Control runs CloudFormation's handlers. */
-    private static final String SERVICE = "cloudformation";
 
     private final IamEnforcementFilter enforcement;
-    private final ServiceRoleAuthorizer serviceRoles;
+    /** A request's role, which CloudFormation assumes: Cloud Control runs its handlers. */
+    private final CloudFormationServiceRole serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final CfnResourceDispatcher provisioner;
 
     @Inject
-    CloudControlHandlerAuthorizer(IamEnforcementFilter enforcement, ServiceRoleAuthorizer serviceRoles,
+    CloudControlHandlerAuthorizer(IamEnforcementFilter enforcement, CloudFormationServiceRole serviceRoles,
                                   RoleResourceAccessAuthorizer roleAccess, CfnResourceDispatcher provisioner) {
         this.enforcement = enforcement;
         this.serviceRoles = serviceRoles;
@@ -83,25 +82,20 @@ class CloudControlHandlerAuthorizer {
     }
 
     /**
-     * Refuses a request whose {@code roleArn} CloudFormation cannot assume, before its handler runs. A request naming
-     * no role passes.
+     * Refuses a request whose {@code roleArn} CloudFormation cannot assume, before its handler runs, as AWS's
+     * evaluation suite records it ({@link CloudControlHandlerRefusals#unassumableRole}). A request naming no role
+     * passes.
      *
-     * @throws AwsException as {@code AccessDeniedException}
+     * @throws AwsException as the refusal the suite records
      */
     void requireAssumable(String roleArn, String accountId) {
         if (roleArn == null || roleArn.isBlank()) {
             return;
         }
-        serviceRoles.refusal(roleArn, accountId, ServicePrincipals.of(SERVICE), null, List.of()).ifPresent(reason -> {
+        serviceRoles.refusal(roleArn, accountId, null).ifPresent(reason -> {
             LOG.infov("IAM enforcement DENY: Cloud Control request: {0}", reason);
-            throw notAssumable(roleArn);
+            throw CloudControlHandlerRefusals.unassumableRole(roleArn);
         });
-    }
-
-    /** How a request is refused whose {@code roleArn} CloudFormation cannot assume. */
-    static AwsException notAssumable(String roleArn) {
-        return new AwsException("AccessDeniedException", "Unable to assume role " + roleArn + ": the role is "
-                + "either invalid or does not grant CloudFormation permission to assume it", 400);
     }
 
     /**
@@ -169,6 +163,17 @@ class CloudControlHandlerAuthorizer {
                 request -> CfnHandlerRequests.identified(request.identifier(), identifier, model));
     }
 
+    /**
+     * Why {@code roleArn}, or the caller when it is null, may not make the call the list handler of {@code typeName}
+     * makes, or empty: the handler is called with the request's resource model ({@code ResourceModel}), so a member is
+     * given by the property of the model it reads, and one the model leaves out is left out of the request.
+     */
+    Optional<Refusal> listingRefusal(String typeName, JsonNode resourceModel, String roleArn, String region,
+                                     String accountId) {
+        return refusal(typeName, Handler.LIST, null, roleArn, region, accountId,
+                request -> CfnHandlerRequests.modelled(request.identifier(), resourceModel));
+    }
+
     /** The values a request's properties take. */
     @FunctionalInterface
     private interface PropertyValues {
@@ -204,12 +209,18 @@ class CloudControlHandlerAuthorizer {
                     Map<String, List<String>> keys = new HashMap<>(context);
                     keys.putAll(IamConditionContextResolver.requestTagKeys(check.action(), tags));
                     return asRole ? roleAccess.refusal(roleArn, check.action(), check.resource(), region, keys,
-                                    sent.body())
+                                    sent.body()).map(message -> asSession(roleArn, message))
                             : enforcement.serviceRequestRefusal(check.action(), check.resource(), keys);
                 }, asRole ? roleAccess.heldDecision(roleArn) : HeldDecision.unlessUnusable(held ->
                         enforcement.serviceRequestRefusal(held.use().action(), held.target(), held.context())));
         refused.ifPresent(message -> LOG.infov("IAM enforcement DENY: Cloud Control {0} handler of {1}: {2}",
                 handler, typeName, message));
         return refused.map(message -> new Refusal(request, message));
+    }
+
+    /** {@code message}, the refusal of a call as {@code roleArn}, naming the session Cloud Control makes it under. */
+    private static String asSession(String roleArn, String message) {
+        return CloudControlHandlerRefusals.sessionName().map(session -> AccessDeniedMessages.withCaller(message,
+                RoleResourceAccessAuthorizer.sessionArn(roleArn) + "/" + session)).orElse(message);
     }
 }

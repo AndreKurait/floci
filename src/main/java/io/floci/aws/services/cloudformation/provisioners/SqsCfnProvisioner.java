@@ -359,7 +359,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 // Like real CloudFormation, generated names of FIFO queues must end in .fifo
                 // (SqsService rejects FifoQueue=true otherwise). Keep within the 80-char limit.
                 queueName = fifo
-                        ? ctx.generatePhysicalName(r.getLogicalId(), 75, false) + ".fifo"
+                        ? ctx.generatePhysicalName(r.getLogicalId(), 75, false, name -> name + ".fifo")
                         : ctx.generatePhysicalName(r.getLogicalId(), 80, false);
             }
         }

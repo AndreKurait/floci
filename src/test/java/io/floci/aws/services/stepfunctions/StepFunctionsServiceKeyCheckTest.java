@@ -141,9 +141,9 @@ class StepFunctionsServiceKeyCheckTest {
         create(KEY, key -> { });
         AwsException refused = new AwsException("KmsAccessDeniedException", "refused", 400);
         doAnswer(call -> {
-            checkUnlocked(call.getArgument(2));
+            checkUnlocked(call.getArgument(3));
             throw refused;
-        }).when(authorizer).authorizeRole(ROLE, RoleUse.STANDARD, new EncryptionKey(KEY, MACHINE));
+        }).when(authorizer).authorizeRole(ROLE, MACHINE, RoleUse.STANDARD, new EncryptionKey(KEY, MACHINE));
 
         assertEquals(refused, assertThrows(AwsException.class,
                 () -> service.startExecution(MACHINE, "first", "{}", REGION)));
@@ -157,16 +157,16 @@ class StepFunctionsServiceKeyCheckTest {
     void aTaskIsCheckedAgainOnTheKeyOfAnActivityMadeAgainMeanwhile() {
         String activity = createActivity(KEY);
         doAnswer(call -> {
-            checkUnlocked(call.getArgument(2));
+            checkUnlocked(call.getArgument(3));
             if (checked.size() == 1) {
                 service.deleteActivity(activity);
                 createActivity(OTHER_KEY);
             }
             return null;
-        }).when(authorizer).authorizeRole(eq(ROLE), eq(RoleUse.ACTIVITY_TASK), any());
+        }).when(authorizer).authorizeRole(eq(ROLE), eq(MACHINE), eq(RoleUse.ACTIVITY_TASK), any());
         service.registerPendingToken("token", ACCOUNT, activity);
 
-        service.enqueueActivityTask(activity, "token", "{}", ROLE);
+        service.enqueueActivityTask(activity, "token", "{}", runningMachine());
 
         assertEquals(List.of(KEY, OTHER_KEY), checked);
         assertEquals("token", service.getActivityTask(activity, "worker").getTaskToken());
@@ -199,13 +199,13 @@ class StepFunctionsServiceKeyCheckTest {
         for (String token : List.of("unchecked", "checked")) {
             service.registerPendingToken(token, ACCOUNT, activity);
         }
-        service.enqueueActivityTask(activity, "unchecked", "{}", ROLE);
-        verify(authorizer, never()).authorizeRole(any(), any(), any());
+        service.enqueueActivityTask(activity, "unchecked", "{}", runningMachine());
+        verify(authorizer, never()).authorizeRole(any(), any(), any(), any());
 
         createActivity(KEY);
-        service.enqueueActivityTask(activity, "checked", "{}", ROLE);
+        service.enqueueActivityTask(activity, "checked", "{}", runningMachine());
 
-        verify(authorizer).authorizeRole(ROLE, RoleUse.ACTIVITY_TASK, new EncryptionKey(KEY, activity));
+        verify(authorizer).authorizeRole(ROLE, MACHINE, RoleUse.ACTIVITY_TASK, new EncryptionKey(KEY, activity));
         assertEquals("checked", service.getActivityTask(activity, "worker").getTaskToken());
     }
 
@@ -226,7 +226,7 @@ class StepFunctionsServiceKeyCheckTest {
 
         assertEquals(Duration.ofSeconds(120), dataKey.reusePeriod());
         EncryptionKey started = new EncryptionKey(KEY, MACHINE);
-        verify(authorizer, times(2)).authorizeRole(ROLE, RoleUse.STANDARD, started);
+        verify(authorizer, times(2)).authorizeRole(ROLE, MACHINE, RoleUse.STANDARD, started);
         verify(authorizer, times(2)).requireUsable("StartExecution", started);
     }
 
@@ -285,8 +285,8 @@ class StepFunctionsServiceKeyCheckTest {
         service.registerPendingToken("token", ACCOUNT, activity);
 
         assertEquals(disabled, assertThrows(AwsException.class,
-                () -> service.enqueueActivityTask(activity, "token", "{}", ROLE)));
-        verify(authorizer).authorizeRole(ROLE, RoleUse.ACTIVITY_TASK, activityKey);
+                () -> service.enqueueActivityTask(activity, "token", "{}", runningMachine())));
+        verify(authorizer).authorizeRole(ROLE, MACHINE, RoleUse.ACTIVITY_TASK, activityKey);
     }
 
     /** A repeated start returns the running execution, and a conflicting one is told so, whatever the role may do. */
@@ -295,7 +295,7 @@ class StepFunctionsServiceKeyCheckTest {
         create(KEY, key -> { });
         Execution started = service.startExecution(MACHINE, "first", "{}", REGION);
         doThrow(new AwsException("KmsAccessDeniedException", "refused", 400))
-                .when(authorizer).authorizeRole(any(), any(), any());
+                .when(authorizer).authorizeRole(any(), any(), any(), any());
 
         assertEquals(started.getExecutionArn(),
                 service.startExecution(MACHINE, "first", "{}", REGION).getExecutionArn());
@@ -319,6 +319,14 @@ class StepFunctionsServiceKeyCheckTest {
     private void checkUnlocked(EncryptionKey key) {
         assertFalse(Thread.holdsLock(service), "the check runs under the service's lock");
         checked.add(key.keyId());
+    }
+
+    /** The state machine whose execution schedules an activity's task. */
+    private static StateMachine runningMachine() {
+        StateMachine machine = new StateMachine();
+        machine.setStateMachineArn(MACHINE);
+        machine.setRoleArn(ROLE);
+        return machine;
     }
 
     private StateMachine create(String key, Consumer<EncryptionKey> keyCheck) {

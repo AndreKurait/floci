@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.CfnStackWaits.refusalOf;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
@@ -281,7 +282,7 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
 
     private void assertUpdateRefused(String template, String action, String statement) {
         deploy("UpdateStack", caller(STACKS_ONLY, PASS, statement), template, "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(stackEvents(), containsString("perform: " + action));
+        assertThat(stackEvents(), containsString(refusalOf(action)));
     }
 
     private String function(String role, String code, int memory, String more) {
