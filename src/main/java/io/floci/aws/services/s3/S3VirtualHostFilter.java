@@ -7,13 +7,12 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.lifecycle.ControlPlaneNotFoundFilter;
 import io.floci.aws.services.amplify.AmplifySiteFilter;
@@ -30,8 +29,6 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
 import jakarta.ws.rs.ext.Provider;
 
@@ -419,19 +416,9 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     private static void abortNoSuchAccessPoint(ContainerRequestContext requestContext, String accessPointName) {
         AwsException missing = S3AccessPointService.noSuchAccessPoint();
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", missing.getErrorCode())
-                .elem("Message", missing.getMessage())
-                .elem("AccessPointName", accessPointName != null ? accessPointName : "")
-                .elem("RequestId", AwsRequestIds.current())
-                .end("Error")
-                .build();
-        requestContext.abortWith(Response.status(missing.getHttpStatus())
-                .type(MediaType.APPLICATION_XML)
-                .entity(xml)
-                .build());
+        requestContext.abortWith(ProtocolErrorResponses.s3Error(missing.getHttpStatus(), missing.getErrorCode(),
+                missing.getMessage(),
+                xml -> xml.elem("AccessPointName", accessPointName != null ? accessPointName : "")).build());
     }
 
     private static String urlDecodeSegment(String segment) {

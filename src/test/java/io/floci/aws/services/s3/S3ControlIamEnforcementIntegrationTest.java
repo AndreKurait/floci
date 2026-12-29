@@ -6,6 +6,7 @@ import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -115,16 +116,18 @@ class S3ControlIamEnforcementIntegrationTest {
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""");
 
-        given()
+        Response refused = given()
                 .header("Authorization", auth(user, "s3"))
                 .header("x-amz-account-id", ACCOUNT)
         .when()
-                .get("/v20180820/tags/arn:aws:s3:::" + bucket)
-        .then()
-                .statusCode(403)
+                .get("/v20180820/tags/arn:aws:s3:::" + bucket);
+        refused.then()
                 .body(containsString(S3_CONTROL_ERROR_ENVELOPE))
-                .body(containsString("<Code>AccessDenied</Code>"))
                 .body(containsString("is not authorized to perform: s3:ListTagsForResource"));
+        S3ErrorDocumentIntegrationTest.assertEndsWithBothIds(refused, 403, "AccessDenied", "</ErrorResponse>");
+
+        Response bucketRefused = given().header("Authorization", auth(user, "s3")).get("/" + bucket + "?tagging");
+        S3ErrorDocumentIntegrationTest.assertEndsWithBothIds(bucketRefused, 403, "AccessDenied", "</Error>");
     }
 
     /**

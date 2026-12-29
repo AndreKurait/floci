@@ -1,11 +1,10 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AccessPointRequests;
-import io.floci.aws.core.common.AwsRequestIds;
+import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestOperationResolver;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.model.S3AccessPoint;
@@ -21,7 +20,6 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 
@@ -111,15 +109,7 @@ public class S3AccessPointOperationFilter implements ContainerRequestFilter {
     }
 
     private static Response accessDenied() {
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", "AccessDenied")
-                .elem("Message", "Access Denied")
-                .elem("RequestId", AwsRequestIds.current())
-                .end("Error")
-                .build();
-        return Response.status(403).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return ProtocolErrorResponses.s3Xml("AccessDenied", "Access Denied", null, 403);
     }
 
     /**
@@ -129,25 +119,11 @@ public class S3AccessPointOperationFilter implements ContainerRequestFilter {
     private static Response unsupported(ContainerRequestContext ctx) {
         String rawQuery = ctx.getUriInfo().getRequestUri().getRawQuery();
         if (HttpMethod.DELETE.equals(ctx.getMethod()) && (rawQuery == null || rawQuery.isEmpty())) {
-            String xml = new XmlBuilder()
-                    .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                    .start("Error")
-                    .elem("Code", "MethodNotAllowed")
-                    .elem("Message", "The specified method is not allowed against this resource.")
-                    .elem("Method", ctx.getMethod())
-                    .elem("RequestId", AwsRequestIds.current())
-                    .end("Error")
-                    .build();
-            return Response.status(405).type(MediaType.APPLICATION_XML).entity(xml).build();
+            return ProtocolErrorResponses.s3Error(405, "MethodNotAllowed",
+                    "The specified method is not allowed against this resource.",
+                    xml -> xml.elem("Method", ctx.getMethod())).build();
         }
-        String xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-                .start("Error")
-                .elem("Code", "InvalidRequest")
-                .elem("Message", "The specified operation is not supported for access points.")
-                .elem("RequestId", AwsRequestIds.current())
-                .end("Error")
-                .build();
-        return Response.status(400).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return ProtocolErrorResponses.s3Xml("InvalidRequest",
+                "The specified operation is not supported for access points.", null, 400);
     }
 }

@@ -6,12 +6,15 @@ import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Error responses a filter answers with before any controller runs, built in the envelope the caller's wire protocol
  * reads, since the controller that would otherwise render the error never sees the request.
  */
 public final class ProtocolErrorResponses {
+
+    private static final String XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
     private ProtocolErrorResponses() {
     }
@@ -57,18 +60,52 @@ public final class ProtocolErrorResponses {
         return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml).build();
     }
 
-    /** S3's bare {@code <Error>} body, naming the bucket or object in {@code Resource} when given one. */
+    /** {@link #s3Error} naming the bucket or object in {@code Resource} when given one. */
     public static Response s3Xml(String code, String message, String resourcePath, int status) {
+        return s3Error(status, code, message, xml -> {
+            if (resourcePath != null && !resourcePath.isBlank()) {
+                xml.elem("Resource", resourcePath);
+            }
+        }).build();
+    }
+
+    /**
+     * S3's bare {@code <Error>} body, which every refusal of S3 is written by. {@code details} writes the elements this
+     * error has of its own, between its message and the two IDs that end each of them: the request's, and the
+     * {@code HostId}, S3's extended request ID, which are the ones the response's headers carry.
+     */
+    public static Response.ResponseBuilder s3Error(int status, String code, String message,
+                                                   Consumer<XmlBuilder> details) {
         XmlBuilder xml = new XmlBuilder()
-                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .raw(XML_DECLARATION)
                 .start("Error")
                   .elem("Code", code)
                   .elem("Message", message);
-        if (resourcePath != null && !resourcePath.isBlank()) {
-            xml.elem("Resource", resourcePath);
-        }
-        xml.elem("RequestId", AwsRequestIds.s3())
+        details.accept(xml);
+        String requestId = AwsRequestIds.s3();
+        xml.elem("RequestId", requestId)
+           .elem("HostId", requestId)
            .end("Error");
+        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml.build());
+    }
+
+    /**
+     * An error of S3 Control, which wraps it in an {@code <ErrorResponse>} with the two IDs behind the
+     * {@code <Error>}. Its SDK clients read no code from the bare {@code <Error>} S3 answers with.
+     */
+    public static Response s3ControlError(int status, String code, String message, Consumer<XmlBuilder> details) {
+        XmlBuilder xml = new XmlBuilder()
+                .raw(XML_DECLARATION)
+                .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
+                  .start("Error")
+                    .elem("Code", code)
+                    .elem("Message", message);
+        details.accept(xml);
+        String requestId = AwsRequestIds.current();
+        xml.end("Error")
+           .elem("RequestId", requestId)
+           .elem("HostId", requestId)
+           .end("ErrorResponse");
         return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml.build()).build();
     }
 
