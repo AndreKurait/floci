@@ -243,6 +243,7 @@ public class AutoScalingReconciler {
         asgService.reconcileIfPresent(asg, () -> {
             settleStandbyMoves(asg);
             asgService.settleLaunchLifecycleActions(asg, clock.instant());
+            asgService.markImpairedInstances(asg, ec2Service::failedStatusChecks, ec2Service::failsStatusCheckNow);
             asgService.selectUnhealthyInstances(asg);
             removeTerminatingInstances(asg);
             removeStaleInstances(asg);

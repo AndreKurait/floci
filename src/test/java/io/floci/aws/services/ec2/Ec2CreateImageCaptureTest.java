@@ -2,6 +2,8 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CommitCmd;
+import com.github.dockerjava.api.command.InspectContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveImageCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
@@ -19,11 +21,16 @@ import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -91,6 +98,59 @@ class Ec2CreateImageCaptureTest {
         // otherwise produce a repository literally named "floci-ami/ami-123:latest".
         verify(commit).withRepository("floci-ami/ami-123");
         verify(commit).withTag("latest");
+    }
+
+    /** Docker pauses the container for the commit, which the instance status check would take for a failure. */
+    @Test
+    void theStatusChecksKnowOfTheCaptureWhileDockerCommits() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        CommitCmd commit = mock(CommitCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+        when(dockerClient.commitCmd(CONTAINER_ID)).thenReturn(commit);
+        Ec2ContainerManager manager = managerWith(dockerClient);
+        manager.statusChecks.captured(Set.of(), Set.of(CONTAINER_ID));
+        List<Set<String>> known = new ArrayList<>();
+        when(commit.exec()).thenAnswer(call -> {
+            known.add(manager.statusChecks.captured(Set.of(CONTAINER_ID), Set.of()));
+            return "sha256:abc123";
+        });
+
+        manager.commitInstance(instance(CONTAINER_ID), "floci-ami/ami-123:latest");
+
+        assertEquals(List.of(Set.of(CONTAINER_ID)), known);
+        manager.statusChecks.checkBegins();
+        assertEquals(Set.of(), manager.statusChecks.captured(Set.of(CONTAINER_ID), Set.of()));
+    }
+
+    /** Whoever ends an instance that hangs asks this last, so an answer that is missing keeps the instance. */
+    @Test
+    void aContainerIsPausedOnlyWhereDockerSaysSoAndNoCaptureIsTheReason() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse answer = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(dockerClient.inspectContainerCmd(CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(answer);
+        Ec2ContainerManager manager = managerWith(dockerClient);
+
+        when(answer.getState().getPaused()).thenReturn(false);
+        assertFalse(manager.isPaused(CONTAINER_ID));
+        when(answer.getState().getPaused()).thenReturn(true);
+        assertFalse(manager.isPaused(CONTAINER_ID), "it may be captured for the Floci before this one");
+        manager.statusChecks.captured(Set.of(), Set.of(CONTAINER_ID));
+        assertTrue(manager.isPaused(CONTAINER_ID));
+
+        assertFalse(manager.statusChecks.capturing(CONTAINER_ID, () -> manager.isPaused(CONTAINER_ID)));
+        manager.statusChecks.checkBegins();
+        assertTrue(manager.isPaused(CONTAINER_ID));
+        assertThrows(IllegalStateException.class, () -> manager.statusChecks.capturing(CONTAINER_ID, () -> {
+            throw new IllegalStateException("timed out");
+        }));
+        manager.statusChecks.checkBegins();
+        assertFalse(manager.isPaused(CONTAINER_ID));
+        manager.statusChecks.captured(Set.of(), Set.of(CONTAINER_ID));
+        assertTrue(manager.isPaused(CONTAINER_ID));
+
+        when(inspect.exec()).thenThrow(new IllegalStateException("timed out"));
+        assertFalse(manager.isPaused(CONTAINER_ID));
     }
 
     @Test
