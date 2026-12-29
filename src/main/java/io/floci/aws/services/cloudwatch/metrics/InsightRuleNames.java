@@ -4,17 +4,17 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /** The names Contributor Insights takes for a rule, and its words for the others. */
-public final class InsightRuleNames {
+final class InsightRuleNames {
 
-    public static final String INVALID = "INVALID_RULE_NAME";
-    public static final String MISSING = "MISSING_RULE_NAME: The RuleName parameter must be present.";
+    static final String INVALID = "INVALID_RULE_NAME";
+    static final String MISSING = "MISSING_RULE_NAME: The RuleName parameter must be present.";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9\\-\\_\\.]{0,126}[A-Za-z0-9]");
 
     private InsightRuleNames() {
     }
 
     /** What is wrong with {@code name}, or empty when a rule can have it. */
-    public static Optional<String> refusal(String name) {
+    static Optional<String> refusal(String name) {
         if (name.isEmpty()) {
             return Optional.of("RuleName cannot be an empty string.");
         }

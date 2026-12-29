@@ -147,7 +147,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     private final VendedMetricsEnrichment vendedEnrichment;
     /** Null where the service is made without its container: INSIGHT_RULE_METRIC has no data there. */
     @Inject
-    InsightRuleMetrics insightRuleMetrics;
+    LogInsightRules insightRuleMetrics;
     private long lastHistorySequence;
     private Instant nextHistoryPrune = Instant.MIN;
     /** How many contributor history items each alarm has, by its ARN, guarded by this service's monitor. */
@@ -1020,7 +1020,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
             }
             return values;
         }, stat -> quotaValue(stat, region), (rule, metric, from, period) -> insightRuleMetrics == null ? Map.of()
-                : insightRuleMetrics.insightRuleMetric(rule, metric, from, endTime, period, region));
+                : insightRuleMetrics.metric(rule, metric, from, endTime, period, region));
     }
 
     /**

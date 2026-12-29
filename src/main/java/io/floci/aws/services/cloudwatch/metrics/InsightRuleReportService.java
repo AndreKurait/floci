@@ -22,7 +22,7 @@ import java.util.TreeMap;
 import java.util.function.DoubleBinaryOperator;
 
 /**
- * GetInsightRuleReport over the rules other services created, as measured on AWS on 2026-12-27 with the rules of a
+ * GetInsightRuleReport over the rules its sources keep, as measured on AWS on 2026-12-27 with the rules of a
  * DynamoDB table. A source counts per minute. The periods of a report start at the minute of StartTime. OrderBy
  * decides how the minutes of a contributor become one value, in a period and in the whole report: Maximum, the
  * default, takes the highest minute, Sum adds them up.
@@ -31,11 +31,10 @@ import java.util.function.DoubleBinaryOperator;
 public class InsightRuleReportService {
 
     private static final int DEFAULT_CONTRIBUTORS = 10;
-    private static final int MAX_CONTRIBUTORS = 100;
+    static final int MAX_CONTRIBUTORS = 100;
     private static final int MAX_FILLED_PERIODS = 21_600;
     private static final int MINUTE_SECONDS = 60;
     private static final BigInteger MAX_PERIOD = BigInteger.valueOf(86_400);
-    private static final String AGGREGATION_STATISTIC = "Sum";
     private static final Set<String> METRICS = Set.of("UniqueContributors", "MaxContributorValue", "SampleCount",
             "Sum", "Minimum", "Maximum", "Average");
 
@@ -55,7 +54,9 @@ public class InsightRuleReportService {
 
     @Inject
     public InsightRuleReportService(Instance<InsightRuleSource> sources) {
-        this.sources = sources;
+        // A rule an account created is reported in place of another service's rule of the same name.
+        this.sources = sources.stream().sorted(Comparator.comparing(source -> !(source instanceof LogInsightRules)))
+                .toList();
     }
 
     /** For tests, also those of the services that have rules. */
@@ -84,7 +85,17 @@ public class InsightRuleReportService {
         }
         InsightRule rule = rule(request.ruleName(), region);
         checkContributorLimit(limit, rule.maxContributors());
-        return report(rule, request, period, limit, orderBy.equals("Sum") ? Double::sum : Math::max);
+        return report(rule, request.startTime().truncatedTo(ChronoUnit.MINUTES), request, period, limit,
+                orderBy.equals("Sum") ? Double::sum : Math::max);
+    }
+
+    /** One metric of {@code rule} by the start of each period, the first of which starts at {@code from}. */
+    static Map<Instant, Double> metric(InsightRule rule, String metric, Instant from, Instant end, int period) {
+        Map<Instant, Double> values = new LinkedHashMap<>();
+        report(rule, from, new ReportRequest(null, from, end, null, null, List.of(metric), null), period, 0,
+                Double::sum).metricDatapoints().stream().filter(point -> point.statistics().containsKey(metric))
+                .forEach(point -> values.put(point.timestamp(), point.statistics().get(metric)));
+        return values;
     }
 
     private static void checkPresent(ReportRequest request) {
@@ -151,9 +162,8 @@ public class InsightRuleReportService {
         return InsightRuleNames.INVALID + ": " + InsightRuleNames.refusal(name).orElseThrow();
     }
 
-    private static Report report(InsightRule rule, ReportRequest request, int period, int limit,
+    private static Report report(InsightRule rule, Instant from, ReportRequest request, int period, int limit,
                                  DoubleBinaryOperator merge) {
-        Instant from = request.startTime().truncatedTo(ChronoUnit.MINUTES);
         Map<List<String>, NavigableMap<Instant, Double>> datapointsByKeys = new HashMap<>();
         NavigableMap<Instant, PeriodStatistics> periods = new TreeMap<>();
         double total = 0;
@@ -173,8 +183,9 @@ public class InsightRuleReportService {
             contributors.add(new Contributor(keys,
                     datapoints.values().stream().mapToDouble(Double::doubleValue).reduce(0, merge), datapoints));
         });
-        contributors.sort(Comparator.comparingDouble(Contributor::value).reversed());
-        return new Report(rule.keyLabels(), AGGREGATION_STATISTIC, total, contributors.size(),
+        contributors.sort(Comparator.comparingDouble(Contributor::value).reversed()
+                .thenComparing(contributor -> String.join("\0", contributor.keys())));
+        return new Report(rule.keyLabels(), rule.aggregationStatistic(), total, contributors.size(),
                 contributors.stream().limit(limit).toList(),
                 request.metrics().isEmpty() ? null : metricDatapoints(from, request, period, periods));
     }

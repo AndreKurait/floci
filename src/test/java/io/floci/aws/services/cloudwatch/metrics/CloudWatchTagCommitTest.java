@@ -4,11 +4,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -68,7 +68,7 @@ class CloudWatchTagCommitTest {
         dashboardService = new CloudWatchDashboardsService(dashboards, regions);
         streamService = new CloudWatchMetricStreamsService(streams, regions);
         iam = new CloudWatchStoredResourceArns(metrics, dashboardService, streamService,
-                new CloudWatchInsightRulesService(new InMemoryStorage<>(), regions));
+                new InsightRuleService(new InMemoryStorageFactory(ACCOUNT), regions));
 
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName("tagged");

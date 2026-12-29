@@ -1,13 +1,13 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleReportService.Report;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -40,9 +40,9 @@ class CloudWatchStoredInsightRuleServiceTest {
 
     @Test
     void aRuleOfANamedSchemaIsStoredAndItsReportSaysThatItIsNotEvaluated() {
-        CloudWatchInsightRulesService service = service(" ExampleServiceRule ");
+        InsightRuleService service = service(" ExampleServiceRule ");
 
-        service.put("stored", STORED, null, false, Map.of("team", "a"), REGION);
+        service.put("stored", null, STORED, false, Map.of("team", "a"), REGION);
 
         InsightRule rule = service.describe(null, null, REGION).items().getFirst();
         assertEquals(STORED, rule.definition());
@@ -58,32 +58,32 @@ class CloudWatchStoredInsightRuleServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"ExampleServiceRule", ""})
     void theOtherRulesOfTheRegionStillCount(String laterSetting) {
-        CloudWatchInsightRulesService first = service("ExampleServiceRule");
-        first.put("a-stored", STORED, null, false, Map.of(), REGION);
-        first.put("evaluated", EVALUATED, null, false, Map.of(), REGION);
-        CloudWatchInsightRulesService service = service(laterSetting);
+        InsightRuleService first = service("ExampleServiceRule");
+        first.put("a-stored", null, STORED, false, Map.of(), REGION);
+        first.put("evaluated", null, EVALUATED, false, Map.of(), REGION);
+        InsightRuleService service = service(laterSetting);
         LogEvent event = new LogEvent();
         event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
         event.setMessage("{\"client\": \"alpha\"}");
 
         service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
 
-        assertEquals(1, report(service, "evaluated").aggregate());
+        assertEquals(1, report(service, "evaluated").aggregateValue());
         assertEquals(2, service.describe(null, null, REGION).items().size());
     }
 
     @Test
     void aRuleWithCountsCannotChangeToAStoredSchema() {
-        CloudWatchInsightRulesService service = service("ExampleServiceRule");
-        service.put("rule", EVALUATED, null, false, Map.of(), REGION);
+        InsightRuleService service = service("ExampleServiceRule");
+        service.put("rule", null, EVALUATED, false, Map.of(), REGION);
         LogEvent event = new LogEvent();
         event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
         event.setMessage("{\"client\": \"alpha\"}");
         service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
 
-        assertThrows(AwsException.class, () -> service.put("rule", STORED, null, false, Map.of(), REGION));
+        assertThrows(AwsException.class, () -> service.put("rule", null, STORED, false, Map.of(), REGION));
 
-        assertEquals(1, report(service, "rule").aggregate());
+        assertEquals(1, report(service, "rule").aggregateValue());
     }
 
     /** An empty report would say that nobody contributed. */
@@ -91,19 +91,19 @@ class CloudWatchStoredInsightRuleServiceTest {
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             "\"Count\" | \"Sum\"", "\"JSON\" | \"CLF\"", "LogGroupNames | LogGroupARNs", "$.client | $.client_name"})
     void aRuleOfTheDocumentedSyntaxThatIsNotEvaluatedIsStoredAndHasNoReport(String text, String replacement) {
-        CloudWatchInsightRulesService service = service();
+        InsightRuleService service = service();
         String definition = EVALUATED.replace(text, replacement)
                 .replace("\"Filters\"", "\"ValueOf\": \"$.bytes\", \"Filters\"");
-        service.put("other", definition, null, false, Map.of(), REGION);
-        service.put("transformed", EVALUATED, null, true, Map.of(), REGION);
-        service.put("evaluated", EVALUATED, null, false, Map.of(), REGION);
+        service.put("other", null, definition, false, Map.of(), REGION);
+        service.put("transformed", null, EVALUATED, true, Map.of(), REGION);
+        service.put("evaluated", null, EVALUATED, false, Map.of(), REGION);
         LogEvent event = new LogEvent();
         event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
         event.setMessage("{\"client\": \"alpha\"}");
 
         service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
 
-        assertEquals(1, report(service, "evaluated").aggregate());
+        assertEquals(1, report(service, "evaluated").aggregateValue());
         assertEquals("UnsupportedOperation",
                 assertThrows(AwsException.class, () -> report(service, "other")).getErrorCode());
         assertEquals("UnsupportedOperation",
@@ -117,17 +117,18 @@ class CloudWatchStoredInsightRuleServiceTest {
         String definition = EVALUATED.replace(", \"Filters\": []", "");
         String stored = JacksonConfig.jsonMapper().createObjectNode().put("name", "a rule").put("arn", "arn")
                 .put("definition", definition).put("state", "ENABLED").toString();
-        backend.put(REGION + "::a rule", JacksonConfig.jsonMapper().readValue(stored, InsightRule.class));
-        CloudWatchInsightRulesService service = service();
+        backend.put(ACCOUNT + "/" + REGION + "::a rule",
+                JacksonConfig.jsonMapper().readValue(stored, InsightRule.class));
+        InsightRuleService service = service();
         LogEvent event = new LogEvent();
         event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
         event.setMessage("{\"client\": \"alpha\"}");
 
         service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
 
-        assertEquals(1, report(service, "a rule").aggregate());
+        assertEquals(1, report(service, "a rule").aggregateValue());
         assertEquals(List.of(), service.setEnabled(List.of("a rule"), false, REGION));
-        service.put("a rule", EVALUATED, null, false, Map.of(), REGION);
+        service.put("a rule", null, EVALUATED, false, Map.of(), REGION);
         assertEquals("DISABLED", service.find("a rule", REGION).orElseThrow().state());
         assertEquals(List.of(), service.delete(List.of("a rule"), REGION));
         assertEquals("INVALID_RULE_NAME", service.delete(List.of("a rule"), REGION).getFirst().code());
@@ -141,43 +142,41 @@ class CloudWatchStoredInsightRuleServiceTest {
             "{\"Schema\": {\"Name\": \"CloudWatchLogRule\", \"Version\": 1}, \"AggregateOn\": \"Sum\"}",
             "[]", "not JSON"})
     void everythingElseIsCheckedAsBefore(String definition) {
-        CloudWatchInsightRulesService service = service("ExampleServiceRule", "CloudWatchLogRule");
+        InsightRuleService service = service("ExampleServiceRule", "CloudWatchLogRule");
 
-        assertThrows(AwsException.class, () -> service.put("rule", definition, null, false, Map.of(), REGION));
+        assertThrows(AwsException.class, () -> service.put("rule", null, definition, false, Map.of(), REGION));
     }
 
     @Test
     void noFurtherSchemaIsAcceptedByDefault() {
-        CloudWatchInsightRulesService service = new CloudWatchInsightRulesService(backend,
-                new RegionResolver(REGION, ACCOUNT));
+        InsightRuleService service = InsightRuleReports.service(backend, ACCOUNT, NOW);
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.put("rule", STORED, null, false, Map.of(), REGION));
+                () -> service.put("rule", null, STORED, false, Map.of(), REGION));
 
         assertEquals("INVALID_RULE_BODY: The RuleBody could not be parsed.", refused.getMessage());
     }
 
-    private CloudWatchInsightRulesService service(String... storedSchemas) {
-        return new CloudWatchInsightRulesService(backend, new RegionResolver(REGION, ACCOUNT), NOW::toEpochMilli,
-                List.of(storedSchemas), 3);
+    private InsightRuleService service(String... storedSchemas) {
+        return InsightRuleReports.service(backend, ACCOUNT, NOW::toEpochMilli, List.of(storedSchemas), 3);
     }
 
     @Test
     void aRegionTakesAsManyRulesAsTheSettingSays() {
-        CloudWatchInsightRulesService service = service();
+        InsightRuleService service = service();
         for (String name : List.of("first", "second", "third")) {
-            service.put(name, EVALUATED, null, false, Map.of(), REGION);
+            service.put(name, null, EVALUATED, false, Map.of(), REGION);
         }
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.put("fourth", EVALUATED, null, false, Map.of(), REGION));
+                () -> service.put("fourth", null, EVALUATED, false, Map.of(), REGION));
 
         assertEquals("TOTAL_RULES_EXCEEDED: Put would exceed the total rule limit of 3.", refused.getMessage());
-        service.put("second", EVALUATED, "DISABLED", false, Map.of(), REGION);
-        service.put("first", EVALUATED, null, false, Map.of(), "eu-west-1");
+        service.put("second", "DISABLED", EVALUATED, false, Map.of(), REGION);
+        service.put("first", null, EVALUATED, false, Map.of(), "eu-west-1");
     }
 
-    private static InsightRuleReport report(CloudWatchInsightRulesService service, String name) {
-        return service.report(name, NOW.minusSeconds(60), NOW, 60, 10, "Sum", List.of(), REGION);
+    private static Report report(InsightRuleService service, String name) {
+        return InsightRuleReports.report(service, name, NOW.minusSeconds(60), NOW, 60, 10, "Sum", List.of(), REGION);
     }
 }

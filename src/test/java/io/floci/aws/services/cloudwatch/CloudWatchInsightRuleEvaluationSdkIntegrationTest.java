@@ -135,7 +135,7 @@ class CloudWatchInsightRuleEvaluationSdkIntegrationTest {
                 .map(InsightRuleMetricDatapoint::timestamp).toList());
         assertEquals(4.0, twoMinutes.metricDatapoints().getFirst().sampleCount());
         assertEquals(2.0, twoMinutes.metricDatapoints().getFirst().maxContributorValue());
-        assertEquals(Set.of(base.plusSeconds(60), base.plusSeconds(120)), twoMinutes.contributors().stream()
+        assertEquals(Set.of(base.plusSeconds(60)), twoMinutes.contributors().stream()
                 .flatMap(contributor -> contributor.datapoints().stream())
                 .map(point -> point.timestamp()).collect(Collectors.toSet()));
         assertEquals(3.0, scope.watch().getInsightRuleReport(request -> request.ruleName(rule)

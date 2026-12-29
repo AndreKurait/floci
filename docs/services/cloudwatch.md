@@ -903,10 +903,11 @@ state, and tag updates. A deleted and recreated rule starts with empty history.
 
 Reports retain minute contributor datapoints and combine metric counts into periods that are
 multiples of 60 seconds, up to 86400 seconds, starting at the request's first minute.
-They support windows up to 24 hours within the preceding 15 days, all seven
-report metrics, and `Sum` or `Maximum` ranking with at most 100 contributors. Count reports use
+Counts are kept for 15 days. Reports support all seven report metrics, and `Maximum`, the default, or `Sum` ranking
+with at most 100 contributors. Count reports use
 `AggregationStatistic: SampleCount`. Global totals and unique counts include contributors
-outside the returned top list. `Maximum` uses each contributor's greatest minute count.
+outside the returned top list. `Maximum` uses each contributor's greatest minute count, in a period as in the whole
+report.
 Only requested metrics are returned; omitted or empty `Metrics` omits `MetricDatapoints`.
 Empty buckets expose requested zero sample and unique counts without fabricated minimum or average values.
 

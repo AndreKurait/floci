@@ -382,7 +382,6 @@ import io.floci.aws.services.cloudfront.CloudFrontVpcOriginService;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
-import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsAnomalyDetectorService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsCrossAccountService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsDeliveryService;
@@ -394,6 +393,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterSer
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
@@ -696,7 +696,7 @@ final class CfnProvisionerFixture {
         private FlowLogService flowLogService;
         private Ec2PrivateLinkService privateLinkService;
         private CloudWatchDashboardsService cloudWatchDashboardsService;
-        private CloudWatchInsightRulesService cloudWatchInsightRulesService;
+        private InsightRuleService cloudWatchInsightRulesService;
         private OTelEnrichmentService otelEnrichmentService;
         private ResourceMetricsConfigurationService resourceMetricsConfigurationService;
         private ObservabilityAdminService observabilityAdminService;
@@ -1785,7 +1785,7 @@ final class CfnProvisionerFixture {
             return this;
         }
 
-        public Builder cloudWatchInsightRules(CloudWatchInsightRulesService v) {
+        public Builder cloudWatchInsightRules(InsightRuleService v) {
             this.cloudWatchInsightRulesService = v;
             return this;
         }

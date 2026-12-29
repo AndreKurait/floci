@@ -34,8 +34,8 @@ services.budgets.BudgetsService	storage only
 services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
 services.ce.CostCategoryService	storage only
-services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
 services.cloudwatch.logs.CloudWatchLogsQueryDefinitionService	storage only
+services.cloudwatch.metrics.InsightRuleService	storage only
 services.cloudwatch.metrics.OTelEnrichmentService	storage only
 services.cloudwatch.metrics.ResourceMetricsConfigurationService	storage only
 services.codeartifact.BagetterSidecarManager	no account state: a container serves one repository id, which CodeArtifactService.purgeAccount releases for each repository of the account

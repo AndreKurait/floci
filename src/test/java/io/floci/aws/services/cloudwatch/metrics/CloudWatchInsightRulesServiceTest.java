@@ -1,12 +1,10 @@
-package io.floci.aws.services.cloudwatch.insights;
+package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
+import io.floci.aws.services.cloudwatch.metrics.model.InsightRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -16,6 +14,7 @@ import tools.jackson.core.type.TypeReference;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -44,14 +43,14 @@ class CloudWatchInsightRulesServiceTest {
     @Test
     void callerTagsReturnedRulesAndPaginationCannotMutateTheStore() {
         StorageBackend<String, InsightRule> backend = new InMemoryStorage<>();
-        CloudWatchInsightRulesService service = service(backend, ACCOUNT);
+        InsightRuleService service = service(backend, ACCOUNT);
         Map<String, String> tags = new HashMap<>(Map.of("team", "original"));
-        InsightRule original = service.put("rule", BODY, "DISABLED", false, tags, REGION);
+        InsightRule original = service.put("rule", "DISABLED", BODY, false, tags, REGION);
         tags.put("team", "caller-change");
         assertThrows(UnsupportedOperationException.class, () -> original.tags().put("team", "returned-change"));
         assertThrows(UnsupportedOperationException.class,
                 () -> service.describe(null, null, REGION).items().getFirst().tags().clear());
-        assertEquals(Map.of("team", "original"), service.listTags(original.arn(), REGION));
+        assertEquals(Map.of("team", "original"), service.listTagsForResource(original.arn(), REGION));
         assertEquals(original, backend.get(ACCOUNT + "/" + REGION + "::rule").orElseThrow());
     }
 
@@ -60,19 +59,19 @@ class CloudWatchInsightRulesServiceTest {
         Path path = temporary.resolve("rules.json");
         PersistentStorage<String, InsightRule> backend = new PersistentStorage<>(path, TYPE);
         backend.load();
-        CloudWatchInsightRulesService first = service(backend, ACCOUNT);
-        CloudWatchInsightRulesService second = service(backend, "444455556666");
+        InsightRuleService first = service(backend, ACCOUNT);
+        InsightRuleService second = service(backend, "444455556666");
         InsightRule owned = first.putOwned("shared", BODY, "DISABLED", false, Map.of("team", "first"), Set.of(),
                 "stack-owner", false, ignored -> {}, REGION);
-        second.put("shared", BODY, "DISABLED", false, Map.of("team", "second"), REGION);
-        first.put("shared", BODY, "DISABLED", false, Map.of("team", "other-region"), "eu-west-1");
+        second.put("shared", "DISABLED", BODY, false, Map.of("team", "second"), REGION);
+        first.put("shared", "DISABLED", BODY, false, Map.of("team", "other-region"), "eu-west-1");
         PersistentStorage<String, InsightRule> loaded = new PersistentStorage<>(path, TYPE);
         loaded.load();
         assertEquals(backend.keys(), loaded.keys());
         for (String key : backend.keys()) {
             assertEquals(backend.get(key), loaded.get(key));
         }
-        CloudWatchInsightRulesService reloaded = service(loaded, ACCOUNT);
+        InsightRuleService reloaded = service(loaded, ACCOUNT);
         assertEquals(owned, reloaded.describe(null, null, REGION).items().getFirst());
         AwsException ownership = assertThrows(AwsException.class,
                 () -> reloaded.deleteOwned(owned.arn(), "different-owner", REGION));
@@ -89,8 +88,8 @@ class CloudWatchInsightRulesServiceTest {
     void realAtomicWriteFailureLeavesAllInMemoryValuesAndBlockedDiskStateUnchanged(boolean deleting) throws Exception {
         Path path = temporary.resolve("rules.json");
         PersistentStorage<String, InsightRule> backend = new PersistentStorage<>(path, TYPE);
-        CloudWatchInsightRulesService service = service(backend, ACCOUNT);
-        InsightRule original = service.put("rule", BODY, "DISABLED", false, Map.of("team", "keep"), REGION);
+        InsightRuleService service = service(backend, ACCOUNT);
+        InsightRule original = service.put("rule", "DISABLED", BODY, false, Map.of("team", "keep"), REGION);
         byte[] before = Files.readAllBytes(path);
         Map<String, InsightRule> beforeStore = snapshot(backend);
         Files.delete(path);
@@ -101,7 +100,7 @@ class CloudWatchInsightRulesServiceTest {
             if (deleting) {
                 service.delete(List.of("rule"), REGION);
             } else {
-                service.put("rule", BODY.replace("\"5\"", "\"4\""), "DISABLED", false, Map.of(), REGION);
+                service.put("rule", "DISABLED", BODY.replace("\"5\"", "\"4\""), false, Map.of(), REGION);
             }
         });
         assertEquals(beforeStore, snapshot(backend));
@@ -118,7 +117,7 @@ class CloudWatchInsightRulesServiceTest {
     @Test
     void concurrentStackCreatorsCannotAdoptOneAnothersRule() throws Exception {
         InMemoryStorage<String, InsightRule> backend = new InMemoryStorage<>();
-        CloudWatchInsightRulesService service = service(backend, ACCOUNT);
+        InsightRuleService service = service(backend, ACCOUNT);
         CyclicBarrier barrier = new CyclicBarrier(2);
         List<Callable<String>> attempts = new ArrayList<>();
         for (String owner : List.of("owner-one", "owner-two")) {
@@ -148,11 +147,11 @@ class CloudWatchInsightRulesServiceTest {
     @Test
     void recreatedNativeRuleCannotBeDeletedOrResurrectedByStaleStackOwnership() {
         InMemoryStorage<String, InsightRule> backend = new InMemoryStorage<>();
-        CloudWatchInsightRulesService service = service(backend, ACCOUNT);
+        InsightRuleService service = service(backend, ACCOUNT);
         InsightRule original = service.putOwned("rule", BODY, "DISABLED", false, Map.of("owner", "stack"),
                 Set.of(), "stack-token", false, ignored -> {}, REGION);
         service.delete(List.of("rule"), REGION);
-        InsightRule nativeRule = service.put("rule", BODY.replace("\"5\"", "\"4\""), "DISABLED", false,
+        InsightRule nativeRule = service.put("rule", "DISABLED", BODY.replace("\"5\"", "\"4\""), false,
                 Map.of("owner", "native"), REGION);
         Map<String, InsightRule> before = snapshot(backend);
         assertThrows(AwsException.class, () -> service.deleteOwned(original.arn(), "stack-token", REGION));
@@ -161,9 +160,8 @@ class CloudWatchInsightRulesServiceTest {
         assertEquals(nativeRule, service.describe(null, null, REGION).items().getFirst());
     }
 
-    private static CloudWatchInsightRulesService service(StorageBackend<String, InsightRule> backend, String account) {
-        return new CloudWatchInsightRulesService(new AccountAwareStorageBackend<>(backend, null, account),
-                new RegionResolver(REGION, account));
+    private static InsightRuleService service(StorageBackend<String, InsightRule> backend, String account) {
+        return InsightRuleReports.service(backend, account, Instant.now());
     }
 
     private static Map<String, InsightRule> snapshot(StorageBackend<String, InsightRule> backend) {
