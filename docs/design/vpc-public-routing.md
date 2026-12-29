@@ -335,8 +335,10 @@ cannot mistake an unapplied route for success. A single closed namespace fails s
 only if it has an interface in the VPC that the call changes. A workload that gets its first
 routes, its public address or a network interface needs only its own namespace to have its
 policy, and one that leaves needs only all the others to have given up their way to it, which
-a closed one has. An interface or an internet gateway whose attachment fails is not attached, and one
-that is detached loses its device whatever becomes of the routes.
+a closed one has. An interface or an internet gateway whose attachment fails is not attached,
+and one that is detached loses its device whatever becomes of the routes. Only while the device
+itself cannot be removed does the attachment of an interface stay `detaching`, after a detach as
+after an attachment that failed, and another detach tries again.
 
 `ElbClassicPublicNatPacketIntegrationTest` uses AWS SDK management calls,
 independently observed client addresses, real connection failures, ingress
