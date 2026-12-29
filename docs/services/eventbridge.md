@@ -638,6 +638,7 @@ aws events put-targets \
 
 - `InvocationEndpoint` must be an `http` or `https` URL.
 - Path parameter wildcards (`*`) in the path of `InvocationEndpoint` are substituted in order by `PathParameterValues`. Each value is percent-encoded as a single path segment, and a `*` in the host or query is never substituted.
+- A value in `HttpParameters` that is a JSON path such as `$.detail.orderId` is read from each event, as an SQS target's `MessageGroupId` is. An event without that member isn't delivered: it goes to the dead-letter queue.
 - Query string and header parameters from both the Connection and the Target are merged and forwarded on the outgoing HTTP request. Connection `BodyParameters` are merged into the event body when it is a JSON object.
 - `OAUTH_CLIENT_CREDENTIALS` connections run the RFC 6749 client-credentials exchange against `AuthorizationEndpoint` for each delivery: the client ID and secret go in a `Basic` `Authorization` header, the body is form-encoded `grant_type=client_credentials` plus any `BodyParameters`, and the returned `access_token` is sent as `Authorization: <token_type> <access_token>`. Tokens are not cached.
 - If the connection is missing, or its authorization cannot be obtained, the delivery is dropped instead of being sent unauthenticated.

@@ -361,7 +361,7 @@ public class EventBridgeInvoker {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String queueRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String messageGroupId = target.getSqsParameters() != null
-                        ? target.getSqsParameters().getMessageGroupId() : null;
+                        ? resolveDynamicParameter(target.getSqsParameters().getMessageGroupId(), eventJson) : null;
                 ObjectNode sendMessage = objectMapper.createObjectNode();
                 sendMessage.put("QueueUrl", queueUrl);
                 sendMessage.put("MessageBody", payload);
@@ -586,7 +586,7 @@ public class EventBridgeInvoker {
                     }
                 }
             } else if (AwsArnUtils.isArnFor(arn, "events", EventBridgeResourceType.API_DESTINATION.stem())) {
-                deliverToApiDestination(target, payload, region, ruleArn);
+                deliverToApiDestination(target, payload, eventJson, region, ruleArn);
             } else if (AwsArnUtils.isArnFor(arn, "appsync")) {
                 if (appSyncTargetInvoker == null) {
                     throw new AwsException("ServiceNotAvailableException", "AppSync delivery is not available.", 400);
@@ -638,21 +638,22 @@ public class EventBridgeInvoker {
                 parameters.getSql(), parameters.getSqls(), parameters.getStatementName(), parameters.getWithEvent());
         // EventBridge assumes the target's role, so the role has to trust events.amazonaws.com.
         redshiftSubmitter.submit(targetArn, statement, target.getRoleArn(), ruleAccount, targetRegion,
-                value -> resolveRedshiftParameter(value, eventJson),
+                value -> resolveDynamicParameter(value, eventJson),
                 permissions -> redshiftTargetAuthorizer.refusal(EVENTS_PRINCIPAL, target.getRoleArn(), ruleAccount,
                         ruleArn, permissions));
     }
 
-    private String resolveRedshiftParameter(String value, String eventJson) {
+    /** A target parameter's value: what the event has at the path it is, or the value itself when it is no path. */
+    private String resolveDynamicParameter(String value, String eventJson) {
         if (value == null || !DYNAMIC_PARAMETER_PATH.matcher(value).matches()) {
             return value;
         }
         JsonNode node = extractNode(value, eventJson);
         if (node.isMissingNode()) {
-            throw new AwsException("ValidationException", "Cannot resolve Redshift target path: " + value, 400);
+            throw new AwsException("ValidationException", "Cannot resolve target parameter path: " + value, 400);
         }
         if (node.isNull()) {
-            throw new AwsException("ValidationException", "Redshift target path resolved to null: " + value, 400);
+            throw new AwsException("ValidationException", "Target parameter path resolved to null: " + value, 400);
         }
         return node.isString() ? JsonNodes.asText(node) : node.toString();
     }
@@ -1018,7 +1019,8 @@ public class EventBridgeInvoker {
     }
 
     // Failures are thrown, not just logged, so TargetDispatcher can retry the retryable ones and dead-letter the rest.
-    private void deliverToApiDestination(Target target, String payload, String region, String ruleArn) {
+    private void deliverToApiDestination(Target target, String payload, String eventJson, String region,
+                                         String ruleArn) {
         if (eventBridgeService == null) {
             LOG.warnv("EventBridge API Destination target missing EventBridge service: {0}", target.getArn());
             return;
@@ -1047,19 +1049,23 @@ public class EventBridgeInvoker {
         // The connection's parameters are applied last so a target cannot override what the connection configures
         Map<String, String> queryParams = new LinkedHashMap<>();
         if (httpParameters != null && httpParameters.getQueryStringParameters() != null) {
-            queryParams.putAll(httpParameters.getQueryStringParameters());
+            httpParameters.getQueryStringParameters().forEach(
+                    (name, value) -> queryParams.put(name, resolveDynamicParameter(value, eventJson)));
         }
         queryParams.putAll(connectionParameters.queryStringParameters());
-        String resolvedUrl = appendQueryParameters(
-                substitutePathParameters(rawUrl,
-                        httpParameters != null ? httpParameters.getPathParameterValues() : null),
-                queryParams);
+        List<String> pathValues = httpParameters == null || httpParameters.getPathParameterValues() == null
+                ? List.of()
+                : httpParameters.getPathParameterValues().stream()
+                        .map(value -> resolveDynamicParameter(value, eventJson))
+                        .toList();
+        String resolvedUrl = appendQueryParameters(substitutePathParameters(rawUrl, pathValues), queryParams);
 
         URI uri = parseDeliveryUri(resolvedUrl);
 
         Map<String, String> headers = new LinkedHashMap<>();
         if (httpParameters != null && httpParameters.getHeaderParameters() != null) {
-            httpParameters.getHeaderParameters().forEach((name, value) -> putHeader(headers, name, value));
+            httpParameters.getHeaderParameters().forEach(
+                    (name, value) -> putHeader(headers, name, resolveDynamicParameter(value, eventJson)));
         }
         connectionParameters.headers().forEach((name, value) -> putHeader(headers, name, value));
         applyConnectionAuth(connection, authNode, headers);
