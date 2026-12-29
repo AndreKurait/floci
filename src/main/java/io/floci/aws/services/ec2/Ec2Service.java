@@ -2121,6 +2121,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setPersister(persister);
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
             containerManager.setVpcDomainName(this::vpcDomainName);
+            containerManager.setGuestRebootHandler(this::applyGuestReboot);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
             containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
@@ -11404,15 +11405,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Instance inst = requireEc2ManagedInstance(region, id, "rebooted");
 
             if (!config.services().ec2().mock()) {
-                String accountId = callerAccountId();
-                containerManager.reboot(inst,
-                        () -> {
-                            synchronizeRuntimeInterfaceAddresses(accountId, region, inst);
-                            // A reboot restarts the guest's emulator, which starts without its hot-plugged disks.
-                            RequestScopes.runAs(accountId, region, () -> plugGuestVmVolumes(region, inst));
-                        });
+                rebootContainer(callerAccountId(), region, inst);
             }
         }
+    }
+
+    private void rebootContainer(String accountId, String region, Instance inst) {
+        containerManager.reboot(inst,
+                () -> {
+                    synchronizeRuntimeInterfaceAddresses(accountId, region, inst);
+                    // A reboot restarts the guest's emulator, which starts without its hot-plugged disks.
+                    RequestScopes.runAs(accountId, region, () -> plugGuestVmVolumes(region, inst));
+                });
+    }
+
+    /**
+     * A guest that rebooted itself: the instance keeps running, as on EC2, and its container starts again. The guest
+     * needs no permission for it, unlike RebootInstances.
+     */
+    void applyGuestReboot(Instance instance) {
+        String owner = instance.getOwnerId() != null ? instance.getOwnerId() : defaultAccountId;
+        rebootContainer(owner, instance.getRegion(), instance);
     }
 
     // ─── Root volume replacement ───────────────────────────────────────────────
