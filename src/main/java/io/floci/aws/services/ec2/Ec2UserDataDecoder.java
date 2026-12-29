@@ -19,6 +19,18 @@ public final class Ec2UserDataDecoder {
         return userData != null ? userData : decode(encodedUserData);
     }
 
+    /** Decodes the user data of a launch template, for which AWS has a code of its own when it is not base64 text. */
+    public static String decodeOfTemplate(String encoded) {
+        try {
+            if (encoded != null && !encoded.isBlank()) {
+                Base64.getDecoder().decode(encoded);
+            }
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InvalidUserData.Malformed", "Invalid BASE64 encoding of user data.", 400);
+        }
+        return decode(encoded);
+    }
+
     public static String decode(String encoded) {
         if (encoded == null || encoded.isBlank()) {
             return null;

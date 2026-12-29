@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.AutoScalingReconciler;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -94,19 +96,13 @@ class Ec2LaunchTemplateMetadataOptionsIntegrationTest {
     }
 
     /**
-     * A template stores its metadata options unchecked, as AWS does, so the launch is where they fail.
-     * A dry run answers that failure too rather than DryRunOperation.
+     * A template stored before its metadata options were checked fails where it launches, and a dry run answers that
+     * failure too rather than DryRunOperation.
      */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void createFleetRefusesInvalidTemplateMetadataWithOrWithoutDryRun(boolean dryRun) {
-        String template = request("ec2", "CreateLaunchTemplate")
-                .formParam("LaunchTemplateName", "bad-metadata-" + UUID.randomUUID().toString().substring(0, 8))
-                .formParam("LaunchTemplateData.ImageId", "ami-amazonlinux2023")
-                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateData.MetadataOptions.HttpTokens", "invalid")
-                .post("/").then().statusCode(200)
-                .extract().path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String template = RequestScopes.callAs(OWNER, "us-east-1", this::storeTemplateWithInvalidTokens);
         try {
             request("ec2", "CreateFleet").formParam("Type", "instant").formParam("DryRun", String.valueOf(dryRun))
                     .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template)
@@ -120,6 +116,17 @@ class Ec2LaunchTemplateMetadataOptionsIntegrationTest {
         } finally {
             request("ec2", "DeleteLaunchTemplate").formParam("LaunchTemplateId", template).post("/");
         }
+    }
+
+    private String storeTemplateWithInvalidTokens() {
+        LaunchTemplateData data = new LaunchTemplateData();
+        data.setImageId("ami-amazonlinux2023");
+        data.setInstanceType("t3.micro");
+        data.setMetadataOptions(new LaunchTemplateData.MetadataOptions());
+        LaunchTemplate stored = ec2.createLaunchTemplate("us-east-1",
+                "bad-metadata-" + UUID.randomUUID().toString().substring(0, 8), data, List.of());
+        stored.getVersions().get("1").getMetadataOptions().setHttpTokens("invalid");
+        return stored.getLaunchTemplateId();
     }
 
     private static RequestSpecification request(String service, String action) {

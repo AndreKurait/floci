@@ -324,7 +324,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Pattern VPC_ENDPOINT_ID_PATTERN = Pattern.compile("^vpce-[0-9a-z]+$");
     private static final Pattern KEY_PAIR_ID_PATTERN = Pattern.compile("^key-[0-9a-f]{17}$");
     /** "A launch template name must be between 3 and 128 characters", of these. */
-    private static final Pattern LAUNCH_TEMPLATE_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9().\\-/_]{3,128}$");
     private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = Pattern.compile("^tgw-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN =
             Pattern.compile("^tgw-rtb-[0-9a-f]{8}([0-9a-f]{9})?$");
@@ -21574,7 +21573,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (name == null || name.isBlank()) {
             throw new AwsException("MissingParameter", "The request must contain the parameter LaunchTemplateName", 400);
         }
+        LaunchTemplateRules.requireName(name);
+        LaunchTemplateRules.requireDescription(versionDescription);
         validateLaunchTemplateData(region, data);
+        LaunchTemplateRules.requireValues(data);
         boolean exists = launchTemplates.scan(k -> true).stream()
                 .anyMatch(lt -> lt.getRegion().equals(region) && name.equals(lt.getLaunchTemplateName()));
         if (exists) {
@@ -21735,7 +21737,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                       String sourceVersion, LaunchTemplateData data,
                                                       String versionDescription, boolean dryRun) {
         ensureDefaultResources(region);
+        LaunchTemplateRules.requireDescription(versionDescription);
         validateLaunchTemplateData(region, data);
+        LaunchTemplateRules.requireValues(data);
         LaunchTemplate launchTemplate = findLaunchTemplate(region, id, name);
         synchronized (launchTemplate) {
             ensureLaunchTemplatePresent(region, launchTemplate, id);
@@ -21941,7 +21945,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Set<String> present = regionTemplates.stream().map(LaunchTemplate::getLaunchTemplateName)
                     .collect(Collectors.toSet());
             List<String> malformed = names.stream().filter(name -> !present.contains(name)
-                    && !LAUNCH_TEMPLATE_NAME_PATTERN.matcher(name).matches()).toList();
+                    && !LaunchTemplateRules.isName(name)).toList();
             if (!malformed.isEmpty()) {
                 throw new AwsException("InvalidLaunchTemplateName.MalformedException",
                         "The following launch template names are malformed: " + String.join(", ", malformed), 400);
@@ -22375,11 +22379,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The specified launch template, with template ID " + id + ", does not exist.", 400);
         }
         if (isSet(name) && matchingLaunchTemplates(region, List.of(), List.of(name), List.of()).isEmpty()) {
-            if (!LAUNCH_TEMPLATE_NAME_PATTERN.matcher(name).matches()) {
-                throw new AwsException("InvalidLaunchTemplateName.MalformedException", "A launch template name must be "
-                        + "between 3 and 128 characters, and may contain letters, numbers, and the following "
-                        + "characters: - ( ) . / _.", 400);
-            }
+            LaunchTemplateRules.requireName(name);
             throw new AwsException("InvalidLaunchTemplateName.NotFoundException",
                     "The specified launch template, with template name " + name + ", does not exist.", 400);
         }
