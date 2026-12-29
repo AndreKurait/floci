@@ -181,7 +181,6 @@ AWS::RDS::DBInstance	DomainOu	accepted and ignored: Floci has no Active Director
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored: the national character set is for Oracle instances, which Floci does not have
 AWS::RDS::DBInstance	SourceRegion	accepted and ignored: the ARN in SourceDBInstanceIdentifier names the Region of a source in another one
 AWS::RDS::Integration	DataRules	accepted and ignored: CreateIntegration in Floci takes no data rules
-AWS::RUM::AppMonitor	ResourcePolicy	accepted and ignored: Floci has no PutResourcePolicy of RUM
 AWS::Redshift::Cluster	AquaConfigurationStatus	accepted and ignored
 AWS::Redshift::Cluster	Classic	accepted and ignored
 AWS::Redshift::Cluster	ClusterSecurityGroups	accepted and ignored

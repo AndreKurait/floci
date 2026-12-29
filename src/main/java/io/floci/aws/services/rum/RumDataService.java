@@ -186,6 +186,21 @@ public class RumDataService {
         return policy;
     }
 
+    /** The policy of the app monitor, or null. */
+    public RumResourcePolicy heldResourcePolicy(String region, String name) {
+        return policies.get(key(region, monitors.getAppMonitor(region, name))).orElse(null);
+    }
+
+    /** Gives the app monitor {@code policy}, or none where it is null, whatever revision its own has: for an undo. */
+    public synchronized void replaceResourcePolicy(String region, String name, RumResourcePolicy policy) {
+        String key = key(region, monitors.getAppMonitor(region, name));
+        if (policy == null) {
+            policies.delete(key);
+        } else {
+            policies.put(key, policy);
+        }
+    }
+
     /** Deletes the app monitor with its events, its policy and its metrics destinations. */
     public synchronized void deleteAppMonitor(String region, String name) {
         AppMonitor monitor = monitors.getAppMonitor(region, name);

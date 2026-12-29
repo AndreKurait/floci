@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.rum.RumDataService;
 import io.floci.aws.services.rum.RumMetricsService;
 import io.floci.aws.services.rum.RumService;
+import io.floci.aws.services.rum.model.RumResourcePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -20,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,6 +38,7 @@ class RumCfnProvisionerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String DENY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\"}]}";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private RumService monitors;
@@ -108,6 +111,89 @@ class RumCfnProvisionerTest {
         assertCode("ResourceNotFoundException", () -> provisioner.rollbackUpdate(r));
 
         assertOnly("shop", later);
+    }
+
+    // Catches: a policy that is only written with the monitor's settings, one that outlives its property, and a
+    // rollback that leaves the policy of the failed update.
+    @Test
+    void theResourcePolicyFollowsTheTemplateAndGoesBackWithTheUpdate() throws Exception {
+        ObjectNode allows = withPolicy(properties("shop"), POLICY, null);
+        ObjectNode denies = withPolicy(properties("shop"), DENY, "r1");
+        StackResource r = resource();
+        provisioner.provision(r, properties("shop"), create());
+        provisioner.provision(r, denies, update(r, properties("shop")));
+        assertEquals(new RumResourcePolicy(DENY, "r1"), data.getResourcePolicy(REGION, "shop"));
+        provisioner.rollbackUpdate(r);
+        assertCode("PolicyNotFoundException", () -> data.getResourcePolicy(REGION, "shop"));
+
+        provisioner.provision(r, allows, update(r, properties("shop")));
+        provisioner.completeUpdate(r);
+        assertEquals(new RumResourcePolicy(POLICY, null), data.getResourcePolicy(REGION, "shop"));
+        monitors.updateAppMonitor(REGION, "shop", mapper.createObjectNode().put("Domain", "outside.example.com"));
+
+        provisioner.provision(r, denies, update(r, allows));
+        assertEquals(new RumResourcePolicy(DENY, "r1"), data.getResourcePolicy(REGION, "shop"));
+        assertEquals("outside.example.com", monitors.getAppMonitor(REGION, "shop").getDomain());
+        provisioner.rollbackUpdate(r);
+        assertEquals(new RumResourcePolicy(POLICY, null), data.getResourcePolicy(REGION, "shop"));
+
+        provisioner.provision(r, denies, update(r, allows));
+        provisioner.completeUpdate(r);
+        provisioner.provision(r, properties("shop"), update(r, denies));
+        assertCode("PolicyNotFoundException", () -> data.getResourcePolicy(REGION, "shop"));
+        provisioner.rollbackUpdate(r);
+        assertEquals(new RumResourcePolicy(DENY, "r1"), data.getResourcePolicy(REGION, "shop"));
+    }
+
+    // Catches: a policy put outside the stack that an update of something else takes off or writes over.
+    @Test
+    void anUpdateOfTheSettingsLeavesTheResourcePolicy() throws Exception {
+        RumResourcePolicy outside = new RumResourcePolicy(DENY, null);
+        for (ObjectNode properties : List.of(properties("plain"), withPolicy(properties("own"), POLICY, null))) {
+            String name = properties.path("Name").asString();
+            StackResource r = resource();
+            provisioner.provision(r, properties, create());
+            data.replaceResourcePolicy(REGION, name, outside);
+
+            provisioner.provision(r, properties.deepCopy().put("Domain", "b.example.com"), update(r, properties));
+
+            assertEquals(outside, data.getResourcePolicy(REGION, name));
+            assertEquals("b.example.com", monitors.getAppMonitor(REGION, name).getDomain());
+        }
+    }
+
+    // Catches: a monitor that stays although its policy was refused.
+    @Test
+    void aRefusedResourcePolicyFailsTheCreateAndLeavesNoMonitor() {
+        StackResource r = resource();
+        ProvisionContext ctx = create();
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, withPolicy(properties("shop"), "[]", null), ctx));
+        assertEquals("MalformedPolicyDocumentException", refused.getErrorCode());
+
+        assertThrows(AwsException.class, () -> provisioner.undoFailedCreate(r, ctx, refused));
+
+        assertCode("ResourceNotFoundException", () -> monitors.getAppMonitor(REGION, "shop"));
+    }
+
+    /** An update that an earlier Floci failed to undo has no word on the policy in what it holds. */
+    @Test
+    void anUndoWithoutAHeldResourcePolicyLeavesTheOneThereIs() throws Exception {
+        StackResource r = resource();
+        provisioner.provision(r, withPolicy(properties("shop"), POLICY, null), create());
+        ObjectNode held = mapper.valueToTree(monitors.getAppMonitor(REGION, "shop"));
+
+        provisioner.restore(TYPE, "shop", held, REGION);
+
+        assertEquals(new RumResourcePolicy(POLICY, null), data.getResourcePolicy(REGION, "shop"));
+    }
+
+    private static ObjectNode withPolicy(ObjectNode properties, String document, String revision) {
+        ObjectNode policy = properties.putObject("ResourcePolicy").put("PolicyDocument", document);
+        if (revision != null) {
+            policy.put("PolicyRevisionId", revision);
+        }
+        return properties;
     }
 
     private StackResource replaced(String first, String second) throws Exception {
