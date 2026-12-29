@@ -1,5 +1,6 @@
 package io.floci.aws.services.organizations;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -14,11 +15,16 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
+import static io.floci.aws.testing.EnforcementFixtures.condition;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.Matchers.containsString;
@@ -36,6 +42,7 @@ import static org.hamcrest.Matchers.hasItem;
 class OrganizationsResourceIamIntegrationTest {
 
     private static final String MANAGEMENT = "868686868686";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TAGS = ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"red\"}]";
 
     @RegisterExtension
@@ -45,6 +52,7 @@ class OrganizationsResourceIamIntegrationTest {
     URI endpoint;
 
     private final OrganizationsFixture organizations = new OrganizationsFixture();
+    private final List<String> policies = new ArrayList<>();
     private final String user = "org-" + UUID.randomUUID().toString().substring(0, 8);
     private String caller;
     private String arns;
@@ -71,16 +79,20 @@ class OrganizationsResourceIamIntegrationTest {
         own = organizations.createOu(MANAGEMENT, root, "own");
         other = organizations.createOu(MANAGEMENT, root, "other");
         member = organizations.createAccount(MANAGEMENT, "member@example.com", "Member");
+        for (String type : List.of("SERVICE_CONTROL_POLICY", "TAG_POLICY")) {
+            call(MANAGEMENT, "EnablePolicyType", naming("RootId", root, ",\"PolicyType\":\"" + type + "\""))
+                    .statusCode(200);
+        }
     }
 
     @AfterEach
     void deleteTheOrganization() {
+        policies.forEach(policy -> call(MANAGEMENT, "DeletePolicy", naming("PolicyId", policy, "")).statusCode(200));
         organizations.cleanup();
     }
 
     @Test
     void aPolicyIsAttachedAndDetachedOnlyWhereTheCallerMay() {
-        call(MANAGEMENT, "EnablePolicyType", "{\"RootId\":\"" + root + "\",\"PolicyType\":\"TAG_POLICY\"}").statusCode(200);
         String policy = call(MANAGEMENT, "CreatePolicy", """
                 {"Name":"tags","Description":"","Type":"TAG_POLICY","Content":"{\\"tags\\":{}}"}""")
                 .statusCode(200).extract().path("Policy.PolicySummary.Id");
@@ -219,6 +231,110 @@ class OrganizationsResourceIamIntegrationTest {
 
         call(MANAGEMENT, "DeregisterDelegatedAdministrator", admin).statusCode(200);
         refused(reader, "ListOrganizationalUnitsForParent", other, naming("ParentId", other, ""));
+    }
+
+    /**
+     * "If the user performs an operation that takes a policy argument, the operation is allowed only if the specified
+     * policy is a tagging policy. The operation fails if the user specifies any other type of policy." (AWS
+     * Organizations User Guide, with this policy.)
+     */
+    @Test
+    void aRequestOnAPolicyIsAllowedForTheTypeTheCallerMayUseAlone() {
+        String scp = createPolicy("SERVICE_CONTROL_POLICY");
+        policy(ofType("Allow", "organizations:*", "StringLikeIfExists", "TAG_POLICY"));
+        for (String operation : List.of("DescribePolicy", "UpdatePolicy", "DeletePolicy", "ListTargetsForPolicy")) {
+            refusedByType(caller, operation, naming("PolicyId", scp, ""));
+        }
+        refusedByType(caller, "AttachPolicy", attaching(scp, own));
+        refusedByType(caller, "DetachPolicy", attaching("p-FullAWSAccess", own));
+        refusedByType(caller, "TagResource", naming("ResourceId", scp, TAGS));
+        refusedByType(caller, "UntagResource", naming("ResourceId", scp, ",\"TagKeys\":[\"team\"]"));
+        refusedByType(caller, "ListTagsForResource", naming("ResourceId", scp, ""));
+        refusedByType(caller, "CreatePolicy", creating("SERVICE_CONTROL_POLICY"));
+        refusedByType(caller, "ListPolicies", "{\"Filter\":\"SERVICE_CONTROL_POLICY\"}");
+        refusedByType(caller, "ListPoliciesForTarget",
+                naming("TargetId", own, ",\"Filter\":\"SERVICE_CONTROL_POLICY\""));
+
+        String tags = call(caller, "CreatePolicy", creating("TAG_POLICY")).statusCode(200).extract()
+                .path("Policy.PolicySummary.Id");
+        call(caller, "AttachPolicy", attaching(tags, own)).statusCode(200);
+        call(caller, "ListTargetsForPolicy", naming("PolicyId", tags, "")).statusCode(200)
+                .body("Targets.TargetId", equalTo(List.of(own)));
+        call(caller, "ListPoliciesForTarget", naming("TargetId", own, ",\"Filter\":\"TAG_POLICY\"")).statusCode(200)
+                .body("Policies.Id", equalTo(List.of(tags)));
+        call(caller, "ListPolicies", "{\"Filter\":\"TAG_POLICY\"}").statusCode(200);
+        call(caller, "DescribePolicy", naming("PolicyId", tags, "")).statusCode(200);
+        call(caller, "UpdatePolicy", naming("PolicyId", tags, ",\"Description\":\"new\"")).statusCode(200);
+        call(caller, "TagResource", naming("ResourceId", tags, TAGS)).statusCode(200);
+        call(caller, "ListTagsForResource", naming("ResourceId", tags, "")).statusCode(200);
+        call(caller, "UntagResource", naming("ResourceId", tags, ",\"TagKeys\":[\"team\"]")).statusCode(200);
+        call(caller, "DetachPolicy", attaching(tags, own)).statusCode(200);
+        call(caller, "DeletePolicy", naming("PolicyId", tags, "")).statusCode(200);
+        // An OU has no policy type, and a policy the organization does not have has none either.
+        call(caller, "TagResource", naming("ResourceId", own, TAGS)).statusCode(200);
+        call(caller, "DescribePolicy", naming("PolicyId", tags, "")).statusCode(400)
+                .body("__type", containsString("PolicyNotFoundException"));
+    }
+
+    /** The key is one of the whole request, so it holds on the target an attached policy goes to as well. */
+    @Test
+    void aPolicyIsAttachedUnderAnAllowThatRequiresItsType() {
+        String scp = createPolicy("SERVICE_CONTROL_POLICY");
+        String tags = createPolicy("TAG_POLICY");
+        policy(ofType("Allow", "organizations:AttachPolicy", "StringEquals", "TAG_POLICY"));
+        refusedByType(caller, "AttachPolicy", attaching(scp, own));
+        call(caller, "AttachPolicy", attaching(tags, own)).statusCode(200);
+        call(MANAGEMENT, "DetachPolicy", attaching(tags, own)).statusCode(200);
+
+        policy(statement("Allow", "organizations:*", "*") + ","
+                + ofType("Deny", "organizations:DetachPolicy", "StringEquals", "SERVICE_CONTROL_POLICY"));
+        call(caller, "AttachPolicy", attaching(scp, own)).statusCode(200);
+        refusedByType(caller, "DetachPolicy", attaching(scp, own));
+        call(MANAGEMENT, "DetachPolicy", attaching(scp, own)).statusCode(200);
+    }
+
+    /** A delegation policy that gives a member account "Organizations policies of the specified type". */
+    @Test
+    void aMemberAccountReadsThePoliciesOfTheTypeDelegatedToItAlone() {
+        String reader = EnforcementFixtures.createUser(cleanup, endpoint.getPort(),
+                EnforcementFixtures.auth(member, "iam"), user).accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), EnforcementFixtures.auth(member, "iam"), user,
+                "organizations", policyOf(statement("Allow", "organizations:*", "*")));
+        String scp = createPolicy("SERVICE_CONTROL_POLICY");
+        String tags = createPolicy("TAG_POLICY");
+        ObjectNode delegation = (ObjectNode) MAPPER.readTree(
+                ofType("Allow", "organizations:DescribePolicy", "StringLikeIfExists", "TAG_POLICY"));
+        delegation.putObject("Principal").put("AWS", "arn:aws:iam::" + member + ":root");
+        call(MANAGEMENT, "PutResourcePolicy", MAPPER.createObjectNode()
+                .put("Content", policyOf(delegation.toString())).toString()).statusCode(200);
+
+        call(reader, "DescribePolicy", naming("PolicyId", tags, "")).statusCode(200);
+        refusedByType(reader, "DescribePolicy", naming("PolicyId", scp, ""));
+    }
+
+    /** A new policy of {@code type}, removed when the test ends. */
+    private String createPolicy(String type) {
+        String policy = call(MANAGEMENT, "CreatePolicy", creating(type)).statusCode(200).extract()
+                .path("Policy.PolicySummary.Id");
+        policies.add(policy);
+        return policy;
+    }
+
+    private static String creating(String type) {
+        return MAPPER.createObjectNode().put("Name", type.toLowerCase(Locale.ROOT)).put("Description", "")
+                .put("Type", type).put("Content", "TAG_POLICY".equals(type) ? "{\"tags\":{}}"
+                        : policyOf(statement("Deny", "ec2:*", "*"))).toString();
+    }
+
+    private static String ofType(String effect, String action, String operator, String type) {
+        ObjectNode statement = (ObjectNode) MAPPER.readTree(statement(effect, action, "*"));
+        statement.set("Condition", MAPPER.readTree(condition(operator, "organizations:PolicyType", type)));
+        return statement.toString();
+    }
+
+    private void refusedByType(String principal, String operation, String body) {
+        call(principal, operation, body).statusCode(400).body("__type", containsString("AccessDeniedException"))
+                .body("message", containsString("organizations:" + operation));
     }
 
     private String arn(String type, String id) {

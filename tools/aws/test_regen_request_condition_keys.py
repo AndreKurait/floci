@@ -4452,8 +4452,42 @@ def test_a_key_of_what_the_resources_a_request_names_are_configured_with_is_read
     with pytest.raises(ValueError, match="has no ARN format"):
         r.named_record_keys({"glue:Make": [key]}, None)
     named["names"] = {"Make": "Connections.Listed"}
-    with pytest.raises(ValueError, match="no list of strings"):
+    with pytest.raises(ValueError, match="no string and no list of strings"):
         r.named_record_keys({"glue:Make": [key]}, None)
+
+
+def test_a_key_a_request_says_itself_is_read_from_the_record_only_where_a_request_names_one(monkeypatch):
+    key, named = "organizations:PolicyType", {"names": {"Attach": "PolicyId"}, "type": "policy", "member": "Type",
+                                              "vpc": False, "refused": True}
+    monkeypatch.setitem(r.SERVICES, "organizations", {
+        **r.NO_SERVICE, "models": {key: "organizations"}, "namedRecords": {key: named},
+        "request": {key: {"Create": ("Type",)}}})
+    model = {"metadata": {"protocol": "json"}, "operations": {"Attach": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {"PolicyId": {"shape": "Id"}}}, "Id": {"type": "string"}}}
+    monkeypatch.setattr(r, "_model", lambda data, client: model)
+    asked = {"organizations:Attach": [key], "organizations:Create": [key]}
+    assert r.named_record_keys(asked, None) == {"organizations:Attach": {key: {
+        "names": "PolicyId", "type": "policy", "member": "Type", "vpc": False, "refused": True}}}
+
+
+def test_a_request_on_a_policy_of_an_organization_has_the_type_of_the_policy():
+    document = json.loads(OUTPUT.read_text())
+    key = "organizations:PolicyType"
+    for operation, member in (("CreatePolicy", "Type"), ("ListPolicies", "Filter"), ("EnablePolicyType", "PolicyType")):
+        assert document["members"][f"organizations:{operation}"] == {key: [member]}
+        assert f"organizations:{operation}" not in document["namedRecordKeys"]
+    for operation, names in (("AttachPolicy", "PolicyId"), ("DeletePolicy", "PolicyId"), ("TagResource", "ResourceId")):
+        assert f"organizations:{operation}" not in document["members"]
+        assert document["namedRecordKeys"][f"organizations:{operation}"] == {
+            key: {"names": names, "type": "policy", "member": "Type", "vpc": False, "refused": True}}
+        unread = {action: read for action, read in document["namedRecordKeys"].items()
+                  if action != f"organizations:{operation}"}
+        assert any("does not give organizations:PolicyType" in problem
+                   for problem in r.validate({**document, "namedRecordKeys": unread}))
+    refused = {**document["namedRecordKeys"], "organizations:AttachPolicy": {
+        key: {**document["namedRecordKeys"]["organizations:AttachPolicy"][key], "refused": False}}}
+    assert any("namedRecordKeys is not" in problem
+               for problem in r.validate({**document, "namedRecordKeys": refused}))
 
 
 def test_a_job_s_network_is_that_of_the_connections_its_request_names():

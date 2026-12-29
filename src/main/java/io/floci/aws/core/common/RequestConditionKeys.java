@@ -459,9 +459,10 @@ final class RequestConditionKeys {
     /**
      * A key a request for {@code action} takes as what the resources it names are configured with
      * ({@code glue:SubnetIds}, the subnets of the connections a job names): the member naming them, their type, the
-     * member of their record that is read, and whether the key holds the VPC of the subnet there.
+     * member of their record that is read, whether the key holds the VPC of the subnet there, and whether the service
+     * refuses a request naming none it has.
      */
-    record NamedRecordKey(String names, String type, String member, boolean vpc) {
+    record NamedRecordKey(String names, String type, String member, boolean vpc, boolean refused) {
     }
 
     static Map<String, NamedRecordKey> namedRecordKeys(String action) {
@@ -470,7 +471,7 @@ final class RequestConditionKeys {
                 new NamedRecordKey(JsonNodes.asText(entry.getValue().path("names")),
                         JsonNodes.asText(entry.getValue().path("type")),
                         JsonNodes.asText(entry.getValue().path("member")),
-                        entry.getValue().path("vpc").asBoolean())));
+                        entry.getValue().path("vpc").asBoolean(), entry.getValue().path("refused").asBoolean())));
         return keys;
     }
 

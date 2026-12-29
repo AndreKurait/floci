@@ -28,6 +28,7 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
     private static final String DESCRIBE_HANDSHAKE = "organizations:DescribeHandshake";
     private static final String DESCRIBE_EFFECTIVE_POLICY = "organizations:DescribeEffectivePolicy";
     private static final String OPEN_ORGANIZATION = "/o-*/";
+    private static final String POLICY_TYPE = "Type";
     private static final Pattern READ = Pattern.compile("organizations:(?:Describe|List)");
 
     private final OrganizationsService organizations;
@@ -80,6 +81,13 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
                 ? organizations.findOrganizationId(regionResolver.getAccountId())
                         .map(id -> arn.replace(OPEN_ORGANIZATION, "/" + id + "/"))
                 : Optional.empty();
+    }
+
+    /** The {@code Type} of a policy, as DescribePolicy gives it. */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        return POLICY_TYPE.equals(member)
+                ? organizations.findPolicyType(regionResolver.getAccountId(), arn) : Optional.empty();
     }
 
     @Override

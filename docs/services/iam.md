@@ -7006,6 +7006,13 @@ floci populates:
   They count as unknown there, so an `Allow` with one does not apply and a `Deny` does.
   `tools/aws/fetch_glue_connection_conditions.py` vendors the rows into
   `tools/aws/sources/glue-connection-condition-keys.json`.
+- `organizations:PolicyType`, the type of the policy a request to AWS Organizations is on, made directly or by a stack:
+  what the request says itself (`Type`, `Filter` or `PolicyType`), or the type of the policy its `PolicyId` or
+  `ResourceId` names. It is a key of the whole request, so `AttachPolicy` has it on the target as well as on the policy.
+  A request that names no policy of the organization gives it no value, and Organizations refuses such a request.
+  `tools/aws/fetch_organizations_conditions.py` vendors the
+  [Organizations guide's](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_permissions_overview.html)
+  words on it into `tools/aws/sources/organizations-condition-keys.json`.
 - The AWS Glue keys on the properties of a connection, from the same reference and by the same script:
   `glue:InstanceUrl`, "the URL and INSTANCE_URL connection property specified in the request", and
   `glue:CredentialVendingMode`, the `CREDENTIAL_VENDING_MODE` one, of a `CreateConnection` or `UpdateConnection`, made

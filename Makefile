@@ -1937,6 +1937,7 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-request-condition-keys.json tools/aws/fetch_ram_request_conditions.py tools/aws/test_fetch_ram_request_conditions.py \
 	tools/aws/sources/cloudwatch-insight-rule-condition-keys.json tools/aws/fetch_cloudwatch_insight_rule_conditions.py tools/aws/test_fetch_cloudwatch_insight_rule_conditions.py \
+	tools/aws/sources/organizations-condition-keys.json tools/aws/fetch_organizations_conditions.py tools/aws/test_fetch_organizations_conditions.py \
 	tools/aws/sources/codebuild-request-condition-keys.json tools/aws/fetch_codebuild_conditions.py tools/aws/test_fetch_codebuild_conditions.py \
 	tools/aws/sources/swf-request-condition-keys.json tools/aws/fetch_swf_conditions.py tools/aws/test_fetch_swf_conditions.py \
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \

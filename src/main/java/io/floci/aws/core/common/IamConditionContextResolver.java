@@ -1477,7 +1477,7 @@ public class IamConditionContextResolver {
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
-            case "glue" -> glueConditionContext(action, ctx);
+            case "glue", "organizations" -> namedRecordContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
             case "kinesis" -> kinesisConditionContext(action, ctx);
@@ -4661,7 +4661,7 @@ public class IamConditionContextResolver {
         return conditions;
     }
 
-    private Map<String, List<String>> glueConditionContext(String action, ContainerRequestContext ctx) {
+    private Map<String, List<String>> namedRecordContext(String action, ContainerRequestContext ctx) {
         String region = RegionResolver.regionOrDefault(requestContext.getRegion(), config.defaultRegion());
         String account = requestContext.getAccountId() == null ? config.defaultAccountId()
                 : requestContext.getAccountId();
@@ -4676,7 +4676,8 @@ public class IamConditionContextResolver {
      * {@code glue:SecurityGroupIds}, those of the connections a job names), each with the values all of them have
      * there, and none where none of them has any. A key is unknown ({@link IamPolicyEvaluator#UNKNOWN_KEYS}) where a
      * resource the request names doesn't exist, or a subnet whose VPC it holds: the service takes such a request, and
-     * what it will use is then decided by whoever makes that resource.
+     * what it will use is then decided by whoever makes that resource. Where the service refuses such a request, the
+     * key has no value ({@code organizations:PolicyType}, the type of the policy a request names).
      */
     private Map<String, List<String>> namedRecordConditions(String action, JsonNode body, String region,
                                                             String accountId) {
@@ -4692,6 +4693,11 @@ public class IamConditionContextResolver {
             Set<String> values = new LinkedHashSet<>();
             boolean known = true;
             for (String name : new LinkedHashSet<>(bodyValues(named.names(), body))) {
+                if (named.refused()) {
+                    stored.forEach(reader -> reader.find(named.type(), List.of(name), region)
+                            .flatMap(arn -> reader.recorded(arn, named.member())).ifPresent(values::add));
+                    continue;
+                }
                 String arn = RequestResources.idArn(namespace, named.type(), name,
                         regionResolver.partitionForRegion(region), region, accountId);
                 Optional<Object> record = inArnScope(arn, () -> stored.stream()

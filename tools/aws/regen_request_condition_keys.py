@@ -210,6 +210,9 @@ it. Two readings say which, and where:
   `RuleDefinition` (`cloudwatch:requestInsightRuleLogGroups` from `RuleDefinition#LogGroupNames.*`), as
   fetch_cloudwatch_insight_rule_conditions.py reads the CloudWatch user guide, and a request on managed rules with the
   resource each is for.
+- `organizations`: a request on a policy is checked with the policy's type (`organizations:PolicyType`), which it says
+  itself (the `Type` of a CreatePolicy, the `Filter` of a ListPolicies) or which the policy it names has
+  (`namedRecordKeys`), as fetch_organizations_conditions.py reads the Organizations user guide.
 - `codebuild`: a request on a project or a fleet is checked with its arguments, and one that starts a build with the
   settings of its project that it overrides (`codebuild:source.buildspec` from `buildspecOverride.given()`), as
   fetch_codebuild_conditions.py reads the CodeBuild user guide. A key the reference types as a boolean, on an argument
@@ -289,7 +292,8 @@ resource a vendored table says the key describes before the call, the ARN format
 on and the member of its record holding the key's value (`record_keys`, `held_keys`).
 `namedRecordKeys` gives, for each action whose request names resources that hold a key's value, the member naming them
 (`names`), their type and the member of their record that is read, and whether the key holds the VPC of the subnet
-there (`vpc`): `glue:SubnetIds`, the `SubnetId` of each connection a CreateJob names (`named_record_keys`).
+there (`vpc`): `glue:SubnetIds`, the `SubnetId` of each connection a CreateJob names (`named_record_keys`). A `refused`
+one is of a service that refuses a request naming none it has.
 `sourceMembers` gives, for each action on what is made from another resource, the keys read from a member botocore
 documents as taken from that source where the request leaves it out ("Default: The same as source"), with the member and
 those naming the source (`source_members`): RDS's restores and its read replica.
@@ -363,6 +367,7 @@ import fetch_lambda_vpc_conditions
 import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
 import fetch_named_member_conditions
+import fetch_organizations_conditions
 import fetch_payment_cryptography_conditions
 import fetch_ram_request_conditions
 import fetch_rds_conditions
@@ -676,6 +681,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                 "fetcher": fetch_stepfunctions_version_permissions}],
     "cloudwatch": [{"model": "cloudwatch", "source": fetch_cloudwatch_insight_rule_conditions.OUTPUT,
                     "fetcher": fetch_cloudwatch_insight_rule_conditions}],
+    "organizations": [{"model": "organizations", "source": fetch_organizations_conditions.OUTPUT,
+                       "fetcher": fetch_organizations_conditions}],
     "codebuild": [{"model": "codebuild", "source": fetch_codebuild_conditions.OUTPUT,
                    "fetcher": fetch_codebuild_conditions}],
     "swf": [{"model": "swf", "source": fetch_swf_conditions.OUTPUT, "fetcher": fetch_swf_conditions}],
@@ -2765,14 +2772,19 @@ def validate(document: dict) -> list[str]:
                                 f"where it names one, and of the one its stored mapping has")
     named = document.get("namedRecordKeys", {})
     if not isinstance(named, dict) or any(
-            key not in actions.get(action, []) or set(read) != {"names", "type", "member", "vpc"}
-            or not read["names"].endswith(".*") for action, keys in named.items() for key, read in keys.items()):
+            key not in actions.get(action, []) or key in members.get(action, {})
+            or set(read) - {"refused"} != {"names", "type", "member", "vpc"} or read.get("refused", True) is not True
+            or "." in read["names"] and not read["names"].endswith(".*")
+            for action, keys in named.items() for key, read in keys.items()):
         problems.append("namedRecordKeys is not the member naming the resources, their type and the member of their "
                         "record holding each key that an action takes")
     elif any(set(named.get(f"glue:{operation}", {})) != {"glue:SecurityGroupIds", "glue:SubnetIds", "glue:VpcIds"}
              for operation in ("CreateJob", "UpdateJob")):
         problems.append("glue:CreateJob and UpdateJob do not give glue:VpcIds, glue:SubnetIds and "
                         "glue:SecurityGroupIds what the connections they name are configured with")
+    elif any(named.get(f"organizations:{operation}", {}).get("organizations:PolicyType", {}).get("member") != "Type"
+             for operation in fetch_organizations_conditions.NAMED):
+        problems.append("a request on a policy does not give organizations:PolicyType the type of the policy it names")
     recorded = document.get("recordKeys", {})
     if not isinstance(recorded, dict) or any(
             not isinstance(keys, dict) or not keys or any(
@@ -3765,9 +3777,10 @@ def vpc_of_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict[
 
 def named_record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
     """For each action, the keys a vendored page gives as what the resources its request names are configured with
-    (`namedRecord`): the path of each of their names in the request, a list of strings in its JSON body, their type,
-    which the request resources table must give an ARN format, the member of their record, and `vpc` where the key holds
-    the VPC of the subnet there."""
+    (`namedRecord`): the path of each of their names in the request, a string or a list of strings in its JSON body,
+    their type, which the request resources table must give an ARN format, the member of their record, `vpc` where the key
+    holds the VPC of the subnet there, and `refused` where the service refuses a request naming one it does not have. A
+    key that a request of another operation says itself is read from that request (`request`)."""
     found: dict[str, dict[str, dict]] = {}
     formats = _request_resources()["arnFormats"]
     for action, keys in actions.items():
@@ -3775,7 +3788,7 @@ def named_record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, di
         service = SERVICES.get(namespace, NO_SERVICE)
         for key in keys:
             given = service["namedRecords"].get(key)
-            if given is None:
+            if given is None or operation not in given["names"] and operation in service["request"].get(key, {}):
                 continue
             model = _model(data, service["models"][key])
             names = given["names"][operation]
@@ -3783,14 +3796,16 @@ def named_record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, di
             shape = shapes[model["operations"][operation]["input"]["shape"]]
             for step in names.split("."):
                 shape = shapes.get(shape.get("members", {}).get(step, {}).get("shape"), {})
-            if shape.get("type") != "list" or shapes[shape["member"]["shape"]].get("type") != "string" \
+            many = shape.get("type") == "list"
+            if (shapes[shape["member"]["shape"]] if many else shape).get("type") != "string" \
                     or model["metadata"]["protocol"] != "json":
-                raise ValueError(f"{action} takes {key} from what its {names} names, which is no list of strings in "
-                                 f"its JSON body")
+                raise ValueError(f"{action} takes {key} from what its {names} names, which is no string and no list of "
+                                 f"strings in its JSON body")
             if given["type"] not in formats.get(namespace, {}):
                 raise ValueError(f"{action} takes {key} from a {given['type']}, which has no ARN format")
-            found.setdefault(action, {})[key] = {"names": f"{names}.*", "type": given["type"],
-                                                 "member": given["member"], "vpc": given["vpc"]}
+            found.setdefault(action, {})[key] = {"names": f"{names}.*" if many else names, "type": given["type"],
+                                                 "member": given["member"], "vpc": given["vpc"],
+                                                 **({"refused": True} if given.get("refused") else {})}
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
