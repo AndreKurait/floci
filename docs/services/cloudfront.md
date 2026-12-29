@@ -367,7 +367,7 @@ the path:
 
 These operations store what they are given and return it, so code that manages these resources works, but Floci does not act on them: a continuous deployment policy never diverts a primary distribution's requests to its staging distribution, no real-time log or monitoring-subscription metric is delivered, no field is encrypted, and a streaming distribution serves no RTMP. A staging distribution made by `CopyDistribution` still answers on its own domain name, as any enabled distribution does.
 
-`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
+`CopyDistribution` gives the copy a configuration of its own: the primary's, with the request's `CallerReference` and `Enabled` (`true` when left out) and `Staging` set. The primary stays as it is, and a later change of the copy stays with the copy. An `If-Match` that is not the primary's current `ETag` is refused with `InvalidIfMatchVersion` 400, and nothing is copied; without one the primary is copied as it is now. `Staging` and `ContinuousDeploymentPolicyId` are returned with a distribution's configuration.
 
 #### Staging distributions and continuous deployment
 

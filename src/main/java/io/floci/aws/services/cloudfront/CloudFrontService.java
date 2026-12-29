@@ -4023,10 +4023,17 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /**
      * Makes a staging distribution with a configuration of its own, which starts as the primary's does. The primary
      * is only read.
+     *
+     * @param ifMatch the version of the primary to copy, or null to copy it as it is now
      */
-    public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
-                                                       boolean enabled, Map<String, String> tags) {
+    public synchronized Distribution copyDistribution(String primaryDistributionId, String ifMatch,
+                                                       String callerReference, boolean enabled,
+                                                       Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
+        if (ifMatch != null && !ifMatch.equals(primary.getEtag())) {
+            throw new AwsException("InvalidIfMatchVersion",
+                    "The If-Match version is missing or not valid for the resource.", 400);
+        }
         DistributionConfig config = copyMapper.convertValue(primary.getConfig(), DistributionConfig.class);
         if (config != null) {
             config.setCallerReference(callerReference);

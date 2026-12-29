@@ -1738,6 +1738,7 @@ public class CloudFrontController {
     @POST
     @Path("/distribution/{PrimaryDistributionId}/copy")
     public Response copyDistribution(@PathParam("PrimaryDistributionId") String primaryId,
+                                     @HeaderParam("If-Match") String ifMatch,
                                      String body) {
         try {
             requireWellFormed(body);
@@ -1745,7 +1746,7 @@ public class CloudFrontController {
             Map<String, String> tags = parseTags(body);
             // AWS enables the copy unless the request says otherwise, whatever the primary's own setting is.
             boolean enabled = !Boolean.FALSE.equals(xmlBoolean(XmlParser.extractFirst(body, "Enabled", null)));
-            Distribution dist = service.copyDistribution(primaryId, callerReference, enabled, tags);
+            Distribution dist = service.copyDistribution(primaryId, ifMatch, callerReference, enabled, tags);
             String xml = xmlDistribution(dist);
             return Response.created(URI.create("/2020-05-31/distribution/" + dist.getId()))
                     .type(XML)
