@@ -146,6 +146,56 @@ class DynamoDbStreamHistoryTest {
     }
 
     @Test
+    void listStreamsPagesAfterTheStreamGivenAndNamesTheLastOneOfAFullPage() throws Exception {
+        String orders = createTableWithStream("Orders", "KEYS_ONLY");
+        String zones = createTableWithStream("Zones", "KEYS_ONLY");
+
+        JsonNode first = call(streams.handle("ListStreams", mapper.createObjectNode().put("Limit", 1), REGION));
+        assertEquals(List.of(zones), first.get("Streams").findValuesAsString("StreamArn"));
+        assertEquals(zones, first.get("LastEvaluatedStreamArn").asString());
+
+        ObjectNode after = request("ExclusiveStartStreamArn", zones);
+        JsonNode rest = call(streams.handle("ListStreams", after, REGION));
+        assertEquals(List.of(orders), rest.get("Streams").findValuesAsString("StreamArn"));
+        assertFalse(rest.has("LastEvaluatedStreamArn"));
+
+        JsonNode end = call(streams.handle("ListStreams", request("TableName", "Orders")
+                .put("ExclusiveStartStreamArn", orders).put("Limit", 1), REGION));
+        assertTrue(end.get("Streams").isEmpty());
+        assertFalse(end.has("LastEvaluatedStreamArn"));
+
+        assertRefused("One or more parameter values were invalid: ExclusiveStartStreamArn provided is invalid: " + zones,
+                "ListStreams", request("TableName", "Orders").put("ExclusiveStartStreamArn", zones));
+        assertRefused("1 validation error detected: Value at 'limit' failed to satisfy constraint: Member must have "
+                + "value greater than or equal to 1", "ListStreams", mapper.createObjectNode().put("Limit", 0));
+    }
+
+    @Test
+    void aLimitAboveTheMostOneAnswerHoldsIsRefused() throws Exception {
+        String orders = createTableWithStream("Orders", "KEYS_ONLY");
+        String iterator = call(streams.handle("GetShardIterator",
+                iteratorRequest(orders, shardIds(orders).getFirst()), REGION)).get("ShardIterator").asString();
+
+        assertRefused("One or more parameter values were invalid: Limit cannot be greater than the maximum: 100",
+                "DescribeStream", request("StreamArn", orders).put("Limit", 101));
+        streams.handle("DescribeStream", request("StreamArn", orders).put("Limit", 100), REGION);
+        assertRefused("One or more parameter values were invalid: Limit should be less than or equal to 1000",
+                "GetRecords", request("ShardIterator", iterator).put("Limit", 1001));
+        streams.handle("GetRecords", request("ShardIterator", iterator).put("Limit", 1000), REGION);
+        assertRefused("Invalid ShardIterator", "GetRecords", request("ShardIterator", "none").put("Limit", 1001));
+    }
+
+    @Test
+    void anArnThatIsNoStreamsIsInvalid() throws Exception {
+        String table = createTableWithStream("Orders", "KEYS_ONLY").replaceFirst("/stream/.*", "");
+
+        assertRefused("Invalid StreamArn", "DescribeStream", mapper.createObjectNode());
+        assertRefused("Invalid StreamArn", "DescribeStream", request("StreamArn", table));
+        assertRefused("Invalid StreamArn", "GetShardIterator",
+                iteratorRequest(table, "shardId-00000000000000000000-00000000"));
+    }
+
+    @Test
     void aDeletedTablesStreamsStayReadableAndATableOfTheSameNameAddsOne() throws Exception {
         String first = createTableWithStream("Orders", "NEW_IMAGE");
         put("Orders", "a");
@@ -306,6 +356,12 @@ class DynamoDbStreamHistoryTest {
             }
         }
         return read;
+    }
+
+    private void assertRefused(String message, String action, JsonNode request) {
+        AwsException e = assertThrows(AwsException.class, () -> streams.handle(action, request, REGION));
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(message, e.getMessage());
     }
 
     private static void assertNotFound(String message, Executable call) {

@@ -40,6 +40,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.LongPredicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class DynamoDbStreamService {
@@ -56,6 +58,9 @@ public class DynamoDbStreamService {
     static final Duration RETENTION = Duration.ofHours(24);
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
+    static final int MAX_STREAMS_PER_PAGE = 100;
+    static final int MAX_RECORDS_PER_PAGE = 1000;
+    private static final Pattern STREAM_RESOURCE = Pattern.compile("table/([^/]+)/stream/.+");
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
     private static final Duration TIMESTAMP_FUTURE_TOLERANCE = Duration.ofSeconds(1);
 
@@ -102,6 +107,8 @@ public class DynamoDbStreamService {
                             String endingSequenceNumber) {}
 
     record ShardsPage(List<ShardDescription> shards, String lastEvaluatedShardId) {}
+
+    record StreamsPage(List<StreamDescription> streams, String lastEvaluatedStreamArn) {}
 
     record GetRecordsResult(List<DynamoDbStreamRecord> records, String nextShardIterator) {}
 
@@ -489,6 +496,34 @@ public class DynamoDbStreamService {
         return result;
     }
 
+    /**
+     * A page of {@link #listStreams(String, String, String)} after the stream {@code exclusiveStartStreamArn}, which
+     * need not be there any more. A full page names its last stream, also where no further one follows.
+     */
+    StreamsPage listStreams(String tableNameFilter, String exclusiveStartStreamArn, Integer limit, String accountId,
+                            String region) {
+        requirePositiveLimit(limit);
+        if (tableNameFilter != null && exclusiveStartStreamArn != null
+                && !tableNameFilter.equals(tableOf(exclusiveStartStreamArn))) {
+            throw invalidParameter("ExclusiveStartStreamArn provided is invalid: " + exclusiveStartStreamArn);
+        }
+        int pageSize = limit == null ? MAX_STREAMS_PER_PAGE : Math.min(limit, MAX_STREAMS_PER_PAGE);
+        List<StreamDescription> page = listStreams(tableNameFilter, accountId, region).stream()
+                .filter(sd -> exclusiveStartStreamArn == null
+                        || sd.getStreamArn().compareTo(exclusiveStartStreamArn) < 0)
+                .limit(pageSize).toList();
+        return new StreamsPage(page, page.size() == pageSize ? page.getLast().getStreamArn() : null);
+    }
+
+    /** The name of the table whose stream {@code streamArn} names, or null when it is no stream's ARN. */
+    static String tableOf(String streamArn) {
+        if (!AwsArnUtils.isArn(streamArn)) {
+            return null;
+        }
+        Matcher stream = STREAM_RESOURCE.matcher(AwsArnUtils.parse(streamArn).resource());
+        return stream.matches() ? stream.group(1) : null;
+    }
+
     /** The stream {@code streamArn} names, a table's earlier streams and a deleted table's included, or null. */
     StreamDescription findStream(String streamArn) {
         dropExpiredStreams();
@@ -505,13 +540,16 @@ public class DynamoDbStreamService {
 
     /** The stream's shards after {@code exclusiveStartShardId}, in shard ID order, a page of at most {@code limit}. */
     ShardsPage describeShards(String streamArn, String exclusiveStartShardId, Integer limit) {
+        requirePositiveLimit(limit);
         describeStream(streamArn);
+        if (limit != null && limit > MAX_SHARDS_PER_PAGE) {
+            throw invalidParameter("Limit cannot be greater than the maximum: " + MAX_SHARDS_PER_PAGE);
+        }
         StreamState state = states.get(streamArn);
         if (state == null) {
             return new ShardsPage(List.of(), null);
         }
-        requirePositiveLimit(limit);
-        int pageSize = limit == null ? MAX_SHARDS_PER_PAGE : Math.min(limit, MAX_SHARDS_PER_PAGE);
+        int pageSize = limit == null ? MAX_SHARDS_PER_PAGE : limit;
         List<ShardDescription> page = new ArrayList<>();
         boolean more = false;
         synchronized (state) {
@@ -665,6 +703,9 @@ public class DynamoDbStreamService {
     GetRecordsResult getRecords(String shardIterator, Integer limit) {
         requirePositiveLimit(limit);
         IteratorToken iterator = decodeIterator(shardIterator);
+        if (limit != null && limit > MAX_RECORDS_PER_PAGE) {
+            throw invalidParameter("Limit should be less than or equal to " + MAX_RECORDS_PER_PAGE);
+        }
         Instant now = clock.instant();
         if (settings.iteratorExpiry() && now.isAfter(iterator.issuedAt().plus(ITERATOR_LIFETIME))) {
             throw new AwsException("ExpiredIteratorException", "The provided iterator exceeds the maximum age allowed.",
@@ -838,6 +879,11 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** How DescribeStream and GetShardIterator answer an ARN that is not a stream's. */
+    static AwsException invalidStreamArn() {
+        return new AwsException("ValidationException", "Invalid StreamArn", 400);
+    }
+
     /** How DescribeStream answers a stream it does not know. */
     static AwsException streamNotFound(String streamArn) {
         return new AwsException("ResourceNotFoundException",
@@ -863,7 +909,7 @@ public class DynamoDbStreamService {
     }
 
     private static AwsException invalidIterator() {
-        return new AwsException("ValidationException", "Invalid shard iterator", 400);
+        return new AwsException("ValidationException", "Invalid ShardIterator", 400);
     }
 
     /** A stream's shards, oldest first, and the records they keep. Guarded by its own monitor. */
