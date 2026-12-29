@@ -4648,8 +4648,10 @@ public class Ec2QueryHandler {
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateSecurityGroupResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .elem("groupId", sg.getGroupId())
                 .elem("return", "true")
+                .elem("groupId", sg.getGroupId())
+                .raw(tagSetXml(resourceTags))
+                .elem("securityGroupArn", securityGroupArn(sg, region))
                 .end("CreateSecurityGroupResponse");
         return xmlResponse(xml.build());
     }
@@ -4677,7 +4679,7 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("securityGroupInfo");
         for (SecurityGroup sg : shown.items()) {
-            xml.start("item").raw(sgXml(sg)).end("item");
+            xml.start("item").raw(sgXml(sg, region)).end("item");
         }
         nextToken(xml.end("securityGroupInfo"), shown).end("DescribeSecurityGroupsResponse");
         return xmlResponse(xml.build());
@@ -7729,7 +7731,12 @@ public class Ec2QueryHandler {
                 .build();
     }
 
-    private String sgXml(SecurityGroup sg) {
+    private String securityGroupArn(SecurityGroup sg, String region) {
+        return regionResolver.buildArn("ec2", region, sg.getOwnerId(),
+                Ec2ResourceType.SECURITY_GROUP.resource(sg.getGroupId()));
+    }
+
+    private String sgXml(SecurityGroup sg, String region) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("ownerId", sg.getOwnerId())
                 .elem("groupId", sg.getGroupId())
@@ -7741,7 +7748,7 @@ public class Ec2QueryHandler {
         }
         xml.raw(ipPermissionsXml(sg.getIpPermissions(), "ipPermissions"));
         xml.raw(ipPermissionsXml(sg.getIpPermissionsEgress(), "ipPermissionsEgress"));
-        xml.raw(tagSetXml(sg.getTags()));
+        xml.raw(tagSetXml(sg.getTags())).elem("securityGroupArn", securityGroupArn(sg, region));
         return xml.build();
     }
 
