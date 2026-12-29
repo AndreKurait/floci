@@ -9125,7 +9125,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.restoreSecurityGroups(instance, region, attached, policyPrefixLists(region, attached));
         // Hot-attached interfaces of a protected namespace get their devices and policies back, or lose them.
         for (InstanceNetworkInterface eni : List.copyOf(instance.getNetworkInterfaces())) {
-            if (eni.getDeviceIndex() < 1) {
+            // The attachment itself gives the interface its device, now or once the instance has started: a device from
+            // here would be in its way. One whose device failed meanwhile is no longer attached.
+            if (eni.getDeviceIndex() < 1 || "attaching".equals(attachmentStatus(eni.getAttachmentId()))
+                    || !holdsAttachment(instance, eni.getAttachmentId())) {
                 continue;
             }
             String owner = eni.getOwnerId() != null ? eni.getOwnerId() : callerAccountId();
@@ -34739,10 +34742,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         long started = System.nanoTime();
         while (true) {
             synchronized (interfaceDeviceLock(account, region, instance.getInstanceId())) {
-                boolean held = List.copyOf(instance.getNetworkInterfaces()).stream()
-                        .anyMatch(each -> made.attachment().getAttachmentId().equals(each.getAttachmentId()));
                 String state = instance.getState().getName();
-                if (!held || List.of("shutting-down", "terminated").contains(state)) {
+                if (!holdsAttachment(instance, made.attachment().getAttachmentId()) || List.of("shutting-down", "terminated").contains(state)) {
                     return;
                 }
                 try {
@@ -34770,6 +34771,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new IllegalStateException(interrupted);
             }
         }
+    }
+
+    private static boolean holdsAttachment(Instance instance, String attachmentId) {
+        return List.copyOf(instance.getNetworkInterfaces()).stream()
+                .anyMatch(each -> Objects.equals(attachmentId, each.getAttachmentId()));
     }
 
     /** {@code attaching} while the instance waits for the device of this attachment, and {@code attached} from then on. */
