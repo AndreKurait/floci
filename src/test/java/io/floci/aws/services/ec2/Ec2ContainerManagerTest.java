@@ -2789,6 +2789,140 @@ class Ec2ContainerManagerTest {
         assertEquals(List.of(), shutDown);
     }
 
+    /** The guest ends again while its reboot still has work to do. Docker reports that exit once, so it must count. */
+    @Test
+    void aGuestThatRebootsAgainBeforeItsFirstRebootIsOverIsStartedAgain() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        AtomicInteger restarts = stubRestarts(harness, liveness);
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatchesWithAnExitOnTheSecond(harness, liveness, 129);
+        Instance instance = launchRunningInstance(harness, "i-rebootsagain", exitWatches);
+
+        liveness.set(ContainerLiveness.NOT_RUNNING);
+        exitWatches.getFirst().onNext(exitStatus(129));
+
+        awaitUntil(() -> exitWatches.size() == 3, Duration.ofSeconds(5));
+        assertEquals(2, restarts.get());
+        assertEquals("running", instance.getState().getName());
+        assertEquals(List.of(), shutDown);
+    }
+
+    @Test
+    void aGuestShutdownBeforeRebootInstancesIsOverIsReportedOnce() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        AtomicInteger restarts = stubRestarts(harness, liveness);
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatchesWithAnExitOnTheSecond(harness, liveness, 0);
+        Instance instance = launchRunningInstance(harness, "i-endsinreboot", exitWatches);
+
+        harness.manager.reboot(instance);
+
+        awaitUntil(() -> !shutDown.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of(instance), shutDown);
+        assertEquals(1, restarts.get());
+        assertEquals(2, exitWatches.size());
+    }
+
+    @Test
+    void aGuestRebootWhoseContainerCannotStartAgainIsTriedOnce() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        AtomicInteger restarts = stubFailingRestartsAndStarts(harness, liveness);
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatchesWithAnExitOnTheSecond(harness, liveness, 129);
+        Instance instance = launchRunningInstance(harness, "i-norestart", exitWatches);
+
+        liveness.set(ContainerLiveness.NOT_RUNNING);
+        exitWatches.getFirst().onNext(exitStatus(129));
+
+        awaitUntil(() -> restarts.get() >= 1, Duration.ofSeconds(5));
+        awaitRebootOver(harness);
+        assertEquals(1, restarts.get());
+        assertEquals(1, exitWatches.size());
+        assertEquals("running", instance.getState().getName());
+        assertEquals(List.of(), shutDown);
+    }
+
+    @Test
+    void aFailedRebootInstancesIsNotReportedAsAGuestShutdown() throws Exception {
+        LaunchHarness harness = launchHarness();
+        List<Instance> shutDown = new CopyOnWriteArrayList<>();
+        harness.manager.setGuestShutdownHandler(shutDown::add);
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        AtomicInteger restarts = stubFailingRestartsAndStarts(harness, liveness);
+        List<ResultCallback<WaitResponse>> exitWatches = stubExitWatchesWithAnExitOnTheSecond(harness, liveness, 137);
+        Instance instance = launchRunningInstance(harness, "i-failedreboot", exitWatches);
+
+        harness.manager.reboot(instance);
+
+        awaitUntil(() -> restarts.get() >= 1, Duration.ofSeconds(5));
+        awaitRebootOver(harness);
+        assertEquals(1, restarts.get());
+        assertEquals(1, exitWatches.size());
+        assertEquals(List.of(), shutDown);
+    }
+
+    /** While a reboot is recorded its container counts as running. A short time more lets a wrong report show itself. */
+    private static void awaitRebootOver(LaunchHarness harness) throws Exception {
+        awaitUntil(() -> harness.manager.probeContainer(TEST_CONTAINER_ID) == ContainerLiveness.NOT_RUNNING,
+                Duration.ofSeconds(5));
+        Thread.sleep(300);
+    }
+
+    /** Docker stops the container for the restart and then can start it by no means. */
+    private static AtomicInteger stubFailingRestartsAndStarts(
+            LaunchHarness harness, AtomicReference<ContainerLiveness> liveness) {
+        AtomicInteger restarts = new AtomicInteger();
+        doAnswer(invocation -> liveness.get() == ContainerLiveness.RUNNING)
+                .when(harness.lifecycleManager).isContainerRunning(TEST_CONTAINER_ID);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(ContainerLiveness.NOT_RUNNING);
+            restarts.incrementAndGet();
+            throw new IllegalStateException("cannot start");
+        });
+        StartContainerCmd start = mock(StartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenReturn(start);
+        when(start.exec()).thenThrow(new IllegalStateException("cannot start"));
+        return restarts;
+    }
+
+    private static AtomicInteger stubRestarts(LaunchHarness harness, AtomicReference<ContainerLiveness> liveness) {
+        AtomicInteger restarts = new AtomicInteger();
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(ContainerLiveness.RUNNING);
+            restarts.incrementAndGet();
+            return null;
+        });
+        return restarts;
+    }
+
+    /** The second watch, the one after a reboot, finds the guest ended already, as Docker's wait answers then. */
+    private static List<ResultCallback<WaitResponse>> stubExitWatchesWithAnExitOnTheSecond(
+            LaunchHarness harness, AtomicReference<ContainerLiveness> liveness, int exitCode) {
+        List<ResultCallback<WaitResponse>> watches = new CopyOnWriteArrayList<>();
+        WaitContainerCmd wait = mock(WaitContainerCmd.class, RETURNS_SELF);
+        when(harness.streamingDockerClient.waitContainerCmd(TEST_CONTAINER_ID)).thenReturn(wait);
+        when(wait.exec(any())).thenAnswer(invocation -> {
+            ResultCallback<WaitResponse> callback = invocation.getArgument(0);
+            watches.add(callback);
+            if (watches.size() == 2) {
+                liveness.set(ContainerLiveness.NOT_RUNNING);
+                callback.onNext(exitStatus(exitCode));
+            }
+            return callback;
+        });
+        return watches;
+    }
+
     @Test
     void aGuestShutdownIsReportedWhenDockerAnswersOnlyOnASecondCheck() throws Exception {
         LaunchHarness harness = launchHarness();
@@ -2844,10 +2978,6 @@ class Ec2ContainerManagerTest {
         harness.manager.reboot(instance);
         awaitUntil(() -> exitWatches.size() == 2, Duration.ofSeconds(5));
         liveness.set(ContainerLiveness.NOT_RUNNING);
-        // The reboot has still work to do once it watches again. Until its end the container counts as running, and an
-        // exit as the reboot's own.
-        awaitUntil(() -> harness.manager.probeContainer(TEST_CONTAINER_ID) == ContainerLiveness.NOT_RUNNING,
-                Duration.ofSeconds(5));
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
