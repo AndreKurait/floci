@@ -995,6 +995,7 @@ floci:
       enabled: true
       max-events-per-query: 10000
       max-stored-events: 20000
+      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED - publish the AWS/Logs metrics of the log groups to CloudWatch once a minute
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000
