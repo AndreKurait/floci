@@ -29,6 +29,7 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import io.floci.aws.services.codeartifact.model.PackageAsset;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.TokenCreator;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -81,10 +82,14 @@ public class CodeArtifactController {
 
     @POST
     @Path("/v1/domain")
-    public Response createDomain(@Context HttpHeaders headers, @QueryParam("domain") String domain, String body) {
+    public Response createDomain(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                 @QueryParam("domain") String domain, String body) {
         JsonNode req = readTree(body);
         String region = regionResolver.resolveRegion(headers);
-        DomainView view = service.createDomain(region, domain, text(req, "encryptionKey"), readTagList(req.get("tags")));
+        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+        DomainView view = service.createDomain(region, domain, text(req, "encryptionKey"),
+                readTagList(req.get("tags")), caller);
         return ok(single("domain", domainDescription(view)));
     }
 

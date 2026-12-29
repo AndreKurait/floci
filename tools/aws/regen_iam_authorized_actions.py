@@ -579,6 +579,9 @@ SCHEDULER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/scheduler-kms-permiss
 # What the identity calling an AWS AppConfig operation needs of the customer managed key configuration data is encrypted
 # with: the user guide's page and AWS's recorded check, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
 APPCONFIG_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/appconfig-kms-permissions.json"
+# What the caller creating a CodeArtifact domain needs of its customer managed key, and the grant CodeArtifact makes on
+# it: the user guide's pages and AWS's recorded check, as tools/aws/fetch_codeartifact_kms_permissions.py copies them.
+CODEARTIFACT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2548,6 +2551,14 @@ def load_appconfig_kms_permissions(source: Path = APPCONFIG_KMS_PERMISSIONS) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_codeartifact_kms_permissions(source: Path = CODEARTIFACT_KMS_PERMISSIONS) -> dict:
+    """The vendored CodeArtifact user guide's sentence and key policy statement on the AWS KMS actions a domain
+    encrypted with a customer managed key needs, and the grant CodeArtifact is recorded to create on it. The file is
+    required: without it a caller could have CodeArtifact granted a key that caller may not use, with nothing beside the
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3085,6 +3096,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **xray_forwarded(documents, load_xray_kms_permissions(), via_services),
             **scheduler_forwarded(documents, load_scheduler_kms_permissions()),
             **appconfig_forwarded(documents, load_appconfig_kms_permissions(), via_services),
+            **codeartifact_forwarded(documents, load_codeartifact_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8475,6 +8487,67 @@ def appconfig_forwarded(documents: list[dict], source: dict, via_services: dict[
         latest[0]: [made(decrypts, deployment)]}.items())}}
 
 
+CODEARTIFACT_VIA_SERVICE_NAME = "AWS CodeArtifact"
+
+
+def codeartifact_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                           ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests creating a CodeArtifact domain has CodeArtifact make as the caller, on the customer managed
+    key it names, from the user guide (`source`, `load_codeartifact_kms_permissions`): "CreateDomain, when providing a
+    non-default encryption key, requires both kms:DescribeKey and kms:CreateGrant on the KMS key", in that order. The
+    guide's key policy "allows AWS CodeArtifact to create grants and view key details on behalf of authorized users"
+    with the same two actions.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the endpoint the AWS KMS guide's row for CodeArtifact names (`via_services`, `load_via_services`), which the
+    guide's key policy names too. The grant is the one AWS's evaluation suite records: CodeArtifact's principal in the
+    Region as grantee and retiring principal, five operations, and an encryption context holding the domain's ARN. None
+    carries `calledVia`: no page names the principal CodeArtifact makes the request as.
+
+    A key policy of other actions or for another endpoint, a grant for another principal or on what is no resource of
+    CodeArtifact's, an operation the reference does not list, or an action it does not give a key alone, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    codeartifact = by_name.get("codeartifact")
+    if codeartifact is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(CODEARTIFACT_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {CODEARTIFACT_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(CODEARTIFACT_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint = via.group("endpoint")
+    needed, policy, grant = source["needed"], source["keyPolicy"], source["grant"]
+    if set(policy["actions"]) != set(needed["actions"]) \
+            or re.fullmatch(rf"{endpoint}\.[a-z0-9-]+\.amazonaws\.com", policy["viaService"]) is None:
+        raise ValueError(f"the CodeArtifact user guide's key policy allows {policy['actions']} through "
+                         f"{policy['viaService']}, not {needed['actions']} through {endpoint}")
+    principal, context = f"{endpoint}.<Region>.amazonaws.com", grant["encryptionContextSubset"]
+    types = {resource.get("Name") for resource in codeartifact.get("Resources") or []}
+    if {grant["granteePrincipal"], grant["retiringPrincipal"]} != {principal} or context["resource"] not in types:
+        raise ValueError(f"the grant of a CodeArtifact domain is for {grant['granteePrincipal']}, retired by "
+                         f"{grant['retiringPrincipal']} and on a {context['resource']}, not CodeArtifact's on a "
+                         f"resource of its own")
+    name = needed["operation"]
+    if name not in {operation.get("Name") for operation in codeartifact.get("Operations") or []}:
+        raise ValueError(f"the CodeArtifact user guide gives {name} permissions on a key, which the Service Reference "
+                         f"does not list for CodeArtifact")
+    uses = []
+    for action in needed["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"CodeArtifact makes {action} as the caller, an action the Service Reference does not "
+                             f"give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "context": {"member": "Constraints.EncryptionContextSubset", "key": context["key"],
+                                        "arn": "resource"},
+                     "request": {GRANTEE: grant["granteePrincipal"], "RetiringPrincipal": grant["retiringPrincipal"],
+                                 "Operations": grant["operations"]}} if action == CREATE_GRANT else use)
+    if CREATE_GRANT not in needed["actions"]:
+        raise ValueError(f"the CodeArtifact user guide gives {name} {needed['actions']}, without the {CREATE_GRANT} "
+                         f"its grant is made with")
+    return {"codeartifact": {name: uses}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -12894,6 +12967,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.source_dir is None:
                 import fetch_apigateway_authorization
                 import fetch_appconfig_kms_permissions
+                import fetch_codeartifact_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
@@ -12938,6 +13012,9 @@ def main(argv: list[str] | None = None) -> int:
                     (APPCONFIG_KMS_PERMISSIONS, load_appconfig_kms_permissions(), fetch_appconfig_kms_permissions,
                      fetch_appconfig_kms_permissions.fetch_all,
                      "AWS AppConfig user guide and the AWS evaluation suite"),
+                    (CODEARTIFACT_KMS_PERMISSIONS, load_codeartifact_kms_permissions(),
+                     fetch_codeartifact_kms_permissions, fetch_codeartifact_kms_permissions.fetch_all,
+                     "CodeArtifact user guide and the AWS evaluation suite"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),

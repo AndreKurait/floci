@@ -9841,6 +9841,76 @@ def test_an_appconfig_guide_the_generator_cannot_read_fails_rather_than_dropping
         appconfig_forwarded(**changed)
 
 
+# The CodeArtifact user guide on a domain's customer managed key and the grant AWS's evaluation suite records on it, as
+# tools/aws/fetch_codeartifact_kms_permissions.py copies them.
+CODEARTIFACT_KMS = {
+    "needed": {"operation": "CreateDomain", "actions": ["kms:DescribeKey", "kms:CreateGrant"]},
+    "keyPolicy": {"actions": ["kms:CreateGrant", "kms:DescribeKey"],
+                  "viaService": "codeartifact.us-west-2.amazonaws.com"},
+    "grant": {"granteePrincipal": "codeartifact.<Region>.amazonaws.com",
+              "retiringPrincipal": "codeartifact.<Region>.amazonaws.com",
+              "operations": ["Decrypt", "Encrypt", "GenerateDataKey", "ReEncryptTo", "RetireGrant"],
+              "encryptionContextSubset": {"key": "aws:codeartifact:domain", "resource": "domain"}}}
+CODEARTIFACT_VIA = {"AWS CodeArtifact": "codeartifact.AWS_region.amazonaws.com"}
+CODEARTIFACT_KEY_REFERENCE = [
+    {**service("codeartifact", {"CreateDomain": ["codeartifact:CreateDomain"]}), "Resources": [{"Name": "domain"}]},
+    {"Name": "kms", "Actions": [{"Name": name, "Resources": [{"Name": "key"}],
+                                 "ActionConditionKeys": ["kms:ViaService"]}
+                                for name in ("DescribeKey", "CreateGrant")]}]
+
+
+def codeartifact_forwarded(documents=CODEARTIFACT_KEY_REFERENCE, via=None, **changed):
+    return r.codeartifact_forwarded(documents, {**CODEARTIFACT_KMS, **changed},
+                                    CODEARTIFACT_VIA if via is None else via)
+
+
+def test_a_domain_under_a_customer_managed_key_has_codeartifact_look_at_it_and_grant_it_as_the_caller():
+    found = codeartifact_forwarded()
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "codeartifact"}
+    assert found == {"codeartifact": {"CreateDomain": [
+        {"action": "kms:DescribeKey", **use},
+        {"action": "kms:CreateGrant", **use,
+         "context": {"member": "Constraints.EncryptionContextSubset", "key": "aws:codeartifact:domain",
+                     "arn": "resource"},
+         "request": {"GranteePrincipal": "codeartifact.<Region>.amazonaws.com",
+                     "RetiringPrincipal": "codeartifact.<Region>.amazonaws.com",
+                     "Operations": ["Decrypt", "Encrypt", "GenerateDataKey", "ReEncryptTo", "RetireGrant"]}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert codeartifact_forwarded(CODEARTIFACT_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_sources_of_codeartifact_give_the_vendored_requests():
+    assert r.codeartifact_forwarded(CODEARTIFACT_KEY_REFERENCE, r.load_codeartifact_kms_permissions(),
+                                    r.load_via_services())["codeartifact"] \
+        == json.loads(r.OUTPUT.read_text())["forwarded"]["codeartifact"]
+
+
+def test_the_vendored_codeartifact_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_codeartifact_kms_permissions(tmp_path / "codeartifact-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not an endpoint in the Region"),
+    ({"keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "actions": ["kms:CreateGrant"]}}, "key policy allows"),
+    ({"keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "viaService": "s3.us-west-2.amazonaws.com"}},
+     "key policy allows"),
+    ({"grant": {**CODEARTIFACT_KMS["grant"], "granteePrincipal": "s3.<Region>.amazonaws.com"}},
+     "not CodeArtifact's on a resource of its own"),
+    ({"grant": {**CODEARTIFACT_KMS["grant"], "encryptionContextSubset": {"key": "a", "resource": "place"}}},
+     "not CodeArtifact's on a resource of its own"),
+    ({"needed": {**CODEARTIFACT_KMS["needed"], "operation": "UpdateDomain"}}, "does not list for CodeArtifact"),
+    ({"needed": {"operation": "CreateDomain", "actions": ["kms:DescribeKey"]},
+      "keyPolicy": {**CODEARTIFACT_KMS["keyPolicy"], "actions": ["kms:DescribeKey"]}}, "without the kms:CreateGrant"),
+    ({"documents": [CODEARTIFACT_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+])
+def test_a_codeartifact_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        codeartifact_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

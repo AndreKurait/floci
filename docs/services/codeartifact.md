@@ -18,7 +18,7 @@ proxy behind them yet.
 <!-- floci:actions:start -->
 | Action | Description |
 | --- | --- |
-| `CreateDomain` | Creates a domain (max 10 per account per Region), optionally with a KMS encryption key and initial tags, and its root package group `/*`, whose restrictions are all `ALLOW`. |
+| `CreateDomain` | Creates a domain (max 10 per account per Region), optionally with a [customer managed key](#kms-keys) and initial tags, and its root package group `/*`, whose restrictions are all `ALLOW`. |
 | `DeleteDomain` | Deletes a domain; fails with `ConflictException` while it still contains repositories, and with `ResourceNotFoundException` for a missing domain (as AWS does, although the API reference does not list it). |
 | `DescribeDomain` | Returns a domain's full description, including its repository count and the total size of its assets (generic, Maven, npm, pypi, NuGet, and Cargo; see Known limitations). |
 | `ListDomains` | Lists domain summaries for the account and Region, paginated. |
@@ -322,6 +322,35 @@ documented rule is that "a publish is generally permanent. The version can never
 confirmed live against Kellnr, which answers such a republish with a real `400` carrying the Cargo
 Book's own documented error shape (`{"errors":[{"detail":"..."}]}`); this proxy forwards that
 status and body to the client verbatim rather than reinterpreting it.
+
+## Customer managed keys {#kms-keys}
+
+A domain is encrypted with the AWS managed key `aws/codeartifact`, or with the customer managed key `CreateDomain`'s
+`encryptionKey` names by its ID, its ARN, an alias or an alias ARN. An alias stands for the key it names at the create:
+the domain returns that key's ARN and stays with it when the alias moves. CodeArtifact creates one grant on the key
+for the domain, for its own principal in the Region and limited to the encryption context
+`aws:codeartifact:domain` with the domain's ARN, and retires it when the domain is deleted. A repository adds none.
+
+The key has to be an enabled symmetric encryption key of the domain's Region. For any other the create is refused with
+a `ValidationException` and stores no domain:
+
+| Key | Message |
+|---|---|
+| asymmetric or HMAC | `KMS key type not supported. The key must be symmetric` |
+| none by that name in the Region | `KMS key not found: ` and the key as given |
+| disabled, pending deletion or without its key material | `KMS key is invalid or lacks permission to create grants.` |
+
+With IAM enforcement on, the caller also needs `kms:DescribeKey` and `kms:CreateGrant` on the key, as the
+[user guide](https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_service-with-iam.html) says. A stack's
+domain needs them of whoever the stack acts as. Both requests carry `kms:ViaService` as
+`codeartifact.<region>.amazonaws.com`, and the one for the grant carries `kms:GrantIsForAWSResource`, the grant's
+principals and operations and its encryption context. A refused `kms:DescribeKey` is an `AccessDeniedException` with the
+answer of AWS KMS, a refused `kms:CreateGrant` the `ValidationException` `KMS key does not have permission to create a
+grant.` The AWS managed key needs neither.
+
+Floci does not encrypt the assets it stores, so a key disabled after the create does not stop a read. A domain on the
+AWS managed key returns that key's alias ARN, where AWS returns the key's own. A domain stored by an earlier Floci
+version keeps the key as it was given, without a grant.
 
 ## CloudFormation
 

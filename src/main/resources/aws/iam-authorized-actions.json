@@ -10632,6 +10632,38 @@
         }
       ]
     },
+    "codeartifact": {
+      "CreateDomain": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "codeartifact"
+        },
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "codeartifact",
+          "context": {
+            "member": "Constraints.EncryptionContextSubset",
+            "key": "aws:codeartifact:domain",
+            "arn": "resource"
+          },
+          "request": {
+            "GranteePrincipal": "codeartifact.<Region>.amazonaws.com",
+            "RetiringPrincipal": "codeartifact.<Region>.amazonaws.com",
+            "Operations": [
+              "Decrypt",
+              "Encrypt",
+              "GenerateDataKey",
+              "ReEncryptTo",
+              "RetireGrant"
+            ]
+          }
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {
