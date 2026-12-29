@@ -220,10 +220,41 @@ class CloudFormationConcurrentCreateTest {
         assertStartsAfter(events, "SameName", "Reader");
     }
 
+    // Catches: a policy that leaves a queue while a new one is being written there, so that it finds no other for the queue
+    // and takes off what the new one wrote, and one that waits although it had another queue.
+    @Test
+    void aNewPolicyAndOneThatLeavesItsTargetAreNotWrittenAtOnce() throws Exception {
+        start(8);
+        String queues = String.join(",", "\"One\":{\"Type\":\"AWS::SQS::Queue\"}",
+                "\"Two\":{\"Type\":\"AWS::SQS::Queue\"}", "\"Three\":{\"Type\":\"AWS::SQS::Queue\"}");
+        assertEquals("CREATE_COMPLETE",
+                create(queues + "," + queuePolicy("First", "{\"Ref\":\"One\"}")).getStatus());
+        CountDownLatch together = new CountDownLatch(2);
+        for (String id : List.of("First", "Elsewhere")) {
+            creates.put(id, value -> {
+                together.countDown();
+                await(together);
+                return value;
+            });
+        }
+        creates.put("Second", value -> {
+            pause();
+            return value;
+        });
+
+        List<String> events = events(update(String.join(",", queues, queuePolicy("First", "{\"Ref\":\"Two\"}"),
+                queuePolicy("Second", "{\"Ref\":\"One\"}"), queuePolicy("Elsewhere", "{\"Ref\":\"Three\"}"))));
+
+        assertFollows(events, "First UPDATE_IN_PROGRESS", "Second CREATE_COMPLETE");
+    }
+
     private static void assertStartsAfter(List<String> events, String later, String earlier) {
-        assertTrue(events.contains(earlier + " CREATE_COMPLETE"), events::toString);
-        assertTrue(events.indexOf(later + " CREATE_IN_PROGRESS") > events.indexOf(earlier + " CREATE_COMPLETE"),
-                events::toString);
+        assertFollows(events, later + " CREATE_IN_PROGRESS", earlier + " CREATE_COMPLETE");
+    }
+
+    private static void assertFollows(List<String> events, String later, String earlier) {
+        assertTrue(events.contains(earlier), events::toString);
+        assertTrue(events.indexOf(later) > events.indexOf(earlier), events::toString);
     }
 
     private static String bucketPolicy(String id, String bucket) {
