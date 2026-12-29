@@ -4432,28 +4432,28 @@ class CognitoIntegrationTest {
                 }
                 """.formatted(userAuthClientId));
 
-        String challenge = challengeResult.path("ChallengeName").asString();
-        assertTrue(List.of("PASSWORD", "SMS_OTP").contains(challenge),
-                "the simulated challenge must come from the configured first factors: " + challengeResult);
+        assertEquals("SMS_OTP", challengeResult.path("ChallengeName").asString());
         assertFalse(challengeResult.path("Session").asString().isBlank());
-        assertEquals(List.of("PASSWORD", "SMS_OTP"), textValues(challengeResult.path("AvailableChallenges")));
+        assertEquals("+*********0000",
+                challengeResult.path("ChallengeParameters").path("CODE_DELIVERY_DESTINATION").asString());
+        assertEquals(List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP"),
+                textValues(challengeResult.path("AvailableChallenges")));
 
-        String answerName = "SMS_OTP".equals(challenge) ? "SMS_OTP_CODE" : "PASSWORD";
         cognitoAction("RespondToAuthChallenge", """
                 {
                   "ClientId": "%s",
-                  "ChallengeName": "%s",
+                  "ChallengeName": "SMS_OTP",
                   "Session": "%s",
                   "ChallengeResponses": {
                     "USERNAME": "+5511900000000",
-                    "%s": "invalid"
+                    "SMS_OTP_CODE": "invalid"
                   }
                 }
-                """.formatted(userAuthClientId, challenge, challengeResult.path("Session").asString(), answerName))
+                """.formatted(userAuthClientId, challengeResult.path("Session").asString()))
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Incorrect username or password."));
+                .body("__type", equalTo("CodeMismatchException"))
+                .body("message", equalTo("Invalid verification code provided, please try again."));
     }
 
     /**

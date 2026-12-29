@@ -870,6 +870,10 @@ an incorrect password. `USER_SRP_AUTH`, through `InitiateAuth` or `AdminInitiate
 unknown username with a simulated `PASSWORD_VERIFIER` challenge whose `SALT` is the same on every
 call for that username until Floci restarts, and the password proof then fails with the same
 `NotAuthorizedException`.
+`USER_AUTH` answers each step for an unknown username as for a user with a password, an email address
+and a phone number: a preferred or selected challenge that the pool's sign-in policy allows starts, a
+code's `CODE_DELIVERY_DESTINATION` is made up, and a password, SRP proof or code is refused as a wrong
+one. Without a `PREFERRED_CHALLENGE` it gets one of the policy's factors at random. No code is sent.
 `ForgotPassword` answers an unknown username with simulated `CodeDeliveryDetails` and sends no code:
 an email address or a `+`-prefixed phone number picks its own medium, and any other username the
 pool's first recovery mechanism, or email when the pool sets none. `ConfirmForgotPassword` answers an

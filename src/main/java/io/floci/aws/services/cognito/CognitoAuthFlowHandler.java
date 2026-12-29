@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Owns Cognito authentication-flow protocol logic: USER_PASSWORD_AUTH,
@@ -526,12 +527,13 @@ final class CognitoAuthFlowHandler {
             return handleSelectChallenge(pool, client, session, responses, clientMetadata);
         }
         if ("PASSWORD".equals(challengeName)) {
-            consumeSessionOfUser(pool, client, session, "PASSWORD", responses);
-            return authenticateWithPassword(pool, client, responses, clientMetadata, false);
+            UserAuthSession state = consumeSessionOfUser(pool, client, session, "PASSWORD", responses);
+            return authenticateWithPassword(pool, client, signInName(state, responses), responses, clientMetadata,
+                    false);
         }
         if ("PASSWORD_SRP".equals(challengeName)) {
-            consumeSessionOfUser(pool, client, session, "PASSWORD_SRP", responses);
-            return handleUserSrpAuth(pool, client, responses, clientMetadata, false);
+            UserAuthSession state = consumeSessionOfUser(pool, client, session, "PASSWORD_SRP", responses);
+            return handleUserSrpAuth(pool, client, signInName(state, responses), responses, clientMetadata, false);
         }
         if ("SMS_MFA".equals(challengeName)) {
             return handleMessageMfaChallenge(pool, client, "SMS_MFA", session, responses, clientMetadata, false);
@@ -545,8 +547,8 @@ final class CognitoAuthFlowHandler {
             return handleSelectMfaType(pool, client, session, responses, clientMetadata, false);
         }
         if ("EMAIL_OTP".equals(challengeName) || "SMS_OTP".equals(challengeName)) {
-            consumeSessionOfUser(pool, client, session, challengeName, responses);
-            return handleOtpChallengeResponse(pool, client, challengeName, responses, clientMetadata);
+            UserAuthSession state = consumeSessionOfUser(pool, client, session, challengeName, responses);
+            return handleOtpChallengeResponse(pool, client, state, responses, clientMetadata);
         }
         if ("WEB_AUTHN".equals(challengeName)) {
             return handleWebAuthnChallengeResponse(pool, client, session, responses, clientMetadata);
@@ -635,13 +637,20 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> authenticateWithPassword(UserPool pool, UserPoolClient client,
                                                           Map<String, String> params, Map<String, String> clientMetadata,
                                                           boolean recordAuthEvent) {
+        return authenticateWithPassword(pool, client, params.get("USERNAME"), params, clientMetadata, recordAuthEvent);
+    }
+
+    /** @param signInName whom the password is checked for: the request's USERNAME, or {@link #signInName} */
+    private Map<String, Object> authenticateWithPassword(UserPool pool, UserPoolClient client, String signInName,
+                                                         Map<String, String> params,
+                                                         Map<String, String> clientMetadata, boolean recordAuthEvent) {
         String username = params.get("USERNAME");
         String password = params.get("PASSWORD");
         if (username == null) throw new AwsException("InvalidParameterException", "USERNAME is required", 400);
         if (password == null) throw new AwsException("InvalidParameterException", "PASSWORD is required", 400);
         validateSecretHash(client, params, username);
 
-        CognitoUser user = verifyPassword(pool, client, username, password, clientMetadata, recordAuthEvent);
+        CognitoUser user = verifyPassword(pool, client, signInName, password, clientMetadata, recordAuthEvent);
         String authEventId = recordAuthEvent ? service.recordSignInEvent(pool, user, true) : null;
 
         if (user.isTemporaryPassword() || "FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
@@ -816,7 +825,7 @@ final class CognitoAuthFlowHandler {
                     "UserMigration_Authentication");
             if (user == null) {
                 if (CognitoErrors.hidesUnknownUser(client, ae)) {
-                    throw wrongPasswordOfUnknownUser(pool, username);
+                    throw wrongPasswordOfUnknownUser(pool, simulatedUsername(pool, username));
                 }
                 throw ae;
             }
@@ -842,8 +851,9 @@ final class CognitoAuthFlowHandler {
         return passwordLockout.judge(pool.getId(), CognitoService.subjectOf(user), right);
     }
 
-    private AwsException wrongPasswordOfUnknownUser(UserPool pool, String username) {
-        return passwordLockout.refuseUnknownUser(pool.getId(), service.signInKey(pool, username));
+    /** @param simulatedUsername as {@link #simulatedUsername}, so that every flow counts for the same user */
+    private AwsException wrongPasswordOfUnknownUser(UserPool pool, String simulatedUsername) {
+        return passwordLockout.refuseUnknownUser(pool.getId(), service.signInKey(pool, simulatedUsername));
     }
 
     private Map<String, Object> handleRefreshToken(UserPool pool, UserPoolClient client,
@@ -1004,6 +1014,14 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleUserSrpAuth(UserPool pool, UserPoolClient client,
                                                     Map<String, String> authParameters,
                                                     Map<String, String> clientMetadata, boolean recordAuthEvent) {
+        return handleUserSrpAuth(pool, client, authParameters.get("USERNAME"), authParameters, clientMetadata,
+                recordAuthEvent);
+    }
+
+    /** @param signInName whose verifier is taken: the request's USERNAME, or {@link #signInName} */
+    private Map<String, Object> handleUserSrpAuth(UserPool pool, UserPoolClient client, String signInName,
+                                                    Map<String, String> authParameters,
+                                                    Map<String, String> clientMetadata, boolean recordAuthEvent) {
         String username = authParameters.get("USERNAME");
         String aHex = authParameters.get("SRP_A");
         if (username == null || aHex == null) {
@@ -1013,12 +1031,12 @@ final class CognitoAuthFlowHandler {
 
         CognitoUser user;
         try {
-            user = service.adminGetUser(pool.getId(), username);
+            user = service.adminGetUser(pool.getId(), signInName);
         } catch (AwsException exception) {
             if (!CognitoErrors.hidesUnknownUser(client, exception)) {
                 throw exception;
             }
-            return simulatedSrpChallenge(pool, client, username, aHex, clientMetadata, recordAuthEvent);
+            return simulatedSrpChallenge(pool, client, signInName, aHex, clientMetadata, recordAuthEvent);
         }
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
 
@@ -1041,16 +1059,21 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> simulatedSrpChallenge(UserPool pool, UserPoolClient client, String username,
                                                       String aHex, Map<String, String> clientMetadata,
                                                       boolean recordAuthEvent) {
-        List<String> usernameAttributes = pool.getUsernameAttributes();
-        String srpUsername = usernameAttributes == null || usernameAttributes.isEmpty()
-                ? username
-                : CognitoService.randomStyleUuid(service.simulatedUserBytes(pool, username, "user-id")).toString();
+        String srpUsername = simulatedUsername(pool, username);
         byte[] salt = Arrays.copyOf(service.simulatedUserBytes(pool, username, "srp-salt"), 16);
         String saltHex = HexFormat.of().formatHex(salt);
         BigInteger privateKey = new BigInteger(1, service.simulatedUserBytes(pool, username, "srp-verifier"));
         String verifierHex = CognitoSrpHelper.G.modPow(privateKey, CognitoSrpHelper.N).toString(16);
         return buildSrpChallenge(pool, client, srpUsername, saltHex, verifierHex, false, aHex, clientMetadata,
                 null, recordAuthEvent);
+    }
+
+    /** The username an unknown user is answered with: an ID where the pool gives its users one. */
+    private String simulatedUsername(UserPool pool, String username) {
+        List<String> usernameAttributes = pool.getUsernameAttributes();
+        return usernameAttributes == null || usernameAttributes.isEmpty()
+                ? username
+                : CognitoService.randomStyleUuid(service.simulatedUserBytes(pool, username, "user-id")).toString();
     }
 
     private Map<String, Object> buildSrpChallenge(UserPool pool, UserPoolClient client, CognitoUser user,
@@ -1206,7 +1229,7 @@ final class CognitoAuthFlowHandler {
         }
         validateSecretHash(client, responses, username);
         if (!srp.userExists()) {
-            throw wrongPasswordOfUnknownUser(pool, username);
+            throw wrongPasswordOfUnknownUser(pool, srp.username());
         }
 
         requireSessionOfUser(pool.getId(), srp.username(), srp.subject());
@@ -1310,7 +1333,7 @@ final class CognitoAuthFlowHandler {
             if (!CognitoErrors.hidesUnknownUser(client, exception)) {
                 throw exception;
             }
-            return simulatedUserAuthChallenge(pool, client, username, preferred);
+            return simulatedUserAuth(pool, client, username, preferred, params, clientMetadata);
         }
         List<String> available = signInChallenges(pool, user);
         if (available.isEmpty()) {
@@ -1346,11 +1369,14 @@ final class CognitoAuthFlowHandler {
         CognitoUser user = service.userNamed(pool.getId(), username);
         // A user who cannot sign in at all reads why before the session is looked at, as from InitiateAuth.
         List<String> available = user == null ? List.of() : signInChallenges(pool, user);
-        if (!isSessionUser(pool, username, state.username()) || user == null && state.userExists()) {
+        if (!isSessionUser(pool, username, state) || user == null && state.userExists()) {
             throw new AwsException("CodeMismatchException", "Invalid code or auth state for the user.", 400);
         }
-        rejectSimulatedUser(pool, consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"),
-                "PASSWORD".equals(answer) && responses.containsKey("PASSWORD"));
+        consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE");
+        if (!state.userExists()) {
+            return startSimulatedUserAuthChallenge(pool, client, state.username(), answer,
+                    configuredUserAuthChallenges(pool), false, responses, clientMetadata);
+        }
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
     }
 
@@ -1364,10 +1390,7 @@ final class CognitoAuthFlowHandler {
                                                           String challenge, List<String> available,
                                                           boolean advertiseAvailable,
                                                           Map<String, String> params, Map<String, String> clientMetadata) {
-        if (!available.contains(challenge)) {
-            throw new AwsException("InvalidParameterException",
-                    challenge + " is not an available challenge for this user", 400);
-        }
+        requireAvailable(challenge, available);
         List<String> advertised = advertiseAvailable ? available : null;
         return switch (challenge) {
             case "PASSWORD" -> params.containsKey("PASSWORD")
@@ -1388,12 +1411,18 @@ final class CognitoAuthFlowHandler {
         };
     }
 
+    private static void requireAvailable(String challenge, List<String> available) {
+        if (!available.contains(challenge)) {
+            throw new AwsException("InvalidParameterException",
+                    challenge + " is not an available challenge for this user", 400);
+        }
+    }
+
     private Map<String, Object> issueOtpChallenge(UserPool pool, UserPoolClient client, CognitoUser user,
                                                     String challengeName, String attributeName, String deliveryMedium,
                                                     List<String> available, Map<String, String> clientMetadata) {
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
-        VerificationCode.Purpose purpose = "EMAIL_OTP".equals(challengeName)
-                ? VerificationCode.Purpose.EMAIL_OTP : VerificationCode.Purpose.SMS_OTP;
+        VerificationCode.Purpose purpose = otpPurpose(challengeName);
         Map<String, Object> customMessage = customEmailSenderTakesOver(pool, deliveryMedium) ? Map.of()
                 : fireCustomMessage(pool, client, user, "CustomMessage_Authentication", null);
         Map<String, String> challengeParams = new HashMap<>(
@@ -1439,7 +1468,9 @@ final class CognitoAuthFlowHandler {
                                                                 Map<String, String> responses,
                                                                 Map<String, String> clientMetadata) {
         UserAuthSession state = consumeUserAuthSession(pool, client, session, "WEB_AUTHN");
-        rejectSimulatedUser(pool, state, false);
+        if (!state.userExists()) {
+            throw CognitoErrors.incorrectCredentials();
+        }
         String username = responses.get("USERNAME");
         String credential = responses.get("CREDENTIAL");
         if (username == null || credential == null) {
@@ -1476,21 +1507,29 @@ final class CognitoAuthFlowHandler {
         return passkeyMfaAllowed(pool) && user.isWebAuthnMfaEnabled();
     }
 
-    private Map<String, Object> handleOtpChallengeResponse(UserPool pool, UserPoolClient client, String challengeName,
+    private static VerificationCode.Purpose otpPurpose(String challengeName) {
+        return "EMAIL_OTP".equals(challengeName)
+                ? VerificationCode.Purpose.EMAIL_OTP : VerificationCode.Purpose.SMS_OTP;
+    }
+
+    private Map<String, Object> handleOtpChallengeResponse(UserPool pool, UserPoolClient client, UserAuthSession state,
                                                              Map<String, String> responses,
                                                              Map<String, String> clientMetadata) {
         String username = responses.get("USERNAME");
-        boolean isEmail = "EMAIL_OTP".equals(challengeName);
+        boolean isEmail = "EMAIL_OTP".equals(state.challengeName());
         String codeParam = isEmail ? "EMAIL_OTP_CODE" : "SMS_OTP_CODE";
         String code = responses.get(codeParam);
         if (username == null || code == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and " + codeParam + " are required", 400);
         }
         validateSecretHash(client, responses, username);
+        VerificationCode.Purpose purpose = otpPurpose(state.challengeName());
+        if (!state.userExists()) {
+            throw service.simulatedSignInOtpRefusal(pool, state.username(), purpose, code);
+        }
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requirePasswordlessEligible(user);
-        String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
-                isEmail ? VerificationCode.Purpose.EMAIL_OTP : VerificationCode.Purpose.SMS_OTP, code);
+        String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(), purpose, code);
         service.markAttributeVerified(pool.getId(), user.getUsername(), isEmail ? "email" : "phone_number",
                 destination);
         service.confirmByOneTimePassword(pool.getId(), user.getUsername());
@@ -1579,14 +1618,28 @@ final class CognitoAuthFlowHandler {
     }
 
     /** As {@link #consumeUserAuthSession}, for an answer whose {@code USERNAME} has to name the session's user. */
-    private void consumeSessionOfUser(UserPool pool, UserPoolClient client, String session, String challengeName,
-                                      Map<String, String> responses) {
+    private UserAuthSession consumeSessionOfUser(UserPool pool, UserPoolClient client, String session,
+                                                 String challengeName, Map<String, String> responses) {
         UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
-        rejectSimulatedUser(pool, state, "PASSWORD".equals(challengeName) && responses.containsKey("PASSWORD"));
         String username = responses.get("USERNAME");
-        if (username != null && !isSessionUser(pool, username, state.username())) {
+        if (username != null && !isSessionUser(pool, username, state)) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
         }
+        return state;
+    }
+
+    /** As the three-argument one, and an unknown user is also named by the username the challenge gave it. */
+    private boolean isSessionUser(UserPool pool, String supplied, UserAuthSession state) {
+        return isSessionUser(pool, supplied, state.username())
+                || !state.userExists() && simulatedUsername(pool, state.username()).equals(supplied);
+    }
+
+    /**
+     * The name to look the user of an answered challenge up by. An unknown user has no other than the one the
+     * sign-in started with, which stands for the username the challenge gave it.
+     */
+    private static String signInName(UserAuthSession state, Map<String, String> responses) {
+        return state.userExists() ? responses.get("USERNAME") : state.username();
     }
 
     /**
@@ -1620,43 +1673,70 @@ final class CognitoAuthFlowHandler {
         return state;
     }
 
-    /** {@code triesPassword}: the answer carries a password, so it counts towards the lockout. */
-    private void rejectSimulatedUser(UserPool pool, UserAuthSession session, boolean triesPassword) {
-        if (!session.userExists()) {
-            throw triesPassword ? wrongPasswordOfUnknownUser(pool, session.username())
-                    : CognitoErrors.incorrectCredentials();
-        }
-    }
-
     /**
      * The challenge an unknown user gets when the client prevents user existence errors, from the pool's
      * allowed factors. A PREFERRED_CHALLENGE is answered as a known user's is: with that challenge when the
-     * policy allows it, and with SELECT_CHALLENGE when not. Without one, the challenge is picked at random.
+     * policy allows it, and with SELECT_CHALLENGE when not. Without one, a factor is picked at random.
      */
-    private Map<String, Object> simulatedUserAuthChallenge(UserPool pool, UserPoolClient client, String username,
-                                                           String preferred) {
+    private Map<String, Object> simulatedUserAuth(UserPool pool, UserPoolClient client, String username,
+                                                  String preferred, Map<String, String> params,
+                                                  Map<String, String> clientMetadata) {
         List<String> available = configuredUserAuthChallenges(pool);
         if (available.isEmpty()) {
             throw CognitoErrors.incorrectCredentials();
         }
-        String challenge;
         if (preferred == null) {
-            challenge = available.get(ThreadLocalRandom.current().nextInt(available.size()));
-        } else {
-            challenge = available.contains(preferred) ? preferred : "SELECT_CHALLENGE";
+            List<String> factors = available.stream().filter(challenge -> !"PASSWORD_SRP".equals(challenge)).toList();
+            return simulatedChallenge(pool, client, username,
+                    factors.get(ThreadLocalRandom.current().nextInt(factors.size())), available);
         }
-        return userAuthChallengeResponse(pool, client, username, challenge, available,
-                Map.of("USERNAME", username), false);
+        return available.contains(preferred)
+                ? startSimulatedUserAuthChallenge(pool, client, username, preferred, available, true, params,
+                        clientMetadata)
+                : simulatedChallenge(pool, client, username, "SELECT_CHALLENGE", available);
     }
 
-    private List<String> configuredUserAuthChallenges(UserPool pool) {
-        List<String> supported = new ArrayList<>();
-        for (String name : allowedFirstAuthFactors(pool)) {
-            if ("PASSWORD".equals(name) || "EMAIL_OTP".equals(name) || "SMS_OTP".equals(name)) {
-                supported.add(name);
-            }
+    /**
+     * As {@link #startUserAuthChallenge}, for an unknown user: a password is refused as a wrong one unless the
+     * pool's UserMigration trigger takes it, SRP goes on with {@link #simulatedSrpChallenge}, and the code a
+     * challenge asks for was sent to nobody.
+     */
+    private Map<String, Object> startSimulatedUserAuthChallenge(UserPool pool, UserPoolClient client, String username,
+                                                                String challenge, List<String> available,
+                                                                boolean advertiseAvailable, Map<String, String> params,
+                                                                Map<String, String> clientMetadata) {
+        requireAvailable(challenge, available);
+        if ("PASSWORD".equals(challenge) && params.containsKey("PASSWORD")) {
+            return authenticateWithPassword(pool, client, username, params, clientMetadata, false);
         }
-        return supported;
+        if ("PASSWORD_SRP".equals(challenge) && params.containsKey("SRP_A")) {
+            return handleUserSrpAuth(pool, client, username, params, clientMetadata, false);
+        }
+        if (isOneTimePassword(challenge)) {
+            service.holdSimulatedSignInOtp(pool, username, otpPurpose(challenge));
+        }
+        return simulatedChallenge(pool, client, username, challenge, advertiseAvailable ? available : null);
+    }
+
+    private Map<String, Object> simulatedChallenge(UserPool pool, UserPoolClient client, String username,
+                                                   String challenge, List<String> advertised) {
+        Map<String, String> parameters = new HashMap<>(Map.of("USERNAME", simulatedUsername(pool, username)));
+        if (isOneTimePassword(challenge)) {
+            parameters.putAll(service.simulatedSignInOtpDelivery(pool, username, otpPurpose(challenge)));
+        }
+        return userAuthChallengeResponse(pool, client, username, challenge, advertised, parameters, false);
+    }
+
+    /** The challenges the pool's sign-in policy allows a user with a password, an email address and a phone number. */
+    private static List<String> configuredUserAuthChallenges(UserPool pool) {
+        List<String> allowed = allowedFirstAuthFactors(pool);
+        return Stream.of("PASSWORD", "PASSWORD_SRP", "EMAIL_OTP", "SMS_OTP")
+                .filter(challenge -> allowed.contains(firstFactorOf(challenge))).toList();
+    }
+
+    /** The sign-in policy's name for {@code challenge}: its {@code PASSWORD} covers both PASSWORD and PASSWORD_SRP. */
+    private static String firstFactorOf(String challenge) {
+        return "PASSWORD_SRP".equals(challenge) ? "PASSWORD" : challenge;
     }
 
     /**
@@ -1700,7 +1780,7 @@ final class CognitoAuthFlowHandler {
     private List<String> allowedUserAuthChallenges(UserPool pool, CognitoUser user) {
         List<String> available = availableUserAuthChallenges(user);
         List<String> allowed = allowedFirstAuthFactors(pool);
-        available.removeIf(challenge -> !allowed.contains("PASSWORD_SRP".equals(challenge) ? "PASSWORD" : challenge));
+        available.removeIf(challenge -> !allowed.contains(firstFactorOf(challenge)));
         // Where MFA is optional, AWS lets a user who has turned on an MFA factor sign in with a password
         // only, so that the second factor still follows. A user who turned passkey MFA on keeps WEB_AUTHN,
         // since a user-verified passkey satisfies MFA on its own.

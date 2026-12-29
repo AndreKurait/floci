@@ -148,6 +148,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public static final Map<String, Object> DEFAULT_PASSWORD_POLICY = Map.of("MinimumLength", 8,
             "RequireUppercase", true, "RequireLowercase", true, "RequireNumbers", true, "RequireSymbols", true);
     private static final Duration RESET_CODE_VALIDITY = Duration.ofHours(1);
+    private static final Duration SIGN_IN_CODE_VALIDITY = Duration.ofMinutes(5);
     private static final String PASSWORD_REFUSED = "Password does not conform to policy: ";
     private static final String SIGN_UP_PASSWORD_REFUSED = "Password did not conform with policy: ";
     private static final String CREATED_PASSWORD_REFUSED = "Password did not conform with password policy: ";
@@ -258,7 +259,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final RegionResolver regionResolver;
     private final AcmService acmService;
     private final VerificationCodeService verificationCodeService;
-    /** The codes ForgotPassword simulates, in memory and capped: any made-up name starts one. */
+    /** The codes of users who do not exist, in memory and capped: any made-up name starts one. */
     private final VerificationCodeService unknownUsersCodes;
     private final CognitoMessageDispatcher messageDispatcher;
     /** The key behind {@link #simulatedUserBytes}, drawn per instance so they are not computable offline. */
@@ -6117,7 +6118,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         if (user == null || recoversLikeAnUnknownUser(pool, client, user)) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
-            holdSimulatedResetCode(pool, username);
+            holdSimulatedCode(pool, username, VerificationCode.Purpose.PASSWORD_RESET, RESET_CODE_VALIDITY);
         } else {
             deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
             sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
@@ -6173,16 +6174,29 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * destination is stable for the same username.
      */
     private DeliveryTarget simulatedPasswordResetDeliveryTarget(UserPool pool, String username) {
-        if (username.matches("[^@]+@[^@]+")) {
-            return new DeliveryTarget("email", "EMAIL", maskEmail(username));
-        }
-        if (username.matches("\\+[0-9]{5,}")) {
-            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(username));
-        }
+        boolean sms = isPhoneShaped(username) || !isEmailShaped(username) && accountRecoveryMechanisms(pool).stream()
+                .findFirst().filter("verified_phone_number"::equals).isPresent();
+        return simulatedDeliveryTarget(pool, username, sms);
+    }
+
+    private static boolean isEmailShaped(String username) {
+        return username.matches("[^@]+@[^@]+");
+    }
+
+    private static boolean isPhoneShaped(String username) {
+        return username.matches("\\+[0-9]{5,}");
+    }
+
+    /** The phone number or email address of an unknown user, the same for a reset and for a sign-in. */
+    private DeliveryTarget simulatedDeliveryTarget(UserPool pool, String username, boolean sms) {
         byte[] bytes = simulatedUserBytes(pool, username, "reset-destination");
-        if (accountRecoveryMechanisms(pool).stream().findFirst().filter("verified_phone_number"::equals).isPresent()) {
+        if (sms) {
             int lastDigits = Math.floorMod(ByteBuffer.wrap(bytes).getInt(), 10_000);
-            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber("+1555555%04d".formatted(lastDigits)));
+            return new DeliveryTarget("phone_number", "SMS", maskPhoneNumber(isPhoneShaped(username) ? username
+                    : "+1555555%04d".formatted(lastDigits)));
+        }
+        if (isEmailShaped(username)) {
+            return new DeliveryTarget("email", "EMAIL", maskEmail(username));
         }
         String signInKey = signInKey(pool, username);
         String local = signInKey.substring(0, signInKey.offsetByCodePoints(0, 1));
@@ -6223,12 +6237,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * Keeps a code that nobody was told for an unknown user, so that ConfirmForgotPassword and the next
-     * ForgotPassword answer as for a user who was sent one.
+     * Keeps a code that nobody was told for an unknown user, so that its confirmation and the next request for
+     * one answer as for a user who was sent one.
      */
-    private void holdSimulatedResetCode(UserPool pool, String username) {
-        unknownUsersCodes.issue(pool.getId(), signInKey(pool, username), VerificationCode.Purpose.PASSWORD_RESET,
-                RESET_CODE_VALIDITY);
+    private void holdSimulatedCode(UserPool pool, String username, VerificationCode.Purpose purpose,
+                                   Duration validity) {
+        try {
+            unknownUsersCodes.issue(pool.getId(), signInKey(pool, username), purpose, validity);
+        } catch (VerificationCodeException e) {
+            throw mapVerificationCodeException(e);
+        }
     }
 
     /** What ConfirmForgotPassword answers for an unknown user: the same as for a known one with a wrong code. */
@@ -9056,7 +9074,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         String destination = user.getAttributes().get(attributeName);
         String code;
         try {
-            code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, Duration.ofMinutes(5));
+            code = verificationCodeService.issue(pool.getId(), user.getUsername(), purpose, SIGN_IN_CODE_VALIDITY);
             verificationCodeService.bindDestination(pool.getId(), user.getUsername(), purpose, destination);
             verificationCodeService.bindSubject(pool.getId(), user.getUsername(), purpose, subjectOf(user));
             if (!sendThroughCustomEmailSender(pool, client.getClientId(), user, deliveryMedium,
@@ -9083,11 +9101,36 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             // CodeDeliveryFailureException; all four declare InternalErrorException instead.
             throw new AwsException("InternalErrorException", "Failed to deliver the message.", 500);
         }
-        String masked = "email".equals(attributeName) ? maskEmail(destination) : maskPhoneNumber(destination);
+        return codeDelivery(new DeliveryTarget(attributeName, deliveryMedium,
+                "email".equals(attributeName) ? maskEmail(destination) : maskPhoneNumber(destination)));
+    }
+
+    private static Map<String, String> codeDelivery(DeliveryTarget target) {
         Map<String, String> details = new LinkedHashMap<>();
-        details.put("CODE_DELIVERY_DELIVERY_MEDIUM", deliveryMedium);
-        details.put("CODE_DELIVERY_DESTINATION", masked);
+        details.put("CODE_DELIVERY_DELIVERY_MEDIUM", target.deliveryMedium());
+        details.put("CODE_DELIVERY_DESTINATION", target.destination());
         return details;
+    }
+
+    /** Where a sign-in code of an unknown user would have gone: the parameters {@link #issueSignInOtp} answers with. */
+    Map<String, String> simulatedSignInOtpDelivery(UserPool pool, String username, VerificationCode.Purpose purpose) {
+        return codeDelivery(simulatedDeliveryTarget(pool, username, purpose == VerificationCode.Purpose.SMS_OTP));
+    }
+
+    /** Refuses the next sign-in code of an unknown user as soon after this one as {@link #issueSignInOtp} would. */
+    void holdSimulatedSignInOtp(UserPool pool, String username, VerificationCode.Purpose purpose) {
+        holdSimulatedCode(pool, username, purpose, SIGN_IN_CODE_VALIDITY);
+    }
+
+    /** What {@link #consumeSignInOtp} answers a wrong code, for an unknown user, who has no right one. */
+    AwsException simulatedSignInOtpRefusal(UserPool pool, String username, VerificationCode.Purpose purpose,
+                                           String code) {
+        try {
+            unknownUsersCodes.consume(pool.getId(), signInKey(pool, username), purpose, code);
+            return codeMismatch();
+        } catch (VerificationCodeException e) {
+            return signInOtpRefusal(e);
+        }
     }
 
     /**
@@ -9106,9 +9149,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             return verificationCodeService.consume(userPoolId, username, purpose, code);
         } catch (VerificationCodeException e) {
-            throw e.getKind() == VerificationCodeException.Kind.NOT_FOUND
-                    ? codeMismatch() : mapVerificationCodeException(e);
+            throw signInOtpRefusal(e);
         }
+    }
+
+    private AwsException signInOtpRefusal(VerificationCodeException e) {
+        return e.getKind() == VerificationCodeException.Kind.NOT_FOUND
+                ? codeMismatch() : mapVerificationCodeException(e);
     }
 
     private boolean matchesAliasOrUsernameAttribute(UserPool pool, CognitoUser user,
