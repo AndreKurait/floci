@@ -144,6 +144,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final InProgress coming = new InProgress();
     /** Whether {@link #routeOthers} has a pass waiting. Cleared when the pass begins to read. */
     private final AtomicBoolean othersQueued = new AtomicBoolean();
+    /** Whether {@link #routeOthers} made the pass that runs now, and so repeats it. Used with the monitor held. */
+    private boolean repeating;
     /** Runs that pass. Unit tests put a queue in its place. */
     Executor others = task -> Thread.ofVirtual().name("vpc-routes").start(task);
     /** Instances whose helper is joining the transport network, which therefore stays. Used with the monitor held. */
@@ -283,7 +285,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             requireActive();
             // A pass that began while the batch waited for the monitor has routed it already.
             if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
-                routeArrivals();
+                routeArrivals(guarded.values());
             }
             if (guarded.values().stream().anyMatch(endpoint -> endpoint.applied == null)) {
                 requireRunning();
@@ -345,7 +347,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 }
                 requireActive();
                 if (endpoint.applied == null) {
-                    routeArrivals();
+                    routeArrivals(List.of(endpoint));
                 }
                 if (endpoint.applied == null) {
                     requireRunning();
@@ -638,7 +640,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     }
                     publishPublicInstances();
                     endpoint.applied = null;
-                    routeArrivals();
+                    routeArrivals(List.of(endpoint));
                     if (endpoint.applied == null) {
                         requireRunning();
                     }
@@ -1492,8 +1494,19 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     /**
      * Routes the namespaces that have no routes, which is what a namespace that comes waits for. What it changes for
      * the others, such as a public address they have no way to yet, {@link #routeOthers} brings them; only their way
-     * back to a gateway that comes is there at once. Called with the monitor held.
+     * back to a gateway that comes is there at once. A namespace that refused its routes and is closed fails the call only
+     * if it is one of {@code own}. Called with the monitor held.
      */
+    private void routeArrivals(Collection<Endpoint> own) {
+        try {
+            routeArrivals();
+        } catch (ClosedNamespaceException closed) {
+            if (own.stream().anyMatch(endpoint -> endpoint.applied == null)) {
+                throw closed;
+            }
+        }
+    }
+
     void routeArrivals() {
         unlessStopping(() -> runPass(true));
     }
@@ -1516,7 +1529,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     try {
                         synchronized (this) {
                             if (!settled()) {
-                                reconcileUnlessStopping();
+                                repeating = true;
+                                try {
+                                    reconcileUnlessStopping();
+                                } finally {
+                                    repeating = false;
+                                }
                             }
                         }
                         return;
@@ -1570,6 +1588,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         boolean ends = endsAtShutdown;
         BooleanSupplier overtaken = () -> ends && shuttingDown;
         Set<String> unfinished = ConcurrentHashMap.newKeySet();
+        Map<String, RuntimeException> closed = new ConcurrentHashMap<>();
         long started = System.nanoTime();
         int attempts = 0;
         admitArrivals();
@@ -1578,9 +1597,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         try {
             while (true) {
                 failedWrites.clear();
+                closed.clear();
                 try {
                     attempts++;
-                    if (!reconcilePresentNamespaces(arrivalsOnly, overtaken, unfinished)) {
+                    boolean complete = reconcilePresentNamespaces(arrivalsOnly, overtaken, unfinished, closed);
+                    if (!closed.isEmpty()) {
+                        throw new ClosedNamespaceException(closed);
+                    }
+                    if (!complete) {
                         routeOthers();
                     } else if (arrivalsOnly) {
                         // It has not looked at the others' interfaces, so it stands for no pass that was asked for.
@@ -1606,6 +1630,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     }
                 }
             }
+        } catch (ClosedNamespaceException alone) {
+            // The others have the routes of this pass, so nothing that it withdrew is open anywhere.
+            coveredRequest = 0;
+            if (!repeating) {
+                routeOthers();
+            }
+            throw alone;
         } catch (RuntimeException failure) {
             // Every call still waiting then runs a pass, which restores what is quarantined here and writes what a
             // shutdown leaves out.
@@ -1647,12 +1678,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * {@code unfinished} keeps the helpers whose last write failed: they may hold part of a policy.
+     * {@code unfinished} keeps the helpers whose last write failed: they may hold part of a policy. {@code closed} gets
+     * those that refused theirs and are closed, while all others have theirs.
      *
      * @return whether every namespace and gateway has its routes now, which a pass for arrivals may leave open
      */
     private boolean reconcilePresentNamespaces(boolean arrivalsOnly, BooleanSupplier overtaken,
-                                               Set<String> unfinished) {
+                                               Set<String> unfinished, Map<String, RuntimeException> closed) {
         PassReads reads = new PassReads();
         List<Endpoint> looked = arrivalsOnly
                 ? activeEndpoints().stream().filter(endpoint -> endpoint.applied == null).toList() : activeEndpoints();
@@ -1687,7 +1719,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 complete = false;
             }
         }
-        write(policies, overtaken, unfinished);
+        write(policies, overtaken, unfinished, closed);
         if (!answerGateways(answering, overtaken)) {
             return false;
         }
@@ -1707,9 +1739,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     private boolean answerGateways(List<EndpointPolicy> answering, BooleanSupplier overtaken) {
         Set<String> unfinished = ConcurrentHashMap.newKeySet();
+        Map<String, RuntimeException> closed = new ConcurrentHashMap<>();
         try {
-            write(answering, overtaken, unfinished);
-            return true;
+            write(answering, overtaken, unfinished, closed);
+            return closed.isEmpty();
         } catch (RuntimeException failure) {
             LOG.debugv(failure, "A later pass gives the public addresses their way back to a new NAT gateway");
             Map<String, RuntimeException> open = new LinkedHashMap<>();
@@ -1725,8 +1758,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    /** Writes the policies. When one fails, the namespaces that have all of theirs count as routed all the same. */
-    private void write(List<EndpointPolicy> policies, BooleanSupplier overtaken, Set<String> unfinished) {
+    /**
+     * Writes the policies. A namespace that runs and refuses its own is closed at once and goes into {@code closed}, and
+     * the others get theirs all the same: one whose turn had not come would keep what this pass withdraws. After any
+     * other failure no further one is written; the namespaces that have all of theirs count as routed all the same.
+     */
+    private void write(List<EndpointPolicy> policies, BooleanSupplier overtaken, Set<String> unfinished,
+                       Map<String, RuntimeException> closed) {
         Map<String, List<EndpointPolicy>> byHelper = new LinkedHashMap<>();
         for (EndpointPolicy policy : policies) {
             byHelper.computeIfAbsent(policy.endpoint().helper, ignored -> new ArrayList<>()).add(policy);
@@ -1748,7 +1786,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     LOG.warnv("VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
                             endpoint.helper, endpoint.identity.eniId(),
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure.getMessage());
-                    throw failure;
+                    if (!(failure instanceof RoutingCommandException) || !closedAlone(endpoint.helper)) {
+                        throw failure;
+                    }
+                    LOG.warnv("Closed VPC namespace {0} of ENI {1} until it takes its routes; the others keep theirs: {2}",
+                            endpoint.helper, endpoint.identity.eniId(), failure.getMessage());
+                    unfinished.remove(endpoint.helper);
+                    closed.put(endpoint.helper, failure);
+                    return;
                 }
                 unfinished.remove(endpoint.helper);
             }
@@ -1841,6 +1886,19 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         reportOpen(open);
         // One that took its guard runs, and so may one that could not be stopped.
         return withdrawUnavailableNamespaces() && unavailableNamespaces.containsAll(failedWrites);
+    }
+
+    /**
+     * Closes the namespace of a helper that runs commands but refused its routes. False when Docker does not say that it
+     * runs, or when it takes no guard either: it is then stopped, and the pass goes on without it, or closes all.
+     */
+    private boolean closedAlone(String helper) {
+        if (!undisturbed() || !HelperProcess.runsCommands(docker, helper)
+                || !quarantine(helper, false, new LinkedHashMap<>(), true)) {
+            return false;
+        }
+        failedWrites.remove(helper);
+        return true;
     }
 
     /** Whether a command that fails says something about its helper: in a shutdown or an interrupted thread all fail. */
@@ -2567,17 +2625,22 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         quarantine(helper, nat, open, false);
     }
 
-    /** As above. With {@code ended} the helper has probably ended, and is not stopped once the pass is disturbed. */
-    private void quarantine(String helper, boolean nat, Map<String, RuntimeException> open, boolean ended) {
+    /**
+     * As above. With {@code ended} the helper has probably ended, and is not stopped once the pass is disturbed.
+     *
+     * @return whether it took its guard
+     */
+    private boolean quarantine(String helper, boolean nat, Map<String, RuntimeException> open, boolean ended) {
         // The guard also closes the interfaces of this namespace that had their routes.
         endpoints.values().stream().filter(endpoint -> helper.equals(endpoint.helper))
                 .forEach(endpoint -> endpoint.applied = null);
         try {
             run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
+            return true;
         } catch (RuntimeException guardFailure) {
             if (ended && !undisturbed()) {
                 open.put(helper, guardFailure);
-                return;
+                return false;
             }
             LOG.debugv(guardFailure, "Could not install the guard of VPC namespace {0}; stopping it", helper);
             try {
@@ -2588,6 +2651,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 LOG.debugv(stopFailure, "Could not stop VPC namespace {0}", helper);
                 open.put(helper, stopFailure);
             }
+            return false;
         }
     }
 
@@ -2789,6 +2853,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private static final class UnavailableNamespaceException extends IllegalStateException {
         private UnavailableNamespaceException() {
             super("A native public routing namespace is stopped");
+        }
+    }
+
+    /** Namespaces refused the routes of a pass and are closed. All others have theirs. */
+    private static final class ClosedNamespaceException extends IllegalStateException {
+        private ClosedNamespaceException(Map<String, RuntimeException> closed) {
+            super("VPC namespaces that refused their routes are closed: " + String.join(", ", closed.keySet())
+                    + ": " + closed.values().iterator().next().getMessage(), closed.values().iterator().next());
         }
     }
 
