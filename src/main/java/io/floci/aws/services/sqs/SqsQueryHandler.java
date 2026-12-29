@@ -340,7 +340,8 @@ public class SqsQueryHandler {
         Set<String> requestedMessageAttrs = new LinkedHashSet<>(collectIndexed(params, "MessageAttributeName."));
 
         requireConsumerKey(caller, queueUrl, region);
-        List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds, region);
+        List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds,
+                getParam(params, "ReceiveRequestAttemptId"), region);
         requireReceivedKeys(caller, queueUrl, region, messages);
         String defaultSenderId = sqsService.senderIdFor(queueUrl);
 

@@ -2272,6 +2272,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public List<Message> receiveMessage(String queueUrl, int maxMessages, int visibilityTimeout,
                                         Integer waitTimeSeconds, String region) {
+        return receiveMessage(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds, null, region);
+    }
+
+    /** @param attemptId the request's ReceiveRequestAttemptId, or null; as on AWS, a standard queue ignores it */
+    public List<Message> receiveMessage(String queueUrl, int maxMessages, int visibilityTimeout,
+                                        Integer waitTimeSeconds, String attemptId, String region) {
         try (Operation operation = resetAdmission.enter()) {
             long resetGeneration = queueResetGeneration;
             String storageKey = regionKey(region, queueUrl);
@@ -2282,6 +2288,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             long maxWait;
             long deadline;
             GuardedMessageQueue polledQueue;
+            String retriedAs;
             try {
                 Queue queue = getQueueByUrl(storageKey, queueUrl)
                         .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
@@ -2297,6 +2304,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                             "Value " + waitTimeSeconds + " for parameter WaitTimeSeconds is invalid. "
                                     + "Reason: Must be >= 0 and <= " + MAX_RECEIVE_WAIT_TIME_SECONDS
                                     + ", if provided.", 400);
+                }
+                retriedAs = queue.isFifo() && attemptId != null && !attemptId.isEmpty() ? attemptId : null;
+                if (retriedAs != null) {
+                    checkFifoId("ReceiveRequestAttemptId", retriedAs, false);
                 }
 
                 maxWait = TimeUnit.SECONDS.toNanos(resolveWaitTimeSeconds(queue, waitTimeSeconds));
@@ -2337,7 +2348,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     return Collections.emptyList();
                 }
                 List<Message> result = doReceiveMessage(
-                        storageKey, queueUrl, maxMessages, visibilityTimeout, region, polledQueue);
+                        storageKey, queueUrl, maxMessages, visibilityTimeout, retriedAs, region, polledQueue);
                 if (!result.isEmpty() || maxWait <= 0) {
                     if (!result.isEmpty() && LOG.isTraceEnabled()) {
                         for (Message m : result) {
@@ -2406,7 +2417,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private List<Message> doReceiveMessage(String storageKey, String queueUrl, int maxMessages, int visibilityTimeout,
-                                          String region, GuardedMessageQueue guardedQueue) {
+                                          String attemptId, String region, GuardedMessageQueue guardedQueue) {
         Queue queue = getQueueByUrl(storageKey, queueUrl).orElse(null);
         if (queue == null) {
             return Collections.emptyList();
@@ -2428,7 +2439,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         guardedQueue.removeExpired(retentionCutoff(queue));
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null);
+                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null, attemptId);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {

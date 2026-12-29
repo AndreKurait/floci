@@ -40,6 +40,7 @@ class GuardedMessageQueue {
     private final BooleanSupplier currentGeneration;
     private final boolean detachedSnapshots;
     private final SqsQueueActivity activity;
+    private final ReceiveAttempts attempts = new ReceiveAttempts();
     /** Reads the time a visibility deadline is set from and checked against. */
     private final Clock clock;
     private volatile boolean closed;
@@ -124,15 +125,33 @@ class GuardedMessageQueue {
     ClaimResult claimVisibleMessages(int maxMessages, int effectiveTimeout,
                                      boolean fifo, int maxReceiveCount,
                                      String deadLetterTargetArn) {
+        return claimVisibleMessages(maxMessages, effectiveTimeout, fifo, maxReceiveCount, deadLetterTargetArn, null);
+    }
+
+    /**
+     * @param attemptId the ReceiveRequestAttemptId of a receive from a FIFO queue, or null. A retry of such a receive
+     *                  gets the messages it took, not counted as received again, and their visibility timeout starts
+     *                  anew.
+     */
+    ClaimResult claimVisibleMessages(int maxMessages, int effectiveTimeout,
+                                     boolean fifo, int maxReceiveCount,
+                                     String deadLetterTargetArn, String attemptId) {
         try (Guard _ = hold()) {
             if (closed) {
                 return new ClaimResult(List.of(), List.of());
+            }
+            Instant now = clock.instant();
+            if (attemptId != null) {
+                List<Message> inFlight = attempts.inFlight(attemptId, this::findByMessageId, now);
+                if (!inFlight.isEmpty()) {
+                    restartTimeout(attemptId, inFlight, now.plusSeconds(effectiveTimeout));
+                    return new ClaimResult(inFlight, List.of());
+                }
             }
             List<Message> claimed = new ArrayList<>();
             List<Message> dlqCandidates = new ArrayList<>();
 
             List<DeliveryState> previous = new ArrayList<>();
-            Instant now = clock.instant();
             try {
                 if (fifo) {
                     claimFifo(now, maxMessages, effectiveTimeout, maxReceiveCount, deadLetterTargetArn,
@@ -150,8 +169,23 @@ class GuardedMessageQueue {
                 previous.forEach(DeliveryState::restore);
                 throw exception;
             }
+            if (attemptId != null && !claimed.isEmpty()) {
+                attempts.add(attemptId, claimed, now);
+            }
             return new ClaimResult(claimed, dlqCandidates);
         }
+    }
+
+    private void restartTimeout(String attemptId, List<Message> inFlight, Instant visibleAt) {
+        List<DeliveryState> previous = inFlight.stream().map(DeliveryState::new).toList();
+        inFlight.forEach(message -> message.setVisibleAt(visibleAt));
+        try {
+            persist(messages);
+        } catch (RuntimeException exception) {
+            previous.forEach(DeliveryState::restore);
+            throw exception;
+        }
+        attempts.extend(attemptId, visibleAt);
     }
 
     private record DeliveryState(Message message, int receiveCount, Instant firstReceiveTimestamp,
@@ -336,6 +370,7 @@ class GuardedMessageQueue {
                     previous.restore();
                     throw exception;
                 }
+                attempts.forget(msg.getReceiptHandle());
             }
             return result;
         }
@@ -386,6 +421,7 @@ class GuardedMessageQueue {
     void purge() {
         try (Guard _ = hold()) {
             commit(MessageList.EMPTY);
+            attempts.clear();
         }
     }
 

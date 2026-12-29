@@ -184,7 +184,8 @@ class AwsJsonVirtualThreadIntegrationTest {
                         waiting.countDown();
                     }
                     return call.callRealMethod();
-                }).when(spy).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class), anyString()));
+                }).when(spy).receiveMessage(anyString(), anyInt(), anyInt(), nullable(Integer.class),
+                        nullable(String.class), anyString()));
                 try {
                     for (Scope scope : SCOPES) {
                         polls.add(sqsRequest(client, scope, protocol, "ReceiveMessage",

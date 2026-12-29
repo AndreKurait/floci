@@ -388,7 +388,8 @@ public class SqsJsonHandler {
 
         requireConsumerKey(caller, queueUrl, region);
         List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages,
-                visibilityTimeout, waitTimeSeconds, region);
+                visibilityTimeout, waitTimeSeconds,
+                JsonNodes.asText(request.path("ReceiveRequestAttemptId"), null), region);
         requireReceivedKeys(caller, queueUrl, region, messages);
         String defaultSenderId = sqsService.senderIdFor(queueUrl);
 
