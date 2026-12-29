@@ -178,6 +178,27 @@ class VpcRouteChangeDockerIntegrationTest {
         assertNotEquals("0", execute(workload, "cat /tmp/signals 2>/dev/null | wc -l").strip(), "no child got a signal");
     }
 
+    /**
+     * Catches: one dead shell for each change of a namespace with more than about a hundred next hops, as the child that
+     * writes them for {@code ip} was left to the container's first process.
+     */
+    @Test
+    void aChangeOfManyNextHopsLeavesNoDeadProcess() {
+        execute(workload, "ip -4 address add 198.19.255.254/16 dev eth0");
+        String script = VpcRoutingCommands.endpoint(address(workload), "eth0", List.of(), IntStream.range(0, 300)
+                .mapToObj(i -> new VpcRoutingCommands.Hop("198.18." + i / 250 + "." + (i % 250 + 1),
+                        "198.19." + i / 250 + "." + (i % 250 + 1), "eth0", false)).toList(),
+                List.of(), List.of(), List.of(), false, null, List.of());
+        assertEquals(300, script.lines().filter(line -> line.startsWith("neigh flush to ")).count());
+
+        for (int pass = 0; pass < 3; pass++) {
+            execute(workload, script);
+        }
+
+        assertEquals("300", execute(workload, "ip -4 route show table main proto 186 | wc -l").strip());
+        assertEquals("", execute(workload, "sleep 0.5; grep -l '^State:.Z' /proc/[0-9]*/status || true").strip());
+    }
+
     /** The neighbor's address needs no route of its own, so the new rules alone withdraw it. */
     @Test
     void whatAChangeWithdrawsIsClosedBeforeARouteIsWritten() throws Exception {
