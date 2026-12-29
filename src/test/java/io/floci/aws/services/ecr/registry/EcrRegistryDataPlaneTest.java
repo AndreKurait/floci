@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
@@ -1215,13 +1216,12 @@ class EcrRegistryDataPlaneTest {
                 "Basic ZmxvY2k6YmFja2luZw=="));
         HttpServer dataPlane = dataPlane(manager, false, null);
         try {
-            // Status, challenge and body read in one chain, so the body is never sent before its handler is set.
             String[] answer = httpClient.request(new RequestOptions().setHost("127.0.0.1")
                             .setPort(dataPlane.actualPort()).setMethod(HttpMethod.GET)
                             .setURI("/v2/platform/api/manifests/latest"))
-                    .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566")
-                            .send()
-                            .compose(response -> response.body().map(content -> new String[] {
+                    .compose(request -> ClientAnswers.answer(
+                            request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566"),
+                            response -> response.body().map(content -> new String[] {
                                     String.valueOf(response.statusCode()), response.getHeader("WWW-Authenticate"),
                                     content.toString()})))
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -1646,10 +1646,8 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    // Register body collection on the event loop before returning to the test thread.
-                    return request.send(Buffer.buffer("{}"))
-                            .compose(response -> response.body()
-                                    .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
+                    return ClientAnswers.answer(request, "{}", response -> response.body()
+                            .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
@@ -1667,9 +1665,10 @@ class EcrRegistryDataPlaneTest {
                     if (authorization != null) {
                         request.putHeader("Authorization", authorization);
                     }
-                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send()
-                            .compose(response -> response.body().map(body -> new RegistryResponse(
-                                    response.statusCode(), response.getHeader("Content-Type"),
+                    request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566");
+                    return ClientAnswers.answer(request, response -> response.body()
+                            .map(body -> new RegistryResponse(response.statusCode(),
+                                    response.getHeader("Content-Type"),
                                     response.getHeader("Docker-Distribution-API-Version"), body.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
