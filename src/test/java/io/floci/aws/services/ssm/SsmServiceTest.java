@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -1150,6 +1151,96 @@ class SsmServiceTest {
         assertEquals("InvalidDocument", deleted.getErrorCode());
     }
 
+    // Catches: a request for one version that takes the whole document, with its other versions and tags, away.
+    @Test
+    void deletingOneVersionKeepsTheOthersAndNeverGivesItsNumberAgain(@TempDir Path directory) {
+        Path path = directory.resolve("documents.json");
+        SsmService service = serviceWithPersistentDocuments(path);
+        service.createDocument("Doc", "first", "Command", Map.of("owner", "kept"), "us-east-1");
+        service.updateDocument("Doc", "second", "us-east-1");
+        service.updateDocument("Doc", "third", "us-east-1");
+
+        service.deleteDocumentVersion("Doc", "2", "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        SsmDocument document = reloaded.getDocument("Doc", "us-east-1");
+        assertEquals(Map.of("1", "first", "3", "third"), document.getVersions());
+        assertEquals(List.of(1L, 3L), List.of(document.getDefaultVersion(), document.getDocumentVersion()));
+        assertEquals(Map.of("owner", "kept"), document.getTags());
+        String gone = "Document with name Doc with version 2 does not exist.";
+        assertRefused("InvalidDocument", gone, () -> SsmService.resolveDocumentVersion(document, "2"));
+        assertRefused("InvalidDocument", gone, () -> reloaded.updateDocumentDefaultVersion("Doc", "2", "us-east-1"));
+        assertRefused("InvalidDocument", gone, () -> reloaded.deleteDocumentVersion("Doc", "2", "us-east-1"));
+
+        // The latest goes: the newest one left is the latest then, and the next update takes a number of its own.
+        reloaded.deleteDocumentVersion("Doc", "$LATEST", "us-east-1");
+        SsmDocument first = serviceWithPersistentDocuments(path).getDocument("Doc", "us-east-1");
+        assertEquals(List.of(1L, 1L), List.of(first.getDefaultVersion(), first.getDocumentVersion()));
+        assertEquals("first", first.getContent());
+        reloaded.updateDocument("Doc", "fourth", "us-east-1");
+        assertEquals(Map.of("1", "first", "4", "fourth"), serviceWithPersistentDocuments(path)
+                .getDocument("Doc", "us-east-1").getVersions());
+    }
+
+    @Test
+    void theDefaultVersionStaysUntilTheDefaultMoves() {
+        ssmService.createDocument("Doc", "first", "Command", "us-east-1");
+        ssmService.updateDocument("Doc", "second", "us-east-1");
+        for (String version : List.of("1", "$DEFAULT")) {
+            assertRefused("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                    () -> ssmService.deleteDocumentVersion("Doc", version, "us-east-1"));
+        }
+        for (String version : List.of("9", "99999999999999999999", "$APPROVED")) {
+            assertRefused("InvalidDocument", "Document with name Doc with version " + version + " does not exist.",
+                    () -> ssmService.deleteDocumentVersion("Doc", version, "us-east-1"));
+        }
+        assertEquals(Map.of("1", "first", "2", "second"),
+                ssmService.getDocument("Doc", "us-east-1").getVersions());
+
+        ssmService.updateDocumentDefaultVersion("Doc", "2", "us-east-1");
+        ssmService.deleteDocumentVersion("Doc", "1", "us-east-1");
+
+        assertEquals(Map.of("2", "second"), ssmService.getDocument("Doc", "us-east-1").getVersions());
+    }
+
+    // A record stored without a default has its latest version as the default, and without the texts of older ones.
+    @Test
+    void aVersionOfAnOlderRecordIsDeletedAlone(@TempDir Path directory) throws IOException {
+        Path path = directory.resolve("legacy-documents.json");
+        Files.writeString(path, """
+                {"us-east-1::LegacyDoc":{"Name":"LegacyDoc","DocumentType":"Command",
+                  "Content":"third","DocumentVersion":3}}
+                """);
+        SsmService service = serviceWithPersistentDocuments(path);
+        assertRefused("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                () -> service.deleteDocumentVersion("LegacyDoc", "3", "us-east-1"));
+
+        service.deleteDocumentVersion("LegacyDoc", "1", "us-east-1");
+
+        SsmDocument document = serviceWithPersistentDocuments(path).getDocument("LegacyDoc", "us-east-1");
+        assertEquals(List.of(3L, 3L), List.of(document.getDefaultVersion(), document.getDocumentVersion()));
+        assertEquals(Map.of("3", "third"), document.getVersions());
+        assertFalse(document.hasVersion("1"));
+        assertTrue(document.hasVersion("2"));
+    }
+
+    @Test
+    void aSharedDocumentIsNotDeletedUntilItIsSharedNoLonger() {
+        ssmService.createDocument("Doc", "first", "Command", "us-east-1");
+        ssmService.modifyDocumentPermission("Doc", List.of("111111111111"), List.of(), "us-east-1");
+        assertRefused("InvalidDocumentOperation", "You attempted to delete a document while it is still shared. "
+                        + "You must stop sharing the document before you can delete it.",
+                () -> ssmService.deleteDocument("Doc", "us-east-1"));
+        assertEquals("first", ssmService.getDocument("Doc", "us-east-1").getContent());
+        assertEquals(List.of("111111111111"), ssmService.describeDocumentPermission("Doc", "us-east-1"));
+
+        ssmService.modifyDocumentPermission("Doc", List.of(), List.of("111111111111"), "us-east-1");
+        ssmService.deleteDocument("Doc", "us-east-1");
+
+        assertRefused("InvalidDocument", "Document Doc does not exist.",
+                () -> ssmService.getDocument("Doc", "us-east-1"));
+    }
+
     @Test
     void legacyDocumentKeepsItsDefaultAndAvailableContentOnUpdate(@TempDir Path directory) throws IOException {
         Path path = directory.resolve("legacy-documents.json");
@@ -1567,6 +1658,7 @@ class SsmServiceTest {
                 new InMemoryStorage<>(), 5, new RegionResolver(region, "000000000000"));
         service.createDocument(name, "{}", "Command", region);
         service.modifyDocumentPermission(name, List.of("111111111111"), List.of(), region);
+        service.modifyDocumentPermission(name, List.of(), List.of("111111111111"), region);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
