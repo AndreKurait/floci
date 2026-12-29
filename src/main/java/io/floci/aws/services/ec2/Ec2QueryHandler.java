@@ -4792,8 +4792,9 @@ public class Ec2QueryHandler {
 
     /**
      * Revokes by permissions, by rule ids or both, and answers with what was removed: AWS returns
-     * {@code RevokedSecurityGroupRules} naming each removed rule, and {@code UnknownIpPermissions} for a requested
-     * permission that matched nothing, still with 200 (measured in us-east-1).
+     * {@code RevokedSecurityGroupRules} naming each removed rule, and for a group in a default VPC
+     * {@code UnknownIpPermissions} for a requested permission that matched nothing, still with 200 (measured in
+     * us-east-1).
      */
     private Response revokeSecurityGroupRules(MultivaluedMap<String, String> p, String region, boolean egress) {
         String action = egress ? "RevokeSecurityGroupEgress" : "RevokeSecurityGroupIngress";
@@ -4820,30 +4821,17 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter",
                     "Either 'ipPermissions' or 'securityGroupRuleIds' should be provided.", 400);
         }
-        boolean dryRun = dryRun(p);
-        List<SecurityGroupRule> revoked = new ArrayList<>();
-        List<IpPermission> unknown = List.of();
-        // A dry run naming rule ids is answered once they are checked: the permissions' revoke refuses only a
-        // group that doesn't exist, which the ids' check refuses first.
-        if (!ruleIds.isEmpty()) {
-            revoked.addAll(service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, egress, dryRun));
-        }
-        if (!perms.isEmpty() || requested.legacyForm()) {
-            Ec2Service.SecurityGroupRevocation byPermissions = egress
-                    ? service.revokeSecurityGroupEgress(region, groupId, perms, dryRun)
-                    : service.revokeSecurityGroupIngress(region, groupId, perms, dryRun);
-            revoked.addAll(byPermissions.revoked());
-            unknown = byPermissions.unknown();
-        }
+        Ec2Service.SecurityGroupRevocation revocation =
+                service.revokeSecurityGroupRules(region, groupId, ruleIds, perms, egress, dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start(action + "Response", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("return", "true");
-        if (!unknown.isEmpty()) {
-            xml.raw(ipPermissionsXml(unknown, "unknownIpPermissionSet"));
+        if (!revocation.unknown().isEmpty()) {
+            xml.raw(ipPermissionsXml(revocation.unknown(), "unknownIpPermissionSet"));
         }
         xml.start("revokedSecurityGroupRuleSet");
-        for (SecurityGroupRule rule : revoked) {
+        for (SecurityGroupRule rule : revocation.revoked()) {
             xml.start("item").raw(revokedSgRuleXml(rule)).end("item");
         }
         xml.end("revokedSecurityGroupRuleSet").end(action + "Response");

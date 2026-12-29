@@ -13585,7 +13585,7 @@ class Ec2ServiceTest {
         assertEquals("10.6.0.9/16", duplicate.getIpRanges().getFirst().getCidrIp());
 
         IpPermission revoke = ipv4Permission("10.6.0.9/16");
-        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(revoke), false);
+        service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(revoke));
         assertEquals("10.6.0.9/16", revoke.getIpRanges().getFirst().getCidrIp());
         assertEquals(List.of(), ingressCidrs(service, groupId));
     }

@@ -18059,24 +18059,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * What a revoke removed: the rules it took out, and the requested permissions that matched nothing, which AWS
-     * answers with {@code UnknownIpPermissions} and a 200 rather than an error.
+     * answers with {@code UnknownIpPermissions} and a 200 for a group in a default VPC.
      */
     public record SecurityGroupRevocation(List<SecurityGroupRule> revoked, List<IpPermission> unknown) {}
 
     public void revokeSecurityGroupIngress(String region, String groupId, List<IpPermission> permissions) {
-        revokeSecurityGroupIngress(region, groupId, permissions, false);
+        revokeRules(region, groupId, List.of(), permissions, false, false, false);
+    }
+
+    public void revokeSecurityGroupEgress(String region, String groupId, List<IpPermission> permissions) {
+        revokeRules(region, groupId, List.of(), permissions, true, false, false);
     }
 
     /**
-     * As above; with {@code dryRun} the group must exist, and the request is then answered with DryRunOperation,
-     * no rule removed.
+     * RevokeSecurityGroupIngress and RevokeSecurityGroupEgress: takes out the rules named by {@code ruleIds} and by
+     * {@code permissions}. "For a default VPC, if the values you specify do not match the existing rule's values, no
+     * error is returned, and the output describes the security group rules that were not revoked. For a non-default
+     * VPC, if the values you specify do not match the existing rule's values, an InvalidPermission.NotFound client
+     * error is returned, and no rules are revoked." (EC2 API Reference, both calls). With {@code dryRun} the group
+     * and every id must exist, and the request is then answered with DryRunOperation, no rule removed.
      */
-    public SecurityGroupRevocation revokeSecurityGroupIngress(String region, String groupId,
-                                                              List<IpPermission> permissions, boolean dryRun) {
+    public SecurityGroupRevocation revokeSecurityGroupRules(String region, String groupId, List<String> ruleIds,
+                                                            List<IpPermission> permissions, boolean egress,
+                                                            boolean dryRun) {
+        return revokeRules(region, groupId, ruleIds, permissions, egress, dryRun, true);
+    }
+
+    /** {@code asRequested} refuses a permission the group lacks outside the default VPC, else it is passed over. */
+    private SecurityGroupRevocation revokeRules(String region, String groupId, List<String> ruleIds,
+                                                List<IpPermission> permissions, boolean egress, boolean dryRun,
+                                                boolean asRequested) {
         ensureDefaultResources(region);
-        SecurityGroupRevocation revocation;
+        List<SecurityGroupRule> revoked = new ArrayList<>();
+        List<IpPermission> unknown;
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+            List<SecurityGroupRule> named = rulesNamedById(region, groupId, ruleIds, egress);
             if (dryRun) {
                 throw dryRunOperation();
             }
@@ -18085,48 +18103,43 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             for (IpPermission perm : permissions) {
                 resolveGroupReferences(region, sg.getVpcId(), perm);
             }
-            List<IpPermission> unknown = unknownPermissions(sg.getIpPermissions(), permissions);
-            List<List<RulePermissionKey>> requestedKeys = requestedRuleKeys(groupId, permissions, false);
-            List<IpPermission> next = revokeSources(new ArrayList<>(sg.getIpPermissions()), permissions);
-            revocation = new SecurityGroupRevocation(inRequestOrder(groupId, requestedKeys,
-                    removeRevokedRules(region, groupId, next, false)), unknown);
-            sg.setIpPermissions(next);
-            securityGroups.put(key(region, groupId), sg);
+            unknown = unknownPermissions(egress ? sg.getIpPermissionsEgress() : sg.getIpPermissions(), permissions);
+            if (asRequested && !unknown.isEmpty() && !resolveDefaultVpcId(region).equals(sg.getVpcId())) {
+                throw ruleNotInGroup();
+            }
+            for (SecurityGroupRule rule : named) {
+                removeRuleFromGroup(region, rule);
+            }
+            revoked.addAll(named);
+            if (!permissions.isEmpty()) {
+                revoked.addAll(revokePermissions(region, groupId, permissions, egress));
+            }
         }
-        reconcilePublishedPortsForGroup(region, groupId);
-        return revocation;
+        reconcileAfterRuleRemoval(region, groupId, egress);
+        return new SecurityGroupRevocation(revoked, unknown);
     }
 
-    public void revokeSecurityGroupEgress(String region, String groupId, List<IpPermission> permissions) {
-        revokeSecurityGroupEgress(region, groupId, permissions, false);
+    private static AwsException ruleNotInGroup() {
+        return new AwsException("InvalidPermission.NotFound",
+                "The specified rule does not exist in this security group.", 400);
     }
 
-    /**
-     * As above; with {@code dryRun} the group must exist, and the request is then answered with DryRunOperation,
-     * no rule removed.
-     */
-    public SecurityGroupRevocation revokeSecurityGroupEgress(String region, String groupId,
-                                                             List<IpPermission> permissions, boolean dryRun) {
-        ensureDefaultResources(region);
-        SecurityGroupRevocation revocation;
-        synchronized (lockFor(key(region, groupId))) {
-            SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            if (dryRun) {
-                throw dryRunOperation();
-            }
-            for (IpPermission perm : permissions) {
-                resolveGroupReferences(region, sg.getVpcId(), perm);
-            }
-            List<IpPermission> unknown = unknownPermissions(sg.getIpPermissionsEgress(), permissions);
-            List<List<RulePermissionKey>> requestedKeys = requestedRuleKeys(groupId, permissions, true);
-            List<IpPermission> next = revokeSources(new ArrayList<>(sg.getIpPermissionsEgress()), permissions);
-            revocation = new SecurityGroupRevocation(inRequestOrder(groupId, requestedKeys,
-                    removeRevokedRules(region, groupId, next, true)), unknown);
+    /** Takes the permissions' sources out of the group, and names the rules that went. Callers hold the group lock. */
+    private List<SecurityGroupRule> revokePermissions(String region, String groupId, List<IpPermission> permissions,
+                                                      boolean egress) {
+        SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+        List<List<RulePermissionKey>> requestedKeys = requestedRuleKeys(groupId, permissions, egress);
+        List<IpPermission> next = revokeSources(
+                new ArrayList<>(egress ? sg.getIpPermissionsEgress() : sg.getIpPermissions()), permissions);
+        List<SecurityGroupRule> removed = inRequestOrder(groupId, requestedKeys,
+                removeRevokedRules(region, groupId, next, egress));
+        if (egress) {
             sg.setIpPermissionsEgress(next);
-            securityGroups.put(key(region, groupId), sg);
+        } else {
+            sg.setIpPermissions(next);
         }
-        reconcileFirewallPolicies(region, Set.of(groupId));
-        return revocation;
+        securityGroups.put(key(region, groupId), sg);
+        return removed;
     }
 
     /** Each requested permission's rule keys, taken before the revoke can touch a source. */
@@ -18183,9 +18196,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The requested sources the group doesn't hold, per permission: AWS answers a revoke with 200 and lists in {@code
-     * UnknownIpPermissions} each requested permission's protocol and ports with only its unknown sources, while the
-     * known ones are revoked (measured in us-east-1:
+     * The requested sources the group doesn't hold, per permission: AWS answers a revoke in a default VPC with 200 and
+     * lists in {@code UnknownIpPermissions} each requested permission's protocol and ports with only its unknown
+     * sources, while the known ones are revoked (measured in us-east-1:
      * one permission naming an existing and an unknown block, or an existing group and an
      * unknown block, lists only the unknown block). A permission without sources is never listed, and removes
      * nothing.
@@ -18231,35 +18244,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public List<SecurityGroupRule> revokeSecurityGroupRulesByIds(String region, String groupId, List<String> ruleIds,
                                                                  boolean egress) {
-        return revokeSecurityGroupRulesByIds(region, groupId, ruleIds, egress, false);
+        return revokeRules(region, groupId, ruleIds, List.of(), egress, false, true).revoked();
     }
 
-    /**
-     * As above; with {@code dryRun} every id must name a rule of the group in the requested direction, and the
-     * request is then answered with DryRunOperation, no rule removed.
-     */
-    public List<SecurityGroupRule> revokeSecurityGroupRulesByIds(String region, String groupId, List<String> ruleIds,
-                                                                 boolean egress, boolean dryRun) {
-        ensureDefaultResources(region);
-        getRequiredSecurityGroup(region, groupId);
+    /** The group's rules under {@code ruleIds}, every one of which must be its own and of the requested direction. */
+    private List<SecurityGroupRule> rulesNamedById(String region, String groupId, List<String> ruleIds,
+                                                   boolean egress) {
         List<SecurityGroupRule> rules = new ArrayList<>();
-        synchronized (lockFor(key(region, groupId))) {
-            for (String ruleId : ruleIds) {
-                SecurityGroupRule rule = securityGroupRules.get(key(region, ruleId)).orElse(null);
-                if (rule == null || !groupId.equals(rule.getGroupId()) || rule.isEgress() != egress) {
-                    throw new AwsException("InvalidSecurityGroupRuleId.NotFound",
-                            "The security group rule ID '" + ruleId + "' does not exist", 400);
-                }
-                rules.add(rule);
+        for (String ruleId : ruleIds) {
+            SecurityGroupRule rule = securityGroupRules.get(key(region, ruleId)).orElse(null);
+            if (rule == null || !groupId.equals(rule.getGroupId()) || rule.isEgress() != egress) {
+                throw new AwsException("InvalidSecurityGroupRuleId.NotFound",
+                        "The security group rule ID '" + ruleId + "' does not exist", 400);
             }
-            if (dryRun) {
-                throw dryRunOperation();
-            }
-            for (SecurityGroupRule rule : rules) {
-                removeRuleFromGroup(region, rule);
-            }
+            rules.add(rule);
         }
-        reconcileAfterRuleRemoval(region, groupId, egress);
         return rules;
     }
 
@@ -18707,8 +18706,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             .filter(rule -> sameRuleProtocolAndPorts(permission, rule) && source.matches().test(rule))
                             .toList();
                     if (matches.isEmpty()) {
-                        throw new AwsException("InvalidPermission.NotFound",
-                                "The specified rule does not exist in this security group", 400);
+                        throw ruleNotInGroup();
                     }
                     matches.forEach(rule -> changes.put(rule, source.description()));
                 }
