@@ -2491,6 +2491,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
         requireSecureForAlpn(protocol, alpnPolicy);
+        requireSslPolicy(protocol, sslPolicy);
         ElbV2ActionRules.require(defaultActions, protocol);
         requireForwardTargetGroups(region, defaultActions);
         MutualAuthentication clients = mutualAuthenticationOf(region, protocol, mutualAuthentication);
@@ -2731,7 +2732,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             LoadBalancer initialLb = requireLoadBalancer(region, initial.getLoadBalancerArn());
             requireGatewayListenerSettings(initialLb, protocol, port);
             if (prior == null) {
-                requireSecureForAlpn(protocol != null ? protocol : initial.getProtocol(), alpnPolicy);
+                String effectiveProtocol = protocol != null ? protocol : initial.getProtocol();
+                requireSecureForAlpn(effectiveProtocol, alpnPolicy);
+                requireSslPolicy(effectiveProtocol, sslPolicy);
             }
             ListenerState initialState = listenerState(initial, initialLb);
             requireAvailableListenerPort(listeners.getOrDefault(region, Map.of()), initial.getLoadBalancerArn(),
@@ -3823,6 +3826,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         if (protocol != null && "gateway".equals(loadBalancer.getType())) {
             throw new AwsException("ValidationError", "A protocol cannot be specified for gateway listeners", 400);
+        }
+    }
+
+    /** The member is for HTTPS and TLS listeners: what AWS says of one for another listener isn't known. */
+    private static void requireSslPolicy(String protocol, String sslPolicy) {
+        if (sslPolicy != null && servesCertificates(protocol)) {
+            ElbV2SslPolicies.requirePresent(sslPolicy);
         }
     }
 

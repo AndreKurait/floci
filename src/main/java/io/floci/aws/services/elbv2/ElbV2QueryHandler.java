@@ -48,19 +48,6 @@ public class ElbV2QueryHandler {
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
 
-    // Pre-seeded SSL policies
-    private static final List<String> SSL_POLICIES = List.of(
-            "ELBSecurityPolicy-TLS13-1-2-2021-06",
-            "ELBSecurityPolicy-TLS13-1-2-Res-2021-06",
-            "ELBSecurityPolicy-TLS13-1-2-Ext1-2021-06",
-            "ELBSecurityPolicy-TLS13-1-2-Ext2-2021-06",
-            "ELBSecurityPolicy-TLS13-1-1-2021-06",
-            "ELBSecurityPolicy-TLS13-1-0-2021-06",
-            "ELBSecurityPolicy-2016-08",
-            "ELBSecurityPolicy-FS-1-2-Res-2020-10",
-            "ELBSecurityPolicy-FS-1-2-2019-08"
-    );
-
     private static final Map<String, String> ACCOUNT_LIMITS = new LinkedHashMap<>();
 
     static {
@@ -914,25 +901,31 @@ public class ElbV2QueryHandler {
     }
 
     private Response handleDescribeSSLPolicies(MultivaluedMap<String, String> p) {
-        List<String> requested = memberList(p, "Names");
-        List<String> toReturn = requested.isEmpty() ? SSL_POLICIES
-                : SSL_POLICIES.stream().filter(requested::contains).toList();
+        PaginatedResult<ElbV2SslPolicies.SslPolicy> page = page(p,
+                ElbV2SslPolicies.find(memberList(p, "Names"), p.getFirst("LoadBalancerType")),
+                ElbV2SslPolicies.SslPolicy::place);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeSSLPoliciesResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeSSLPoliciesResult")
                   .start("SslPolicies");
-        for (String name : toReturn) {
+        for (ElbV2SslPolicies.SslPolicy policy : page.items()) {
             xml.start("member")
-               .elem("Name", name)
-               .start("SslProtocols").end("SslProtocols")
-               .start("Ciphers").end("Ciphers")
-               .start("SupportedLoadBalancerTypes")
-                 .start("member").raw("application").end("member")
-               .end("SupportedLoadBalancerTypes")
-               .end("member");
+               .elem("Name", policy.name());
+            appendValues(xml, "SslProtocols", policy.protocols());
+            xml.start("Ciphers");
+            for (int i = 0; i < policy.ciphers().size(); i++) {
+                xml.start("member")
+                   .elem("Name", policy.ciphers().get(i))
+                   .elem("Priority", String.valueOf(i + 1))
+                   .end("member");
+            }
+            xml.end("Ciphers");
+            appendValues(xml, "SupportedLoadBalancerTypes", ElbV2SslPolicies.LOAD_BALANCER_TYPES);
+            xml.end("member");
         }
         xml.end("SslPolicies")
+           .elem("NextMarker", page.nextToken())
            .end("DescribeSSLPoliciesResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeSSLPoliciesResponse");

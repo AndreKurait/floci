@@ -280,7 +280,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
 
 | Action | Description |
 |--------|-------------|
-| DescribeSSLPolicies | Returns Floci's pre-seeded standard SSL policy list. |
+| DescribeSSLPolicies | Returns AWS's predefined security policies with their protocols and ciphers. |
 | DescribeAccountLimits | Returns standard default ELBv2 account limits. |
 
 ## Behavior Notes
@@ -495,7 +495,9 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - `DescribeListenerCertificates` names the default certificate with `IsDefault` true and each certificate in the certificate list with `IsDefault` false, so a certificate that is both appears twice. A listener's own `Certificates` member is its default certificate alone and carries no `IsDefault`, which is where the reference puts that member.
 - A load balancer's listeners share a certificate quota of 25, counting the certificates in their certificate lists and not their default certificates, which is the published Application Load Balancer quota and the number `DescribeAccountLimits` reports. `AddListenerCertificates` refuses the certificate that would pass it with `TooManyCertificates` (400). A TLS listener on a Network Load Balancer is held to the same ceiling, which is Floci's reading rather than a published number of its own.
 - `DeleteRule` is rejected with `OperationNotPermitted` for the default rule.
-- `DescribeSSLPolicies` returns a pre-seeded list of standard AWS SSL policies (`ELBSecurityPolicy-*`).
+- An HTTPS or TLS listener needs a policy that `DescribeSSLPolicies` lists: `CreateListener` and `ModifyListener`
+  refuse another with `SSLPolicyNotFound`. Floci reports a listener's policy but doesn't hold its TLS connections to
+  the policy's protocols and ciphers.
 - `DescribeAccountLimits` returns standard default limits (e.g., 50 load balancers per region, 100 target groups, etc.).
 - Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade.
 - Duration-based ALB target stickiness is applied for instance and IP targets when

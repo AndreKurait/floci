@@ -1000,7 +1000,8 @@ class ElbV2ServiceTest {
                 List.of(), List.of(), List.of(), Map.of());
         clearInvocations(dataPlane);
         AwsException error = assertThrows(AwsException.class, () -> service.modifyListener(REGION,
-                listener.getListenerArn(), "HTTPS", port, "changed", List.of(HELD_CERTIFICATE), null, null));
+                listener.getListenerArn(), "HTTPS", port, "ELBSecurityPolicy-2016-08",
+                List.of(HELD_CERTIFICATE), null, null));
         assertEquals("ValidationError", error.getErrorCode());
         assertEquals(8080, listener.getPort());
         assertEquals("HTTP", listener.getProtocol());
@@ -1126,7 +1127,8 @@ class ElbV2ServiceTest {
                 List.of(), List.of(), List.of(), Map.of());
         clearInvocations(dataPlane);
         AwsException rejected = assertThrows(AwsException.class, () -> service.modifyListener(
-                REGION, listener.getListenerArn(), "HTTPS", 9443, "unchanged", certificates, null, null));
+                REGION, listener.getListenerArn(), "HTTPS", 9443, "ELBSecurityPolicy-TLS13-1-2-2021-06",
+                certificates, null, null));
         assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
         assertEquals("HTTP", listener.getProtocol());
         assertEquals(8080, listener.getPort());

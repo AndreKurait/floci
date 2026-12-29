@@ -400,7 +400,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
             awaitPlainResponse(loadBalancer.dnsName(), HTTPS_PORT, "original");
             Response rejected = given().header("Authorization", AUTH)
                     .formParam("Action", "ModifyListener").formParam("ListenerArn", listener)
-                    .formParam("Protocol", "HTTPS").formParam("SslPolicy", "must-not-publish")
+                    .formParam("Protocol", "HTTPS").formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
                     .formParam("DefaultActions.member.1.Type", "fixed-response")
                     .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
                     .formParam("DefaultActions.member.1.FixedResponseConfig.MessageBody", "invalid")
@@ -516,7 +516,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
             CompletableFuture<Response> modification = CompletableFuture.supplyAsync(() ->
                     given().header("Authorization", AUTH).formParam("Action", "ModifyListener")
                             .formParam("ListenerArn", firstArn).formParam("Protocol", "HTTPS")
-                            .formParam("Port", HTTPS_PORT).formParam("SslPolicy", "must-not-publish")
+                            .formParam("Port", HTTPS_PORT).formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
                             .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
                             .formParam("DefaultActions.member.1.Type", "fixed-response")
                             .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
