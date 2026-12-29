@@ -247,6 +247,12 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.availabilityZoneImpairmentPolicy(),
                 snapshot.instanceLifecyclePolicy()
         );
+        // A group made before its sizes were checked may have had some no update takes.
+        boolean settable = AutoScalingService.isRange(snapshot.minSize(), snapshot.maxSize());
+        if (!settable) {
+            autoScalingService.restoreSizes(snapshot.region(), snapshot.name(), snapshot.minSize(), snapshot.maxSize(),
+                    snapshot.desiredCapacity());
+        }
         autoScalingService.updateAutoScalingGroup(
                 snapshot.region(),
                 snapshot.name(),
@@ -255,9 +261,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.launchTemplateName(),
                 snapshot.launchTemplateVersion(),
                 snapshot.mixedInstancesPolicy(),
-                snapshot.minSize(),
-                snapshot.maxSize(),
-                sizeWithinLimits(snapshot),
+                settable ? snapshot.minSize() : null,
+                settable ? snapshot.maxSize() : null,
+                settable ? sizeWithinLimits(snapshot) : null,
                 snapshot.cooldown(),
                 snapshot.availabilityZones(),
                 snapshot.subnetIds(),
