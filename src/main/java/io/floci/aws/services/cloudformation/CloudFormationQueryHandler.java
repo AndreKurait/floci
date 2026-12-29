@@ -477,7 +477,8 @@ public class CloudFormationQueryHandler {
         }
         ChangeSetOptions options = new ChangeSetOptions(StackSettingsRequest.settings(params),
                 StackSettingsRequest.deployment(params), params.getFirst("Description"), onStackFailure,
-                Boolean.parseBoolean(params.getFirst("IncludeNestedStacks")), params.getFirst("ClientToken"));
+                Boolean.parseBoolean(params.getFirst("IncludeNestedStacks")), params.getFirst("ClientToken"),
+                false);
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
         ChangeSet cs = usePreviousTemplate
@@ -1386,7 +1387,7 @@ public class CloudFormationQueryHandler {
      */
     private Map<String, String> extractParameters(
             MultivaluedMap<String, String> params, Map<String, String> previousParameters) {
-        Map<String, String> result = new HashMap<>();
+        Map<String, String> result = new LinkedHashMap<>();
         for (int i = 1; ; i++) {
             String key = params.getFirst("Parameters.member." + i + ".ParameterKey");
             if (key == null) {

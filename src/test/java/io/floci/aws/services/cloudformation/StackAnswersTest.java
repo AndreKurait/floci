@@ -335,7 +335,7 @@ class StackAnswersTest {
     void aNameThatAChangeSetHasIsNotGivenToAnotherOne() throws Exception {
         run("CreateStack", PLAIN, "CREATE_COMPLETE");
         Map<String, String> request = Map.of("StackName", STACK, "ChangeSetName", "made", "TemplateBody", TEMPLATE,
-                "Parameters.member.1.ParameterKey", "Name", "Parameters.member.1.ParameterValue", "a",
+                "Parameters.member.1.ParameterKey", "Stage", "Parameters.member.1.ParameterValue", "a",
                 "ClientToken", "first");
         String id = text(root("CreateChangeSet", request), "Id");
         assertEquals(id, text(root("CreateChangeSet", request), "Id"));

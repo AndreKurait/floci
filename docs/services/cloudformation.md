@@ -3481,6 +3481,27 @@ before provisioning:
   refuses `CreateStackSet` and `UpdateStackSet`, and fails a nested stack's resource whose
   `Parameters` leave a child parameter without a value. A parameter that an `AWS::Include` defines
   is not checked, nor is any parameter in a section that carries an `AWS::Include` of its own.
+- **A value must be one its parameter takes.** `CreateStack`, `UpdateStack`, `CreateChangeSet` and a
+  nested stack's resource are refused with `ValidationError` before anything changes when a value
+
+    - belongs to no parameter of the template: `Parameters: [Env] do not exist in the template`;
+    - of a `Number` or `List<Number>` is no number;
+    - is not one of the `AllowedValues`, does not match the `AllowedPattern` as a whole, or is outside
+      `MinLength`, `MaxLength`, `MinValue` or `MaxValue`;
+    - has more than 4,096 characters.
+
+  The error is the parameter's `ConstraintDescription` where it has one:
+  `Parameter Env failed to satisfy constraint: Env is prod or dev.` Each member of a list is checked, and of an
+  `AWS::SSM::Parameter::Value<...>` parameter the name of the SSM parameter, not its value. A `Default` is checked
+  too, by `ValidateTemplate` as well. In YAML an allowed value without quotes can be a number or a boolean, so
+  `AllowedValues: [1.29, 1.30]` takes `1.30` and `1.3`, and `[yes, no]` takes `yes` and `true`. A `Default` without
+  quotes, or a value a parent template gives its nested stack so, is taken for an allowed value that reads the same,
+  and is not held against `AllowedPattern`, `MinLength` and `MaxLength`: the `Default` `000000000000` is `0` once it is
+  read. A value that a stack has already is not refused again at its next update for what its deployed template
+  refuses too: an earlier version of Floci may have taken it. A constraint that is new in the template is checked. A
+  rollback puts a nested stack back without this check. Known differences: that the resources of an AWS-specific type
+  such as `AWS::EC2::Subnet::Id` exist is not checked, and `CreateStackSet` takes a refused value, which then fails
+  each of its instances. Such an instance counts for `FailureToleranceCount` as any other that fails.
 - **A parameter declared with [`NoEcho`](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/parameters-section-structure.html)**
   has the value `****` in `DescribeStacks` and `DescribeStackSet`; its resources and `UsePreviousValue` get the
   real one. As on AWS, `Outputs` and `Metadata` that refer to it are not masked.

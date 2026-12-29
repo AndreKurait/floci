@@ -895,8 +895,9 @@ public class CloudFormationService implements ResourceProvider {
                                      Map<String, String> parameters, List<String> capabilities,
                                      Map<String, String> tags, String region, String accountId,
                                      boolean serviceManaged) {
-        return asStackSetInstance(accountId, region, serviceManaged, () -> createChangeSet(stackName, changeSetName, changeSetType,
-                templateBody, templateUrl, parameters, capabilities, tags, region, accountId, false, false, null));
+        return asStackSetInstance(accountId, region, serviceManaged, () -> createChangeSet(stackName, changeSetName,
+                changeSetType, templateBody, templateUrl, parameters, capabilities, List.of(), tags, region, accountId,
+                false, false, null, List.of(), false, false, null, ChangeSetOptions.OF_STACK_SET));
     }
 
     /**
@@ -1292,9 +1293,11 @@ public class CloudFormationService implements ResourceProvider {
                 : "DELETE_COMPLETE".equals(namedStatus)
                         || refusesUpdate(namedStatus)
                         && !(isImportType && "REVIEW_IN_PROGRESS".equals(namedStatus));
-        List<String> missingParameters = missingParameterNames(submitted, parameters);
-        if (!refusedForItsStack) {
-            requireNoMissingParameters(missingParameters);
+        Optional<AwsException> refusedForItsParameters = options.isOfStackSet()
+                ? missingParameters(declaredParameters(submitted), resolveDefaultParameters(submitted, parameters))
+                : parameterRefusal(submitted, parameters, isCreateType ? null : named, false);
+        if (!refusedForItsStack && refusedForItsParameters.isPresent()) {
+            throw refusedForItsParameters.get();
         }
 
         // The preflight evaluates AWS::StackName and AWS::StackId as the execution will: an update
@@ -1415,7 +1418,9 @@ public class CloudFormationService implements ResourceProvider {
             }
 
             // A stack can finish creating while preflight reads the template.
-            requireNoMissingParameters(missingParameters);
+            if (refusedForItsParameters.isPresent()) {
+                throw refusedForItsParameters.get();
+            }
             if (explicitChangeSet) {
                 ChangeSet former = target.getChangeSets().get(changeSetName);
                 if (former != null && !isExecuted(former)
@@ -9204,38 +9209,89 @@ public class CloudFormationService implements ResourceProvider {
      * one, or every parameter when the section itself is one.
      */
     void requireParameterValues(String templateBody, Map<String, String> params) {
-        JsonNode template;
+        readableTemplate(templateBody).flatMap(template -> missingParameters(declaredParameters(template),
+                resolveDefaultParameters(template, params))).ifPresent(refusal -> {
+                    throw refusal;
+                });
+    }
+
+    /** Refuses a nested stack's parameters as CreateStack does those of its request ({@link #parameterRefusal}). */
+    private void requireParameters(String templateBody, Map<String, String> params, Stack stack) {
+        readableTemplate(templateBody).flatMap(template -> parameterRefusal(template, params, stack, true))
+                .ifPresent(refusal -> {
+                    throw refusal;
+                });
+    }
+
+    /**
+     * Why the stack of a StackSet instance doesn't take these values, if so.
+     *
+     * @param updatedStack the name of the stack, or null for an instance that has none yet
+     */
+    Optional<String> instanceParameterRefusal(String updatedStack, String templateBody, Map<String, String> params,
+                                              String region, String accountId) {
+        Stack stack = updatedStack == null ? null : resolveStack(updatedStack, region, accountId);
+        return readableTemplate(templateBody).flatMap(template -> parameterRefusal(template, params, stack, false))
+                .map(AwsException::getMessage);
+    }
+
+    private Optional<JsonNode> readableTemplate(String templateBody) {
         try {
-            template = parseTemplate(templateBody);
-        } catch (Exception ignored) {
+            return Optional.of(parseTemplate(templateBody));
+        } catch (Exception e) {
             // No Parameters section to check; executing the change set reports the parse error.
-            return;
+            LOG.debugv("Skipping the check of the parameters; the template did not parse: {0}", e.getMessage());
+            return Optional.empty();
         }
-        requireNoMissingParameters(missingParameterNames(template, params));
     }
 
-    private List<String> missingParameterNames(JsonNode template, Map<String, String> params) {
-        JsonNode declared = template.path("Parameters");
-        if (AwsIncludeProcessor.AWS_INCLUDE.equals(JsonNodes.asText(declared.path("Fn::Transform").path("Name"), ""))) {
-            return List.of();
-        }
+    /**
+     * Why CreateStack, UpdateStack and CreateChangeSet refuse these values: a parameter without one, a value for a
+     * parameter the template does not declare, or one its declaration does not take ({@link ParameterConstraints}).
+     *
+     * @param stack    the stack that is updated, or null for a new one
+     * @param isNested whether the values are those a parent's template gives a nested stack
+     */
+    private Optional<AwsException> parameterRefusal(JsonNode template, Map<String, String> params, Stack stack,
+                                                    boolean isNested) {
+        Map<String, JsonNode> declared = declaredParameters(template);
         Map<String, String> given = resolveDefaultParameters(template, params);
-        List<String> missing = new ArrayList<>();
-        declared.properties().forEach(parameter -> {
-            String name = parameter.getKey();
-            if (!"Fn::Transform".equals(name) && !awsIncludeProcessor.containsAwsInclude(parameter.getValue())
-                    && !given.containsKey(name)) {
-                missing.add(name);
-            }
-        });
-        return missing;
+        Map<String, String> supplied = params == null || includesParameters(template) ? Map.of() : params;
+        ParameterConstraints.Deployed deployed = deployedValues(stack);
+        return missingParameters(declared, given)
+                .or(() -> ParameterConstraints.undeclared(template.path("Parameters"), supplied, deployed))
+                .or(() -> ParameterConstraints.violated(declared, given, deployed, isNested));
     }
 
-    private static void requireNoMissingParameters(List<String> missing) {
-        if (!missing.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "Parameters: [" + String.join(", ", missing) + "] must have values", 400);
+    private ParameterConstraints.Deployed deployedValues(Stack stack) {
+        return Optional.ofNullable(stack).map(CloudFormationService::previousTemplateOf)
+                .flatMap(this::readableTemplate)
+                .map(template -> new ParameterConstraints.Deployed(template.path("Parameters"),
+                        resolveDefaultParameters(template, stack.parametersSnapshot())))
+                .orElse(ParameterConstraints.Deployed.NOTHING);
+    }
+
+    private static boolean includesParameters(JsonNode template) {
+        return AwsIncludeProcessor.AWS_INCLUDE.equals(
+                JsonNodes.asText(template.path("Parameters").path("Fn::Transform").path("Name"), ""));
+    }
+
+    /** The parameters whose declaration the template holds as submitted, in its order. */
+    private Map<String, JsonNode> declaredParameters(JsonNode template) {
+        Map<String, JsonNode> declared = new LinkedHashMap<>();
+        if (!includesParameters(template)) {
+            template.path("Parameters").properties().stream()
+                    .filter(parameter -> !"Fn::Transform".equals(parameter.getKey())
+                            && !awsIncludeProcessor.containsAwsInclude(parameter.getValue()))
+                    .forEach(parameter -> declared.put(parameter.getKey(), parameter.getValue()));
         }
+        return declared;
+    }
+
+    private static Optional<AwsException> missingParameters(Map<String, JsonNode> declared, Map<String, String> given) {
+        List<String> missing = declared.keySet().stream().filter(name -> !given.containsKey(name)).toList();
+        return missing.isEmpty() ? Optional.empty() : Optional.of(new AwsException("ValidationError",
+                "Parameters: [" + String.join(", ", missing) + "] must have values", 400));
     }
 
     /**
@@ -9550,7 +9606,12 @@ public class CloudFormationService implements ResourceProvider {
             if (!ownTags.isEmpty()) {
                 CfnStackTags.require(childTags);
             }
-            requireParameterValues(childTemplate, childParams);
+            if (goesBack(parentStack)) {
+                // Rolled back to values that it ran with, also when they were given before they were checked.
+                requireParameterValues(childTemplate, childParams);
+            } else {
+                requireParameters(childTemplate, childParams, childCreate ? null : childStack);
+            }
             validateGetStackOutputPlacement(childTemplate, childParams, childStackName,
                     childStackId, region, accountId);
         } catch (AwsException e) {
@@ -10007,9 +10068,9 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * ValidateTemplate's check of a template: one that is no template, the null values AWS refuses
-     * there, the logical IDs it reads or its resources depend on without the template declaring
-     * them, and a dependency cycle no condition opens. None needs a parameter value, so each is
-     * refused as CreateStack refuses it.
+     * there, a {@code Default} that its own parameter does not take, the logical IDs it reads or its
+     * resources depend on without the template declaring them, and a dependency cycle no condition
+     * opens. None needs a parameter value, so each is refused as CreateStack refuses it.
      */
     public void validateTemplate(String templateBody, String templateUrl, String region) {
         String resolvedBody = resolveTemplateBody(templateBody, templateUrl, region);
@@ -10017,6 +10078,11 @@ public class CloudFormationService implements ResourceProvider {
             return;
         }
         JsonNode template = requireValidTemplate(resolvedBody);
+        ParameterConstraints.violated(declaredParameters(template), resolveDefaultParameters(template, null),
+                        ParameterConstraints.Deployed.NOTHING, false)
+                .ifPresent(refusal -> {
+                    throw refusal;
+                });
         JsonNode resources = resourcesCheckedAsSubmitted(template);
         if (resources != null) {
             requireDeclaredReadTargets(template, resources);
