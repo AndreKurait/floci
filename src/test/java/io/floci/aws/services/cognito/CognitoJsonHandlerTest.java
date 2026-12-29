@@ -374,6 +374,10 @@ class CognitoJsonHandlerTest {
         poolReq.put("PoolName", "client-pool");
         JsonNode poolBody = (JsonNode) handler.handle("CreateUserPool", poolReq, "us-east-1").getEntity();
         String poolId = poolBody.get("UserPool").get("Id").asString();
+        ObjectNode provider = mapper.createObjectNode().put("UserPoolId", poolId)
+                .put("ProviderName", "Google").put("ProviderType", "Google");
+        provider.putObject("ProviderDetails");
+        handler.handle("CreateIdentityProvider", provider, "us-east-1");
 
         ObjectNode clientReq = mapper.createObjectNode();
         clientReq.put("UserPoolId", poolId);

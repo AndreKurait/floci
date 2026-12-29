@@ -128,6 +128,19 @@ class CognitoErrorMessagesIntegrationTest {
     }
 
     @Test
+    void anAppClientCannotNameAScopeOrProviderThatDoesNotExist() {
+        String client = """
+                {"UserPoolId":"%s","ClientName":"unknown","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["client_credentials"],"GenerateSecret":true,"AllowedOAuthScopes":["%s"],
+                 "SupportedIdentityProviders":["COGNITO","%s"]}""";
+        assertError(cognitoAction("CreateUserPoolClient", client.formatted(poolId, "notes/read", "COGNITO")),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+        assertError(cognitoAction("CreateUserPoolClient", client.formatted(poolId, "openid", "NoSuchProvider")),
+                "InvalidParameterException",
+                "The provider NoSuchProvider does not exist for User Pool " + poolId + ".");
+    }
+
+    @Test
     void wrongPasswordCarriesTheTrailingPeriod() {
         String message = "Incorrect username or password.";
         assertError(cognitoAction("InitiateAuth", """

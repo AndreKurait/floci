@@ -3563,6 +3563,10 @@ class CognitoIntegrationTest {
                 }
                 """);
         String extendedPoolId = poolResponse.path("UserPool").path("Id").asString();
+        cognitoJson("CreateIdentityProvider", """
+                {"UserPoolId":"%s","ProviderName":"Google","ProviderType":"Google","ProviderDetails":
+                 {"client_id":"google-client","client_secret":"google-secret","authorize_scopes":"openid"}}
+                """.formatted(extendedPoolId));
 
         JsonNode createResp = cognitoJson("CreateUserPoolClient", """
                 {

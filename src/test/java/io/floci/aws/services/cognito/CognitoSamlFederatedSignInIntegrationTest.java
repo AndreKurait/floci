@@ -54,16 +54,16 @@ class CognitoSamlFederatedSignInIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"SamlFederationPool"%s}
                 """.formatted(usernameConfiguration)).path("UserPool").path("Id").asString();
-        String clientId = cognitoJson("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"saml-client","AllowedOAuthFlowsUserPoolClient":true,
-                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
-                 "SupportedIdentityProviders":["samlidp"],"CallbackURLs":["%s"]}
-                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asString();
         cognitoJson("CreateIdentityProvider", """
                 {"UserPoolId":"%s","ProviderName":"samlidp","ProviderType":"SAML",
                  "ProviderDetails":{"MetadataFile":%s},
                  "AttributeMapping":{"email":"email","given_name":"firstName","custom:groups":"groups"}}
                 """.formatted(poolId, quote(IDP.metadata())));
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"saml-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid","email","profile"],
+                 "SupportedIdentityProviders":["samlidp"],"CallbackURLs":["%s"]}
+                """.formatted(poolId, CALLBACK)).path("UserPoolClient").path("ClientId").asString();
         return new Pool(poolId, clientId);
     }
 
