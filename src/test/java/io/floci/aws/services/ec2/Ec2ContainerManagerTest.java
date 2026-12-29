@@ -3355,7 +3355,7 @@ class Ec2ContainerManagerTest {
         assertEquals("sh", command[0]);
         assertTrue(command[2].contains("169.254.169.254/32"));
         assertTrue(command[2].contains("-I OUTPUT 1 -d 169.254.169.254/32 -p tcp --dport 80"));
-        assertTrue(command[2].contains("getent ahostsv4 'floci'"), "IPv4 DNAT must resolve an IPv4 target");
+        assertTrue(command[2].contains("getent ahostsv4 'floci.'"), "IPv4 DNAT must resolve an IPv4 target");
         assertFalse(command[2].contains("http://floci:9169"), "Resolution must not need a direct HTTP connection");
         assertTrue(command[2].contains("--to-destination \"$target_ip:9169\""));
         assertFalse(command[2].contains("TCP-LISTEN"));
