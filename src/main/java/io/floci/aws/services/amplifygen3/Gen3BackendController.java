@@ -81,6 +81,7 @@ public class Gen3BackendController {
 
     private final Gen3DataApi dataApi;
     private final Gen3Auth auth;
+    private final Gen3BackendHost host;
     private final Gen3Site site;
     private final IamEnforcementFilter iamEnforcement;
     private final RequestContext requestContext;
@@ -88,11 +89,12 @@ public class Gen3BackendController {
     private final ObjectMapper mapper;
 
     @Inject
-    public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3Site site,
+    public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3BackendHost host, Gen3Site site,
                                  IamEnforcementFilter iamEnforcement, RequestContext requestContext,
                                  CurrentVertxRequest currentVertxRequest, ObjectMapper mapper) {
         this.dataApi = dataApi;
         this.auth = auth;
+        this.host = host;
         this.site = site;
         this.iamEnforcement = iamEnforcement;
         this.requestContext = requestContext;
@@ -201,8 +203,8 @@ public class Gen3BackendController {
                 return data(branch, call, sent, request.getHeader(HttpHeaders.AUTHORIZATION), signed);
             }
             if (path.equals(AUTH + "/methods") && call.method().equals("GET")) {
-                return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth())).toString(),
-                        MediaType.APPLICATION_JSON_TYPE);
+                return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth()), host.url(branch))
+                        .toString(), MediaType.APPLICATION_JSON_TYPE);
             }
             return auth.answer(branch, call, sent, sitesNamed(branch, request, sent));
         } catch (IOException e) {
