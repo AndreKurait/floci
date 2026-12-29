@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1281,20 +1282,45 @@ class IamPolicyEvaluatorTest {
         // IAM User Guide, "AWS JSON policy elements: NotPrincipal": without the account ARN, "the
         // policy might deny access to the entire account containing the principal".
         RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
-        RequestPrincipal session = RequestPrincipal.roleSession(
-                "arn:aws:sts::123456789012:assumed-role/App/s", "arn:aws:iam::123456789012:role/App");
         RequestPrincipal root = RequestPrincipal.iam("arn:aws:iam::123456789012:root");
 
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, resourceDecision(resourcePolicy("Deny",
                 "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::123456789012:user/alice\"}"), alice));
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, resourceDecision(resourcePolicy("Deny",
-                "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::123456789012:role/App\"}"), session));
-        assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecision(resourcePolicy("Deny",
-                "\"NotPrincipal\":{\"AWS\":[\"arn:aws:iam::123456789012:role/App\",\"123456789012\"]}"), session));
-        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, resourceDecision(resourcePolicy("Deny",
                 "\"NotPrincipal\":{\"AWS\":\"123456789012\"}"), alice));
         assertEquals(ResourcePolicyDecision.NEUTRAL, resourceDecision(resourcePolicy("Deny",
                 "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::123456789012:root\"}"), root));
+    }
+
+    /**
+     * The levels AWS's evaluation suite records for a queue policy
+     * (iam/check_deny_not_principal_levels_in_queue_and_bucket_policies): the session is spared by all three alone.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+        role/team/App                                           | EXPLICIT_DENY
+        root,role/team/App                                      | EXPLICIT_DENY
+        root,assumed-role/App/s                                 | EXPLICIT_DENY
+        role/team/App,assumed-role/App/s                        | EXPLICIT_DENY
+        assumed-role/App/s                                      | EXPLICIT_DENY
+        root,role/team/App,assumed-role/App/other               | EXPLICIT_DENY
+        root,role/other/App,assumed-role/App/s                  | EXPLICIT_DENY
+        root,role/team/App,assumed-role/App/s                   | NEUTRAL
+        root,AROAORIGINAL,assumed-role/App/s                    | NEUTRAL
+        root,AROAREPLACEMENT,assumed-role/App/s                 | EXPLICIT_DENY
+        *                                                       | NEUTRAL
+        """)
+    void aDenysNotPrincipalSparesARoleSessionOnlyWhenItNamesAccountRoleAndSession(String named,
+                                                                                 ResourcePolicyDecision expected) {
+        RequestPrincipal session = RequestPrincipal.caller(new IamService.CallerArns(
+                "arn:aws:sts::123456789012:assumed-role/App/s", "arn:aws:iam::123456789012:role/team/App",
+                IamService.CallerArns.TYPE_ASSUMED_ROLE, "AROAORIGINAL:s", null));
+        String arns = Arrays.stream(named.split(",")).map(name -> name.startsWith("AROA") || name.equals("*") ? name
+                        : "arn:aws:" + (name.startsWith("assumed-role/") ? "sts" : "iam") + "::123456789012:" + name)
+                .collect(Collectors.joining("\",\"", "\"", "\""));
+
+        assertEquals(expected, resourceDecision(
+                resourcePolicy("Deny", "\"NotPrincipal\":{\"AWS\":[" + arns + "]}"), session));
     }
 
     @Test

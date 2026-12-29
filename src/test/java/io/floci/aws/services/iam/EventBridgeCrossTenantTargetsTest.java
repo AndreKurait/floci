@@ -390,7 +390,7 @@ class EventBridgeCrossTenantTargetsTest {
     @Test
     void aBusPolicysNotPrincipalDenyRefusesARoleWithAPermissionsBoundary() {
         String relay = role("relay", allow("events:PutEvents", OTHER_BUS));
-        denyAllButTheRelayOnTheOtherBus(relay);
+        denyWhoHasABoundaryOnTheOtherBus();
         String boundary = iamService.createPolicy("limit", "/", null, allow("events:PutEvents", "*"), null).getArn();
         iamService.putRolePermissionsBoundary("relay", boundary);
 
@@ -400,9 +400,9 @@ class EventBridgeCrossTenantTargetsTest {
     }
 
     @Test
-    void aBusPolicysNotPrincipalDenySparesTheRoleItNamesWithoutAPermissionsBoundary() {
+    void aBusPolicysNotPrincipalDenySparesARoleWithoutAPermissionsBoundary() {
         String relay = role("relay", allow("events:PutEvents", OTHER_BUS));
-        denyAllButTheRelayOnTheOtherBus(relay);
+        denyWhoHasABoundaryOnTheOtherBus();
 
         invoker.invokeTarget(target(OTHER_BUS, relay), EVENT, "us-east-1", RULE);
 
@@ -485,13 +485,13 @@ class EventBridgeCrossTenantTargetsTest {
                 .formatted(ACCOUNT, OTHER_BUS));
     }
 
-    /** The other bus allows the rule's account, and denies everyone but that account and {@code relay}. */
-    private void denyAllButTheRelayOnTheOtherBus(String relay) {
+    /** The other bus allows the rule's account and denies who has a permissions boundary: the list spares others. */
+    private void denyWhoHasABoundaryOnTheOtherBus() {
         busPolicies.put(OTHER_BUS, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                   "Principal":{"AWS":"arn:aws:iam::%1$s:root"},"Action":"events:PutEvents","Resource":"%2$s"},
-                 {"Effect":"Deny","NotPrincipal":{"AWS":["arn:aws:iam::%1$s:root","%3$s"]},
-                  "Action":"events:PutEvents","Resource":"%2$s"}]}""".formatted(ACCOUNT, OTHER_BUS, relay));
+                 {"Effect":"Deny","NotPrincipal":{"AWS":"*"},
+                  "Action":"events:PutEvents","Resource":"%2$s"}]}""".formatted(ACCOUNT, OTHER_BUS));
     }
 
     /** The Deny IAM attaches when the role's active sessions are revoked, for every session issued until 2099. */
