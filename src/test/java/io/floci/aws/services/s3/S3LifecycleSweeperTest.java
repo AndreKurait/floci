@@ -5,6 +5,8 @@ import io.floci.aws.config.EmulatorConfig.S3ServiceConfig;
 import io.floci.aws.config.EmulatorConfig.ServicesConfig;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.inject.spi.ObserverMethod;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
@@ -12,6 +14,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -39,6 +42,15 @@ class S3LifecycleSweeperTest {
                     "interval " + interval + " must not abort startup");
             sweeper.onStop(new ShutdownEvent());
         }
+    }
+
+    /** The startup hooks repair stored rules in an observer of the default priority. */
+    @Test
+    void theSweepsStartAfterTheStartupHooks() throws NoSuchMethodException {
+        Priority priority = S3LifecycleSweeper.class.getDeclaredMethod("onStart", StartupEvent.class)
+                .getParameters()[0].getAnnotation(Priority.class);
+
+        assertTrue(priority.value() > ObserverMethod.DEFAULT_PRIORITY);
     }
 
     private static EmulatorConfig configWithInterval(long intervalSeconds) {

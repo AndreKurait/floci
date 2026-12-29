@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.config.EmulatorConfig;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -63,7 +64,8 @@ public class S3LifecycleSweeper {
         return DEFAULT_INTERVAL_SECONDS;
     }
 
-    void onStart(@Observes StartupEvent event) {
+    /** Starts after the startup hooks, one of which repairs stored rules that would expire too much. */
+    void onStart(@Observes @Priority(3000) StartupEvent event) {
         if (!enabled) {
             LOG.debug("S3 lifecycle sweeper disabled");
             return;

@@ -4782,7 +4782,7 @@ public class CloudFormationService implements ResourceProvider {
         return ids;
     }
 
-    private String exportKey(String region, String exportName) {
+    static String exportKey(String region, String exportName) {
         return region + ":" + exportName;
     }
     private String accountExportKey(String accountId, String logicalKey) {
@@ -8120,19 +8120,8 @@ public class CloudFormationService implements ResourceProvider {
                     "Cannot recover previous ownership without the stored resolved SSM parameters", 400);
         }
         Map<String, Boolean> conditions = resolveConditions(template, parameters, stack, region, accountId);
-        Map<String, String> physicalIds = new LinkedHashMap<>();
-        Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
-        previous.forEach((id, resource) -> {
-            if (resource.getPhysicalId() != null) {
-                physicalIds.put(id, resource.getPhysicalId());
-                attributes.put(id, new HashMap<>(resource.getAttributes()));
-            }
-        });
-        Map<String, JsonNode> mappings = new LinkedHashMap<>();
-        template.path("Mappings").properties().forEach(entry -> mappings.put(entry.getKey(), entry.getValue()));
-        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(accountId, region,
-                stack.getStackName(), stack.getStackId(), parameters, physicalIds, attributes, conditions,
-                mappings, objectMapper, name -> {
+        CloudFormationTemplateEngine engine = storedEngine(objectMapper, stack, template, parameters, conditions,
+                region, accountId, name -> {
                     throw new AwsException("ValidationError",
                             "Cannot recover previous ownership from a live export: " + name, 400);
                 });
@@ -8158,6 +8147,25 @@ public class CloudFormationService implements ResourceProvider {
             recovered.keySet().forEach(id -> stack.getResources().put(id, previous.get(id)));
             throw failure;
         }
+    }
+
+    /** An engine that reads the template of a stored stack with what is stored of the stack, and {@code imports}. */
+    static CloudFormationTemplateEngine storedEngine(ObjectMapper objectMapper, Stack stack, JsonNode template,
+                                                     Map<String, String> parameters, Map<String, Boolean> conditions,
+                                                     String region, String accountId,
+                                                     Function<String, String> imports) {
+        Map<String, String> physicalIds = new LinkedHashMap<>();
+        Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
+        stack.resourcesSnapshot().forEach((id, resource) -> {
+            if (resource.getPhysicalId() != null) {
+                physicalIds.put(id, resource.getPhysicalId());
+                attributes.put(id, new HashMap<>(resource.getAttributes()));
+            }
+        });
+        Map<String, JsonNode> mappings = new LinkedHashMap<>();
+        template.path("Mappings").properties().forEach(entry -> mappings.put(entry.getKey(), entry.getValue()));
+        return new CloudFormationTemplateEngine(accountId, region, stack.getStackName(), stack.getStackId(), parameters,
+                physicalIds, attributes, conditions, mappings, objectMapper, imports);
     }
 
     private static boolean canReplayRollbackSnapshot(Stack stack, StackUpdateSnapshot snapshot) {
@@ -9093,7 +9101,8 @@ public class CloudFormationService implements ResourceProvider {
 
     private Map<String, Boolean> resolveConditions(JsonNode template, Map<String, String> params,
                                                    Stack stack, String region, String accountId) {
-        return resolveConditions(template, params, stack.getStackName(), stack.getStackId(), region, accountId);
+        return resolveConditions(objectMapper, template, params, stack.getStackName(), stack.getStackId(), region,
+                accountId);
     }
 
     /**
@@ -9103,9 +9112,9 @@ public class CloudFormationService implements ResourceProvider {
      * name and id given, so every evaluation of one stack's template passes the stack's own; a
      * create's preflight passes the id createChangeSet allocates for the stack it then creates.
      */
-    private Map<String, Boolean> resolveConditions(JsonNode template, Map<String, String> params,
-                                                   String stackName, String stackId, String region,
-                                                   String accountId) {
+    static Map<String, Boolean> resolveConditions(ObjectMapper objectMapper, JsonNode template,
+                                                  Map<String, String> params, String stackName, String stackId,
+                                                  String region, String accountId) {
         Map<String, Boolean> conditions = new HashMap<>();
         JsonNode condNode = template.path("Conditions");
         if (!condNode.isObject()) {
@@ -9349,7 +9358,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> resolvedParams = resolveDefaultParameters(template, params);
         // Against the stack name and id the execution will use, which createChangeSet decides.
         Map<String, Boolean> conditions =
-                resolveConditions(template, resolvedParams, stackName, stackId, region, accountId);
+                resolveConditions(objectMapper, template, resolvedParams, stackName, stackId, region, accountId);
 
         // Throws the ValidationError for either case; the order itself is computed again on execution.
         topologicalSort(resources, conditions);
@@ -9367,8 +9376,8 @@ public class CloudFormationService implements ResourceProvider {
         return resources.isObject() ? resources : null;
     }
 
-    private boolean evaluateCondition(JsonNode expr, Map<String, Boolean> conditions,
-                                      CloudFormationTemplateEngine engine) {
+    private static boolean evaluateCondition(JsonNode expr, Map<String, Boolean> conditions,
+                                             CloudFormationTemplateEngine engine) {
         if (expr == null || expr.isNull()) {
             return false;
         }
