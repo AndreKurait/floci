@@ -166,6 +166,11 @@ class DynamoDbPartiQLHandler {
         resp.set("Items", arr);
         if (lastEvaluatedKey != null) {
             resp.put("NextToken", encodeNextToken(lastEvaluatedKey, ctx.tokenBinding()));
+            // A statement read by key keeps its place as the number of the read and the key inside it.
+            JsonNode lastKey = keys.readsByKey() ? lastEvaluatedKey.get("k") : lastEvaluatedKey;
+            if (lastKey != null) {
+                resp.set("LastEvaluatedKey", lastKey);
+            }
         }
         return new Result(resp, readCapacity(accessPath, page, ctx.consistentRead()));
     }
@@ -844,6 +849,39 @@ class DynamoDbPartiQLHandler {
             case Operand.Binary binary -> "(" + operandExpr(binary.left(), eav, ean) + " " + binary.op() + " "
                     + operandExpr(binary.right(), eav, ean) + ")";
         };
+    }
+
+    record NamedItem(String tableArn, String itemKey) {}
+
+    /**
+     * The item {@code stmt} reads or writes, where it names one by its table's whole key. Empty for a statement that
+     * is refused for its table or key when it runs.
+     */
+    Optional<NamedItem> itemNamed(Stmt stmt, String region) {
+        Optional<TableDefinition> found = service.findTableForItemCall(stmt.table(), region);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        TableDefinition table = found.get();
+        List<Cond> where = switch (stmt) {
+            case Stmt.Select select when select.index() == null && namesOnlyTheKey(table, select.where()) ->
+                    asEqualities(select.where());
+            case Stmt.Insert insert -> insert.item().entrySet().stream()
+                    .map(e -> (Cond) new Cond.Eq(new Path(List.of(new Seg.Name(e.getKey()))), e.getValue()))
+                    .toList();
+            case Stmt.Update update when update.index() == null -> update.where();
+            case Stmt.Delete delete when delete.index() == null -> delete.where();
+            default -> List.of();
+        };
+        if (wrongKey(table, where).isPresent()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(new NamedItem(table.getTableArn(),
+                    service.buildItemKey(table, buildKey(table, where), true)));
+        } catch (AwsException refusedWhenItRuns) {
+            return Optional.empty();
+        }
     }
 
     private ObjectNode buildKey(TableDefinition table, List<Cond> where) {

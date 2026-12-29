@@ -13,6 +13,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * PartiQL number literals as DynamoDB reads them: a point may lead, an exponent may follow,
@@ -101,6 +102,49 @@ class DynamoDbPartiQLNumberLiteralIntegrationTest {
             .statusCode(400)
             .body("message", equalTo("Validation failed in TransactStatements[1]: Number underflow. "
                     + "Attempting to store a number with magnitude smaller than supported range under root[0]"));
+    }
+
+    @Test
+    @Order(5)
+    void aNegativeZeroLiteralWithAPointOrAnExponentIsRefused() {
+        String refused = "Negative zero decimal is not supported under key ";
+        String insert = "INSERT INTO \"%s\" VALUE {'pk': 40, 'n': ".formatted(TABLE);
+        int at = insert.length() + 2;
+        refusal(insert + "-0.00}", refused + "root at 1:" + at + ":4");
+        refusal(insert + "-0e5}", refused + "root at 1:" + at + ":3");
+        refusal(insert + "{'x': -0.0}}", refused + "root.x at 1:" + (at + 6) + ":3");
+        refusal(insert + "[1, -0.0]}", refused + "root[1] at 1:" + (at + 4) + ":3");
+        refusal(insert + "<<-0.0>>}", refused + "root at 1:" + (at + 2) + ":3");
+        String update = "UPDATE \"%s\" SET n = ".formatted(TABLE);
+        refusal(update + "-0.0 WHERE pk = 40", refused + "root at 1:" + (update.length() + 2) + ":3");
+        String select = "SELECT * FROM \"%s\" WHERE pk = ".formatted(TABLE);
+        refusal(select + "-0.0", refused + "root at 1:" + (select.length() + 2) + ":3");
+        ddb("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":"
+                + JsonNodeFactory.instance.textNode("INSERT INTO \"%s\" VALUE {'pk': 41}".formatted(TABLE)) + "},{\"Statement\":"
+                + JsonNodeFactory.instance.textNode(insert + "-0.0}") + "}]}")
+            .statusCode(400)
+            .body("message", equalTo("Validation failed in TransactStatements[1]: " + refused + "root at 1:" + at + ":3"));
+        getItem("40").body("Item", nullValue());
+        getItem("41").body("Item", nullValue());
+    }
+
+    @Test
+    @Order(6)
+    void aNegativeZeroWithoutAPointOrFromAParameterIsZero() {
+        statement("INSERT INTO \"%s\" VALUE {'pk': 42, 'n': -0, 'm': -0.5}".formatted(TABLE)).statusCode(200);
+        String insert = JsonNodeFactory.instance.textNode(
+                "INSERT INTO \"%s\" VALUE {'pk': 43, 'n': ?}".formatted(TABLE)).toString();
+        ddb("ExecuteStatement", "{\"Statement\":" + insert + ",\"Parameters\":[{\"N\":\"-0.0\"}]}").statusCode(200);
+
+        getItem("42").body("Item.n.N", equalTo("0")).body("Item.m.N", equalTo("-0.5"));
+        getItem("43").body("Item.n.N", equalTo("0"));
+    }
+
+    private static void refusal(String partiql, String message) {
+        statement(partiql)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(message));
     }
 
     private static ValidatableResponse select(String literal) {

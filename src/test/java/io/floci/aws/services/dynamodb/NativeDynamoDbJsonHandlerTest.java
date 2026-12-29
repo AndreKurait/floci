@@ -6271,12 +6271,13 @@ class NativeDynamoDbJsonHandlerTest {
     void batchExecuteStatementAnswersAStatementOverTheExpansionLimitInItsOwnSlot() throws Exception {
         createUsersTable("eu-west-1");
         putUserWithNumbers();
+        service.putItem("Users", item("userId", "u2"), "eu-west-1");
         ObjectNode request = mapper.createObjectNode();
         request.set("Statements", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("Statement", KEY_READ))
                 .add(mapper.createObjectNode().put("Statement", comparedConditions(14)))
                 .add(mapper.createObjectNode().put("Statement", nestedTooDeeply()))
-                .add(mapper.createObjectNode().put("Statement", KEY_READ)));
+                .add(mapper.createObjectNode().put("Statement", KEY_READ.replace("u1", "u2"))));
 
         Response response = handler.handle("BatchExecuteStatement", request, "eu-west-1");
 
@@ -6289,7 +6290,7 @@ class NativeDynamoDbJsonHandlerTest {
         assertFalse(responses.get(1).has("TableName"));
         assertEquals("ValidationError", responses.get(2).get("Error").get("Code").asString());
         assertEquals(NESTED_TOO_DEEP, responses.get(2).get("Error").get("Message").asString());
-        assertEquals("u1", responses.get(3).get("Item").get("userId").get("S").asString());
+        assertEquals("u2", responses.get(3).get("Item").get("userId").get("S").asString());
     }
 
     @ParameterizedTest
