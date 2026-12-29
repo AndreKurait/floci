@@ -1,12 +1,17 @@
 package io.floci.aws.services.dms;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeySpec;
+import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -488,6 +493,33 @@ class DmsIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("ResourceNotFoundFault"));
+    }
+
+    /**
+     * "AWS DMS does not support the use of asymmetric encryption keys"
+     * (https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Security.html#CHAP_Security.EncryptionKey). No AWS page
+     * has the answer to a key that is disabled or not there, so those are taken.
+     */
+    @Test
+    void anEndpointTakesNoAsymmetricKey() {
+        String asymmetric;
+        String disabled;
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT_ID, Region.US_EAST_1)) {
+            asymmetric = kms.createKey(create -> create.keySpec(KeySpec.RSA_2048)
+                    .keyUsage(KeyUsageType.ENCRYPT_DECRYPT)).keyMetadata().arn();
+            disabled = kms.createKey().keyMetadata().arn();
+            kms.disableKey(disable -> disable.keyId(disabled));
+        }
+        String endpoint = "{\"EndpointIdentifier\":\"%s\",\"EndpointType\":\"source\",\"EngineName\":\"mysql\","
+                + "\"KmsKeyId\":\"%s\"}";
+        dms("CreateEndpoint").body(endpoint.formatted("asymmetric", asymmetric)).when().post("/").then()
+                .statusCode(400).body("__type", equalTo("KMSKeyNotAccessibleFault"));
+
+        for (String key : List.of(disabled, "alias/none")) {
+            String arn = dms("CreateEndpoint").body(endpoint.formatted("asymmetric", key)).when().post("/").then()
+                    .statusCode(200).body("Endpoint.KmsKeyId", equalTo(key)).extract().path("Endpoint.EndpointArn");
+            dms("DeleteEndpoint").body("{\"EndpointArn\":\"" + arn + "\"}").when().post("/").then().statusCode(200);
+        }
     }
 
     private static String arn(String identifier) {
