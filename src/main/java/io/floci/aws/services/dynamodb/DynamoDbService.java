@@ -2067,6 +2067,9 @@ public class DynamoDbService implements AccountPurgeable {
 
         if (updateExpression != null) {
             requireKnownIndexKeyTypes(table, updateExpression, expressionAttrNames, expressionAttrValues);
+            if (sizeRule == UpdateSizeRule.UPDATE_ITEM) {
+                requireNothingSetInsideIndexKey(table, updateExpression, expressionAttrNames, expressionAttrValues);
+            }
         } else if (attributeUpdates != null) {
             requireNoKeyUpdate(table, attributeUpdates);
         }
@@ -5895,6 +5898,18 @@ public class DynamoDbService implements AccountPurgeable {
         }
         forEachSecondaryIndexKeySchema(table, (indexName, keySchema) ->
                 requireKnownKeyTypes(table, known, indexName, keySchema));
+    }
+
+    private static void requireNothingSetInsideIndexKey(TableDefinition table, String updateExpression,
+                                                        JsonNode names, JsonNode values) {
+        Set<String> setInside = DynamoDbUpdateExpressionSyntax.attributesSetInside(updateExpression, names, values);
+        // A table key refuses any update as part of the key.
+        setInside.removeAll(DynamoDbAccessPathValidator.tableKeyNames(table));
+        if (!setInside.isEmpty()) {
+            forEachSecondaryIndexKeySchema(table, (indexName, keySchema) ->
+                    DynamoDbAccessPathValidator.requireNoneInsideKey(
+                            keySchema.stream().map(KeySchemaElement::getAttributeName).toList(), setInside));
+        }
     }
 
     private static void forEachSecondaryIndexKeySchema(TableDefinition table,

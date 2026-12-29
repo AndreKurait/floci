@@ -857,7 +857,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private static boolean pinsFullKey(TableDefinition table, List<Cond> where) {
-        return firstKeyValues(table, where).size() == keyAttributeNames(table).size();
+        return firstKeyValues(table, where).size() == DynamoDbAccessPathValidator.tableKeyNames(table).size();
     }
 
     static void requireReadsWithinLimit(TableDefinition table, List<Cond> where) {
@@ -880,17 +880,13 @@ class DynamoDbPartiQLHandler {
         return in.values().stream().filter(PVal::isLiteral).toList();
     }
 
-    private static Set<String> keyAttributeNames(TableDefinition table) {
-        return DynamoDbAccessPath.resolve(table, null).keyAttributeNames();
-    }
-
     private static boolean isKeyEquality(Cond cond, Set<String> keyNames) {
         return cond instanceof Cond.Eq eq && eq.val().isLiteral()
                 && eq.bareAttribute().filter(keyNames::contains).isPresent();
     }
 
     private static Map<String, PVal> firstKeyValues(TableDefinition table, List<Cond> where) {
-        Set<String> keyNames = keyAttributeNames(table);
+        Set<String> keyNames = DynamoDbAccessPathValidator.tableKeyNames(table);
         Map<String, PVal> firstValues = new LinkedHashMap<>();
         for (Cond c : where) {
             if (c instanceof Cond.Eq eq && isKeyEquality(eq, keyNames)) {
@@ -910,7 +906,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private static List<Cond> nonKeyConditions(TableDefinition table, List<Cond> where) {
-        Set<String> keyNames = keyAttributeNames(table);
+        Set<String> keyNames = DynamoDbAccessPathValidator.tableKeyNames(table);
         Map<String, PVal> firstValues = firstKeyValues(table, where);
         return where.stream()
                 .filter(c -> !(c instanceof Cond.Eq eq && isKeyEquality(eq, keyNames)

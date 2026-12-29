@@ -328,28 +328,22 @@ class DynamoDbProjectionIntegrationTest {
      */
     @Test
     @Order(10)
-    void projectPlainObjectBranchMergesMultipleSiblingPaths() throws Exception {
+    void projectingTwoEntriesOfAMapKeepsBoth() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        // Simulate an item where a nested value is a plain ObjectNode (not DynamoDB-typed).
-        // In normal DynamoDB this would use {"M":{...}}, but the isObject() branch
-        // handles non-typed internal objects as a defensive fallback.
         ObjectNode item = (ObjectNode) mapper.readTree("""
             {
-              "plain": {
-                "alpha": "A",
-                "beta":  "B",
-                "gamma": "C"
-              }
+              "plain": {"M": {
+                "alpha": {"S": "A"},
+                "beta":  {"S": "B"},
+                "gamma": {"S": "C"}
+              }}
             }
             """);
 
         ObjectNode result = ProjectionEvaluator.project(item, "plain.alpha, plain.beta", null);
 
-        // Both sibling fields must be present — overwrite bug would leave only "beta".
-        assertNotNull(result.at("/plain/alpha"), "plain.alpha must be projected");
-        assertNotNull(result.at("/plain/beta"),  "plain.beta must be projected");
-        assertFalse(result.at("/plain/gamma").isString(), "plain.gamma must not be projected");
-        assertEquals("A", result.at("/plain/alpha").asString());
-        assertEquals("B", result.at("/plain/beta").asString());
+        assertEquals(mapper.readTree("""
+            {"plain": {"M": {"alpha": {"S": "A"}, "beta": {"S": "B"}}}}
+            """), result);
     }
 }
