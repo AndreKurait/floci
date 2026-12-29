@@ -259,6 +259,7 @@ class CloudFormationStackSetsIntegrationTest {
             .formParam("Accounts.member.1", ACCOUNT_B)
             .formParam("Accounts.member.2", ACCOUNT_C)
             .formParam("Regions.member.1", REGION)
+            .formParam("RetainStacks", "false")
             .header("Authorization", auth(ADMIN, "cloudformation"))
         .when().post("/")
         .then().statusCode(200)

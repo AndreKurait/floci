@@ -226,6 +226,16 @@ the previous native display name only for literal `TopicName`/`DisplayName` upda
 on the same topic. Broader SNS rollback and concurrent delete/recreate atomicity
 are outside that bounded support.
 
+## Request constraints
+
+Every request is held to the lengths, patterns, ranges, enum values and required members of CloudFormation's API before
+the operation looks for what it names. One that breaks a constraint is a `ValidationError` with every broken one in its
+message: `1 validation error detected: Value 'delete' at 'onFailure' failed to satisfy constraint: Member must satisfy
+enum value set: [ROLLBACK, DELETE, DO_NOTHING]`. A list with a value that breaks one is quoted whole, with all the rules
+of its values. A `TemplateBody` has at most 51,200 characters, except in `GetTemplateSummary`; a longer template goes to
+S3 and is given as `TemplateURL`.
+`tools/aws/regen_cloudformation_shapes.py` generates the constraints from botocore's service model.
+
 ## Stack event request tokens
 
 `DescribeStackEvents` returns the supplied `ClientRequestToken` captured when each

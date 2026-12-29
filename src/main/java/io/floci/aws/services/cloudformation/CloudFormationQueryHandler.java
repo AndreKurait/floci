@@ -128,6 +128,11 @@ public class CloudFormationQueryHandler {
     }
 
     public Response handle(String action, MultivaluedMap<String, String> sent, String region) {
+        try {
+            CloudFormationRequestShapes.check(action, sent);
+        } catch (AwsException e) {
+            return error(sent, e);
+        }
         MultivaluedMap<String, String> params = namingTheStackSet(action, sent);
         if (asksForJson(params)
                 && ("DescribeStackResource".equals(action) || "SignalResource".equals(action))) {

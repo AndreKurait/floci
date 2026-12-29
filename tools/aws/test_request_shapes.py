@@ -34,6 +34,7 @@ import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
 import regen_autoscaling_shapes
+import regen_cloudformation_shapes
 import regen_bcm_data_exports_shapes
 import regen_bcm_pricing_calculator_shapes
 import regen_bedrock_runtime_shapes
@@ -632,6 +633,8 @@ def test_build_constraints_output_is_stable():
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_autoscaling_shapes, "autoscaling/2011-01-01", "autoscaling-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_cloudformation_shapes, "cloudformation/2010-05-15", "cloudformation-request-shapes.json",
+     {"prepare": regen_cloudformation_shapes.prepare}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_textract_shapes, "textract/2018-06-27", "textract-request-shapes.json",
@@ -821,6 +824,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_rum_shapes,
     regen_servicequotas_shapes,
     regen_autoscaling_shapes,
+    regen_cloudformation_shapes,
     regen_tagging_shapes,
     regen_opensearch_shapes,
     regen_elasticsearch_shapes,
@@ -959,6 +963,26 @@ def test_kinesis_shapes_keep_tag_bounds_and_leave_wire_types_to_handlers():
     assert "Data" in shapes["PutRecordInput"]["required"]
     assert "Data" in shapes["PutRecordsRequestEntry"]["required"]
     assert "Timestamp" not in shapes["GetShardIteratorInput"]["members"]
+
+
+def test_cloudformation_shapes_hold_what_cloudformation_applies_where_the_model_differs():
+    document = json.loads(regen_cloudformation_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = document["shapes"]
+
+    assert shapes["NextToken"] == {"type": "string", "min": 1}
+    assert shapes["TemplateBody"] == {"type": "string", "min": 1, "max": 51200}
+    summary = shapes[document["operations"]["GetTemplateSummary"]]["members"]["TemplateBody"]
+    assert shapes[summary] == {"type": "string", "min": 1}
+    assert shapes["StackNameOrId"]["pattern"] == "[a-zA-Z][-a-zA-Z0-9]*|arn:[-a-zA-Z0-9:/._+]*"
+    for operation in ("DescribeStackResources", "ListStackResources"):
+        assert shapes[document["operations"][operation]]["members"]["StackName"] == "StackNameOrId"
+    assert shapes["StackInstanceAccount"]["min"] == 12
+    assert "min" not in shapes["Account"]
+    assert "pattern" not in shapes["TypeNamePrefix"]
+    assert shapes["TemplateStage"]["enum"] == ["Processed", "Original"]
+    for operation, limit in (("CreateStack", None), ("UpdateStack", None), ("CreateChangeSet", None),
+                             ("CreateStackSet", 50), ("UpdateStackSet", 50)):
+        assert shapes[shapes[document["operations"][operation]]["members"]["Tags"]].get("max") == limit
 
 
 def test_dynamodbstreams_shapes_keep_the_measured_enum_order_and_the_timestamp():
