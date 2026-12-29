@@ -1530,7 +1530,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     .withPrivileged(true)
                     // All it does is work on files and loop devices.
                     .withNetworkMode(HELPER_NETWORK_MODE)
-                    .withEntrypoint(List.of("sleep", "2147483647"))
+                    .withIdleProcess()
                     .withLabels(ContainerStorageHelper.defaultLabels(config))
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels("ec2", "volume-helper", "default", "global"));
 

@@ -22,13 +22,17 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.RecordComponent;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.DockerDaemonVersionFixtures.stubDaemonVersion;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -222,6 +226,24 @@ class ContainerBuilderTest {
         assertEquals(List.of("host.docker.internal:host-gateway"), first.extraHosts());
         assertEquals(first.extraHosts(), second.extraHosts());
         verify(fixture.dockerClient, times(1)).versionCmd();
+    }
+
+    @Test
+    void aContainerThatOnlyKeepsRunningHasAnInitProcessAndIgnoresAStopRequest() throws Exception {
+        ContainerSpec spec = new TestFixture().builder.newContainer("alpine").withIdleProcess().build();
+
+        assertTrue(spec.init());
+        Process idle = new ProcessBuilder(Stream.concat(spec.entrypoint().stream(), spec.cmd().stream()).toList())
+                .redirectErrorStream(true).start();
+        try {
+            // The shell has become sleep, so it ignores the request by now.
+            await().atMost(Duration.ofSeconds(30))
+                    .until(() -> !idle.info().command().orElse("sh").endsWith("sh"));
+            idle.destroy();
+            assertFalse(idle.waitFor(300, TimeUnit.MILLISECONDS), "it ended at the stop request");
+        } finally {
+            idle.destroyForcibly();
+        }
     }
 
     /** Docker waits for a container's bridge port since version 28, the first that refuses these settings, too. */

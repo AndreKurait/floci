@@ -12,7 +12,6 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -120,8 +119,7 @@ final class Ec2Ipv6VpcRouter {
                 .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0")
                 .withNetworkSysctl("net.ipv6.conf.all.forwarding", "1")
                 .withNetworkSysctl("net.ipv4.ip_forward", "0")
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("exec sleep 2147483647"))
+                .withIdleProcess()
                 .withLabels(Map.of(LABEL, "true",
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
                         ContainerStorageHelper.SERVICE_LABEL, SERVICE))
