@@ -4,17 +4,22 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -155,6 +160,64 @@ class ElbV2SamePortHostDispatchIntegrationTest {
 
         assertNoListenerForHost("app.example.test");
         assertHostResponse("api.wild.example.test", "second-rule");
+    }
+
+    /** The shared HTTP endpoint asks once for each request, so it draws. A listener's own port asks again and refuses. */
+    @Test
+    @Order(10)
+    void theSharedEndpointDrawsAmongWeightedAliasesOfTwoLoadBalancers() {
+        String zone = "weighted-" + UUID.randomUUID() + ".example.test";
+        String zoneId = route53().body("<CreateHostedZoneRequest><Name>" + zone + "</Name><CallerReference>" + zone
+                        + "</CallerReference></CreateHostedZoneRequest>")
+                .post("/2013-04-01/hostedzone").then().statusCode(201).extract()
+                .path("CreateHostedZoneResponse.HostedZone.Id").toString().replace("/hostedzone/", "");
+        String records = weighted(zone, "both", firstLbArn, 1) + weighted(zone, "both", secondLbArn, 1)
+                + weighted(zone, "second", firstLbArn, 0) + weighted(zone, "second", secondLbArn, 1);
+        changeRecords(zoneId, records);
+        try {
+            Set<String> answered = new HashSet<>();
+            for (int i = 0; i < 64; i++) {
+                answered.add(throughTheSharedEndpoint("both." + zone));
+                assertEquals("second", throughTheSharedEndpoint("second." + zone));
+            }
+            assertEquals(Set.of("first", "second"), answered);
+            assertNoListenerForHost("both." + zone);
+        } finally {
+            changeRecords(zoneId, records.replace("CREATE", "DELETE"));
+            route53().delete("/2013-04-01/hostedzone/" + zoneId).then().statusCode(200);
+        }
+    }
+
+    private static String throughTheSharedEndpoint(String host) {
+        return given().header("Host", host + ":" + LISTENER_PORT).get("/").then().statusCode(200).extract().asString();
+    }
+
+    private static String weighted(String zone, String name, String loadBalancerArn, int weight) {
+        Response described = given()
+                .formParam("Action", "DescribeLoadBalancers")
+                .formParam("LoadBalancerArns.member.1", loadBalancerArn)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .extract().response();
+        String balancer = "DescribeLoadBalancersResponse.DescribeLoadBalancersResult.LoadBalancers.member.";
+        return "<Change><Action>CREATE</Action><ResourceRecordSet><Name>" + name + "." + zone + "</Name><Type>A</Type>"
+                + "<SetIdentifier>" + described.path(balancer + "LoadBalancerName") + "</SetIdentifier><Weight>" + weight
+                + "</Weight><AliasTarget><HostedZoneId>" + described.path(balancer + "CanonicalHostedZoneId")
+                + "</HostedZoneId><DNSName>" + described.path(balancer + "DNSName")
+                + "</DNSName><EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget></ResourceRecordSet></Change>";
+    }
+
+    private static void changeRecords(String zoneId, String changes) {
+        route53().body("<ChangeResourceRecordSetsRequest><ChangeBatch><Changes>" + changes
+                        + "</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>")
+                .post("/2013-04-01/hostedzone/" + zoneId + "/rrset").then().statusCode(200);
+    }
+
+    private static RequestSpecification route53() {
+        return given().header("Authorization", AUTH.replace("elasticloadbalancing", "route53")).contentType("application/xml");
     }
 
     @Test
