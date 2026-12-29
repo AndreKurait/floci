@@ -312,6 +312,8 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   when the target refuses the batch as a whole, for example a FIFO queue and an event without a group id. It
   fails with `PARTIAL_BATCH_FAILURE` when the target refuses some entries, and it takes the rest. An expression
   with no value leaves its parameter out. A `StringValue` gets an empty value instead, which a queue refuses.
+  A standard queue gets its messages without the `MessageDeduplicationId` of `SqsParameters`. What AWS does
+  there is not recorded.
 - A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
   batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
   together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
