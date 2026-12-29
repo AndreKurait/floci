@@ -143,7 +143,7 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
     void theRoleThatATargetKeepsIsNoChangeOfIt() {
         String bus = "'Id':'bus','Arn':'arn:aws:events:us-east-1:222222222222:event-bus/other'";
         String queue = ",{'Id':'queue','Arn':'arn:aws:sqs:us-east-1:111111111111:first'}";
-        deploy("CreateStack", root, rule("{" + bus + "}" + queue), "CREATE_COMPLETE");
+        deploy("CreateStack", root, rule("{" + bus + ",'RoleArn':" + ROLE + "}" + queue), "CREATE_COMPLETE");
         events("PutTargets", "{'Rule':'rule','Targets':[{" + bus + ",'RoleArn':'arn:aws:iam::" + account
                 + ":role/outside'}]}");
 

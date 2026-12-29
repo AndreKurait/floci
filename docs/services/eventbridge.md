@@ -537,7 +537,9 @@ delivered to only when its `RoleArn` names a role of the rule's account that tru
 trust condition on `aws:SourceArn` or `aws:SourceAccount` matched against the rule. A delivery without such a role
 goes to the dead-letter queue without retrying, with the `ERROR_CODE` AWS gives a role it cannot assume,
 `FAILED_TO_ASSUME_ROLE`. The role's permissions are
-checked too, except for an EventBridge V2 bus, where only its existence and trust are. A rule
+checked too, except for an EventBridge V2 bus, where only its existence and trust are. `PutTargets` refuses such a
+target without a `RoleArn`, and so a Lambda function of another account, with a `ValidationException`, "RoleArn is
+required for target", and stores none of the request's targets. A rule
 an AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source puts on the default bus)
 needs no role for a bus of its own account, since the service, not the account, sets its targets. With enforcement
 off, none of this is checked. [AppSync targets](#appsync-targets) and

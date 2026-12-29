@@ -10,6 +10,7 @@ import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.NetworkConfiguration;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashSet;
@@ -76,6 +77,22 @@ final class TargetValidation {
         }
         if (ecs) {
             requireTask(target);
+        }
+    }
+
+    /**
+     * Refuses {@code target} on a rule of {@code account} without the role that is the only way the rule reaches it.
+     * AWS always does; without IAM enforcement a target works without a role here, so only enforcement asks for it.
+     */
+    static void requireRole(Target target, String account) {
+        String arn = target.getArn();
+        if (target.getRoleArn() != null) {
+            return;
+        }
+        AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        if (IamAuthorizedActions.ruleTargets().needRole(named.service())
+                || AwsArnUtils.isArnFor(arn, "lambda") && AwsArnUtils.isForeignAccount(named, account)) {
+            throw EventBridgeErrors.validation("RoleArn is required for target " + arn + ".");
         }
     }
 

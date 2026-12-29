@@ -165,6 +165,28 @@ class TargetValidationTest {
         assertAnswer(message, statement);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {CLUSTER, "arn:aws:states:us-east-1:000000000000:stateMachine:orders",
+            "arn:aws:events:us-east-1:000000000000:event-bus/orders", "arn:aws:kinesis:us-east-1:000000000000:stream/a",
+            "arn:aws:batch:us-east-1:000000000000:job-queue/jobs", "arn:aws:lambda:us-east-1:111122223333:function:f"})
+    void asksForTheRoleARuleReachesTheTargetAs(String arn) {
+        Target target = target("t", arn);
+        AwsException refused = assertThrows(AwsException.class, () -> TargetValidation.requireRole(target, ACCOUNT));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("RoleArn is required for target " + arn + ".", refused.getMessage());
+        target.setRoleArn("arn:aws:iam::000000000000:role/events");
+        assertDoesNotThrow(() -> TargetValidation.requireRole(target, ACCOUNT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {QUEUE, "arn:aws:sqs:us-east-1:111122223333:orders",
+            "arn:aws:lambda:us-east-1:000000000000:function:f", "arn:aws:sns:us-east-1:000000000000:orders",
+            "arn:aws:logs:us-east-1:000000000000:log-group:/orders:*",
+            "arn:aws:execute-api:us-east-1:000000000000:a1b2c3d4e5/prod/GET/orders"})
+    void asksForNoRoleWhereTheTargetsOwnPolicyCanAllowTheRule(String arn) {
+        assertDoesNotThrow(() -> TargetValidation.requireRole(target("t", arn), ACCOUNT));
+    }
+
     private static void assertAnswer(String message, Target target) {
         if (message == null) {
             assertDoesNotThrow(() -> TargetValidation.require(List.of(target), ACCOUNT));

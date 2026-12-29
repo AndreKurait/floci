@@ -1087,7 +1087,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         newTargets.forEach(EventBridgeService::requireOneInput);
         newTargets.forEach(InputTransformerValidation::validate);
         newTargets.forEach(appSyncTargetValidator::validate);
-        return upsertTargets(ruleName, busName, newTargets, region);
+        return upsertTargets(ruleName, busName, newTargets, region, serviceRoles.enforces());
     }
 
     /**
@@ -1132,25 +1132,30 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      */
     public int restoreAcceptedTargets(String ruleName, String busName, List<Target> targets, String region) {
         validateTargetSettings(targets);
-        return upsertTargets(ruleName, busName, targets, region);
+        return upsertTargets(ruleName, busName, targets, region, false);
     }
 
-    private int upsertTargets(String ruleName, String busName, List<Target> newTargets, String region) {
+    private int upsertTargets(String ruleName, String busName, List<Target> newTargets, String region,
+                              boolean requiresRoles) {
         String effectiveBus = busNameHere(busName, region);
         validateRuleReference("rule", ruleName, effectiveBus, region);
         String key = ruleKey(region, effectiveBus, ruleName);
         synchronized (ruleLock(region, effectiveBus, ruleName)) {
-            return upsertTargetsLocked(key, effectiveBus, ruleName, newTargets);
+            return upsertTargetsLocked(key, effectiveBus, ruleName, newTargets, requiresRoles);
         }
     }
 
-    private int upsertTargetsLocked(String key, String effectiveBus, String ruleName, List<Target> newTargets) {
+    private int upsertTargetsLocked(String key, String effectiveBus, String ruleName, List<Target> newTargets,
+                                    boolean requiresRoles) {
         Rule rule = ruleOfBus(key, effectiveBus)
                 .orElseThrow(() -> EventBridgeErrors.ruleNotFound(ruleName, effectiveBus));
         requireNotManaged(rule);
         List<Target> existing = new ArrayList<>(targetStore.get(key).orElse(new ArrayList<>()));
         for (Target newTarget : newTargets) {
             applyKeptValues(newTarget, rule, existing);
+            if (requiresRoles) {
+                TargetValidation.requireRole(newTarget, accountOf(rule));
+            }
             existing.removeIf(t -> t.getId().equals(newTarget.getId()));
             existing.add(newTarget);
         }
@@ -1179,8 +1184,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
-        String accountId = rule.getAccountId() != null ? rule.getAccountId() : regionResolver.getAccountId();
-        return arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix()) && AwsArnUtils.isForeignAccount(arn, accountId);
+        return arn.resource().startsWith(EventBridgeResourceType.EVENT_BUS.prefix())
+                && AwsArnUtils.isForeignAccount(arn, accountOf(rule));
+    }
+
+    private String accountOf(Rule rule) {
+        return rule.getAccountId() != null ? rule.getAccountId() : regionResolver.getAccountId();
     }
 
     private static void validateTargetSettings(List<Target> targets) {
