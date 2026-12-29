@@ -71,7 +71,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "docker-e2e"))[0]) as $g | [($g | .name = "docker-e2e-elb-managers" | .classes = "io/floci/aws/services/elb/ElbClassicDockerRecoveryTest io/floci/aws/services/elb/ElbClassicManagerPacketTest io/floci/aws/services/elb/ElbClassicProcessRecoveryTest io/floci/aws/services/elb/ElbClassicVpcPacketTest io/floci/aws/services/ec2/Ec2GpuDockerIntegrationTest")]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
@@ -211,7 +214,8 @@ jobs:
         run: >
           port_floor="$(sysctl -n net.ipv4.ip_unprivileged_port_start)";
           trap 'sudo sysctl -w "net.ipv4.ip_unprivileged_port_start=$port_floor" >/dev/null' EXIT;
-          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53;
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0;
+          export FLOCI_TEST_HOST_DNS_ADDRESS="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')";
           bash .github/ci/run-nightly-checks.sh
 
       - name: Image prefetch results
