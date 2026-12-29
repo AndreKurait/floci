@@ -135,7 +135,7 @@ class DynamoDbJsonHandlerTest {
                 + "\"BillingMode\":\"PAY_PER_REQUEST\"}}"), null);
 
         assertEquals(List.of(json("{" + item + "}"),
-                json("{\"TransactItems\":[{\"Put\":{" + item + "}},{\"Delete\":null}]}"),
+                json("{\"TransactItems\":[{\"Put\":{" + item + "}},{}]}"),
                 json("{\"TableCreationParameters\":{\"BillingMode\":\"PAY_PER_REQUEST\"}}")),
                 calls.stream().map(Call::body).toList());
     }
@@ -143,10 +143,10 @@ class DynamoDbJsonHandlerTest {
     @Test
     void aRequestWithoutANullMemberIsTheSameRequest() throws Exception {
         JsonNode request = json("{\"TableName\":\"null\",\"Item\":{\"pk\":{\"S\":null}}}");
-        assertSame(request, DynamoDbNullMembers.drop(request));
+        assertSame(request, DynamoDbRequestShapes.withoutNullMembers("PutItem", request));
         JsonNode notAnObject = json("[null]");
-        assertSame(notAnObject, DynamoDbNullMembers.drop(notAnObject));
-        assertNull(DynamoDbNullMembers.drop(null));
+        assertSame(notAnObject, DynamoDbRequestShapes.withoutNullMembers("PutItem", notAnObject));
+        assertNull(DynamoDbRequestShapes.withoutNullMembers("PutItem", null));
     }
 
     @Test
