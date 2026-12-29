@@ -51,8 +51,8 @@ class CloudFormationChangeSetArnIntegrationTest {
                 .body(containsString("<ChangeSetId>" + secondArn + "</ChangeSetId>"));
 
         // An ARN's UUID must be checked too; a matching short name on another stack is not enough.
-        request("DescribeChangeSet", firstArn + "-wrong").then().statusCode(400)
-                .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
+        request("DescribeChangeSet", firstArn + "-wrong").then().statusCode(404)
+                .body(containsString("<Code>ChangeSetNotFound</Code>"));
         request("DescribeChangeSet", firstArn.replace(":000000000000:", ":000000000001:"))
                 .then().statusCode(400)
                 .body(containsString("<Code>ValidationError</Code>"));
@@ -77,8 +77,8 @@ class CloudFormationChangeSetArnIntegrationTest {
                 .body(containsString("<StackStatus>REVIEW_IN_PROGRESS</StackStatus>"));
         request("DeleteChangeSet", firstArn).then().statusCode(200);
 
-        request("DescribeChangeSet", firstArn).then().statusCode(400)
-                .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
+        request("DescribeChangeSet", firstArn).then().statusCode(404)
+                .body(containsString("<Code>ChangeSetNotFound</Code>"));
         request("DescribeChangeSet", secondArn).then().statusCode(200)
                 .body(containsString("<StackName>" + secondStack + "</StackName>"));
     }
@@ -104,8 +104,8 @@ class CloudFormationChangeSetArnIntegrationTest {
                 .formParam("StackName", stackName)
                 .formParam("ChangeSetName", arn + "-wrong")
         .when().post("/")
-        .then().statusCode(400)
-                .body(containsString("<Code>ChangeSetNotFoundException</Code>"));
+        .then().statusCode(404)
+                .body(containsString("<Code>ChangeSetNotFound</Code>"));
     }
 
     private String newStackName(String suffix) {
