@@ -71,7 +71,10 @@ jobs:
         id: list
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: .github/ci/select-nightly-checks.sh
+        run: |
+          .github/ci/select-nightly-checks.sh
+          m="$(sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -c '(map(select(.group == "standard"))[0] | .timeout = 90 | .name = "hive" | .classes = "io/floci/aws/services/emr/EmrHiveStepsNightlyIntegrationTest io/floci/aws/services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest io/floci/aws/services/emrserverless/EmrServerlessSparkConnectNightlyIntegrationTest") as $h | map(select(.group == "docker-runner")) + [$h]')"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   # Fills the Maven cache the groups restore, when none they can read holds this pom.xml, as on a branch that is
   # neither main nor dev.
