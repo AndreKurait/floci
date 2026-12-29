@@ -1881,6 +1881,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/elasticache-condition-keys.json tools/aws/fetch_elasticache_conditions.py \
 	tools/aws/test_fetch_elasticache_conditions.py \
 	tools/aws/sources/acm-condition-keys.json tools/aws/fetch_acm_conditions.py tools/aws/test_fetch_acm_conditions.py \
+	tools/aws/sources/elasticloadbalancing-condition-keys.json tools/aws/fetch_elasticloadbalancing_conditions.py \
+	tools/aws/test_fetch_elasticloadbalancing_conditions.py \
 	tools/aws/sources/payment-cryptography-condition-keys.json tools/aws/fetch_payment_cryptography_conditions.py \
 	tools/aws/test_fetch_payment_cryptography_conditions.py \
 	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \

@@ -1897,10 +1897,28 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": [
       "elasticloadbalancing:Subnet"
     ],
+    "elasticloadbalancing:CreateListener": [
+      "elasticloadbalancing:ListenerProtocol",
+      "elasticloadbalancing:SecurityPolicy"
+    ],
     "elasticloadbalancing:CreateLoadBalancer": [
+      "elasticloadbalancing:ListenerProtocol",
       "elasticloadbalancing:Scheme",
       "elasticloadbalancing:SecurityGroup",
       "elasticloadbalancing:Subnet"
+    ],
+    "elasticloadbalancing:CreateLoadBalancerListeners": [
+      "elasticloadbalancing:ListenerProtocol"
+    ],
+    "elasticloadbalancing:CreateLoadBalancerPolicy": [
+      "elasticloadbalancing:SecurityPolicy"
+    ],
+    "elasticloadbalancing:ModifyListener": [
+      "elasticloadbalancing:ListenerProtocol",
+      "elasticloadbalancing:SecurityPolicy"
+    ],
+    "elasticloadbalancing:SetLoadBalancerPoliciesOfListener": [
+      "elasticloadbalancing:SecurityPolicy"
     ],
     "elasticloadbalancing:SetSecurityGroups": [
       "elasticloadbalancing:SecurityGroup"
@@ -6773,10 +6791,17 @@
     "elasticfilesystem:Encrypted": [
       "Bool"
     ],
+    "elasticloadbalancing:ListenerProtocol": [
+      "ArrayOfString",
+      "String"
+    ],
     "elasticloadbalancing:Scheme": [
       "String"
     ],
     "elasticloadbalancing:SecurityGroup": [
+      "ArrayOfString"
+    ],
+    "elasticloadbalancing:SecurityPolicy": [
       "ArrayOfString"
     ],
     "elasticloadbalancing:Subnet": [
@@ -8524,6 +8549,11 @@
         "replicationgroup"
       ]
     },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "loadbalancer"
+      ]
+    },
     "memorydb:DeleteCluster": {
       "memorydb:TLSEnabled": [
         "multiregioncluster"
@@ -9081,6 +9111,12 @@
       "subnetgroup",
       "user",
       "usergroup"
+    ],
+    "elasticloadbalancing:CreateLoadBalancer": [
+      "loadbalancer",
+      "loadbalancer/app/",
+      "loadbalancer/gwy/",
+      "loadbalancer/net/"
     ],
     "memorydb:DeleteCluster": [
       "cluster",
@@ -13106,7 +13142,18 @@
         "Subnets.member.*"
       ]
     },
+    "elasticloadbalancing:CreateListener": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Protocol"
+      ],
+      "elasticloadbalancing:SecurityPolicy": [
+        "SslPolicy"
+      ]
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Listeners.member.*.Protocol"
+      ],
       "elasticloadbalancing:Scheme": [
         "Scheme"
       ],
@@ -13116,6 +13163,19 @@
       "elasticloadbalancing:Subnet": [
         "Subnets.member.*",
         "SubnetMappings.member.*.SubnetId"
+      ]
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Listeners.member.*.Protocol"
+      ]
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "elasticloadbalancing:ListenerProtocol": [
+        "Protocol"
+      ],
+      "elasticloadbalancing:SecurityPolicy": [
+        "SslPolicy"
       ]
     },
     "elasticloadbalancing:SetSecurityGroups": {
@@ -20297,11 +20357,23 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": {
       "Subnets.member.*": "SubnetId"
     },
+    "elasticloadbalancing:CreateListener": {
+      "Protocol": "ProtocolEnum",
+      "SslPolicy": "SslPolicyName"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "Protocol",
       "Scheme": "LoadBalancerScheme",
       "SecurityGroups.member.*": "SecurityGroupId",
       "SubnetMappings.member.*.SubnetId": "SubnetId",
       "Subnets.member.*": "SubnetId"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "Protocol"
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "Protocol": "ProtocolEnum",
+      "SslPolicy": "SslPolicyName"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroupId"
@@ -24746,11 +24818,23 @@
     "elasticloadbalancing:AttachLoadBalancerToSubnets": {
       "Subnets.member.*": "string"
     },
+    "elasticloadbalancing:CreateListener": {
+      "Protocol": "string",
+      "SslPolicy": "string"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "string",
       "Scheme": "string",
       "SecurityGroups.member.*": "string",
       "SubnetMappings.member.*.SubnetId": "string",
       "Subnets.member.*": "string"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "string"
+    },
+    "elasticloadbalancing:ModifyListener": {
+      "Protocol": "string",
+      "SslPolicy": "string"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "string"
@@ -27558,9 +27642,13 @@
       "Subnets.member.*": "Subnets.*"
     },
     "elasticloadbalancing:CreateLoadBalancer": {
+      "Listeners.member.*.Protocol": "Listeners.*.Protocol",
       "SecurityGroups.member.*": "SecurityGroups.*",
       "SubnetMappings.member.*.SubnetId": "SubnetMappings.*.SubnetId",
       "Subnets.member.*": "Subnets.*"
+    },
+    "elasticloadbalancing:CreateLoadBalancerListeners": {
+      "Listeners.member.*.Protocol": "Listeners.*.Protocol"
     },
     "elasticloadbalancing:SetSecurityGroups": {
       "SecurityGroups.member.*": "SecurityGroups.*"
@@ -28398,7 +28486,10 @@
     "elasticfilesystem:CreateFileSystem": "rest-json",
     "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
     "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
+    "elasticloadbalancing:CreateListener": "query",
     "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticloadbalancing:CreateLoadBalancerListeners": "query",
+    "elasticloadbalancing:ModifyListener": "query",
     "elasticloadbalancing:SetSecurityGroups": "query",
     "elasticloadbalancing:SetSubnets": "query",
     "elasticmapreduce:AddJobFlowSteps": "json",
@@ -31458,6 +31549,18 @@
       "Configuration",
       "View",
       "CustomView"
+    ],
+    "elasticloadbalancing:ListenerProtocol": [
+      "HTTP",
+      "HTTPS",
+      "TCP",
+      "TLS",
+      "UDP",
+      "TCP_UDP",
+      "GENEVE",
+      "QUIC",
+      "TCP_QUIC",
+      "SSL"
     ],
     "rds:DatabaseEngine": [
       "docdb",

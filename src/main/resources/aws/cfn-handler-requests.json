@@ -20201,6 +20201,7 @@
               "Name": "LoadBalancerName"
             },
             "conditions": {
+              "Listeners": "Listeners",
               "Scheme": "Scheme",
               "SecurityGroups[]": "SecurityGroups",
               "Subnets[]": "Subnets"
@@ -20252,6 +20253,9 @@
             "call": "elasticloadbalancing:CreateLoadBalancerListeners",
             "members": {
               "LoadBalancerName": "LoadBalancerName"
+            },
+            "changed": {
+              "Listeners": "Listeners"
             }
           },
           {
@@ -20528,6 +20532,9 @@
               "call": "elasticloadbalancing:CreateLoadBalancerListeners",
               "members": {
                 "LoadBalancerName": "LoadBalancerName"
+              },
+              "changed": {
+                "Listeners": "Listeners"
               }
             }
           ],
@@ -20632,6 +20639,10 @@
               "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
               "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
             },
+            "conditions": {
+              "Protocol": "Protocol",
+              "SslPolicy": "SslPolicy"
+            },
             "requestTags": true
           }
         ],
@@ -20643,6 +20654,10 @@
               "ListenerArn": "ListenerArn",
               "Certificates[].CertificateArn": "Certificates[]/CertificateArn",
               "DefaultActions[].TargetGroupArn": "DefaultActions[]/TargetGroupArn"
+            },
+            "changed": {
+              "Protocol": "Protocol",
+              "SslPolicy": "SslPolicy"
             }
           },
           {

@@ -42,6 +42,7 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -316,6 +317,70 @@ class NamedRequestConditionKeysIntegrationTest {
         elb(creating, "2012-06-01", Map.of("Action", "CreateLoadBalancer", "LoadBalancerName", "gap-" + suffix(),
                 "Subnets.member.1", "subnet-allowed", "Subnets.member.3", "subnet-denied"))
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /**
+     * {@code elasticloadbalancing:ListenerProtocol} is the {@code Protocol} of a listener, each of them where the
+     * Classic API makes several, in any letter case, and that of the listener a request without one makes.
+     */
+    @Test
+    void aListenersProtocolIsReadFromItsRequest() {
+        String http = "{\"ForAnyValue:StringEquals\":{\"elasticloadbalancing:ListenerProtocol\":\"HTTP\"}}";
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/%s/missing-"
+                + suffix() + "/0123456789abcdef";
+        String creating = deniedWhen("elasticloadbalancing:CreateListener", http).accessKeyId();
+        Map<String, String> plain = Map.of("Action", "CreateListener", "LoadBalancerArn", balancer.formatted("app"),
+                "Port", "80");
+        elb(creating, "2015-12-01", with(plain, "Protocol", "HTTP")).statusCode(403)
+                .body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", with(plain, "Protocol", "http")).statusCode(403)
+                .body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", plain).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", with(plain, "Protocol", "HTTPS")).body(not(containsString("AccessDenied")));
+        // "You can't specify a protocol for a Gateway Load Balancer."
+        elb(creating, "2015-12-01", with(plain, "LoadBalancerArn", balancer.formatted("gwy")))
+                .body(not(containsString("AccessDenied")));
+
+        String listener = balancer.formatted("app").replace(":loadbalancer/", ":listener/") + "/0123456789abcdef";
+        String changing = deniedWhen("elasticloadbalancing:ModifyListener", http).accessKeyId();
+        Map<String, String> change = Map.of("Action", "ModifyListener", "ListenerArn", listener);
+        elb(changing, "2015-12-01", with(change, "Protocol", "HTTP")).statusCode(403)
+                .body(containsString("AccessDenied"));
+        elb(changing, "2015-12-01", change).body(not(containsString("AccessDenied")));
+
+        for (String action : List.of("CreateLoadBalancer", "CreateLoadBalancerListeners")) {
+            String classic = deniedWhen("elasticloadbalancing:" + action, http).accessKeyId();
+            Map<String, String> secure = Map.of("Action", action, "LoadBalancerName", "missing-" + suffix(),
+                    "Listeners.member.1.Protocol", "TCP", "Listeners.member.1.LoadBalancerPort", "443");
+            elb(classic, "2012-06-01", secure).body(not(containsString("AccessDenied")));
+            for (String protocol : List.of("HTTP", "http", "Http")) {
+                elb(classic, "2012-06-01", with(secure, "Listeners.member.3.Protocol", protocol)).statusCode(403)
+                        .body(containsString("AccessDenied"));
+            }
+        }
+    }
+
+    /** The policy of a request that names none is the one its listener gets, where it is a secure one. */
+    @Test
+    void aListenersSecurityPolicyIsReadFromItsRequest() {
+        String older = "{\"ForAnyValue:StringEquals\":"
+                + "{\"elasticloadbalancing:SecurityPolicy\":\"ELBSecurityPolicy-2016-08\"}}";
+        Map<String, String> secure = Map.of("Action", "CreateListener", "Port", "443", "Protocol", "HTTPS",
+                "LoadBalancerArn", "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/app/missing-"
+                        + suffix() + "/0123456789abcdef");
+        String creating = deniedWhen("elasticloadbalancing:CreateListener", older).accessKeyId();
+        elb(creating, "2015-12-01", with(secure, "SslPolicy", "ELBSecurityPolicy-2016-08")).statusCode(403)
+                .body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", secure).statusCode(403).body(containsString("AccessDenied"));
+        elb(creating, "2015-12-01", with(secure, "SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06"))
+                .body(not(containsString("AccessDenied")));
+        elb(creating, "2015-12-01", with(secure, "Protocol", "HTTP")).body(not(containsString("AccessDenied")));
+    }
+
+    private static Map<String, String> with(Map<String, String> parameters, String name, String value) {
+        Map<String, String> more = new HashMap<>(parameters);
+        more.put(name, value);
+        return more;
     }
 
     /**

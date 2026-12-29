@@ -912,6 +912,22 @@ def test_the_vendored_table_reads_the_acm_keys_from_the_request_and_the_stored_c
                                                        "RevokeCertificate")}
 
 
+def test_the_vendored_table_reads_a_listeners_protocol_and_policy_from_the_request_of_either_api():
+    document = json.loads(OUTPUT.read_text())
+    protocol, policy = "elasticloadbalancing:ListenerProtocol", "elasticloadbalancing:SecurityPolicy"
+    for operation in ("CreateListener", "ModifyListener"):
+        assert document["members"][f"elasticloadbalancing:{operation}"] == {
+            protocol: ["Protocol"], policy: ["SslPolicy"]}
+    for operation in ("CreateLoadBalancer", "CreateLoadBalancerListeners"):
+        assert document["members"][f"elasticloadbalancing:{operation}"][protocol] == ["Listeners.member.*.Protocol"]
+    # No page says what of these requests the key holds.
+    for operation in ("CreateLoadBalancerPolicy", "SetLoadBalancerPoliciesOfListener"):
+        assert document["actions"][f"elasticloadbalancing:{operation}"] == [policy]
+        assert f"elasticloadbalancing:{operation}" not in document["members"]
+    assert {"HTTP", "HTTPS", "TCP", "SSL", "TLS", "TCP_UDP"} <= set(document["keyValues"][protocol])
+    assert policy not in document["keyValues"]
+
+
 def test_api_gateway_s_resource_keys_are_read_from_what_an_update_or_a_deletion_is_on():
     # list_apigateway.html: "Filters access by access log destination of the current Stage resource. Available during
     # the UpdateStage and DeleteStage operations".

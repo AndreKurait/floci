@@ -1455,6 +1455,9 @@ class CfnHandlerAccessTest {
             AWS::ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | elasticache:EngineVersion | {"ReplicationGroupId": "g", "EngineVersion": "%s"}
             AWS::ElastiCache::ServerlessCache | elasticache:CreateServerlessCache | elasticache:DataStorageUnit | {"ServerlessCacheName": "c", "Engine": "valkey", "CacheUsageLimits": {"DataStorage": {"Maximum": 10, "Unit": "%s"}}}
             AWS::ElastiCache::User | elasticache:CreateUser | elasticache:UserAuthenticationMode | {"UserId": "u", "AuthenticationMode": {"Type": "%s"}}
+            AWS::ElasticLoadBalancing::LoadBalancer | elasticloadbalancing:CreateLoadBalancer | elasticloadbalancing:ListenerProtocol | {"LoadBalancerName": "b", "Listeners": [{"Protocol": "HTTPS"}, {"Protocol": "%s"}]}
+            AWS::ElasticLoadBalancingV2::Listener | elasticloadbalancing:CreateListener | elasticloadbalancing:ListenerProtocol | {"LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/b/0123456789abcdef", "Protocol": "%s"}
+            AWS::ElasticLoadBalancingV2::Listener | elasticloadbalancing:CreateListener | elasticloadbalancing:SecurityPolicy | {"LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/b/0123456789abcdef", "Protocol": "HTTPS", "SslPolicy": "%s"}
             AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["%s"]}}}
             AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
             AWS::Events::Rule | events:PutTargets | events:TargetArn | {"Name": "r", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:other"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}

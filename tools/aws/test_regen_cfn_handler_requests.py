@@ -218,7 +218,8 @@ def test_a_create_needs_the_action_a_page_gives_a_property_its_request_takes_too
 def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups():
     types = json.loads(r.OUTPUT.read_text())["types"]
     network = {"Scheme": "Scheme", "SecurityGroups[]": "SecurityGroups", "Subnets[]": "Subnets"}
-    assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network
+    assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network | {
+        "Listeners": "Listeners"}
     assert types["AWS::ElasticLoadBalancingV2::LoadBalancer"]["needs"]["create"][0]["conditions"] == {
         **network, "SubnetMappings": "SubnetMappings"}
 
