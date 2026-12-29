@@ -56,6 +56,24 @@ class CrossAccountPassRoleIntegrationTest {
         }
     }
 
+    // Catches: an add-on whose role is left empty refused as one naming a role that is no ARN, before EKS looks for its
+    // cluster. Only the name given beside it is such a role.
+    @Test
+    void anAddonWhoseRoleIsLeftEmptyNamesNone() {
+        String addons = "/clusters/cross-account-" + UUID.randomUUID().toString().substring(0, 8) + "/addons";
+        given().contentType(JSON)
+                .body("{\"addonName\":\"coredns\",\"serviceAccountRoleArn\":\"\"}")
+                .when().post(addons)
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"));
+        given().contentType(JSON)
+                .body("{\"addonName\":\"coredns\",\"serviceAccountRoleArn\":\"passed\"}")
+                .when().post(addons)
+                .then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo(REFUSED));
+    }
+
     // Catches: an SNS topic taking a delivery feedback role of another account, refused in SNS's own Query error,
     // where its own account's role is taken and an attribute that names no role keeps whatever value it is given.
     @Test
