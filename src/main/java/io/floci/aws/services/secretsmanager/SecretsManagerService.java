@@ -37,6 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -422,7 +423,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         secret.setRotationEnabled(false);
         secret.setCreatedDate(now);
         secret.setLastChangedDate(now);
-        secret.setTags(tags != null ? new ArrayList<>(tags) : new ArrayList<>());
+        secret.setTags(tags == null || tags.isEmpty() ? null : new ArrayList<>(tags));
         secret.setVersions(versions);
         secret.setCurrentVersionId(versionId);
         secret.setOwningService(owningService);
@@ -1259,13 +1260,13 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     private boolean matchesTarget(Secret secret, String key, String targetVal, String region) {
         return switch (key) {
             case "name" -> secret.getName() != null && secret.getName().startsWith(targetVal);
-            case "description" -> secret.getDescription() != null && secret.getDescription().toLowerCase().startsWith(targetVal.toLowerCase());
+            case "description" -> secret.getDescription() != null
+                    && (secret.getDescription().toLowerCase().startsWith(targetVal.toLowerCase())
+                            || holdsPhrase(secret.getDescription(), targetVal));
             case "tag-key" -> secret.getTags() != null && secret.getTags().stream().anyMatch(t -> t.key() != null && t.key().startsWith(targetVal));
             case "tag-value" -> secret.getTags() != null && secret.getTags().stream().anyMatch(t -> t.value() != null && t.value().startsWith(targetVal));
-            // Floci does not model cross-region replication, so every secret's primary region
-            // IS the region it lives in — comparing the request region is equivalent to a
-            // per-secret attribute here (all match when the prefix fits, none otherwise).
-            case "primary-region" -> region != null && region.startsWith(targetVal);
+            case "primary-region" -> primaryRegion(secret, region)
+                    .filter(primary -> primary.startsWith(targetVal)).isPresent();
             case "owning-service" -> secret.getOwningService() != null
                     && secret.getOwningService().startsWith(targetVal);
             case "all" -> {
@@ -1291,6 +1292,23 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             }
         }
         return words;
+    }
+
+    /** Whether {@code text} has the words of {@code phrase} one after another, the last of them as far as it goes. */
+    private static boolean holdsPhrase(String text, String phrase) {
+        List<String> words = splitWords(text);
+        List<String> asked = splitWords(phrase);
+        if (asked.isEmpty()) {
+            return false;
+        }
+        int last = asked.size() - 1;
+        for (int start = 0; start + last < words.size(); start++) {
+            if (words.subList(start, start + last).equals(asked.subList(0, last))
+                    && words.get(start + last).startsWith(asked.get(last))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matchesAnyWord(String attribute, List<String> filterWords) {
@@ -1492,7 +1510,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
     // ─── Multi-region replication ──────────────────────────────────────────────
 
-    private static final String STATUS_IN_SYNC = "InSync";
+    static final String STATUS_IN_SYNC = "InSync";
     private static final String STATUS_FAILED = "Failed";
 
     /**
@@ -1593,6 +1611,26 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             return from.plusSeconds((long) rules.automaticallyAfterDays() * 86400);
         }
         return null;
+    }
+
+    /**
+     * The days between rotations of {@code secret}: those its rules give, or for a schedule expression those from one
+     * rotation to the next, one at least. Empty where the rules schedule nothing or the schedule ends.
+     */
+    Optional<Integer> daysBetweenRotations(Secret secret) {
+        Secret.RotationRules rules = secret.getRotationRules();
+        if (rules.scheduleExpression() == null || rules.scheduleExpression().isBlank()) {
+            return Optional.ofNullable(rules.automaticallyAfterDays());
+        }
+        try {
+            Instant rotation = secret.getNextRotationDate() != null ? secret.getNextRotationDate()
+                    : computeNextRotationDate(rules, clock.instant());
+            Instant following = computeNextRotationDate(rules, rotation);
+            return Optional.of((int) Math.max(1, Math.round(Duration.between(rotation, following).toHours() / 24.0)));
+        } catch (AwsException e) {
+            LOG.debugv("No two rotations left in the schedule of {0}: {1}", secret.getName(), e.getMessage());
+            return Optional.empty();
+        }
     }
 
     /** A secret paired with the region whose store holds it, for background sweeps. */
@@ -1714,7 +1752,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         putSecret(target.region(), buildReplica(primary, target, primaryRegionName, key, Map.of()));
         LOG.infov("Replicated secret {0} to region {1}", primary.getName(), target.region());
         return new Secret.ReplicaStatus(target.region(), target.kmsKeyId(), STATUS_IN_SYNC,
-                "Replication succeeded.", null);
+                "Replication succeeded", null);
     }
 
     /**
@@ -2389,6 +2427,8 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
 
         synchronized (lockFor(secret.getArn())) {
             secret.setRotationEnabled(false);
+            // From here on the secret reports that rotation is off, even where it was never on.
+            secret.setRotationConfigured(true);
             // The schedule goes with the rotation; leaving it set would keep the background sweep
             // firing a rotation the caller just turned off.
             secret.setNextRotationDate(null);
@@ -2934,6 +2974,17 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         }
         return version.getPreviousKmsKey() == null ? List.of(version.getKmsKey())
                 : List.of(version.getKmsKey(), version.getPreviousKmsKey());
+    }
+
+    /** The {@code KmsKeyIds} ListSecretVersionIds gives for {@code version}; none for one that holds no value. */
+    List<String> versionKeyIds(Secret secret, SecretVersion version) {
+        return !holdsValue(version) ? List.of() : encryptionKeys(secret, version).stream()
+                .map(key -> AWS_MANAGED_KEY_ALIAS.equals(key) ? "DefaultEncryptionKey" : key).toList();
+    }
+
+    /** The {@code KmsKeyId} of a replica, which names the AWS managed key where the replication named none. */
+    static String replicaKeyId(String kmsKeyId) {
+        return kmsKeyId == null || kmsKeyId.isEmpty() ? AWS_MANAGED_KEY_ALIAS : kmsKeyId;
     }
 
     private EncryptedValue encrypted(Secret secret, SecretVersion version) {

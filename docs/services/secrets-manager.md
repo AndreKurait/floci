@@ -369,9 +369,10 @@ aws secretsmanager validate-resource-policy \
   wrong kind is refused the same way. Secrets Manager's own wording for this error has not been
   measured; Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be
   converted to a Boolean` for a number.
-- **Replication is synchronous.** Real AWS reports `InProgress` first; floci copies the secret
-  immediately, so a replica is `InSync` by the time the call returns. Replicas are read-only and
-  track later writes to the primary.
+- **Replication is synchronous.** `CreateSecret` and `ReplicateSecretToRegions` answer `InProgress` for the Regions
+  they are asked to replicate to, as AWS does, but the secret is copied before they return: `DescribeSecret` then
+  reports `InSync`. A copy that fails is reported as `Failed` in the answer itself. Replicas are read-only and track
+  later writes to the primary.
 - **Cross-account replication** copies the value, its versions and staging labels and the description to a replica the
   other account created with `CrossAccountPrimaryARN`, in the same Region and under a customer managed key. Tags, the
   resource policy and the key stay each account's own. The copy is made before the call returns:
@@ -392,7 +393,14 @@ aws secretsmanager validate-resource-policy \
   `BlockPublicPolicy` raises `PublicPolicyException` for a wildcard principal, and — as on AWS —
   leaves such a policy alone when the flag is absent.
 - **`PrimaryRegion` and `ReplicationStatus` appear only on multi-region secrets**, matching AWS's
-  "only returns fields that have a value" rule — a standalone secret carries neither.
+  "only returns fields that have a value" rule: a standalone secret carries neither, and the `primary-region` filter
+  does not match it. `ReplicationStatus` is `DescribeSecret`'s alone.
+- **The `description` filter matches from the start of any word**, not case-sensitive, as AWS does: `beta` finds
+  "alpha beta-gamma", `lph` does not. The words of a longer value have to follow one another.
+- **`ListSecretVersionIds` names the keys a version is encrypted with** in `KmsKeyIds`: `DefaultEncryptionKey` for the
+  AWS managed key, as AWS does, and the ARN of any other. How AWS names a customer managed key there was not measured.
+- **`RotationRules` holds `AutomaticallyAfterDays` beside a schedule expression**: the days from one rotation of the
+  schedule to the next, at least one.
 - **Rotation schedule limits are enforced**: `AutomaticallyAfterDays` 1–1000, `Duration` as `Nh`,
   and `rate()` in hours or days no faster than every four hours.
 - **Known deviation:** `RotateSecret` with `RotateImmediately: false` invokes the rotation

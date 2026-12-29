@@ -152,7 +152,7 @@ public class Secret {
         }
     }
 
-    /** True once rotation has been configured at least once, even if it was later cancelled. */
+    /** True once rotation has been configured or cancelled at least once, from when on RotationEnabled is reported. */
     public boolean isRotationConfigured() {
         return rotationConfigured;
     }

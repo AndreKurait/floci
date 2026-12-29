@@ -21,6 +21,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -789,7 +792,7 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode body = (ObjectNode) describeResponse.getEntity();
         assertThat(body.has("RotationRules"), is(true));
         assertThat(body.get("RotationRules").get("ScheduleExpression").asString(), is("cron(0 16 ? * 2 *)"));
-        assertThat(body.get("RotationRules").has("AutomaticallyAfterDays"), is(false));
+        assertThat(body.get("RotationRules").get("AutomaticallyAfterDays").asInt(), is(7));
     }
 
     @Test
@@ -1072,9 +1075,13 @@ class SecretsManagerJsonHandlerTest {
     }
 
     private ObjectNode describe(String secretName) {
+        return describe(secretName, REGION);
+    }
+
+    private ObjectNode describe(String secretName, String region) {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", secretName);
-        return (ObjectNode) handler.handle("DescribeSecret", req, REGION).getEntity();
+        return (ObjectNode) handler.handle("DescribeSecret", req, region).getEntity();
     }
 
     @Test
@@ -1536,7 +1543,9 @@ class SecretsManagerJsonHandlerTest {
             req.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
 
             ObjectNode body = (ObjectNode) handler.handle(operation, req, REGION).getEntity();
-            assertThat(operation, body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
+            assertThat(operation, body.get("ReplicationStatus").get(0).get("Status").asString(), is("InProgress"));
+            assertThat(operation, describe(name).get("ReplicationStatus").get(0).get("Status").asString(),
+                    is("InSync"));
         }
     }
 
@@ -1548,9 +1557,33 @@ class SecretsManagerJsonHandlerTest {
         assertThat(body.get("ARN").asString(), containsString(REGION));
         assertThat(body.get("ReplicationStatus").size(), is(1));
         ObjectNode status = (ObjectNode) body.get("ReplicationStatus").get(0);
-        assertThat(status.get("Region").asString(), is(REPLICA_REGION));
-        assertThat(status.get("Status").asString(), is("InSync"));
-        assertThat(status.has("StatusMessage"), is(true));
+        assertThat(status, is(MAPPER.createObjectNode().put("Region", REPLICA_REGION)
+                .put("KmsKeyId", "alias/aws/secretsmanager").put("Status", "InProgress")));
+        // Asked again for the same Region, and twice in one request, it answers once.
+        ObjectNode again = MAPPER.createObjectNode().put("SecretId", "wire-multi");
+        again.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+        again.withArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION);
+        ObjectNode repeated = (ObjectNode) handler.handle("ReplicateSecretToRegions", again, REGION).getEntity();
+        assertThat(repeated.get("ReplicationStatus"), is(body.get("ReplicationStatus")));
+    }
+
+    /** The key a replication names is given as it names it; one that fails is reported in the answer itself. */
+    @Test
+    void aReplicationReportsItsKeyAndAFailureAtOnce() {
+        createSecret("wire-key");
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", "wire-key");
+        request.putArray("AddReplicaRegions").addObject().put("Region", REPLICA_REGION).put("KmsKeyId", "alias/mine");
+        handler.handle("ReplicateSecretToRegions", request, REGION);
+        assertThat(describe("wire-key").get("ReplicationStatus").get(0).get("KmsKeyId").asString(), is("alias/mine"));
+        assertThat(describe("wire-key", REPLICA_REGION).get("KmsKeyId").asString(), is("alias/mine"));
+
+        ObjectNode theirs = MAPPER.createObjectNode().put("Name", "taken").put("SecretString", "theirs");
+        handler.handle("CreateSecret", theirs, REPLICA_REGION);
+        createSecret("taken");
+        JsonNode failed = replicateOverWire("taken", REPLICA_REGION, false).get("ReplicationStatus").get(0);
+        assertThat(failed.get("Status").asString(), is("Failed"));
+        assertThat(failed.get("StatusMessage").asString(),
+                is("A secret with this name already exists in this region."));
     }
 
     @Test
@@ -1560,11 +1593,14 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode primary = describe("wire-multi");
         assertThat(primary.get("PrimaryRegion").asString(), is(REGION));
+        assertThat(primary.has("KmsKeyId"), is(false));
         assertThat(primary.get("ReplicationStatus").size(), is(1));
+        assertThat(primary.get("ReplicationStatus").get(0), is(MAPPER.createObjectNode().put("Region", REPLICA_REGION)
+                .put("KmsKeyId", "alias/aws/secretsmanager").put("Status", "InSync")
+                .put("StatusMessage", "Replication succeeded")));
 
-        ObjectNode replicaReq = MAPPER.createObjectNode();
-        replicaReq.put("SecretId", "wire-multi");
-        ObjectNode replica = (ObjectNode) handler.handle("DescribeSecret", replicaReq, REPLICA_REGION).getEntity();
+        ObjectNode replica = describe("wire-multi", REPLICA_REGION);
+        assertThat(replica.get("KmsKeyId").asString(), is("alias/aws/secretsmanager"));
         // Seen from the replica, PrimaryRegion points back at the primary.
         assertThat(replica.get("PrimaryRegion").asString(), is(REGION));
         assertThat(replica.has("ReplicationStatus"), is(false));
@@ -1579,7 +1615,7 @@ class SecretsManagerJsonHandlerTest {
 
         ObjectNode body = (ObjectNode) handler.handle("CreateSecret", req, REGION).getEntity();
         assertThat(body.get("ReplicationStatus").size(), is(1));
-        assertThat(body.get("ReplicationStatus").get(0).get("Status").asString(), is("InSync"));
+        assertThat(body.get("ReplicationStatus").get(0).get("Status").asString(), is("InProgress"));
 
         ObjectNode get = MAPPER.createObjectNode();
         get.put("SecretId", "born-replicated");
@@ -1625,13 +1661,134 @@ class SecretsManagerJsonHandlerTest {
     }
 
     @Test
-    void listSecretsReportsTheReplicationStatusOfAPrimary() {
+    void listSecretsGivesThePrimaryRegionButNoReplicationStatus() {
         createSecret("wire-multi");
         replicateOverWire("wire-multi", REPLICA_REGION, false);
 
         ObjectNode entry = (ObjectNode) listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0);
-        assertThat(entry.get("ReplicationStatus").size(), is(1));
         assertThat(entry.get("PrimaryRegion").asString(), is(REGION));
+        // SecretListEntry has no such member.
+        assertThat(entry.has("ReplicationStatus"), is(false));
+    }
+
+    /** A secret has a primary Region only once it is replicated; its own Region alone does not match the filter. */
+    @Test
+    void thePrimaryRegionFilterMatchesReplicatedSecretsAlone() {
+        createSecret("wire-multi");
+        createSecret("wire-alone");
+        replicateOverWire("wire-multi", REPLICA_REGION, false);
+
+        assertThat(namesListed("primary-region", REGION, REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", "us-", REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", REGION.toUpperCase(Locale.ROOT), REGION), empty());
+        // A replica's is that of its primary, not the one it is in.
+        assertThat(namesListed("primary-region", REGION, REPLICA_REGION), contains("wire-multi"));
+        assertThat(namesListed("primary-region", REPLICA_REGION, REPLICA_REGION), empty());
+        assertThat(namesListed("primary-region", "!" + REGION, REPLICA_REGION), empty());
+    }
+
+    /** The filter values and secrets AWS was asked for, with what it found. */
+    @Test
+    void theDescriptionFilterMatchesFromTheStartOfAWord() {
+        describedSecret("one", "alpha beta-gamma delta.epsilon");
+        describedSecret("two", "Zeta_eta theta:iota");
+        createSecret("three");
+
+        for (String found : List.of("alpha", "beta", "gamma", "delta", "epsilon", "ALPHA", "alpha beta", "beta-gamma",
+                "alpha beta-g")) {
+            assertThat(found, namesListed("description", found, REGION), contains("one"));
+        }
+        for (String found : List.of("eta", "iota", "zeta")) {
+            assertThat(found, namesListed("description", found, REGION), contains("two"));
+        }
+        for (String missing : List.of("lph", "beta alpha", "alp beta")) {
+            assertThat(missing, namesListed("description", missing, REGION), empty());
+        }
+        assertThat(namesListed("description", "!alpha", REGION), containsInAnyOrder("two", "three"));
+    }
+
+    private void describedSecret(String name, String description) {
+        handler.handle("CreateSecret", MAPPER.createObjectNode().put("Name", name).put("SecretString", "v")
+                .put("Description", description), REGION);
+    }
+
+    private List<String> namesListed(String key, String value, String region) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putArray("Filters").addObject().put("Key", key).putArray("Values").add(value);
+        return ((ObjectNode) handler.handle("ListSecrets", request, region).getEntity()).get("SecretList")
+                .valueStream().map(entry -> entry.get("Name").asString()).toList();
+    }
+
+    /** Only what has a value is answered: no tags where there never were any, but an empty list once all are gone. */
+    @Test
+    void emptyMembersAreLeftOutAndTagsOnceRemovedAreAnEmptyList() {
+        ObjectNode create = MAPPER.createObjectNode().put("Name", "bare").put("Description", "").put("Type", "");
+        handler.handle("CreateSecret", create, REGION);
+        for (String member : List.of("Description", "Type", "Tags", "KmsKeyId")) {
+            assertThat(member, describe("bare").has(member), is(false));
+            assertThat(member, listSecrets(MAPPER.createObjectNode()).get("SecretList").get(0).has(member), is(false));
+        }
+
+        ObjectNode tag = MAPPER.createObjectNode().put("SecretId", "bare");
+        tag.putArray("Tags").addObject().put("Key", "k").put("Value", "v");
+        handler.handle("TagResource", tag, REGION);
+        assertThat(describe("bare").get("Tags").size(), is(1));
+        ObjectNode untag = MAPPER.createObjectNode().put("SecretId", "bare");
+        untag.putArray("TagKeys").add("k");
+        handler.handle("UntagResource", untag, REGION);
+        assertThat(describe("bare").get("Tags"), is(MAPPER.createArrayNode()));
+
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "bare").put("Description", "set"),
+                REGION);
+        assertThat(describe("bare").get("Description").asString(), is("set"));
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "bare").put("Description", ""),
+                REGION);
+        assertThat(describe("bare").has("Description"), is(false));
+    }
+
+    /** AWS answers DefaultEncryptionKey for its managed key; another is the one the version is encrypted with. */
+    @Test
+    void listSecretVersionIdsNamesTheKeysOfEachVersion() {
+        createSecret("on-default");
+        assertThat(versionKeys("on-default"), is(MAPPER.createArrayNode().add("DefaultEncryptionKey")));
+
+        handler.handle("CreateSecret", MAPPER.createObjectNode().put("Name", "on-own").put("SecretString", "v")
+                .put("KmsKeyId", "my-kms-key"), REGION);
+        assertThat(versionKeys("on-own"), is(MAPPER.createArrayNode().add("my-kms-key")));
+        // Re-encrypted with a new key, a version can be read with either.
+        handler.handle("UpdateSecret", MAPPER.createObjectNode().put("SecretId", "on-own").put("KmsKeyId", "next-key"),
+                REGION);
+        assertThat(versionKeys("on-own"), is(MAPPER.createArrayNode().add("next-key").add("my-kms-key")));
+    }
+
+    private JsonNode versionKeys(String secretName) {
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", secretName);
+        return ((ObjectNode) handler.handle("ListSecretVersionIds", request, REGION).getEntity()).get("Versions")
+                .get(0).get("KmsKeyIds");
+    }
+
+    /** Beside a schedule expression the days between two of its rotations are answered, one at the least. */
+    @Test
+    void aScheduleExpressionIsAnsweredWithTheDaysBetweenItsRotations() {
+        for (Map.Entry<String, Integer> days : Map.of("rate(10 days)", 10, "rate(4 hours)", 1,
+                "cron(0 18 * * ? *)", 1, "cron(0 8 ? * MON *)", 7).entrySet()) {
+            String name = "scheduled-" + UUID.randomUUID();
+            createSecret(name);
+            ObjectNode rotate = MAPPER.createObjectNode().put("SecretId", name).put("RotationLambdaARN", LAMBDA_ARN);
+            rotate.putObject("RotationRules").put("ScheduleExpression", days.getKey());
+            assertThat(handler.handle("RotateSecret", rotate, REGION).getStatus(), is(200));
+            assertThat(describe(name).get("RotationRules"), is(MAPPER.createObjectNode()
+                    .put("AutomaticallyAfterDays", days.getValue()).put("ScheduleExpression", days.getKey())));
+        }
+    }
+
+    @Test
+    void cancellingARotationThatWasNeverOnReportsItOff() {
+        createSecret("never-on");
+        assertThat(describe("never-on").has("RotationEnabled"), is(false));
+        handler.handle("CancelRotateSecret", MAPPER.createObjectNode().put("SecretId", "never-on"), REGION);
+        assertThat(describe("never-on").get("RotationEnabled").asBoolean(), is(false));
+        assertThat(describe("never-on").has("RotationRules"), is(false));
     }
 
     @Test
