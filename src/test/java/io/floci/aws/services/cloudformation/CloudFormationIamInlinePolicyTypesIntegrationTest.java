@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -115,7 +116,7 @@ class CloudFormationIamInlinePolicyTypesIntegrationTest extends CloudFormationEn
 
     private void assertHolds(String kind, String name, String action) {
         assertThat(iam("Get" + kind + "Policy", kind + "Name", principal, "PolicyName", name).statusCode(200)
-                .extract().asString(), containsString(action));
+                .extract().asString(), IamDocuments.decoded(containsString(action)));
     }
 
     private void assertHoldsNone(String kind, String name) {
