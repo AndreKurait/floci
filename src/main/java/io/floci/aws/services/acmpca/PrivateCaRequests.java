@@ -173,6 +173,11 @@ final class PrivateCaRequests {
         return new AwsException("InvalidTagException", message, 400);
     }
 
+    /** The text of the certificate signing request in {@code request}. */
+    static String csr(JsonNode request) {
+        return blob(request, "Csr", 32_768);
+    }
+
     static String blob(JsonNode request, String field, int maximum) {
         String encoded = text(request, field);
         if (encoded.length() > 4 * ((maximum + 2) / 3)) {

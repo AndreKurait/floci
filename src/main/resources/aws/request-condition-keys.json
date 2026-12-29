@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (installed package)",
+    "botocore": "botocore 1.45.9 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -14,6 +14,9 @@
     ],
     "account:GetRegionOptStatus": [
       "account:TargetRegion"
+    ],
+    "account:PutMpaConfiguration": [
+      "account:MpaApprovalTeamArn"
     ],
     "acm-pca:BatchCreateCertificateAuthorityReplica": [
       "acm-pca:ReplicaRegion"
@@ -496,6 +499,7 @@
     "cloudformation:CreateChangeSet": [
       "cloudformation:ChangeSetName",
       "cloudformation:DisableValidation",
+      "cloudformation:ImportResourceTypes",
       "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:TemplateUrl"
@@ -507,6 +511,9 @@
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
     ],
+    "cloudformation:CreateStackInstances": [
+      "cloudformation:TargetRegion"
+    ],
     "cloudformation:CreateStackSet": [
       "cloudformation:TemplateUrl"
     ],
@@ -515,6 +522,9 @@
     ],
     "cloudformation:DeleteStack": [
       "cloudformation:RoleArn"
+    ],
+    "cloudformation:DeleteStackInstances": [
+      "cloudformation:TargetRegion"
     ],
     "cloudformation:DescribeChangeSet": [
       "cloudformation:ChangeSetName"
@@ -544,7 +554,11 @@
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
     ],
+    "cloudformation:UpdateStackInstances": [
+      "cloudformation:TargetRegion"
+    ],
     "cloudformation:UpdateStackSet": [
+      "cloudformation:TargetRegion",
       "cloudformation:TemplateUrl"
     ],
     "cloudformation:ValidateTemplate": [
@@ -873,6 +887,12 @@
       "connect:InstanceId"
     ],
     "connect:SearchAgentStatuses": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchAnalyticsDashboards": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchAnalyticsWidgets": [
       "connect:InstanceId"
     ],
     "connect:SearchContactEvaluations": [
@@ -2027,8 +2047,23 @@
     "glue:CreateConnection": [
       "glue:ConnectionType"
     ],
+    "glue:CreateJob": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
+    ],
+    "glue:CreateSession": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
+    ],
     "glue:UpdateConnection": [
       "glue:ConnectionType"
+    ],
+    "glue:UpdateJob": [
+      "glue:SecurityGroupIds",
+      "glue:SubnetIds",
+      "glue:VpcIds"
     ],
     "identitystore:UpdateIdentityStore": [
       "identitystore:VpceAccessRequired"
@@ -5301,6 +5336,23 @@
       "transcribe:OutputEncryptionKMSKeyId",
       "transcribe:OutputKey"
     ],
+    "transfer:CreateConnector": [
+      "transfer:RequestSecurityPolicyName"
+    ],
+    "transfer:CreateServer": [
+      "transfer:RequestSecurityPolicyName",
+      "transfer:RequestServerDomain",
+      "transfer:RequestServerEndpointType",
+      "transfer:RequestServerProtocols"
+    ],
+    "transfer:UpdateConnector": [
+      "transfer:RequestSecurityPolicyName"
+    ],
+    "transfer:UpdateServer": [
+      "transfer:RequestSecurityPolicyName",
+      "transfer:RequestServerEndpointType",
+      "transfer:RequestServerProtocols"
+    ],
     "vpc-lattice:CreateListener": [
       "vpc-lattice:Protocol"
     ],
@@ -5368,6 +5420,9 @@
     ]
   },
   "keyTypes": {
+    "account:MpaApprovalTeamArn": [
+      "ARN"
+    ],
     "account:TargetRegion": [
       "String"
     ],
@@ -5716,6 +5771,9 @@
     "cloudformation:DisableValidation": [
       "Bool"
     ],
+    "cloudformation:ImportResourceTypes": [
+      "String"
+    ],
     "cloudformation:ResourceTypes": [
       "ArrayOfString"
     ],
@@ -5724,6 +5782,9 @@
     ],
     "cloudformation:StackPolicyUrl": [
       "String"
+    ],
+    "cloudformation:TargetRegion": [
+      "ArrayOfString"
     ],
     "cloudformation:TemplateUrl": [
       "String"
@@ -6902,6 +6963,15 @@
     "glue:ConnectionType": [
       "String"
     ],
+    "glue:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "glue:SubnetIds": [
+      "ArrayOfString"
+    ],
+    "glue:VpcIds": [
+      "ArrayOfString"
+    ],
     "identitystore:VpceAccessRequired": [
       "Bool"
     ],
@@ -7915,6 +7985,18 @@
     ],
     "transcribe:OutputLocation": [
       "String"
+    ],
+    "transfer:RequestSecurityPolicyName": [
+      "String"
+    ],
+    "transfer:RequestServerDomain": [
+      "String"
+    ],
+    "transfer:RequestServerEndpointType": [
+      "String"
+    ],
+    "transfer:RequestServerProtocols": [
+      "ArrayOfString"
     ],
     "vpc-lattice:AuthType": [
       "String"
@@ -9453,6 +9535,11 @@
         "RegionName"
       ]
     },
+    "account:PutMpaConfiguration": {
+      "account:MpaApprovalTeamArn": [
+        "MpaApprovalTeamArn"
+      ]
+    },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "acm-pca:ReplicaRegion": [
         "Replicas.*.ReplicaRegion"
@@ -10454,6 +10541,9 @@
       "cloudformation:DisableValidation": [
         "DisableValidation"
       ],
+      "cloudformation:ImportResourceTypes": [
+        "ResourcesToImport.member.*.ResourceType"
+      ],
       "cloudformation:ResourceTypes": [
         "ResourceTypes.member.*"
       ],
@@ -10481,6 +10571,11 @@
         "TemplateURL"
       ]
     },
+    "cloudformation:CreateStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ]
+    },
     "cloudformation:CreateStackSet": {
       "cloudformation:TemplateUrl": [
         "TemplateURL"
@@ -10494,6 +10589,11 @@
     "cloudformation:DeleteStack": {
       "cloudformation:RoleArn": [
         "RoleARN"
+      ]
+    },
+    "cloudformation:DeleteStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
       ]
     },
     "cloudformation:DescribeChangeSet": {
@@ -10548,7 +10648,15 @@
         "TemplateURL"
       ]
     },
+    "cloudformation:UpdateStackInstances": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ]
+    },
     "cloudformation:UpdateStackSet": {
+      "cloudformation:TargetRegion": [
+        "Regions.member.*"
+      ],
       "cloudformation:TemplateUrl": [
         "TemplateURL"
       ]
@@ -11325,6 +11433,16 @@
       ]
     },
     "connect:SearchAgentStatuses": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchAnalyticsWidgets": {
       "connect:InstanceId": [
         "InstanceId"
       ]
@@ -18530,6 +18648,41 @@
         "OutputKey"
       ]
     },
+    "transfer:CreateConnector": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ]
+    },
+    "transfer:CreateServer": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ],
+      "transfer:RequestServerDomain": [
+        "Domain"
+      ],
+      "transfer:RequestServerEndpointType": [
+        "EndpointType"
+      ],
+      "transfer:RequestServerProtocols": [
+        "Protocols.*"
+      ]
+    },
+    "transfer:UpdateConnector": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ]
+    },
+    "transfer:UpdateServer": {
+      "transfer:RequestSecurityPolicyName": [
+        "SecurityPolicyName"
+      ],
+      "transfer:RequestServerEndpointType": [
+        "EndpointType"
+      ],
+      "transfer:RequestServerProtocols": [
+        "Protocols.*"
+      ]
+    },
     "vpc-lattice:CreateListener": {
       "vpc-lattice:Protocol": [
         "protocol"
@@ -18666,6 +18819,9 @@
     },
     "account:GetRegionOptStatus": {
       "RegionName": "RegionName"
+    },
+    "account:PutMpaConfiguration": {
+      "MpaApprovalTeamArn": "MpaApprovalTeamArn"
     },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "Replicas.*.ReplicaRegion": "AwsRegion"
@@ -19188,6 +19344,7 @@
       "ChangeSetName": "ChangeSetName",
       "DisableValidation": "DisableValidation",
       "ResourceTypes.member.*": "ResourceType",
+      "ResourcesToImport.member.*.ResourceType": "ResourceType",
       "RoleARN": "RoleARN",
       "TemplateURL": "TemplateURL"
     },
@@ -19198,6 +19355,9 @@
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "Region"
+    },
     "cloudformation:CreateStackSet": {
       "TemplateURL": "TemplateURL"
     },
@@ -19206,6 +19366,9 @@
     },
     "cloudformation:DeleteStack": {
       "RoleARN": "RoleARN"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "Region"
     },
     "cloudformation:DescribeChangeSet": {
       "ChangeSetName": "ChangeSetNameOrId"
@@ -19235,7 +19398,11 @@
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
     },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "Region"
+    },
     "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "Region",
       "TemplateURL": "TemplateURL"
     },
     "cloudformation:ValidateTemplate": {
@@ -19564,6 +19731,12 @@
       "InstanceId": "InstanceId"
     },
     "connect:SearchAgentStatuses": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchAnalyticsWidgets": {
       "InstanceId": "InstanceId"
     },
     "connect:SearchContactEvaluations": {
@@ -23085,6 +23258,23 @@
       "OutputEncryptionKMSKeyId": "KMSKeyId",
       "OutputKey": "OutputKey"
     },
+    "transfer:CreateConnector": {
+      "SecurityPolicyName": "ConnectorSecurityPolicyName"
+    },
+    "transfer:CreateServer": {
+      "Domain": "Domain",
+      "EndpointType": "EndpointType",
+      "Protocols.*": "Protocol",
+      "SecurityPolicyName": "SecurityPolicyName"
+    },
+    "transfer:UpdateConnector": {
+      "SecurityPolicyName": "ConnectorSecurityPolicyName"
+    },
+    "transfer:UpdateServer": {
+      "EndpointType": "EndpointType",
+      "Protocols.*": "Protocol",
+      "SecurityPolicyName": "SecurityPolicyName"
+    },
     "vpc-lattice:CreateListener": {
       "protocol": "ListenerProtocol"
     },
@@ -23160,6 +23350,9 @@
     },
     "account:GetRegionOptStatus": {
       "RegionName": "string"
+    },
+    "account:PutMpaConfiguration": {
+      "MpaApprovalTeamArn": "string"
     },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "Replicas.*.ReplicaRegion": "string"
@@ -23682,6 +23875,7 @@
       "ChangeSetName": "string",
       "DisableValidation": "boolean",
       "ResourceTypes.member.*": "string",
+      "ResourcesToImport.member.*.ResourceType": "string",
       "RoleARN": "string",
       "TemplateURL": "string"
     },
@@ -23692,6 +23886,9 @@
       "StackPolicyURL": "string",
       "TemplateURL": "string"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "string"
+    },
     "cloudformation:CreateStackSet": {
       "TemplateURL": "string"
     },
@@ -23700,6 +23897,9 @@
     },
     "cloudformation:DeleteStack": {
       "RoleARN": "string"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "string"
     },
     "cloudformation:DescribeChangeSet": {
       "ChangeSetName": "string"
@@ -23729,7 +23929,11 @@
       "StackPolicyURL": "string",
       "TemplateURL": "string"
     },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "string"
+    },
     "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "string",
       "TemplateURL": "string"
     },
     "cloudformation:ValidateTemplate": {
@@ -24058,6 +24262,12 @@
       "InstanceId": "string"
     },
     "connect:SearchAgentStatuses": {
+      "InstanceId": "string"
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "InstanceId": "string"
+    },
+    "connect:SearchAnalyticsWidgets": {
       "InstanceId": "string"
     },
     "connect:SearchContactEvaluations": {
@@ -27579,6 +27789,23 @@
       "OutputEncryptionKMSKeyId": "string",
       "OutputKey": "string"
     },
+    "transfer:CreateConnector": {
+      "SecurityPolicyName": "string"
+    },
+    "transfer:CreateServer": {
+      "Domain": "string",
+      "EndpointType": "string",
+      "Protocols.*": "string",
+      "SecurityPolicyName": "string"
+    },
+    "transfer:UpdateConnector": {
+      "SecurityPolicyName": "string"
+    },
+    "transfer:UpdateServer": {
+      "EndpointType": "string",
+      "Protocols.*": "string",
+      "SecurityPolicyName": "string"
+    },
     "vpc-lattice:CreateListener": {
       "protocol": "string"
     },
@@ -27755,13 +27982,26 @@
       "^X-Amzn-Bedrock-Service-Tier": "serviceTier"
     },
     "cloudformation:CreateChangeSet": {
-      "ResourceTypes.member.*": "ResourceTypes.*"
+      "ResourceTypes.member.*": "ResourceTypes.*",
+      "ResourcesToImport.member.*.ResourceType": "ResourcesToImport.*.ResourceType"
     },
     "cloudformation:CreateStack": {
       "ResourceTypes.member.*": "ResourceTypes.*"
     },
+    "cloudformation:CreateStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
+    "cloudformation:DeleteStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
     "cloudformation:UpdateStack": {
       "ResourceTypes.member.*": "ResourceTypes.*"
+    },
+    "cloudformation:UpdateStackInstances": {
+      "Regions.member.*": "Regions.*"
+    },
+    "cloudformation:UpdateStackSet": {
+      "Regions.member.*": "Regions.*"
     },
     "connect:DisassociatePhoneNumberContactFlow": {
       "?instanceId": "InstanceId"
@@ -28276,6 +28516,7 @@
     "account:DisableRegion": "rest-json",
     "account:EnableRegion": "rest-json",
     "account:GetRegionOptStatus": "rest-json",
+    "account:PutMpaConfiguration": "rest-json",
     "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
@@ -28390,9 +28631,11 @@
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
+    "cloudformation:CreateStackInstances": "query",
     "cloudformation:CreateStackSet": "query",
     "cloudformation:DeleteChangeSet": "query",
     "cloudformation:DeleteStack": "query",
+    "cloudformation:DeleteStackInstances": "query",
     "cloudformation:DescribeChangeSet": "query",
     "cloudformation:DescribeChangeSetHooks": "query",
     "cloudformation:EstimateTemplateCost": "query",
@@ -28401,6 +28644,7 @@
     "cloudformation:RollbackStack": "query",
     "cloudformation:SetStackPolicy": "query",
     "cloudformation:UpdateStack": "query",
+    "cloudformation:UpdateStackInstances": "query",
     "cloudformation:UpdateStackSet": "query",
     "cloudformation:ValidateTemplate": "query",
     "cloudwatch:CreateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
@@ -28454,6 +28698,8 @@
     "connect:PauseContact": "rest-json",
     "connect:ResumeContact": "rest-json",
     "connect:SearchAgentStatuses": "rest-json",
+    "connect:SearchAnalyticsDashboards": "rest-json",
+    "connect:SearchAnalyticsWidgets": "rest-json",
     "connect:SearchContactEvaluations": "rest-json",
     "connect:SearchContactFlowModules": "rest-json",
     "connect:SearchContactFlows": "rest-json",
@@ -29206,6 +29452,10 @@
     "transcribe:StartMedicalScribeJob": "smithy-rpc-v2-cbor",
     "transcribe:StartMedicalTranscriptionJob": "smithy-rpc-v2-cbor",
     "transcribe:StartTranscriptionJob": "smithy-rpc-v2-cbor",
+    "transfer:CreateConnector": "json",
+    "transfer:CreateServer": "json",
+    "transfer:UpdateConnector": "json",
+    "transfer:UpdateServer": "json",
     "vpc-lattice:CreateListener": "rest-json",
     "vpc-lattice:CreateService": "rest-json",
     "vpc-lattice:CreateServiceNetwork": "rest-json",
@@ -31193,6 +31443,68 @@
         "subnets": "VpcConfig.SubnetIds",
         "absent": "VpcConfig",
         "stored": true
+      }
+    }
+  },
+  "namedRecordKeys": {
+    "glue:CreateJob": {
+      "glue:SecurityGroupIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
+      }
+    },
+    "glue:CreateSession": {
+      "glue:SecurityGroupIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
+      }
+    },
+    "glue:UpdateJob": {
+      "glue:SecurityGroupIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "glue:SubnetIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "glue:VpcIds": {
+        "names": "JobUpdate.Connections.Connections.*",
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
       }
     }
   },

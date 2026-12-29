@@ -37,13 +37,11 @@ public class CloudWatchLogsMetricsPublisher implements Resettable, AccountPurgea
 
     static final String NAMESPACE = "AWS/Logs";
     static final String EVENTS = "IncomingLogEvents";
-    static final String BYTES = "IncomingBytes";
-
     /**
-     * What CloudWatch Logs adds to the UTF-8 length of each event in the size of a PutLogEvents batch. Its page on
-     * metrics gives no formula: IncomingBytes is "the volume of log events in uncompressed bytes".
+     * AWS's page on the metrics has it as "the volume of log events in uncompressed bytes". That is taken as the
+     * messages alone: the page doesn't name the 26 bytes for each event that count in the size of a PutLogEvents batch.
      */
-    static final int BYTES_PER_EVENT = 26;
+    static final String BYTES = "IncomingBytes";
 
     private final RegionResolver regionResolver;
     private final boolean enabled;
@@ -133,7 +131,7 @@ public class CloudWatchLogsMetricsPublisher implements Resettable, AccountPurgea
         for (LogEvent event : ingested.events()) {
             // A data protection policy masks what is shown, not what was sent.
             String sent = event.getUnmaskedMessage() != null ? event.getUnmaskedMessage() : event.getMessage();
-            bytes += sent.getBytes(StandardCharsets.UTF_8).length + BYTES_PER_EVENT;
+            bytes += sent.getBytes(StandardCharsets.UTF_8).length;
         }
         Taken batch = new Taken(ingested.events().size(), bytes);
         synchronized (this) {

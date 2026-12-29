@@ -188,7 +188,8 @@ Vectors requires: one of another partition or Region is refused with a `Validati
 ("Unexpected value for ARN partition component" or "Unexpected value for ARN region
 component"), and one of another account with an `AccessDeniedException`.
 
-Encryption settings are stored and returned; Floci does not perform KMS encryption.
+Encryption settings are stored and returned, and the KMS key they name is checked ([KMS keys](#kms-keys)); Floci does
+not encrypt the vectors it stores.
 `CreateVectorBucket` and `CreateIndex` check `encryptionConfiguration` before anything else, against the
 constraints in `src/main/resources/aws/s3vectors-request-shapes.json` (generated from botocore's S3 Vectors model
 by `tools/aws/regen_s3vectors_shapes.py`): `sseType` is `AES256` or `aws:kms`, and `kmsKeyArn` is the ARN of a
@@ -196,10 +197,9 @@ KMS key, so a key ID, an alias name or an alias ARN is refused. A violation is a
 S3 Vectors words a name of the wrong length, "1 validation error detected. Value at
 '/encryptionConfiguration/kmsKeyArn' failed to satisfy constraint: Member must satisfy regular expression
 pattern: ...", with a `fieldList` of the member's `path` and `message`. A `kmsKeyArn` then goes only with
-`sseType` `aws:kms`, which the API reference allows it "if and only if", and a vector bucket's `aws:kms` needs
-one, the CloudFormation reference requiring a bucket's key "if and only if SseType is set to aws:kms"; an index's
-`aws:kms` without a key is kept, as no reference requires one there. Those two are refused with a
-`ValidationException` whose wording is Floci's, the references giving none. The CloudFormation `AWS::S3Vectors`
+`sseType` `aws:kms`, which the API reference allows it "if and only if", and `aws:kms` needs one, "kmsKeyArn must be
+specified when sseType is set to aws:kms", as S3 Vectors answers a `CreateIndex` without it. Both are refused with a
+`ValidationException`, the first in Floci's words, the references giving none. The CloudFormation `AWS::S3Vectors`
 resources apply the same rules.
 `TagResource`, `UntagResource`, and `ListTagsForResource` work with vector bucket
 and index ARNs. Tagging merges keys and replaces the values of existing keys;
@@ -209,6 +209,37 @@ leave its tags unchanged. A legacy resource above the limit can still be listed 
 untagged until it is within the limit. Tag operations apply the ARN scope checks above
 and reject malformed JSON, including trailing content, before changing tags.
 Tag changes use the configured storage backend and survive restarts in persistent storage modes.
+
+### KMS keys {#kms-keys}
+
+A vector bucket or an index that names a `kmsKeyArn` needs an enabled symmetric encryption key of its Region, whether or
+not IAM is enforced. `CreateVectorBucket` and `CreateIndex` refuse any other with an `AccessDeniedException` that gives
+AWS KMS's reason. An index that names no key is encrypted with its bucket's. While that is disabled or pending deletion,
+`CreateIndex` answers "Insufficient access to perform asynchronous indexing. ..." and an operation on the vectors of an
+index under it `KmsDisabledException` or `KmsInvalidStateException`; `ListVectors`, whose model has neither error,
+answers `AccessDeniedException` with the same reason. An index stored earlier under a key AWS KMS does not hold keeps
+answering without enforcement.
+
+With IAM enforcement on, the permissions the S3 user guide lists under
+[Required KMS permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-data-encryption.html) are
+checked:
+
+| Request | On | Permissions |
+|---|---|---|
+| `CreateVectorBucket` | The key it names | The caller's `kms:GenerateDataKey` |
+| `CreateIndex` | The key it names | The caller's `kms:GenerateDataKey` and `kms:Decrypt` |
+| `CreateIndex` | The key of the index, its own or the bucket's | `kms:Decrypt` for `indexing.s3vectors.amazonaws.com` in the key's policy |
+| `PutVectors`, `GetVectors`, `ListVectors`, `QueryVectors`, `DeleteVectors` | The key of the index | The caller's `kms:Decrypt` |
+
+The guide names `kms:GenerateDataKey` for a vector bucket alone. What an index needs is what AWS's own create handler of
+`AWS::S3Vectors::Index` requires. An index that takes its bucket's key asks nothing of the caller for it, since AWS
+answers such a request with what its service principal lacks. The caller's requests carry `kms:ViaService`
+`s3vectors.<region>.amazonaws.com` and the service principal's the ARN of the index as `aws:SourceArn`. Both have
+`aws:s3vectors:arn` and `aws:s3vectors:resource-id` as `kms:EncryptionContextKeys`, as in the guide's example key
+policy. The guide does not say what the two hold, so a policy that limits a value, by `kms:EncryptionContext:<key>`,
+allows nothing here. It asks to grant the service principal the key of a vector bucket too, but not that
+`CreateVectorBucket` fails without, so Floci checks that when an index is made.
+A stack's vector buckets and indexes are checked as its service role, or as the caller of the operation without one.
 
 ## CloudFormation
 

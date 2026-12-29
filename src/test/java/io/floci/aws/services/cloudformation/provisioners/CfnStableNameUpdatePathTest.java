@@ -10,6 +10,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.pipes.PipesService;
@@ -83,7 +84,7 @@ class CfnStableNameUpdatePathTest {
     void firehoseUpdateReconcilesTheExistingStreamInsteadOfRecreatingIt() {
         FirehoseService firehose = mock(FirehoseService.class);
         when(firehose.createDeliveryStream(anyString(), anyString(), any(), nullable(RedshiftDestination.class), any(),
-                any(), any()))
+                any(), any(), nullable(DeliveryStreamEncryptionConfiguration.class)))
                 .thenReturn("arn:aws:firehose:us-east-1:000000000000:deliverystream/created");
         FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose);
 
@@ -130,7 +131,7 @@ class CfnStableNameUpdatePathTest {
         // now-stable name is what raises ResourceInUseException.
         verify(firehose, times(1)).createDeliveryStream(eq("us-east-1"), eq(generatedName), any(),
                 nullable(RedshiftDestination.class), any(),
-                any(), any());
+                any(), any(), nullable(DeliveryStreamEncryptionConfiguration.class));
     }
 
     @Test

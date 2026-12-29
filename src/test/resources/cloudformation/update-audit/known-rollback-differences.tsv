@@ -34,7 +34,6 @@ LambdaMicrovmImage	both	lambda-microvm-images.versions	the update and its rollba
 LambdaNetworkConnector	both	lambda-network-connectors.latestVersion	the update and its rollback each make a new version
 LambdaNetworkConnector	both	lambda-network-connectors.stateReason	the update and its rollback each make a new version
 LambdaNetworkConnector	both	lambda-network-connectors.versions	the update and its rollback each make a new version
-OrganizationsPolicy	ab	organizations-policies.description	taken away by an empty one, as an update does
 ParameterTier	ab	ssm-parameters.Policies	CloudFormation puts the previous properties, and policies stay until others or empty ones are put, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
 ParameterTier	ab	ssm-parameters.Tier	an advanced parameter cannot become a standard one again, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
 PrometheusWorkspace	both	aps-workspace-configurations.outOfOrderTimeWindowInSeconds	written out as the default a resource has that never named it

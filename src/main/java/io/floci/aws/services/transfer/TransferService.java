@@ -9,6 +9,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -45,6 +46,12 @@ public class TransferService {
     private static final int MAX_USER_POLICY_LENGTH = 2048;
     private static final int MAX_SECONDARY_GIDS = 16;
     private static final long MAX_POSIX_ID = 4294967295L;
+    /**
+     * "TransferSecurityPolicy-2024-01 is the default security policy attached to your server when creating a server
+     * using the console, API, or CLI"
+     * (https://docs.aws.amazon.com/transfer/latest/userguide/security-policies.html).
+     */
+    private static final String DEFAULT_SECURITY_POLICY = "TransferSecurityPolicy-2024-01";
 
     private final AccountAwareStorageBackend<Server> serverStore;
     private final AccountAwareStorageBackend<User> userStore;
@@ -134,6 +141,7 @@ public class TransferService {
                                String securityPolicyName,
                                Map<String, String> tags,
                                ServerSettings settings) {
+        ServerSettings.requireServed(domain, protocols, endpointType);
         String serverId = generateServerId();
         region = currentRegion();
         String arn = regionResolver.buildArn("transfer", region, TransferResourceType.SERVER.prefix() + serverId);
@@ -149,7 +157,7 @@ public class TransferService {
         server.setIdentityProviderType(identityProviderType != null ? identityProviderType : "SERVICE_MANAGED");
         server.setIdentityProviderDetails(identityProviderDetails);
         server.setLoggingRole(loggingRole);
-        server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : "TransferSecurityPolicy-2020-06");
+        server.setSecurityPolicyName(securityPolicyName != null ? securityPolicyName : DEFAULT_SECURITY_POLICY);
         server.setSettings(settings);
         server.setHostKeyFingerprint("SHA256:AAAAflociemulatedkey" + serverId.substring(2, 10));
         server.setTags(tags != null ? tags : new HashMap<>());
@@ -245,6 +253,7 @@ public class TransferService {
                                String loggingRole,
                                String securityPolicyName,
                                ServerSettings settings) {
+        ServerSettings.requireServed(null, protocols, endpointType);
         Server server = getServer(serverId);
         if (settings != null) {
             server.setSettings(server.getSettings().mergedWith(settings));
@@ -812,8 +821,8 @@ public class TransferService {
     private Optional<Server> findServer(String serverId) {
         String accountId = currentAccount();
         String region = currentRegion();
-        return serverStore.getForAccountMigratingLegacyKeys(accountId, scopedKey(region, serverId),
-                List.of(serverId), server -> owns(server, accountId, region));
+        return OldNameKeys.find(serverStore, accountId, scopedKey(region, serverId), serverId,
+                Server::getServerId, server -> owns(server, accountId, region), true);
     }
 
     private Optional<User> findUser(String serverId, String userName) {

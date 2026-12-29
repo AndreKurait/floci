@@ -73,17 +73,22 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
-  be deleted. An upload can have 10,000 files of 100 MB each. A `GitSource` is refused.
+  be deleted. An upload can have 10,000 files of 100 MB each.
+- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container
+  without signing in, so it must be public. A push starts no deployment, and a request without a `SourceConfig` is
+  refused, since AWS does not document what it deploys.
 - The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
   `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
   `node:24` container for up to an hour, and the files of `output_directory` are deployed.
-  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash.
+  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash, and Git for a repository.
 - A build has the environment's variables with the scope `BUILD` or `ALL`. Its log is written when it ends, to the
   stream of the deployment's ID in the log group `/aws/amplifygen3/<app>/build`.
 - An output with a `deployment-manifest.json`, as the adapters of AWS write it, is an app with a server. One that
   cannot be applied fails the deployment with the reason, and so does a server of more than 512 MB.
-- The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
-  end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
+- The uploads to one environment are deployed one at a time, and so are the deployments of each branch.
+  Of those that wait only the newest runs, and the older ones end as `CANCELLED`. The last 50 that succeeded are kept,
+  and older ones become `EXPIRED`.
+- A build that ends after a newer deployment has succeeded gets no traffic.
 - An environment gets its alias with its first deployment that succeeds: `preview`, `production` or `env-<name>`. With
   `AUTO_ROUTE_TO_LATEST` the alias follows the latest one, and with `MANUAL` it stays on the first until
   `UpdateAliasRouting`.
@@ -125,7 +130,15 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
   manifest allows, the visitor is redirected to it. Floci caches no page.
 - The sample of visits that `SamplingRate` sets goes to the environment's log group as JSON lines, with the fields AWS
   documents. Those only a CDN has a value for, such as `edge_location`, are left out. The stream is the day of the
-  visit, which is Floci's own choice. Delivery to S3 is stored as a setting and writes nothing.
+  visit, which is Floci's own choice.
+- The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
+  files of the same lines, one for each hour of visits:
+  `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
+  document the names of the files, so they are Floci's own. With IAM enforcement on, each file is written only where the
+  bucket's policy lets `delivery.logs.amazonaws.com` `s3:PutObject` with the `bucket-owner-full-control` ACL, for
+  `aws:SourceAccount` the environment's account and `aws:SourceArn` `arn:aws:logs:<region>:<account>:delivery-source:*`,
+  and where the policy of the KMS key the bucket encrypts with lets it use the key. A file that is refused is dropped
+  with a warning in Floci's log.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 

@@ -65,6 +65,8 @@ the caller's account and the Region of the request. AWS also reads another accou
   refused.
 - `DownloadUri` works for 15 minutes. It returns the file as it was given, or a table made from `Phrases`.
 - An account can have 100 of each kind in a Region.
+- A vocabulary that an older Floci stored under a name AWS refuses, such as one with a space, can be read and deleted,
+  but not updated.
 - With IAM enforcement on, the file is read with the permissions of the request's signer, or of the role in
   `DataAccessRoleArn`, which has to trust `transcribe.amazonaws.com`. They need `s3:GetObject` on the object, and
   `kms:Decrypt` on its key when it is encrypted with one. Without them the request fails with `BadRequestException`, as

@@ -118,6 +118,10 @@ it. Two readings say which, and where:
   - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
     `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
     the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
+  - `glue`: a request that defines a job or a session is checked with the VPC, the subnets and the security groups of
+    the connections it names as `glue:VpcIds`, `glue:SubnetIds` and `glue:SecurityGroupIds`: the guide says a job's VPC
+    setting is "inferred from the job "connections" field", so they are read from the stored connections
+    (`namedRecordKeys`).
   - `batch`: a RegisterJobDefinition request is checked with the image, the user and the privileges of each container it
     defines, in `containerProperties`, a node range or a task, as `batch:Image`, `batch:User` and `batch:Privileged`,
     with its log driver and awslogs options as `batch:LogDriver` and `batch:AWSLogsGroup` and the like, and with those
@@ -190,6 +194,13 @@ it. Two readings say which, and where:
   read from the one `AVAILABLE_KEY_MEMBERS` gives it (`apigateway:Request/ApiName`, CreateRestApi's `name`), and a v1
   update from the value its patch operations leave at that member's path (`patchOperations[path=/name].value`).
 
+- `transfer`: a CreateServer or UpdateServer request is checked with its `SecurityPolicyName`, `EndpointType` and
+  `Protocols` as `transfer:RequestSecurityPolicyName`, `transfer:RequestServerEndpointType` and
+  `transfer:RequestServerProtocols`, and a CreateServer one with its `Domain` as `transfer:RequestServerDomain`, each
+  "passed in the request": a member left out gives its key no value.
+- `cloudformation`: a CreateStackInstances, UpdateStackInstances, DeleteStackInstances or UpdateStackSet request is
+  checked with its `Regions` as `cloudformation:TargetRegion`, and a CreateChangeSet one with the `ResourceType` of each
+  of its `ResourcesToImport` as `cloudformation:ImportResourceTypes`.
 - `ssm`: the four resource data sync operations read `ssm:SyncType` from `SyncType`.
 
 The table comes from two sources:
@@ -255,6 +266,9 @@ its request alone (`associated_reading`).
 `recordKeys` gives, for each action on what a vendored page's key describes whose request sets no value for it, or whose
 resource a vendored table says the key describes before the call, the ARN format of the resource the action is checked
 on and the member of its record holding the key's value (`record_keys`, `held_keys`).
+`namedRecordKeys` gives, for each action whose request names resources that hold a key's value, the member naming them
+(`names`), their type and the member of their record that is read, and whether the key holds the VPC of the subnet
+there (`vpc`): `glue:SubnetIds`, the `SubnetId` of each connection a CreateJob names (`named_record_keys`).
 `sourceMembers` gives, for each action on what is made from another resource, the keys read from a member botocore
 documents as taken from that source where the request leaves it out ("Default: The same as source"), with the member and
 those naming the source (`source_members`): RDS's restores and its read replica.
@@ -316,6 +330,7 @@ import fetch_eks_conditions
 import fetch_elasticache_conditions
 import fetch_emr_containers_conditions
 import fetch_eventbridge_conditions
+import fetch_glue_connection_conditions
 import fetch_kms_attestation
 import fetch_kms_conditions
 import fetch_lambda_conditions
@@ -324,8 +339,9 @@ import fetch_lambda_permissions
 import fetch_lambda_vpc_conditions
 import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
+import fetch_named_member_conditions
 import fetch_payment_cryptography_conditions
-import fetch_ram_conditions
+import fetch_ram_request_conditions
 import fetch_rds_conditions
 import fetch_route53_conditions
 import fetch_s3_conditions
@@ -457,7 +473,7 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # request includes the allowExternalPrincipals parameter and whether its argument matches", and
 # `ram:RequestedPrincipals`, `ram:RequestedResourceArns` and `ram:RequestedPermissionArns` as the principals, resources
 # and permissions "in the request", and the API reference gives the operations that take the parameter;
-# tools/aws/fetch_ram_conditions.py vendors them and `vendored_service` reads them. And granted for
+# tools/aws/fetch_ram_request_conditions.py vendors them and `vendored_service` reads them. And granted for
 # ECS: the Service Authorization Reference's table of the keys ECS defines gives `ecs:namespace` as "the ARN of AWS
 # Cloud Map namespace", its list of services gives "AWS Cloud Map (servicediscovery)", and that service's table of
 # resource types gives `namespace` its ARN; the same table names `enableECSManagedTags` in the row of
@@ -620,8 +636,12 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
-    "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-condition-keys.json",
-             "fetcher": fetch_ram_conditions}],
+    "glue": [{"model": "glue", "source": fetch_glue_connection_conditions.OUTPUT,
+              "fetcher": fetch_glue_connection_conditions}],
+    **{fetcher.namespace: [{"model": fetcher.model, "source": fetcher.OUTPUT, "fetcher": fetcher}]
+       for fetcher in fetch_named_member_conditions.FETCHERS},
+    "ram": [{"model": "ram", "source": REPO_ROOT / "tools/aws/sources/ram-request-condition-keys.json",
+             "fetcher": fetch_ram_request_conditions}],
     "states": [{"model": "stepfunctions",
                 "source": REPO_ROOT / "tools/aws/sources/stepfunctions-version-permissions.json",
                 "fetcher": fetch_stepfunctions_version_permissions}],
@@ -829,6 +849,7 @@ def vendored_service(namespace: str) -> dict:
     recorded: dict[str, dict] = {}
     cases: dict[str, dict[str, list[dict]]] = {}
     vpc_of: dict[str, dict] = {}
+    named_records: dict[str, dict] = {}
     stored_members: dict[str, dict] = {}
     of: dict[str, str] = {}
     flags: dict[str, frozenset[str]] = {}
@@ -849,7 +870,8 @@ def vendored_service(namespace: str) -> dict:
                            "qualifiers": qualifiers, "present": present, "operationValues": operation_values,
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
                            "described": described, "clients": clients, "byClient": by_client,
-                           "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
+                           "vpcOf": vpc_of, "namedRecords": named_records, "storedMembers": stored_members,
+                           "of": of, "flags": flags,
                             "cases": cases, "recorded": recorded},
                           granted["model"])
     for key, pages in sorted(given_by.items()):
@@ -863,8 +885,8 @@ def vendored_service(namespace: str) -> dict:
             "present": present, "operationValues": operation_values, "forms": forms, "headers": headers,
             "apiValues": api_values, "associated": associated, "described": described,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
-            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags,
-            "cases": cases, "recorded": recorded}
+            "vpcOf": vpc_of, "namedRecords": named_records, "storedMembers": stored_members, "of": of,
+            "flags": flags, "cases": cases, "recorded": recorded}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -967,6 +989,10 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                                                "stored": frozenset(entry["vpcOf"]["stored"])}
             operations[entry["key"]] = frozenset(entry["operations"])
             continue
+        if "namedRecord" in entry:
+            # A key the page gives as what the resources each operation's request names are configured with.
+            readings["namedRecords"][entry["key"]] = entry["namedRecord"]
+            continue
         if "present" in entry:
             readings["present"][entry["key"]] = {"member": entry["present"],
                                                  "operations": frozenset(entry["operations"])}
@@ -1051,8 +1077,8 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
-              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}, "flags": {},
-              "cases": {}, "recorded": {}}
+              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "namedRecords": {},
+              "storedMembers": {}, "of": {}, "flags": {}, "cases": {}, "recorded": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -1073,7 +1099,7 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     service = SERVICES.get(namespace, NO_SERVICE)
     if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}) \
             or key in service.get("since", {}) or key in service.get("present", {}) \
-            or key in service.get("associated", {}):
+            or key in service.get("associated", {}) or key in service.get("namedRecords", {}):
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
@@ -1228,6 +1254,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for held in ("since", "present") for key, given in service[held].items()
                  if key in own and action["Name"] in given["operations"]}
+        keys |= {key for key, given in service["namedRecords"].items()
+                 if key in own and action["Name"] in given["names"]}
         # A page may give a value on each operation on a resource whose row lists the key (`rds:Vpc`, a DB instance's).
         keys |= {key for key, valued in service["operationValues"].items()
                  if key in _condition_keys(namespace, action, resource_keys) and action["Name"] in valued}
@@ -2677,6 +2705,16 @@ def validate(document: dict) -> list[str]:
                     or operation in ("Create", "Update") and arn_resources.get(action) != named:
                 problems.append(f"{action} does not give lambda:FunctionArn the ARN of the function its request names, "
                                 f"where it names one, and of the one its stored mapping has")
+    named = document.get("namedRecordKeys", {})
+    if not isinstance(named, dict) or any(
+            key not in actions.get(action, []) or set(read) != {"names", "type", "member", "vpc"}
+            or not read["names"].endswith(".*") for action, keys in named.items() for key, read in keys.items()):
+        problems.append("namedRecordKeys is not the member naming the resources, their type and the member of their "
+                        "record holding each key that an action takes")
+    elif any(set(named.get(f"glue:{operation}", {})) != {"glue:SecurityGroupIds", "glue:SubnetIds", "glue:VpcIds"}
+             for operation in ("CreateJob", "UpdateJob")):
+        problems.append("glue:CreateJob and UpdateJob do not give glue:VpcIds, glue:SubnetIds and "
+                        "glue:SecurityGroupIds what the connections they name are configured with")
     recorded = document.get("recordKeys", {})
     if not isinstance(recorded, dict) or any(
             not isinstance(keys, dict) or not keys or any(
@@ -3646,6 +3684,37 @@ def vpc_of_members(actions: dict[str, list[str]], data: Path) -> dict[str, dict[
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
+def named_record_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict[str, dict]]:
+    """For each action, the keys a vendored page gives as what the resources its request names are configured with
+    (`namedRecord`): the path of each of their names in the request, a list of strings in its JSON body, their type,
+    which the request resources table must give an ARN format, the member of their record, and `vpc` where the key holds
+    the VPC of the subnet there."""
+    found: dict[str, dict[str, dict]] = {}
+    formats = _request_resources()["arnFormats"]
+    for action, keys in actions.items():
+        namespace, operation = action.split(":", 1)
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key in keys:
+            given = service["namedRecords"].get(key)
+            if given is None:
+                continue
+            model = _model(data, service["models"][key])
+            names = given["names"][operation]
+            shapes = model["shapes"]
+            shape = shapes[model["operations"][operation]["input"]["shape"]]
+            for step in names.split("."):
+                shape = shapes.get(shape.get("members", {}).get(step, {}).get("shape"), {})
+            if shape.get("type") != "list" or shapes[shape["member"]["shape"]].get("type") != "string" \
+                    or model["metadata"]["protocol"] != "json":
+                raise ValueError(f"{action} takes {key} from what its {names} names, which is no list of strings in "
+                                 f"its JSON body")
+            if given["type"] not in formats.get(namespace, {}):
+                raise ValueError(f"{action} takes {key} from a {given['type']}, which has no ARN format")
+            found.setdefault(action, {})[key] = {"names": f"{names}.*", "type": given["type"],
+                                                 "member": given["member"], "vpc": given["vpc"]}
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
 def held_keys(namespace: str, data: Path) -> dict[str, dict[str, list[dict]]]:
     """For each action the operations of a vendored table's `Resource/` rows are authorized as (UpdateStage,
     `apigateway:PATCH`), each key on what the resource has before the call ("Filters access by access log destination of
@@ -3900,8 +3969,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
     `memberDefaults`, `defaultExceptions`, `memberValues`, `memberCases`, `apiValues`, `memberNames`, `namePrefixes`,
-    `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `storedMembers`, `elapsedKeys`,
-    `uploadKeys` and `sourceMembers` sections botocore and the vendored pages give, and botocore's provenance.
+    `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `namedRecordKeys`,
+    `storedMembers`, `elapsedKeys`, `uploadKeys` and `sourceMembers` sections botocore and the vendored pages give, and
+    botocore's provenance.
     `memberApis` gives the APIs a member is read for where
     another API serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its
     protocol and API version.
@@ -3917,7 +3987,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     the operation's parts are checked on the same resource, `presentMembers` the keys holding whether the request has a
     member (`present_members`), `associatedKeys` the keys holding the ARN of what a resource is associated with and
     where, beside a member of the request, each action has it (`associated_reading`), `recordKeys` the keys holding what
-    the resource an action is on has (`record_keys`), `storedMembers` the resource whose stored member each key holds,
+    the resource an action is on has (`record_keys`), `namedRecordKeys` the keys holding what the resources its request
+    names have (`named_record_keys`), `storedMembers` the resource whose stored member each key holds,
     with that member, `elapsedKeys` the keys holding the time since a date of the
     resource's record (`elapsed_keys`), `uploadKeys` the keys a part or a completion takes from what its upload recorded
     (`upload_keys`), and `sourceMembers` the keys a restore or a read replica takes from its source where its request
@@ -4175,6 +4246,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                                                                                  NO_SERVICE)["same"])))},
             "presentMembers": present_members(actions, data),
             "vpcOf": vpc_of_members(actions, data),
+            "namedRecordKeys": named_record_keys(actions, data),
             "associatedKeys": {action: dict(sorted(keys.items())) for action, keys in sorted(associated.items())},
             "recordKeys": dict(sorted({**record_keys(actions, data),
                                        **{action: keys for namespace in available_sources()

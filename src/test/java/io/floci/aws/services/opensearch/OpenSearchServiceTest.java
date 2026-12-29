@@ -939,6 +939,25 @@ class OpenSearchServiceTest {
         assertThrows(AwsException.class, () -> service.describeDomain("legacy-record", EU_WEST_1));
     }
 
+    // Catches: a name taken as the key of another domain, which is then moved from under its own name.
+    @Test
+    void aNameThatReadsAsTheKeyOfAnotherDomainNamesNone() {
+        for (String name : List.of("orders", "a::b")) {
+            Domain domain = new Domain();
+            domain.setDomainName(name);
+            domain.setAccountId(ACCOUNT);
+            domain.setArn(AwsArnUtils.Arn.of("es", US_EAST_1, ACCOUNT, "domain/" + name).toString());
+            domainStore.putForAccount(ACCOUNT, "orders".equals(name) ? US_EAST_1 + "::orders" : name, domain);
+        }
+
+        assertThrows(AwsException.class, () -> service.describeDomain(US_EAST_1 + "::orders", US_EAST_1));
+        assertThrows(AwsException.class,
+                () -> service.describeDomain(ACCOUNT + "/" + US_EAST_1 + "::orders", US_EAST_1));
+
+        assertEquals("orders", service.describeDomain("orders", US_EAST_1).getDomainName());
+        assertEquals("a::b", service.describeDomain("a::b", US_EAST_1).getDomainName());
+    }
+
     /**
      * A pre-scoping record whose ARN names another region is invisible from, and does not
      * collide with, a same-named create in this region.

@@ -8,7 +8,9 @@ import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedC
 import io.floci.aws.services.firehose.FirehoseDestinations;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.S3DestinationValidator;
+import io.floci.aws.services.firehose.StreamEncryption;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
@@ -212,17 +214,13 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
                          HttpEndpointDestination http, KinesisStreamSource source,
                          List<DeliveryStreamDescription.Tag> tags, JsonNode props, ProvisionContext ctx) {
         String type = blankToNull(ctx.resolveOptional(props, "DeliveryStreamType"));
-        String arn = http != null
-                ? firehoseService.createHttpEndpointDeliveryStream(ctx.region(), name, http, tags, type, source)
-                : firehoseService.createDeliveryStream(ctx.region(), name, s3, redshift, tags, type, source);
-        try {
-            reconcileEncryption(name, props, ctx);
-        } catch (RuntimeException refused) {
-            // CreateDeliveryStream takes the encryption on AWS, so a refused one creates no stream.
-            firehoseService.deleteDeliveryStream(name);
-            throw refused;
-        }
-        return arn;
+        DeliveryStreamEncryptionConfiguration encryption =
+                StreamEncryption.requested(resolved(props, ENCRYPTION, ctx)).orElse(null);
+        return http != null
+                ? firehoseService.createHttpEndpointDeliveryStream(ctx.region(), name, http, tags, type, source,
+                        encryption)
+                : firehoseService.createDeliveryStream(ctx.region(), name, s3, redshift, tags, type, source,
+                        encryption);
     }
 
     /** A template that declares no destination Floci has leaves the stored one alone. */
@@ -245,13 +243,10 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
      * schema's update handler declares StopDeliveryStreamEncryption.
      */
     private void reconcileEncryption(String name, JsonNode props, ProvisionContext ctx) {
-        JsonNode input = resolved(props, ENCRYPTION, ctx);
-        if (input != null) {
-            String keyType = ctx.resolveOptional(input, "KeyType");
-            if (keyType == null || keyType.isBlank()) {
-                throw new AwsException("InvalidArgumentException", "KeyType is required.", 400);
-            }
-            firehoseService.startDeliveryStreamEncryption(name, keyType, ctx.resolveOptional(input, "KeyARN"));
+        Optional<DeliveryStreamEncryptionConfiguration> encryption =
+                StreamEncryption.requested(resolved(props, ENCRYPTION, ctx));
+        if (encryption.isPresent()) {
+            firehoseService.startDeliveryStreamEncryption(name, encryption.get());
         } else if (ctx.previouslyDeclared(ENCRYPTION)) {
             firehoseService.stopDeliveryStreamEncryption(name);
         }

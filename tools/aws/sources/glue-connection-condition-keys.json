@@ -1,0 +1,59 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsglue.html",
+      "https://docs.aws.amazon.com/glue/latest/dg/security_iam_id-based-policy-examples.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/glue/glue.json"
+    ],
+    "fetcher": "tools/aws/fetch_glue_connection_conditions.py",
+    "retrieved": "2026-12-29",
+    "note": "Each key with its row and what holds its value (`namedRecord`): the member of the request of each operation that names the connections (`names`), the member of a connection that is read (`member`), with what botocore says of it (`words`), and whether the key is the VPC of the subnet there (`vpc`). The guide: The VPC setting information is not a direct input from the CreateJob request, but inferred from the job \"connections\" field that points to an AWS Glue connection."
+  },
+  "keys": [
+    {
+      "key": "glue:SecurityGroupIds",
+      "row": "Filters access by the ID of security groups configured for the Glue job",
+      "namedRecord": {
+        "names": {
+          "CreateJob": "Connections.Connections",
+          "CreateSession": "Connections.Connections",
+          "UpdateJob": "JobUpdate.Connections.Connections"
+        },
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SecurityGroupIdList",
+        "vpc": false
+      },
+      "words": "The security group ID list used by the connection."
+    },
+    {
+      "key": "glue:SubnetIds",
+      "row": "Filters access by the ID of subnets configured for the Glue job",
+      "namedRecord": {
+        "names": {
+          "CreateJob": "Connections.Connections",
+          "CreateSession": "Connections.Connections",
+          "UpdateJob": "JobUpdate.Connections.Connections"
+        },
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": false
+      },
+      "words": "The subnet ID used by the connection."
+    },
+    {
+      "key": "glue:VpcIds",
+      "row": "Filters access by the ID of the VPC configured for the Glue job",
+      "namedRecord": {
+        "names": {
+          "CreateJob": "Connections.Connections",
+          "CreateSession": "Connections.Connections",
+          "UpdateJob": "JobUpdate.Connections.Connections"
+        },
+        "type": "connection",
+        "member": "PhysicalConnectionRequirements.SubnetId",
+        "vpc": true
+      },
+      "words": "The subnet ID used by the connection."
+    }
+  ]
+}

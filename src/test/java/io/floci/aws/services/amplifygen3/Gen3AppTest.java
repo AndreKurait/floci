@@ -64,7 +64,7 @@ class Gen3AppTest {
             mock(Gen3DeploymentStore.class), servers, new SiteServerProxy(), files);
     private final Gen3Deployment deployment = new Gen3Deployment("000000000000", "us-east-1", "shop", "preview", "d1",
             "arn", "up", Gen3Deployment.SOURCE_CODE, null, Map.of(), Map.of(), Gen3Deployment.SUCCEEDED, null, null,
-            0, null, null, null, null);
+            0, null, null, null, null, null);
     private final MultiMap sent = MultiMap.caseInsensitiveMultiMap().add("Host", "shop.amplify.app");
     private HttpServer server;
 
@@ -146,6 +146,17 @@ class Gen3AppTest {
         assertEquals("201 POST /inner?y=2 ann body", read(response));
         assertNull(response.getHeaderString("x-powered-by"));
         assertEquals(List.of("s=1", "r=1", "m=1"), response.getHeaders().get("set-cookie"));
+    }
+
+    @Test
+    void whatTheMiddlewareAppendsTakesThePlaceOfTheHeader() throws IOException {
+        sent.set("x-user", "eve");
+        first("modifiedRequest", Map.of("req-0-header-append-x-user", "ann", "res-0-header-append-x-powered-by", "me"));
+
+        Response response = visit(HttpMethod.GET, "/page", null, MIDDLEWARE);
+
+        assertEquals("201 GET /page ann ", read(response));
+        assertEquals(List.of("me"), response.getHeaders().get("x-powered-by"));
     }
 
     @Test

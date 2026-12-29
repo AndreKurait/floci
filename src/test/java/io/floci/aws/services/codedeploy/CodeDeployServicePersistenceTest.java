@@ -9,7 +9,9 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.codedeploy.model.Application;
 import io.floci.aws.services.codedeploy.model.Deployment;
+import io.floci.aws.services.codedeploy.model.DeploymentConfig;
 import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
@@ -35,6 +37,7 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -296,6 +299,42 @@ class CodeDeployServicePersistenceTest {
         assertEquals(List.of("live-host"), reloaded.listOnPremisesInstances(REGION, null, null));
         assertNotNull(reloaded.registerOnPremisesInstance(REGION, "old-host",
                 "arn:aws:sts::000000000000:session/s", null));
+    }
+
+    /** Older versions took a rename to an empty name, and a configuration of that name. */
+    @Test
+    void whatOlderVersionsStoredUnderAnEmptyNameCanBeDeleted() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        Application application = new Application();
+        application.setApplicationName("");
+        DeploymentGroup group = new DeploymentGroup();
+        group.setDeploymentGroupName("");
+        DeploymentConfig config = new DeploymentConfig();
+        config.setDeploymentConfigName("");
+        CodeDeployService first = serviceWithStorage(storage);
+        first.createApplication(REGION, "app", "Server", null);
+        storage.create("codedeploy", "codedeploy-applications.json",
+                new TypeReference<Map<String, Map<String, Application>>>() {})
+                .put(REGION, Map.of("", application, "app", first.getApplication(REGION, "app")));
+        storage.create("codedeploy", "codedeploy-deployment-groups.json",
+                new TypeReference<Map<String, Map<String, Map<String, DeploymentGroup>>>>() {})
+                .put(REGION, Map.of("app", Map.of("", group)));
+        storage.create("codedeploy", "codedeploy-deployment-configs.json",
+                new TypeReference<Map<String, Map<String, DeploymentConfig>>>() {})
+                .put(REGION, Map.of("", config));
+
+        CodeDeployService service = serviceWithStorage(storage);
+        assertTrue(service.listApplications(REGION).contains(""));
+        assertEquals(List.of(""), service.listDeploymentGroups(REGION, "app"));
+        assertTrue(service.listDeploymentConfigs(REGION).contains(""));
+        service.deleteApplication(REGION, "");
+        service.deleteDeploymentGroup(REGION, "app", "");
+        service.deleteDeploymentConfig(REGION, "");
+
+        CodeDeployService reloaded = serviceWithStorage(storage);
+        assertEquals(List.of("app"), reloaded.listApplications(REGION));
+        assertEquals(List.of(), reloaded.listDeploymentGroups(REGION, "app"));
+        assertFalse(reloaded.listDeploymentConfigs(REGION).contains(""));
     }
 
     private static CodeDeployService serviceWithStorage(StorageFactory storage) {

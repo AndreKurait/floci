@@ -7,6 +7,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -19,6 +21,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 
@@ -175,6 +178,20 @@ class CloudFormationEcsServiceStableIntegrationTest {
         assertThat(service.path("services[0].deployments[0].runningCount"), equalTo(1));
         assertThat(service.path("services[0].deployments[0].rolloutState"), equalTo("COMPLETED"));
         assertThat(runningTaskDefinitions(name), hasSize(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\"ServiceName\": \"\","})
+    void createStack_ecsServiceWithoutAName_getsAGeneratedOne(String member) {
+        String name = "cfn-unnamed-" + Long.toString(System.nanoTime(), 36);
+
+        stackCall("CreateStack", name, TEMPLATE.formatted(name, "app:v1", 0)
+                .replace("\"ServiceName\": \"" + name + "-svc\",", member));
+        CfnStackWaits.awaitStatus(name, "CREATE_COMPLETE");
+
+        List<String> services = ecs("ListServices", "{\"cluster\":\"" + name + "\"}").path("serviceArns");
+        assertThat(services, hasSize(1));
+        assertThat(services.getFirst(), matchesPattern(".*:service/" + name + "/" + name + "-Service-[A-Za-z0-9]+"));
     }
 
     @Test

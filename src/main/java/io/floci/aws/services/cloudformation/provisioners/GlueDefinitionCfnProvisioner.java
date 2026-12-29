@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -44,6 +45,8 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
     private static final String SECURITY_CONFIGURATION = "AWS::Glue::SecurityConfiguration";
     private static final String TRIGGER = "AWS::Glue::Trigger";
     private static final String WORKFLOW = "AWS::Glue::Workflow";
+    private static final String CREATE_JOB = "glue:CreateJob";
+    private static final String UPDATE_JOB = "glue:UpdateJob";
     private static final int NAME_MAX = 255;
     /** The member of a connection's snapshot that names its passwords: the id they are held under, and their digests. */
     private static final String PASSWORDS_MEMBER = "FlociPasswords";
@@ -90,16 +93,18 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         }
     }
 
-    /** {@code UpdateJob} replaces the whole definition, so an update clears what the template drops. */
+    /**
+     * {@code UpdateJob} replaces the whole definition, so an update clears what the template drops. The request is
+     * asked for as it is made, as the connections it names say which network the job runs in.
+     */
     private void job(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {
         Target target = target(r, props, text(values, "Name"), stub, ctx);
         if (target == null) {
             return;
         }
-        ObjectNode job = take(values, "AllocatedCapacity", "Command", "Connections", "DefaultArguments", "Description",
-                "ExecutionClass", "ExecutionProperty", "GlueVersion", "JobMode", "JobRunQueuingEnabled", "LogUri",
-                "MaintenanceWindow", "MaxCapacity", "MaxRetries", "NonOverridableArguments", "NotificationProperty",
-                "NumberOfWorkers", "Role", "SecurityConfiguration", "Timeout", "WorkerType");
+        ObjectNode job = jobDefinition(values);
+        ObjectNode create = job.deepCopy().put("Name", target.name());
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         ObjectNode update = null;
         if (target.update()) {
             // CreateJob chose these for a template without them, and a job does not run without a version.
@@ -110,11 +115,30 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             if (!job.has("Timeout")) {
                 job.put("Timeout", held.getTimeout());
             }
-            update = MAPPER.createObjectNode().put("JobName", target.name());
-            update.set("JobUpdate", job);
+            update = jobUpdate(target.name(), job);
+            if (!ctx.changesTagsAlone(r)) {
+                ctx.requireUpdateCall(r, UPDATE_JOB, update);
+                ctx.undoneBy(r, UPDATE_JOB, jobUpdate(target.name(), jobDefinition(MAPPER.valueToTree(held))));
+            }
+        } else {
+            ObjectNode request = create.deepCopy();
+            tags.forEach(request.putObject("Tags")::put);
+            ctx.requireCreateRequest(CREATE_JOB, SentRequest.json(request));
         }
-        put(r, target, job.deepCopy().put("Name", target.name()), update, GlueResourceType.JOB,
-                ctx.resolveTags(props, "Tags"), ctx);
+        put(r, target, create, update, GlueResourceType.JOB, tags, ctx);
+    }
+
+    private static ObjectNode jobDefinition(JsonNode values) {
+        return take(values, "AllocatedCapacity", "Command", "Connections", "DefaultArguments", "Description",
+                "ExecutionClass", "ExecutionProperty", "GlueVersion", "JobMode", "JobRunQueuingEnabled", "LogUri",
+                "MaintenanceWindow", "MaxCapacity", "MaxRetries", "NonOverridableArguments", "NotificationProperty",
+                "NumberOfWorkers", "Role", "SecurityConfiguration", "Timeout", "WorkerType");
+    }
+
+    private static ObjectNode jobUpdate(String name, ObjectNode definition) {
+        ObjectNode update = MAPPER.createObjectNode().put("JobName", name);
+        update.set("JobUpdate", definition);
+        return update;
     }
 
     private void crawler(StackResource r, JsonNode props, JsonNode values, boolean stub, ProvisionContext ctx) {

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -82,12 +83,12 @@ public class VocabularyService {
                           Map<String, String> tags) {
         TranscribeService.validateTags(tags);
         requireOneSource(kind, terms);
-        if (find(kind, name).isPresent()) {
+        if (taken(kind, name)) {
             throw conflict(kind);
         }
         VocabularyInfo created = processed(kind, name, languageCode, terms, tags.isEmpty() ? null : tags);
         synchronized (this) {
-            if (find(kind, name).isPresent()) {
+            if (taken(kind, name)) {
                 throw conflict(kind);
             }
             if (inScope(kind, stored -> true).size() >= MAX_OF_A_KIND) {
@@ -115,6 +116,11 @@ public class VocabularyService {
 
     VocabularyInfo get(VocabularyKind kind, String name) {
         return find(kind, name).orElseThrow(() -> notFound(kind));
+    }
+
+    /** Whether the caller's account has one of exactly this name in the Region, one AWS would refuse included. */
+    boolean holds(VocabularyKind kind, String name) {
+        return find(kind, name).isPresent();
     }
 
     /** Deletes it, if there is one: AWS answers the same when there is none. */
@@ -269,24 +275,32 @@ public class VocabularyService {
                 .stream().filter(wanted).sorted(Comparator.comparing(VocabularyInfo::vocabularyName)).toList();
     }
 
-    /** Vocabularies were once stored under their name alone; medical ones and filters never were. */
+    /**
+     * Vocabularies were once stored under their name alone; medical ones and filters never were. Such an entry is found
+     * only under the name it was stored for.
+     */
     private Optional<VocabularyInfo> find(VocabularyKind kind, String name) {
         AccountAwareStorageBackend<VocabularyInfo> store = stores.get(kind);
         String account = regionResolver.getAccountId();
         return kind == VocabularyKind.VOCABULARY
-                ? store.getForAccountMigratingLegacyKeys(account, key(name), List.of(name), ignored -> true,
-                        isDefaultScope())
+                ? store.getForAccountMigratingLegacyKeys(account, key(name), List.of(name),
+                        stored -> name.equals(stored.vocabularyName()), isDefaultScope())
                 : store.getForAccount(account, key(name));
     }
 
+    /** Whether there is one of this name, or its key has an old entry of another name, which a new one would replace. */
+    private boolean taken(VocabularyKind kind, String name) {
+        return stores.get(kind).getForAccount(regionResolver.getAccountId(), key(name)).isPresent()
+                || find(kind, name).isPresent();
+    }
+
+    /** Moves every old entry to the key it would have now, as {@link #find} moves the one it is asked for. */
     private void migrateLegacyKeys() {
         AccountAwareStorageBackend<VocabularyInfo> store = stores.get(VocabularyKind.VOCABULARY);
-        if (isDefaultScope()) {
-            store.scanUnscopedLegacy(ignored -> true)
-                    .forEach(vocabulary -> find(VocabularyKind.VOCABULARY, vocabulary.vocabularyName()));
-        }
-        store.keysForAccount(regionResolver.getAccountId()).stream().filter(stored -> !stored.contains("/"))
-                .forEach(name -> find(VocabularyKind.VOCABULARY, name));
+        String account = regionResolver.getAccountId();
+        Set<String> storedKeys = isDefaultScope()
+                ? store.keysIncludingLegacyForAccount(account, stored -> true) : store.keysForAccount(account);
+        storedKeys.forEach(name -> find(VocabularyKind.VOCABULARY, name));
     }
 
     private boolean isDefaultScope() {

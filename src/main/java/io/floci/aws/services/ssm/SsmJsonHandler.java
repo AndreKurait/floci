@@ -359,17 +359,7 @@ public class SsmJsonHandler {
     }
 
     private Response handlePutParameter(JsonNode request, String region) {
-        List<String> violations = new ArrayList<>();
-        if (!request.hasNonNull("Name")) {
-            violations.add(SmithyValidationErrors.notNull("name"));
-        }
-        // The value is sensitive, so AWS names the member alone.
-        if (!request.hasNonNull("Value")) {
-            violations.add(SmithyValidationErrors.notNullWithoutValue("value"));
-        }
-        if (!violations.isEmpty()) {
-            throw SsmService.validationErrors(violations);
-        }
+        requireNameAndValue(request);
         String name = JsonNodes.asText(request.path("Name"));
         String value = JsonNodes.asText(request.path("Value"));
         // Null when the request has no Type, so an overwrite keeps the stored one.
@@ -399,6 +389,22 @@ public class SsmJsonHandler {
                 optionalText(request, "Tier"), policies, optionalString(request, "DataType"), lastModifiedUser, region);
 
         return Response.ok(new PutParameterResponse(version)).build();
+    }
+
+    /** Refuses a write without a name, or without a value. The value is sensitive, so AWS names its member alone. */
+    private static void requireNameAndValue(JsonNode request) {
+        List<String> violations = new ArrayList<>();
+        if (!request.hasNonNull("Name")) {
+            violations.add(SmithyValidationErrors.notNull("name"));
+        }
+        if (!request.hasNonNull("Value")) {
+            violations.add(SmithyValidationErrors.notNullWithoutValue("value"));
+        } else if (JsonNodes.asText(request.path("Value")).isEmpty()) {
+            violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.lengthTooShort("value", "", 1));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
     }
 
     private Response handleGetParameter(JsonNode request, String region, SsmCaller caller) {

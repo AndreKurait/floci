@@ -320,6 +320,21 @@ class TransferServiceTest {
         assertThrows(AwsException.class, () -> service.getServer("s-legacy"));
     }
 
+    // Catches: an ID taken as the key of another server, which is then moved from under its own ID.
+    @Test
+    void anIdThatReadsAsTheKeyOfAnotherServerNamesNone() {
+        String id = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null).getServerId();
+        service.createUser(id, "us-east-1", "alice", "role", null, null, null, null, null, null);
+
+        for (String key : List.of("us-east-1/" + id, "111111111111/us-east-1/" + id)) {
+            assertThrows(AwsException.class, () -> service.getServer(key));
+            assertThrows(AwsException.class, () -> service.getUser(key, "alice"));
+        }
+
+        assertEquals("alice", service.getUser(id, "alice").getUserName());
+    }
+
     @Test
     void listMigratesAccountPrefixedLegacyServerAndUserRecords() {
         Server server = new Server();
@@ -455,6 +470,27 @@ class TransferServiceTest {
                         List.of("a", "b"), null)),
                 () -> assertInvalidSetting(() -> new ServerSettings(null, null, null, null, null, null, null,
                         Map.of("OnUpload", List.of(Map.of("WorkflowId", "w-1"))))));
+    }
+
+    /** IAM compares the values as they are sent, so none in another spelling makes a server. */
+    @Test
+    void aValueTheApiDoesNotHaveMakesNoServerAndChangesNone() {
+        Server server = service.createServer("us-east-1", "EFS", List.of("SFTP", "AS2"), "PUBLIC", null, null, null,
+                null, null, null);
+        String id = server.getServerId();
+
+        assertInvalidSetting(() -> service.createServer("us-east-1", "efs", null, null, null, null, null, null, null,
+                null));
+        assertInvalidSetting(() -> service.createServer("us-east-1", null, List.of("SFTP", "ftp"), null, null, null,
+                null, null, null, null));
+        assertInvalidSetting(() -> service.createServer("us-east-1", null, null, "public", null, null, null, null,
+                null, null));
+        assertInvalidSetting(() -> service.updateServer(id, List.of("ftp"), null, null, null, null, null));
+        assertInvalidSetting(() -> service.updateServer(id, null, "Public", null, null, null, null));
+
+        assertEquals(List.of(id), service.listServers(null, 10).items().stream().map(Server::getServerId).toList());
+        assertEquals(List.of("SFTP", "AS2"), service.getServer(id).getProtocols());
+        assertEquals("PUBLIC", service.getServer(id).getEndpointType());
     }
 
     private static void assertInvalidSetting(Runnable construct) {

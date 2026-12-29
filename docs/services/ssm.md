@@ -67,6 +67,8 @@ as AWS does; a tab, newline or other whitespace is not removed. The name must th
 letters, numbers, `.`, `-`, `_` and the `/` separator, so a colon or an interior space fails with
 a `ValidationException`. Parameters stored under invalid names by older Floci versions can
 still be read, restored during CloudFormation rollback and deleted.
+A request without a `Name` or a `Value`, or with an empty `Value`, fails with a `ValidationException`
+and stores nothing.
 
 `GetParameter`, `GetParameters`, `GetParameterHistory`, `LabelParameterVersion` and
 `GetParametersByPath` remove leading and trailing ASCII spaces from the requested name

@@ -142,7 +142,8 @@ public class CognitoIdentityCredentials {
                     || !pool.getIdentityPoolId().equals(verified.poolId())
                     || !pool.getAccountId().equals(verified.accountId())
                     || !verified.methods().contains("authenticated") || pool.getDeveloperProviderName() == null
-                    || !verified.methods().contains(pool.getDeveloperProviderName())) {
+                    || !verified.methods().contains(pool.getDeveloperProviderName())
+                    || isOfUnlinkedDeveloper(verified, pool, identity)) {
                 throw unauthorized();
             }
         }
@@ -173,7 +174,7 @@ public class CognitoIdentityCredentials {
         CognitoIdentityTokens.Verified verified = tokens.verify(token);
         CognitoIdentity identity = identities.publicIdentity(verified.identityId(), verified.region());
         IdentityPool pool = identities.publicPool(identity.identityPoolId(), verified.region());
-        if (!identity.active() || !pool.isAllowClassicFlow()
+        if (!identity.active() || isOfUnlinkedDeveloper(verified, pool, identity) || !pool.isAllowClassicFlow()
                 || !verified.poolId().equals(identity.identityPoolId())
                 || !verified.poolId().equals(pool.getIdentityPoolId())
                 || !verified.accountId().equals(identity.accountId())
@@ -199,6 +200,15 @@ public class CognitoIdentityCredentials {
         }
         requireTrust(role, verified, sessionName, requestKeys);
         return issue(role, verified, sessionName, duration, policy, minimumSessionTokenSize);
+    }
+
+    /** Whether the token is of the developer provider, but of no developer user the identity has now. */
+    private static boolean isOfUnlinkedDeveloper(CognitoIdentityTokens.Verified verified, IdentityPool pool,
+                                                 CognitoIdentity identity) {
+        String developer = pool.getDeveloperProviderName();
+        return developer != null && verified.methods().contains(developer)
+                && identity.developerUserIdentifiers().stream().noneMatch(user -> verified.methods()
+                        .contains(CognitoIdentityService.developerUserMethod(pool, user)));
     }
 
     private IamRole role(String roleArn) {

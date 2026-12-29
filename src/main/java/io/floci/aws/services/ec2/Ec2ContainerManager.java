@@ -331,6 +331,24 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** As {@link #updateIpv6Addresses(String, List)}, only where {@code accountId} has the ENI attached. */
+    public void updateIpv6Addresses(String accountId, String eniId, List<String> addresses) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.updateIpv6Addresses(accountId, eniId, addresses);
+        }
+    }
+
+    /**
+     * As {@link #updateSecurityGroups(String, Set, Map, Map)}, only where {@code accountId} has the ENI attached: of an
+     * interface two accounts have a record of, the other one's instance keeps its groups.
+     */
+    public void updateSecurityGroups(String accountId, String eniId, Set<String> groupIds,
+                                     Map<String, SecurityGroup> groups, Map<String, List<String>> prefixLists) {
+        if (firewallManager != null && firewallManager.enabled()) {
+            firewallManager.updateGroups(accountId, eniId, groupIds, groups, prefixLists);
+        }
+    }
+
     public void updateSecurityGroups(String eniId, Set<String> groupIds,
                                      Map<String, SecurityGroup> groups,
                                      Map<String, List<String>> prefixLists) {
@@ -1762,11 +1780,15 @@ public class Ec2ContainerManager {
         options.mounts().forEach(specBuilder::withMount);
         if (!mounts.isEmpty()) {
             specBuilder.withCapAdd("SYS_RESOURCE");
+            Set<String> devices = new HashSet<>();
             for (PreparedMount mount : mounts) {
-                specBuilder.withNamedVolume(mount.dockerVolume(), mount.target())
-                        .withDevice(mount.loopDevice(), mount.device(), "rw");
-                if (!mount.device().equals(mount.loopDevice())) {
-                    specBuilder.withDevice(mount.loopDevice(), mount.loopDevice(), "rw");
+                specBuilder.withNamedVolume(mount.dockerVolume(), mount.target());
+                // Several mounts can be of one local disk.
+                if (devices.add(mount.device())) {
+                    specBuilder.withDevice(mount.loopDevice(), mount.device(), "rw");
+                    if (!mount.device().equals(mount.loopDevice())) {
+                        specBuilder.withDevice(mount.loopDevice(), mount.loopDevice(), "rw");
+                    }
                 }
             }
         }
@@ -1803,7 +1825,7 @@ public class Ec2ContainerManager {
         if (ownUsage != null && guestVmType == null) {
             Set<String> mounted = options.mounts().stream().map(Mount::getTarget).collect(Collectors.toSet());
             ownUsage.files(instanceId, limits, image.swapDevice(), image.swapGib(),
-                    mounts.stream().map(PreparedMount::volumeId).toList()).forEach((file, hidden) -> {
+                    mounts.stream().map(PreparedMount::volumeId).distinct().toList()).forEach((file, hidden) -> {
                 if (!mounted.contains(hidden)) {
                     specBuilder.withReadOnlyBind(file, hidden);
                 }

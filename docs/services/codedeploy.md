@@ -211,10 +211,14 @@ later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`
 | `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
 | `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
 
-`UpdateApplication` without an `applicationName` is refused with `ApplicationNameRequiredException`,
-`CreateDeploymentConfig` without a `deploymentConfigName` with `DeploymentConfigNameRequiredException`, and
-`PutLifecycleEventHookExecutionStatus` without a `deploymentId` with `DeploymentIdRequiredException` or without a
-`lifecycleEventHookExecutionId` with `InvalidLifecycleEventHookExecutionIdException`.
+### Missing Names and IDs
+
+A request without the name it needs, or with an empty one, is refused with `ApplicationNameRequiredException`,
+`DeploymentGroupNameRequiredException` or `DeploymentConfigNameRequiredException`; so is an update that gives an
+application or a deployment group an empty new name. `GetDeployment`, `StopDeployment`, `ListDeploymentTargets`,
+`BatchGetDeploymentTargets` and `PutLifecycleEventHookExecutionStatus` without a `deploymentId` are refused with
+`DeploymentIdRequiredException`, and `PutLifecycleEventHookExecutionStatus` without a `lifecycleEventHookExecutionId`
+with `InvalidLifecycleEventHookExecutionIdException`.
 
 ## EC2 S3 deployments
 

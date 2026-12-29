@@ -15,6 +15,7 @@ import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
@@ -2250,7 +2251,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
         String key = environmentKey(environmentRegion(environment), environment.getName());
         String accountId = environmentAccount(environment);
         if (accountId != null && storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(environment.getName()),
+            OldNameKeys.find(aware, accountId, key, environment.getName(), Environment::getName,
                     candidate -> accountId.equals(environmentAccount(candidate))
                             && environmentRegion(environment).equals(environmentRegion(candidate)),
                     isDefaultScope(accountId, environmentRegion(environment)));
@@ -2316,7 +2317,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private Optional<Environment> getStoredEnvironment(String accountId, String region, String name) {
         String key = environmentKey(region, name);
         if (storage instanceof AccountAwareStorageBackend<Environment> aware) {
-            return aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(name),
+            return OldNameKeys.find(aware, accountId, key, name, Environment::getName,
                     environment -> accountId.equals(environmentAccount(environment))
                             && region.equals(environmentRegion(environment)),
                     isDefaultScope(accountId, region));
@@ -2345,7 +2346,7 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     private void migrateLegacyEnvironment(AccountAwareStorageBackend<Environment> aware,
                                           String accountId, String region, Environment environment) {
         String key = environmentKey(region, environment.getName());
-        aware.getForAccountMigratingLegacyKeys(accountId, key, List.of(environment.getName()),
+        OldNameKeys.find(aware, accountId, key, environment.getName(), Environment::getName,
                 candidate -> accountId.equals(environmentAccount(candidate))
                         && region.equals(environmentRegion(candidate)),
                 isDefaultScope(accountId, region)).ifPresent(value -> aware.putForAccount(accountId, key, value));

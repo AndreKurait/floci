@@ -507,6 +507,7 @@ AWS::Redshift::ClusterParameterGroup	replay
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	replay
 AWS::Redshift::EventSubscription	own
+AWS::Redshift::Integration	own
 AWS::Redshift::ScheduledAction	own
 AWS::Redshift::Snapshot	own
 AWS::Redshift::SnapshotCopyGrant	own

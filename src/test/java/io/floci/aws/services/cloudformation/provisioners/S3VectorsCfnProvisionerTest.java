@@ -92,7 +92,7 @@ class S3VectorsCfnProvisionerTest {
     }
 
     private void stubCreates() {
-        when(service.createVectorBucket(anyString(), any(), anyMap(), eq(REGION)))
+        when(service.createVectorBucket(anyString(), any(), anyMap(), eq(REGION), any()))
                 .thenAnswer(invocation -> {
                     VectorBucket bucket = new VectorBucket(invocation.getArgument(0),
                             BUCKET_ARN.replace("my-bucket", invocation.getArgument(0)), invocation.getArgument(1));
@@ -100,7 +100,7 @@ class S3VectorsCfnProvisionerTest {
                     return bucket;
                 });
         when(service.createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                anyList(), anyList(), any(), anyMap(), eq(REGION))).thenAnswer(invocation -> {
+                anyList(), anyList(), any(), anyMap(), eq(REGION), any())).thenAnswer(invocation -> {
                     VectorIndex index = new VectorIndex(invocation.getArgument(1),
                             BUCKET_ARN + "/index/" + invocation.getArgument(1), invocation.getArgument(0),
                             invocation.getArgument(2), invocation.getArgument(3), invocation.getArgument(4));
@@ -119,7 +119,7 @@ class S3VectorsCfnProvisionerTest {
                 """.formatted(KMS_KEY_ARN)), context(null));
 
         verify(service).createVectorBucket("my-bucket", Map.of("sseType", "aws:kms", "kmsKeyArn", KMS_KEY_ARN),
-                Map.of("team", "search"), REGION);
+                Map.of("team", "search"), REGION, null);
         assertEquals(BUCKET_ARN, resource.getPhysicalId());
         assertEquals(BUCKET_ARN, resource.getAttributes().get("VectorBucketArn"));
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
@@ -141,18 +141,15 @@ class S3VectorsCfnProvisionerTest {
     }
 
     @Test
-    void aBucketKmsEncryptionNamesItsKeyWhileAnIndexMayLeaveItOut() throws Exception {
+    void kmsEncryptionNamesItsKey() throws Exception {
         ObjectNode configuration = MAPPER.createObjectNode().put("SseType", "aws:kms");
-        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"),
-                encryptionProps("VectorBucket", configuration), context(null)));
-        assertEquals("ValidationError", error.getErrorCode());
-        assertTrue(error.getMessage().contains("KmsKeyArn is required"));
+        for (String type : List.of("VectorBucket", "Index")) {
+            AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource(type),
+                    encryptionProps(type, configuration), context(null)));
+            assertEquals("ValidationError", error.getErrorCode());
+            assertTrue(error.getMessage().contains("KmsKeyArn is required"));
+        }
         verifyNoInteractions(service);
-
-        stubCreates();
-        provisioner.provision(resource("Index"), encryptionProps("Index", configuration), context(null));
-        verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), List.of(), Map.of("sseType", "aws:kms"), Map.of(), REGION);
     }
 
     static Stream<String> invalidKmsKeyArns() {
@@ -189,9 +186,9 @@ class S3VectorsCfnProvisionerTest {
             provisioner.provision(resource(type), encryptionProps(type, configuration), context(null));
         }
         Map<String, String> expected = Map.of("sseType", "aws:kms", "kmsKeyArn", key);
-        verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION);
+        verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION, null);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), List.of(), expected, Map.of(), REGION);
+                List.of(), List.of(), expected, Map.of(), REGION, null);
     }
 
     @ParameterizedTest
@@ -203,9 +200,9 @@ class S3VectorsCfnProvisionerTest {
             provisioner.provision(resource(type), encryptionProps(type, config), context(null));
         }
         Map<String, String> expected = config.isNull() ? null : Map.of("sseType", "AES256");
-        verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION);
+        verify(service).createVectorBucket("my-bucket", expected, Map.of(), REGION, null);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), List.of(), null, Map.of(), REGION);
+                List.of(), List.of(), null, Map.of(), REGION, null);
     }
 
     private static ObjectNode encryptionProps(String type, JsonNode configuration) throws Exception {
@@ -224,7 +221,7 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, props, context(null));
 
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of("text"), List.of(), null, Map.of(), REGION);
+                List.of("text"), List.of(), null, Map.of(), REGION, null);
         assertEquals(INDEX_ARN, resource.getPhysicalId());
         assertEquals(INDEX_ARN, resource.getAttributes().get("IndexArn"));
         assertEquals(CREATION_TIME.toString(), resource.getAttributes().get("CreationTime"));
@@ -287,7 +284,7 @@ class S3VectorsCfnProvisionerTest {
             provisioner.provision(resource("Index"), props, context(null));
         }
         verify(service, times(2)).createIndex(eq("sthree-logs"), eq("my-index"), eq(3), eq("float32"), eq("cosine"),
-                anyList(), anyList(), any(), anyMap(), eq(REGION));
+                anyList(), anyList(), any(), anyMap(), eq(REGION), any());
 
         AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"),
                 props("{\"VectorBucketName\":\"sthree-logs\"}"), context(null)));
@@ -334,7 +331,7 @@ class S3VectorsCfnProvisionerTest {
         ProvisionContexts.provisionUpdate(provisioner, resource, props("{\"VectorBucketName\":\"my-bucket\"}"),
                 context(BUCKET_ARN, loggingProps("other/")));
         verify(logging).put(any(), eq("my-bucket"), isNull(), eq(REGION));
-        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
+        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString(), any());
     }
 
     @Test
@@ -378,7 +375,7 @@ class S3VectorsCfnProvisionerTest {
                 context(null)));
 
         verify(service, never()).tagResource(anyString(), anyMap(), anyString());
-        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
+        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString(), any());
     }
 
     @ParameterizedTest
@@ -420,7 +417,7 @@ class S3VectorsCfnProvisionerTest {
         assertEquals(BUCKET_ARN.replace("my-bucket", name), resource.getPhysicalId());
         assertEquals(resource.getPhysicalId(), resource.getAttributes().get("VectorBucketArn"));
         assertNotNull(resource.getAttributes().get("CreationTime"));
-        verify(service).createVectorBucket(name, null, Map.of(), REGION);
+        verify(service).createVectorBucket(name, null, Map.of(), REGION, null);
         verify(service, never()).getVectorBucket(anyString(), anyString());
         assertTrue(provisioner.rollbackUpdate(resource));
         assertTrue(CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes()));
@@ -442,7 +439,7 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.completeUpdate(resource).complete());
         provisioner.clearUpdate(resource);
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), List.of(), null, Map.of(), REGION);
+                List.of(), List.of(), null, Map.of(), REGION, null);
         verifyNoMoreInteractions(service);
     }
 
@@ -474,7 +471,7 @@ class S3VectorsCfnProvisionerTest {
         assertEquals(Map.of("new", "value", "by-hand", "value"), tags);
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals(Map.of("old", "value", "by-hand", "value"), tags);
-        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
+        verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION), any());
     }
 
     @Test
@@ -622,7 +619,7 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals(Map.of("old", "value", "by-hand", "value"), tags);
         verify(service, times(1)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                anyList(), anyList(), any(), anyMap(), eq(REGION));
+                anyList(), anyList(), any(), anyMap(), eq(REGION), any());
     }
 
     @Test
@@ -656,7 +653,7 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, original, context(null));
         List<TextSearchConfiguration> title = List.of(new TextSearchConfiguration("title", null));
         verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
-                List.of(), title, null, Map.of(), REGION);
+                List.of(), title, null, Map.of(), REGION, null);
 
         VectorIndex stored = new VectorIndex("my-index", INDEX_ARN, "my-bucket", 3, "float32", "cosine");
         stored.setCreationTime(CREATION_TIME);
@@ -756,9 +753,9 @@ class S3VectorsCfnProvisionerTest {
         verify(service).tagResource(originalArn, Map.of("version", "second"), REGION);
         if (index) {
             verify(service, times(2)).createIndex(anyString(), anyString(), anyInt(), anyString(), anyString(),
-                    anyList(), anyList(), any(), anyMap(), eq(REGION));
+                    anyList(), anyList(), any(), anyMap(), eq(REGION), any());
         } else {
-            verify(service, times(2)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
+            verify(service, times(2)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION), any());
         }
     }
 

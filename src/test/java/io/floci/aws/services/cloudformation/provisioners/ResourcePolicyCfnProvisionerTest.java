@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.s3vectors.S3VectorsKeyAuthorizer;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
@@ -59,7 +60,7 @@ class ResourcePolicyCfnProvisionerTest {
         EmulatorConfig config = StorageFactories.config(directory, "000000000000");
         storage = StorageFactories.open(config, "memory");
         RegionResolver regions = new RegionResolver(REGION, "000000000000");
-        vectors = new S3VectorsService(storage, regions);
+        vectors = new S3VectorsService(storage, regions, mock(S3VectorsKeyAuthorizer.class));
         secrets = new SecretsManagerService(storage, config, regions, null,
                 JacksonConfig.jsonMapper(), null);
         provisioner = new ResourcePolicyCfnProvisioner(new CfnResourcePolicies(secrets, mock(SqsService.class),

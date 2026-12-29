@@ -1179,6 +1179,11 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
     }
 
+    /** The {@code amr} value that names the developer user a token was made for. */
+    static String developerUserMethod(IdentityPool pool, String developerUserIdentifier) {
+        return pool.getDeveloperProviderName() + ":" + pool.getIdentityPoolId() + ":" + developerUserIdentifier;
+    }
+
     private String buildOpenIdToken(IdentityPool pool, String identityId, String developerProviderName,
                                     String developerUserIdentifier, Map<String, String> principalTags,
                                     long durationSeconds, String region) {
@@ -1196,7 +1201,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         ArrayNode amr = payload.putArray("amr");
         amr.add("authenticated");
         amr.add(developerProviderName);
-        amr.add(developerProviderName + ":" + pool.getIdentityPoolId() + ":" + developerUserIdentifier);
+        amr.add(developerUserMethod(pool, developerUserIdentifier));
         payload.put("iss", issuerForRegion(region));
         payload.put("exp", exp);
         payload.put("iat", iat);

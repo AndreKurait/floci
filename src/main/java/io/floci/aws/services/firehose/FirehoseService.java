@@ -11,9 +11,11 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.OldNameKeys;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.BufferingHints;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.ProcessingConfiguration;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -25,7 +27,6 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
-import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
@@ -61,7 +62,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
-import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class FirehoseService implements ResourceProvider, StoredResourceArns {
@@ -77,15 +77,6 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     // AWS retries a failed Redshift load every 5 minutes.
     private static final long REDSHIFT_RETRY_INTERVAL_SECONDS = 300;
     private static final int DEFAULT_BUFFERING_SIZE_MBS = 5;
-    /**
-     * botocore's {@code AWSKMSKeyARNForSSE} shape: a KMS <em>key</em> ARN, not an alias and
-     * not a bare key id. Accepting anything else would let DescribeDeliveryStream report an
-     * encryption key that could never exist, where real AWS rejects the call outright.
-     */
-    private static final Pattern SSE_KEY_ARN_PATTERN = Pattern.compile(
-            "arn:.*:kms:[a-zA-Z0-9\\-]+:\\d{12}:" // partition-literal[arn-regex]: accepts any partition id
-                    + KmsResourceType.KEY.prefix() + "[a-zA-Z_0-9+=,.@\\-_/]+");
-    private static final int SSE_KEY_ARN_MAX_LENGTH = 512;
 
     // Per shard, per tick. GetRecords caps at 1000 anyway; a smaller page keeps one
     // busy source stream from monopolising the single flusher thread.
@@ -208,8 +199,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         String accountId = accountFromScopedKey(key);
         String region = regionFromScopedKey(key);
         String streamName = streamNameFromScopedKey(key);
-        return streamStore.getForAccountMigratingLegacyKeys(accountId, logicalKeyFromScopedKey(key),
-                List.of(streamName), stream -> belongsTo(accountId, region, stream), false);
+        return OldNameKeys.find(streamStore, accountId, logicalKeyFromScopedKey(key), streamName,
+                DeliveryStreamDescription::getDeliveryStreamName, stream -> belongsTo(accountId, region, stream), false);
     }
 
     private void streamPut(String key, DeliveryStreamDescription stream) {
@@ -471,20 +462,31 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
     public String createDeliveryStream(String region, String accountId, String name, S3Destination s3Config,
                                        RedshiftDestination redshift, List<DeliveryStreamDescription.Tag> tags,
                                        String deliveryStreamType, KinesisStreamSource source) {
-        return create(region, accountId, name, s3Config, redshift, null, tags, deliveryStreamType, source);
+        return create(region, accountId, name, s3Config, redshift, null, tags, deliveryStreamType, source, null);
     }
 
+    /** Creates a stream with {@code encryption} ({@link StreamEncryption#requested}), or without where it is null. */
+    public String createDeliveryStream(String region, String name, S3Destination s3Config,
+                                       RedshiftDestination redshift, List<DeliveryStreamDescription.Tag> tags,
+                                       String deliveryStreamType, KinesisStreamSource source,
+                                       DeliveryStreamEncryptionConfiguration encryption) {
+        return create(region, regionResolver.getAccountId(), name, s3Config, redshift, null, tags,
+                deliveryStreamType, source, encryption);
+    }
+
+    /** Creates a stream to an HTTP endpoint, as {@link #createDeliveryStream} does one to S3 or Redshift. */
     public String createHttpEndpointDeliveryStream(String region, String name, HttpEndpointDestination httpEndpoint,
                                                    List<DeliveryStreamDescription.Tag> tags, String deliveryStreamType,
-                                                   KinesisStreamSource source) {
+                                                   KinesisStreamSource source,
+                                                   DeliveryStreamEncryptionConfiguration encryption) {
         return create(region, regionResolver.getAccountId(), name, null, null, httpEndpoint, tags,
-                deliveryStreamType, source);
+                deliveryStreamType, source, encryption);
     }
 
     private String create(String region, String accountId, String name, S3Destination s3Config,
                           RedshiftDestination redshift, HttpEndpointDestination httpEndpoint,
                           List<DeliveryStreamDescription.Tag> tags, String deliveryStreamType,
-                          KinesisStreamSource source) {
+                          KinesisStreamSource source, DeliveryStreamEncryptionConfiguration encryption) {
         String streamKey = scopedKey(accountId, region, name);
         if (name == null || name.isEmpty() || name.length() > 64 || !name.matches("[a-zA-Z0-9_.-]+")) {
             throw new AwsException("InvalidArgumentException",
@@ -518,6 +520,9 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         description.setTags(tags);
         if (deliveryStreamType != null && !deliveryStreamType.isBlank()) {
             description.setDeliveryStreamType(deliveryStreamType);
+        }
+        if (encryption != null) {
+            description.setDeliveryStreamEncryptionConfiguration(encryption);
         }
         streamPut(streamKey, description);
         buffers.put(streamKey, new StreamBuffer());
@@ -908,39 +913,22 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    public void startDeliveryStreamEncryption(String name, String keyType, String keyArn) {
-        describeDeliveryStream(name);
-        String effectiveKeyType = keyType == null ? "AWS_OWNED_CMK" : keyType;
-        if (!effectiveKeyType.equals("AWS_OWNED_CMK") && !effectiveKeyType.equals("CUSTOMER_MANAGED_CMK")) {
-            throw new AwsException("InvalidArgumentException",
-                    "KeyType must be AWS_OWNED_CMK or CUSTOMER_MANAGED_CMK.", 400);
-        }
-        if (effectiveKeyType.equals("CUSTOMER_MANAGED_CMK") && (keyArn == null || keyArn.isBlank())) {
-            throw new AwsException("InvalidArgumentException",
-                    "KeyARN is required for CUSTOMER_MANAGED_CMK.", 400);
-        }
-        if (keyArn != null && !keyArn.isBlank()
-                && (keyArn.length() > SSE_KEY_ARN_MAX_LENGTH || !SSE_KEY_ARN_PATTERN.matcher(keyArn).matches())) {
-            throw new AwsException("InvalidArgumentException",
-                    "KeyARN is not a valid KMS key ARN: " + keyArn, 400);
-        }
-        updateEncryption(name, current -> new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
-                effectiveKeyType,
-                effectiveKeyType.equals("CUSTOMER_MANAGED_CMK") ? keyArn : null,
-                "ENABLED"));
+    /** Encrypts the records {@code name} takes from now on with {@code encryption}, in place of what it had. */
+    public void startDeliveryStreamEncryption(String name, DeliveryStreamEncryptionConfiguration encryption) {
+        updateEncryption(name, current -> encryption);
     }
 
     public void stopDeliveryStreamEncryption(String name) {
         // Keep the customer key identity on disable: real AWS still reports the KeyARN
         // of a stopped CUSTOMER_MANAGED_CMK stream, and dropping it here would make a
         // later DescribeDeliveryStream forget which key the stream was encrypted with.
-        updateEncryption(name, current -> new DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration(
+        updateEncryption(name, current -> new DeliveryStreamEncryptionConfiguration(
                 current == null ? "AWS_OWNED_CMK" : current.getKeyType(),
                 current == null ? null : current.getKeyArn(), "DISABLED"));
     }
 
     private void updateEncryption(String name,
-            UnaryOperator<DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration> change) {
+            UnaryOperator<DeliveryStreamEncryptionConfiguration> change) {
         String streamKey = scopedKey(name);
         synchronized (redshiftUpdateLocks.computeIfAbsent(streamKey, k -> new Object())) {
             DeliveryStreamDescription stream = describeDeliveryStream(name);

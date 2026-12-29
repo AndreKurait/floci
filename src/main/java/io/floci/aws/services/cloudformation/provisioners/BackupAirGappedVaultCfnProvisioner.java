@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.backup.BackupService;
 import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -29,10 +30,12 @@ public class BackupAirGappedVaultCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String NOT_FOUND = "ResourceNotFoundException";
 
     private final BackupService backup;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public BackupAirGappedVaultCfnProvisioner(BackupService backup) {
+    public BackupAirGappedVaultCfnProvisioner(BackupService backup, CfnOperationCaller operationCaller) {
         this.backup = backup;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -65,7 +68,8 @@ public class BackupAirGappedVaultCfnProvisioner extends InPlaceCfnLifecycle {
             create(TYPE, name, "AlreadyExistsException", () -> r.setPhysicalId(
                     backup.createLogicallyAirGappedBackupVault(name, text(values, "EncryptionKeyArn"), null, tags,
                             number(values, "MinRetentionDays").longValue(),
-                            number(values, "MaxRetentionDays").longValue(), region).getBackupVaultArn()));
+                            number(values, "MaxRetentionDays").longValue(), region,
+                            operationCaller.caller(region)).getBackupVaultArn()));
             settings(name, policy, notifications, region);
         } else {
             change(r, r.getPhysicalId(), tags, ctx, () -> {

@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
 class S3VectorsWriteLockTest {
 
@@ -38,7 +39,8 @@ class S3VectorsWriteLockTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<VectorBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(storage, null, "000000000000"));
-        service = new S3VectorsService(factory, new RegionResolver(REGION, "000000000000"));
+        service = new S3VectorsService(factory, new RegionResolver(REGION, "000000000000"),
+                mock(S3VectorsKeyAuthorizer.class));
         service.createVectorBucket("bucket", null, REGION);
     }
 
@@ -54,7 +56,7 @@ class S3VectorsWriteLockTest {
         overlap(() -> putVector("first"), () -> service.createIndex("bucket", "second", 1,
                 "float32", "cosine", List.of(), REGION));
         assertEquals("second", service.getIndex("bucket", "second", REGION).getIndexName());
-        assertEquals(1, service.getVectors("bucket", "index", List.of("first"), REGION).size());
+        assertEquals(1, service.getVectors("bucket", "index", List.of("first"), REGION, null).size());
     }
 
     @ParameterizedTest
@@ -63,7 +65,7 @@ class S3VectorsWriteLockTest {
         setUp(copyOnAccess);
         createIndex();
         overlap(() -> putVector("first"), () -> putVector("second"));
-        assertEquals(2, service.getVectors("bucket", "index", List.of("first", "second"), REGION).size());
+        assertEquals(2, service.getVectors("bucket", "index", List.of("first", "second"), REGION, null).size());
     }
 
     @ParameterizedTest
@@ -72,9 +74,9 @@ class S3VectorsWriteLockTest {
         setUp(copyOnAccess);
         createIndex();
         putVector("old");
-        overlap(() -> putVector("new"), () -> service.deleteVectors("bucket", "index", List.of("old"), REGION));
-        assertTrue(service.getVectors("bucket", "index", List.of("old"), REGION).isEmpty());
-        assertEquals(1, service.getVectors("bucket", "index", List.of("new"), REGION).size());
+        overlap(() -> putVector("new"), () -> service.deleteVectors("bucket", "index", List.of("old"), REGION, null));
+        assertTrue(service.getVectors("bucket", "index", List.of("old"), REGION, null).isEmpty());
+        assertEquals(1, service.getVectors("bucket", "index", List.of("new"), REGION, null).size());
 
         overlap(() -> putVector("new"), () -> service.deleteIndex("bucket", "index", REGION));
         AwsException error = assertThrows(AwsException.class, () -> service.getIndex("bucket", "index", REGION));
@@ -93,7 +95,7 @@ class S3VectorsWriteLockTest {
         createIndex();
         overlap(() -> service.deleteIndex("bucket", "index", REGION), () -> {
             service.deleteVectorBucket("bucket", REGION);
-            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION);
+            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION, null);
         });
         assertEquals(Map.of("new", "tag"), service.getVectorBucket("bucket", REGION).getTags());
     }
@@ -127,12 +129,12 @@ class S3VectorsWriteLockTest {
         createIndex();
         Runnable tagUpdate = () -> service.tagResource(INDEX_ARN, Map.of("index", "tag"), REGION);
         overlap(tagUpdate, () -> service.putVectors("bucket", "index",
-                List.of(new VectorData("key", List.of(1.0f), Map.of())), REGION));
+                List.of(new VectorData("key", List.of(1.0f), Map.of())), REGION, null));
         assertEquals(Map.of("index", "tag"), service.getIndex("bucket", "index", REGION).getTags());
-        assertEquals(1, service.getVectors("bucket", "index", List.of("key"), REGION).size());
+        assertEquals(1, service.getVectors("bucket", "index", List.of("key"), REGION, null).size());
 
-        overlap(tagUpdate, () -> service.deleteVectors("bucket", "index", List.of("key"), REGION));
-        assertTrue(service.getVectors("bucket", "index", List.of("key"), REGION).isEmpty());
+        overlap(tagUpdate, () -> service.deleteVectors("bucket", "index", List.of("key"), REGION, null));
+        assertTrue(service.getVectors("bucket", "index", List.of("key"), REGION, null).isEmpty());
 
         overlap(tagUpdate, () -> service.deleteIndex("bucket", "index", REGION));
         AwsException error = assertThrows(AwsException.class, () -> service.getIndex("bucket", "index", REGION));
@@ -150,7 +152,7 @@ class S3VectorsWriteLockTest {
         service.createVectorBucket("bucket", null, REGION);
         overlap(() -> service.tagResource(BUCKET_ARN, Map.of("old", "tag"), REGION), () -> {
             service.deleteVectorBucket("bucket", REGION);
-            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION);
+            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION, null);
         });
         assertEquals(Map.of("new", "tag"), service.getVectorBucket("bucket", REGION).getTags());
     }
@@ -177,7 +179,7 @@ class S3VectorsWriteLockTest {
         service.createVectorBucket("bucket", null, REGION);
         overlap(() -> service.putVectorBucketPolicy("bucket", null, policy, REGION), () -> {
             service.deleteVectorBucket("bucket", REGION);
-            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION);
+            service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION, null);
         });
         assertEquals(Map.of("new", "tag"), service.getVectorBucket("bucket", REGION).getTags());
         assertThrows(AwsException.class, () -> service.getVectorBucketPolicy("bucket", null, REGION));
@@ -194,11 +196,11 @@ class S3VectorsWriteLockTest {
         assertEquals(Map.of("first", "value", "second", "value"), service.listTagsForResource(arn, REGION));
         overlap(() -> service.untagResource(arn, List.of("first"), REGION), () -> putVector("stored"));
         assertEquals(Map.of("second", "value"), service.listTagsForResource(arn, REGION));
-        assertEquals(1, service.getVectors("bucket", "index", List.of("stored"), REGION).size());
+        assertEquals(1, service.getVectors("bucket", "index", List.of("stored"), REGION, null).size());
     }
 
     private void putVector(String key) {
-        service.putVectors("bucket", "index", List.of(new VectorData(key, List.of(1.0f), Map.of())), REGION);
+        service.putVectors("bucket", "index", List.of(new VectorData(key, List.of(1.0f), Map.of())), REGION, null);
     }
 
     @ParameterizedTest

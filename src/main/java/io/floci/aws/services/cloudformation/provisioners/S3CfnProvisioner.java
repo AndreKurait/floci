@@ -1662,7 +1662,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
      * resource of the stack. One from outside the stack stays.
      */
     @Override
-    public boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+    public boolean putBackStableState(StackResource resource, String region, Collection<StackResource> peers) {
         String bucketName = resource.getPhysicalId();
         List<Map<String, String>> others = CfnWrittenPolicy.attributesOf(peers);
         String stable = stablePolicyOfPeer(resource.getAttributes(), bucketName, others);

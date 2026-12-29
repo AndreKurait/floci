@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -2154,6 +2155,27 @@ class SsmIntegrationTest {
     private ValidatableResponse putSizedValue(String name, String extra, int length) {
         return ssm("PutParameter", "{ \"Name\": \"" + name + "\", \"Value\": \"" + "a".repeat(length)
                 + "\", \"Type\": \"String\"" + extra + " }");
+    }
+
+    // Catches: a write that stores an empty value, or a parameter called "null", for a member that is not given.
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', delimiter = '|', textBlock = """
+            {"Value": "v"}                               | Value null at 'name'  | not be null
+            {"Name": null, "Value": "v"}                 | Value null at 'name'  | not be null
+            {"Name": "/without-value/p"}                 | Value at 'value'      | not be null
+            {"Name": "/without-value/p", "Value": null}  | Value at 'value'      | not be null
+            {"Name": "/without-value/p", "Value": ""}    | Value at 'value'      | have length greater than or equal to 1
+            """)
+    void putParameterRefusesAWriteWithoutANameOrAValueAndStoresNothing(String body, String member, String rule) {
+        ssm("PutParameter", body)
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: " + member
+                    + " failed to satisfy constraint: Member must " + rule));
+        describeParameters("""
+                { "ParameterFilters": [{ "Key": "Name", "Values": ["/without-value/p", "null"] }] }
+                """)
+            .body("Parameters", hasSize(0));
     }
 
     @Test

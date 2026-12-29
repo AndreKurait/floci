@@ -1554,27 +1554,28 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      *
      * <p>A store written before the region became part of the name holds its keys under
      * their identifier alone, and its aliases under their name alone. A record saved then is
-     * still found here, so a store that was not emptied keeps working.
+     * still found here in its own Region, so a store that was not emptied keeps working.
      *
      * @param store the store to look in
      * @param region the region the key is in
      * @param keyId the key's identifier
-     * @param <T> what the store holds
      * @return the key, or null when the store holds none
      */
-    private static <T> T findKeyRecord(StorageBackend<String, T> store, String region,
-                                       String keyId) {
-        Optional<T> current = store.get(storageKey(region, keyId));
-        if (current.isPresent()) {
-            return current.get();
-        }
-        return store.get(keyId).orElse(null);
+    private static PaymentCryptographyKey findKeyRecord(
+            StorageBackend<String, PaymentCryptographyKey> store, String region, String keyId) {
+        return store.get(storageKey(region, keyId))
+                .or(() -> store.get(keyId).filter(key -> isOf(region, key.getRegion())))
+                .orElse(null);
+    }
+
+    private static boolean isOf(String region, String recorded) {
+        return recorded == null || region.equals(recorded);
     }
 
     /**
      * The alias a store holds under the name it was saved under.
      *
-     * <p>An alias saved before the region became part of the name is still found here.
+     * <p>An alias saved before the region became part of the name is still found here in its own Region.
      *
      * @param region the region the alias is in
      * @param aliasName the alias's name
@@ -1582,7 +1583,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     private PaymentCryptographyAlias findAliasRecord(String region, String aliasName) {
         PaymentCryptographyAlias current = aliasStore.get(aliasKey(aliasName, region)).orElse(null);
-        return current != null ? current : aliasStore.get(aliasName).orElse(null);
+        return current != null ? current
+                : aliasStore.get(aliasName).filter(alias -> isOf(region, alias.getRegion())).orElse(null);
     }
 
     /**

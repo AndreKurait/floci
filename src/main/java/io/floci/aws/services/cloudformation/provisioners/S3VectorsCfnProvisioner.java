@@ -111,7 +111,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             accessLogs.requireTarget(desiredLogging, ctx.region());
             String name = physicalName(props, "VectorBucketName", resource, ctx);
             rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + name);
-            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256", true), tags, ctx.region());
+            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region(),
+                    operationCaller.caller(ctx.region()));
             if (desiredLogging != null) {
                 try {
                     logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
@@ -219,7 +220,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
-                    keys, textSearch, encryption(props, ctx, null, false), tags, ctx.region());
+                    keys, textSearch, encryption(props, ctx, null), tags, ctx.region(),
+                    operationCaller.caller(ctx.region()));
         }
         resource.setPhysicalId(index.getIndexArn());
         resource.getAttributes().put("IndexArn", index.getIndexArn());
@@ -293,10 +295,10 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The encryption configuration {@code props} give, with {@code defaultType} for a left-out SseType. A KmsKeyArn
-     * goes only with aws:kms, and with {@code keyWithKms} it is required there too, as the reference says of a
-     * vector bucket's: "required if and only if SseType is set to aws:kms".
+     * goes with aws:kms and only with it, as the reference says of a vector bucket's ("required if and only if
+     * SseType is set to aws:kms") and S3 Vectors answers a request for an index.
      */
-    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType, boolean keyWithKms) {
+    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType) {
         JsonNode config = props.path("EncryptionConfiguration");
         if (config.isMissingNode() || config.isNull()) {
             return null;
@@ -310,7 +312,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 || (key != null && !"aws:kms".equals(type))) {
             throw validation("EncryptionConfiguration requires AES256 or aws:kms; KmsKeyArn requires aws:kms.");
         }
-        if (keyWithKms && key == null && "aws:kms".equals(type)) {
+        if (key == null && "aws:kms".equals(type)) {
             throw validation("KmsKeyArn is required when SseType is aws:kms.");
         }
         if (type == null) {

@@ -422,11 +422,12 @@ public class S3VectorsController {
 
     @POST
     @Path("/CreateVectorBucket")
-    public Response createVectorBucket(@Context HttpHeaders headers, CreateVectorBucketRequest request) {
-        S3VectorsRequestShapes.checkBucketEncryption(request.encryptionConfiguration());
+    public Response createVectorBucket(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                       CreateVectorBucketRequest request) {
+        S3VectorsRequestShapes.checkEncryption("CreateVectorBucket", request.encryptionConfiguration());
         String region = regionResolver.resolveRegion(headers);
         VectorBucket bucket = service.createVectorBucket(request.vectorBucketName(), request.encryptionConfiguration(),
-                request.tags() != null ? request.tags() : Map.of(), region);
+                request.tags() != null ? request.tags() : Map.of(), region, signer(headers, uriInfo));
         return Response.ok(new CreateVectorBucketResponse(bucket.getVectorBucketArn())).build();
     }
 
@@ -529,9 +530,7 @@ public class S3VectorsController {
         VectorBucketLogging configuration = S3VectorsAccessLogs.loggingOf(request.vectorBucketLoggingStatus());
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
-        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
-        logging.put(caller, target.bucketName(), configuration, target.region());
+        logging.put(signer(headers, uriInfo), target.bucketName(), configuration, target.region());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -555,8 +554,9 @@ public class S3VectorsController {
 
     @POST
     @Path("/CreateIndex")
-    public Response createIndex(@Context HttpHeaders headers, CreateIndexRequest request) {
-        S3VectorsRequestShapes.checkIndexEncryption(request.encryptionConfiguration());
+    public Response createIndex(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                CreateIndexRequest request) {
+        S3VectorsRequestShapes.checkEncryption("CreateIndex", request.encryptionConfiguration());
         List<TextSearchRepresentation> textSearch = request.metadataConfiguration() == null ? null
                 : request.metadataConfiguration().textSearchConfigurations();
         // The service checks the non-filterable keys.
@@ -575,7 +575,8 @@ public class S3VectorsController {
                 TextSearchRepresentation.configurations(textSearch),
                 request.encryptionConfiguration(),
                 request.tags() != null ? request.tags() : Map.of(),
-                target.region()
+                target.region(),
+                signer(headers, uriInfo)
         );
         return Response.ok(new CreateIndexResponse(index.getIndexArn())).build();
     }
@@ -647,7 +648,8 @@ public class S3VectorsController {
 
     @POST
     @Path("/PutVectors")
-    public Response putVectors(@Context HttpHeaders headers, PutVectorsRequest request) {
+    public Response putVectors(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               PutVectorsRequest request) {
         S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
                 request.indexArn());
         List<VectorData> vectors = new ArrayList<>();
@@ -660,17 +662,19 @@ public class S3VectorsController {
                 vectors.add(new VectorData(vRep.key(), floatList, metadata));
             }
         }
-        service.putVectors(target.bucketName(), target.indexName(), vectors, target.region());
+        service.putVectors(target.bucketName(), target.indexName(), vectors, target.region(),
+                signer(headers, uriInfo));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     @POST
     @Path("/GetVectors")
-    public Response getVectors(@Context HttpHeaders headers, GetVectorsRequest request) {
+    public Response getVectors(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               GetVectorsRequest request) {
         S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
                 request.indexArn());
         List<VectorData> vectors = service.getVectors(target.bucketName(), target.indexName(), request.keys(),
-                target.region());
+                target.region(), signer(headers, uriInfo));
 
         boolean returnData = request.returnData() != null && request.returnData();
         boolean returnMetadata = request.returnMetadata() != null && request.returnMetadata();
@@ -688,11 +692,12 @@ public class S3VectorsController {
 
     @POST
     @Path("/ListVectors")
-    public Response listVectors(@Context HttpHeaders headers, ListVectorsRequest request) {
+    public Response listVectors(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                ListVectorsRequest request) {
         String region = regionResolver.resolveRegion(headers);
         S3VectorsService.ListVectorsResult result = service.listVectors(
                 request.vectorBucketName(), request.indexName(), request.indexArn(),
-                request.maxResults(), request.nextToken(), region);
+                request.maxResults(), request.nextToken(), region, signer(headers, uriInfo));
 
         boolean returnData = request.returnData() != null && request.returnData();
         boolean returnMetadata = request.returnMetadata() != null && request.returnMetadata();
@@ -710,16 +715,19 @@ public class S3VectorsController {
 
     @POST
     @Path("/DeleteVectors")
-    public Response deleteVectors(@Context HttpHeaders headers, DeleteVectorsRequest request) {
+    public Response deleteVectors(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                  DeleteVectorsRequest request) {
         S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
                 request.indexArn());
-        service.deleteVectors(target.bucketName(), target.indexName(), request.keys(), target.region());
+        service.deleteVectors(target.bucketName(), target.indexName(), request.keys(), target.region(),
+                signer(headers, uriInfo));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     @POST
     @Path("/QueryVectors")
-    public Response queryVectors(@Context HttpHeaders headers, QueryVectorsRequest request) {
+    public Response queryVectors(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                 QueryVectorsRequest request) {
         S3VectorsRequestShapes.checkIndexMode("QueryVectors", "queryMode", request.queryMode(), false);
         S3VectorsRequestShapes.checkRequired("QueryVectors", "topK", request.topK());
         S3VectorsRequestShapes.checkGiven("QueryVectors", "queryTexts", request.queryTexts());
@@ -732,7 +740,7 @@ public class S3VectorsController {
                 .map(text -> new VectorQuery.Text(text.metadataKey(), text.text())).toList();
         S3VectorsQuery.Page page = service.queryVectors(target.bucketName(), target.indexName(),
                 new VectorQuery(vector, texts, request.filter(), request.topK(), request.queryMode()),
-                request.nextToken(), target.region());
+                request.nextToken(), target.region(), signer(headers, uriInfo));
 
         List<QueryResultRepresentation> results = page.matches().stream()
                 .map(match -> new QueryResultRepresentation(
@@ -744,6 +752,12 @@ public class S3VectorsController {
 
         VectorIndex index = service.getIndex(target.bucketName(), target.indexName(), target.region());
         return Response.ok(new QueryVectorsResponse(results, index.getDistanceMetric(), page.nextToken())).build();
+    }
+
+    /** Who signed the request, whom AWS KMS is asked for a key as. */
+    private static Caller signer(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     /** The vector bucket a request names by its name or by its ARN. */

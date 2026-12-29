@@ -3388,7 +3388,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 Instance instance = entry.value();
                 if (instance != null) {
                     RequestScopes.runAs(entry.accountId(), instance.getRegion(),
-                            () -> containerManager.terminateForShutdown(instance));
+                            () -> {
+                                containerManager.terminateForShutdown(instance);
+                                deleteLocalDisk(instance);
+                            });
                 }
             }
         }
@@ -3510,6 +3513,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             RequestScopes.runAs(accountId, instance.getRegion(), () -> {
                 containerManager.terminateForShutdown(instance);
+                deleteLocalDisk(instance);
                 if (guestVm(instance) && guestVmVolumes() != null) {
                     guestVmVolumes().removeAll(instance);
                 }
@@ -7949,6 +7953,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     // same AMI on EC2 boots whether or not a launch maps that volume; the image's own
                     // startup then keeps its root filesystem.
                     if (matches.isEmpty() && !root) {
+                        if (onLocalDisk(mapping, instanceType)) {
+                            launchMounts.add(mapping.onLocalDisk());
+                        }
                         continue;
                     }
                     if (root || matches.size() != 1 || matches.getFirst().snapshotId() != null) {
@@ -7958,7 +7965,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     launchMounts.add(mapping);
                 }
-                if (launchMounts.size() != dockerImage.volumeMounts().size()) {
+                if (!launchMounts.equals(dockerImage.volumeMounts())) {
                     dockerImage = dockerImage.withVolumeMounts(launchMounts);
                 }
                 String swapDevice = dockerImage.swapDevice();
@@ -7978,7 +7985,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     // holdNetworkInterfaceForService could have landed on this interface in between.
                     NetworkInterface current = networkInterfaces
                             .get(key(region, suppliedEni.getNetworkInterfaceId())).orElse(suppliedEni);
-                    requireNotTaken(current);
+                    requireNotTaken(callerAccountId(), region, current);
                 }
                 if (finalSubnetId != null) {
                     requireSubnetOrShared(region, finalSubnetId);
@@ -8174,6 +8181,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 suppliedEni.setStatus("in-use");
                                 suppliedEni.setPrimaryIpv6(eni.isPrimaryIpv6());
                                 persistLaunchResource(networkInterfaces, key(region, suppliedEni.getNetworkInterfaceId()), suppliedEni, attempt);
+                                attachOtherRecords(callerAccountId(), region, suppliedEni);
                                 // An Elastic IP the interface kept from an earlier instance is this one's
                                 // public address; with a container, the launch re-points it once it runs.
                                 Address carried = primaryElasticAddress(region, inst);
@@ -8393,6 +8401,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         List<Ec2VolumeBlockDeviceManager.PreparedMount> prepared = new ArrayList<>();
         for (Ec2ImageCatalog.VolumeMount mapping : mappings) {
+            if (mapping.isOnLocalDisk()) {
+                prepared.add(prepareLocalDisk(region, instance, mapping));
+                continue;
+            }
             List<Volume> matches = volumes.scan(k -> k.startsWith(region + "::")).stream()
                     .filter(volume -> hasLaunchAttachment(volume, instance, mapping.device())).toList();
             if (matches.size() != 1) {
@@ -8419,6 +8431,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }));
         }
         return List.copyOf(prepared);
+    }
+
+    /** Whether the image has this mount, for which there is no volume, on a local disk that the type brings along. */
+    private boolean onLocalDisk(Ec2ImageCatalog.VolumeMount mapping, String instanceType) {
+        return mapping.instanceStore() && instanceTypeCatalog.find(instanceType)
+                .filter(type -> type.nvmeInstanceStorageGib() > 0).isPresent();
+    }
+
+    private Ec2VolumeBlockDeviceManager.PreparedMount prepareLocalDisk(String region, Instance instance,
+                                                                       Ec2ImageCatalog.VolumeMount mapping) {
+        if (instance.getLocalDiskGib() == 0) {
+            // Stored before the disk is made, so that a termination finds it whatever happens to the launch.
+            instance.setLocalDiskGib(instanceTypeCatalog.find(instance.getInstanceType()).orElseThrow()
+                    .nvmeInstanceStorageGib());
+            instances.put(key(region, instance.getInstanceId()), instance);
+        }
+        return volumeBlockDeviceManager.prepareLocalDisk(instance, mapping);
+    }
+
+    /** Deletes the local disk of an instance whose container is gone, if it had one. */
+    private void deleteLocalDisk(Instance instance) {
+        if (instance.getLocalDiskGib() > 0) {
+            volumeBlockDeviceManager.deleteLocalDisk(instance);
+            instance.setLocalDiskGib(0);
+            String storeKey = key(instance.getRegion(), instance.getInstanceId());
+            if (instances.get(storeKey).isPresent()) {
+                instances.put(storeKey, instance);
+            }
+        }
     }
 
     private boolean isCurrentLaunchInstance(String region, Instance instance) {
@@ -10987,7 +11028,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
         if (ephemeral) {
             volumeBlockDeviceManager.forgottenAtShutdown(
-                    entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()).toList(),
+                    Stream.concat(entriesOfEveryAccount(volumes).stream().map(entry -> entry.value().getVolumeId()),
+                            entriesOfEveryAccount(instances).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                                    .filter(instance -> instance.getLocalDiskGib() > 0)
+                                    .map(Ec2VolumeBlockDeviceManager::localDiskId)).toList(),
                     entriesOfEveryAccount(snapshots).stream().map(entry -> entry.value().getSnapshotId()).toList());
         }
     }
@@ -11226,7 +11270,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 if (startable) {
                     String accountId = callerAccountId();
                     containerManager.start(inst, () ->
-                            RequestScopes.runAs(accountId, region, () -> verifyInstanceMounts(region, inst)), () ->
+                            RequestScopes.runAs(accountId, region, () -> {
+                                verifyInstanceMounts(region, inst);
+                                if (inst.getLocalDiskGib() > 0) {
+                                    volumeBlockDeviceManager.eraseLocalDisk(inst);
+                                }
+                            }), () ->
                             RequestScopes.runAs(accountId, region, () -> completeContainerStart(region, inst)));
                 }
             }
@@ -11516,6 +11565,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             boolean root = isSameDevice(mapping.device(), instance.getRootDeviceName());
             // As at launch: a declared device with no volume gets no managed mount.
             if (matches.isEmpty() && !root) {
+                if (onLocalDisk(mapping, instance.getInstanceType())) {
+                    declared.add(mapping.onLocalDisk());
+                }
                 continue;
             }
             if (root || matches.size() != 1 || matches.getFirst().getSnapshotId() != null
@@ -22257,7 +22309,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "description" -> matchesFilterValue(values, image.getDescription());
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> matchesFilterValue(values, image.getImageId());
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "manifest-location" -> matchesFilterValue(values, imageLocation(image));
             case "name" -> matchesFilterValue(values, image.getName());
@@ -28140,6 +28192,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 networkInterface = releaseIfHostIsGone(region, networkInterface)
                         .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
+                requireAttachedFromOwnRecord(region, networkInterfaceId);
                 NetworkInterfaceAttachment attachment = networkInterface.getAttachment();
                 if (attachment != null && attachment.getDeviceIndex() == 0) {
                     return associateWithInstance(region, allocationId, attachment.getInstanceId(), privateIpAddress,
@@ -32847,8 +32900,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 List<SecurityGroup> current = securityGroups.scan(k -> k.startsWith(region + "::"));
                 Map<String, SecurityGroup> byId = current.stream().collect(Collectors.toMap(
                         SecurityGroup::getGroupId, Function.identity()));
-                containerManager.updateSecurityGroups(networkInterfaceId, new HashSet<>(change.groupIds()), byId,
-                        policyPrefixLists(region, current));
+                Map<String, List<String>> prefixLists = policyPrefixLists(region, current);
+                if (hasSecondRecord(region, networkInterfaceId)) {
+                    containerManager.updateSecurityGroups(callerAccountId(), networkInterfaceId,
+                            new HashSet<>(change.groupIds()), byId, prefixLists);
+                } else {
+                    containerManager.updateSecurityGroups(networkInterfaceId, new HashSet<>(change.groupIds()), byId,
+                            prefixLists);
+                }
             }
             Instance primaryHost;
             synchronized (attachmentTopologyLock(region)) {
@@ -32882,8 +32941,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Gives the interface's security-group firewall the addresses it holds now, outside the stores' locks as group
      * changes reach it, so peers' rules naming an IPv6 range match it on them. Nothing when nothing changed.
      */
-    private void publishIpv6Change(String networkInterfaceId, Ipv6Change change) {
-        if (!change.changed().isEmpty() && securityGroupEnforcementEnabled() && !config.services().ec2().mock()) {
+    private void publishIpv6Change(String region, String networkInterfaceId, Ipv6Change change) {
+        if (change.changed().isEmpty() || !securityGroupEnforcementEnabled() || config.services().ec2().mock()) {
+            return;
+        }
+        if (hasSecondRecord(region, networkInterfaceId)) {
+            containerManager.updateIpv6Addresses(callerAccountId(), networkInterfaceId, change.held());
+        } else {
             containerManager.updateIpv6Addresses(networkInterfaceId, change.held());
         }
     }
@@ -33315,6 +33379,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidNetworkInterfaceID.NotFound",
                     "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
         }
+        if (!change.groupIds().isEmpty()) {
+            requireAttachedFromOwnRecord(region, networkInterfaceId);
+        }
         String vpcId = stored != null ? stored.getVpcId() : copy.getVpcId();
         List<GroupIdentifier> identifiers = new ArrayList<>();
         for (String groupId : change.groupIds()) {
@@ -33448,6 +33515,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
                 Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
+                requireAttachedFromOwnRecord(region, networkInterfaceId);
                 Subnet subnet = requireSubnet(region, holder.subnetId());
                 List<String> held = holder.addresses();
                 heldPrefixes = holder.prefixes();
@@ -33472,7 +33540,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         try {
-            publishIpv6Change(networkInterfaceId, change);
+            publishIpv6Change(region, networkInterfaceId, change);
         } catch (RuntimeException e) {
             if (!change.changed().isEmpty()) {
                 restoreIpv6Addresses(region, networkInterfaceId, change.before(), heldPrefixes);
@@ -33511,6 +33579,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
                 Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
+                requireAttachedFromOwnRecord(region, networkInterfaceId);
                 List<String> held = holder.addresses();
                 List<String> removed = addresses.stream().map(address -> canonicalIpv6Literal(address).orElse(address))
                         .filter(held::contains).distinct().toList();
@@ -33523,12 +33592,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 change = new Ipv6Change(removed, updated, held);
             }
         }
-        publishIpv6Change(networkInterfaceId, change);
+        publishIpv6Change(region, networkInterfaceId, change);
         List<String> removedPrefixes = List.of();
         if (!change.changed().isEmpty() || !prefixes.isEmpty()) {
             synchronized (attachmentTopologyLock(region)) {
                 synchronized (privateIpAllocationLock) {
                     Ipv6Holder holder = ipv6Holder(region, networkInterfaceId);
+                    requireAttachedFromOwnRecord(region, networkInterfaceId);
                     List<String> kept = new ArrayList<>(holder.prefixes());
                     removedPrefixes = prefixes.stream().filter(kept::remove).toList();
                     holder.store(change.held(), kept);
@@ -33560,6 +33630,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
+                requireAttachedFromOwnRecord(region, networkInterfaceId);
                 Subnet subnet = subnetOfOwnInterface(region, ni);
                 Set<String> held = new HashSet<>(privateAddresses(ni, false));
                 List<String> wanted = nullToEmpty(requested).stream()
@@ -33629,6 +33700,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (privateIpAllocationLock) {
                 requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
                 NetworkInterface ni = interfaceRecord(region, networkInterfaceId);
+                requireAttachedFromOwnRecord(region, networkInterfaceId);
                 if (!new HashSet<>(privateAddresses(ni, true)).containsAll(leaving)
                         || !new HashSet<>(nullToEmpty(ni.getIpv4Prefixes())).containsAll(leavingPrefixes)) {
                     throw new AwsException("InvalidParameterValue", "Some of the specified addresses are not assigned"
@@ -33777,6 +33849,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "Some of " + occupied + " address is assigned but move is not allowed.", 400));
             refuseClusterNodeInterfaceChange(region, holder.getNetworkInterfaceId());
             requireNoServiceNetworkInterfaceCleanup(region, holder.getNetworkInterfaceId());
+            requireAttachedFromOwnRecord(region, holder.getNetworkInterfaceId());
             holders.put(address, holder);
         }
         return holders;
@@ -34273,7 +34346,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     requireAttachableNetworkInterface(region, networkInterfaceId);
             requireNoServiceNetworkInterfaceCleanup(held.account(), region, networkInterfaceId);
             NetworkInterface ni = held.value();
-            requireNotTaken(ni);
+            requireNotTaken(held.account(), region, ni);
             Instance inst = getRequiredInstance(region, instanceId);
             if (!List.of("running", "stopped").contains(inst.getState().getName())) {
                 throw new AwsException("IncorrectInstanceState",
@@ -34334,6 +34407,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ni.setAttachment(attachment);
         ni.setStatus("in-use");
         putNetworkInterface(account, region, ni);
+        attachOtherRecords(account, region, ni);
 
         InstanceNetworkInterface attached = new InstanceNetworkInterface();
         attached.setNetworkInterfaceId(ni.getNetworkInterfaceId());
@@ -34612,6 +34686,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             markReleased(ni);
             putNetworkInterface(held.account(), region, ni);
             detachFromInstance(hostAccount, region, detached.getInstanceId(), ni.getNetworkInterfaceId());
+            releaseOtherRecords(held.account(), region, ni.getNetworkInterfaceId());
             instanceRoutesOfVpcChanged(held.account(), region, ni.getVpcId());
             unpluggedInstance = holder;
             unpluggedInterface = device;
@@ -35049,6 +35124,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             withVolumeLock(vol.getVolumeId(), () -> endAttachments(region, k, inst));
         }
+        deleteLocalDisk(inst);
         if (guestVm(inst) && guestVmVolumes() != null) {
             // Every NBD helper of the instance, by its label: one whose attachment the model no longer holds too.
             try {
@@ -35346,7 +35422,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             requireNoServiceNetworkInterfaceCleanup(region, networkInterfaceId);
             NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-            requireNotTaken(ni);
+            requireNotTaken(callerAccountId(), region, ni);
             return ni;
         }
     }
@@ -35366,6 +35442,98 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static boolean isTaken(NetworkInterface ni) {
         return ni.getAttachment() != null || "in-use".equals(ni.getStatus());
+    }
+
+    /** As {@link #requireNotTaken(NetworkInterface)}, by the record of {@code account} and by {@link #otherRecords}. */
+    private void requireNotTaken(String account, String region, NetworkInterface ni) {
+        if (!isLeftAttached(region, new AccountAwareStorageBackend.AccountEntry<>(account,
+                key(region, ni.getNetworkInterfaceId()), ni))) {
+            requireNotTaken(ni);
+        }
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, ni.getNetworkInterfaceId())) {
+            if (!isLeftAttached(region, other)) {
+                releaseIfHostIsGone(other.accountId(), region, other.value()).ifPresent(Ec2Service::requireNotTaken);
+            }
+        }
+    }
+
+    /**
+     * The records other accounts than {@code account} have of its interface, all of them for null. An earlier version made a second one in
+     * the account an interface was lent to, and the start keeps both where it can't tell whose the interface is
+     * ({@link #dropSecondInterfaceRecords}). It is one interface, so an attach and a detach write them all.
+     */
+    private List<AccountAwareStorageBackend.AccountEntry<NetworkInterface>> otherRecords(String account, String region,
+                                                                                         String networkInterfaceId) {
+        return networkInterfaces instanceof AccountAwareStorageBackend<NetworkInterface> aware
+                ? aware.findAllAccountEntries(key(region, networkInterfaceId)).stream()
+                        .filter(entry -> !entry.accountId().equals(account)).toList()
+                : List.of();
+    }
+
+    /** Whether the caller and another account both have a record of the interface ({@link #otherRecords}). */
+    private boolean hasSecondRecord(String region, String networkInterfaceId) {
+        return networkInterfaces.get(key(region, networkInterfaceId)).isPresent()
+                && !otherRecords(callerAccountId(), region, networkInterfaceId).isEmpty();
+    }
+
+    /**
+     * Refuses a change of the groups or addresses of an interface two accounts have a record of, while an instance has
+     * it from the other's. Its firewall follows that record ({@link #restoreInstanceFirewall}), and neither account is
+     * known to own it. Either can detach it first.
+     */
+    private void requireAttachedFromOwnRecord(String region, String networkInterfaceId) {
+        if (!hasSecondRecord(region, networkInterfaceId)) {
+            return;
+        }
+        String caller = callerAccountId();
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> record
+                : otherRecords(null, region, networkInterfaceId)) {
+            NetworkInterfaceAttachment attachment = record.value().getAttachment();
+            Instance host = attachment == null || attachment.getInstanceId() == null ? null
+                    : host(record.accountId(), region, attachment);
+            InstanceNetworkInterface attached = isMissingOrTerminated(host) ? null
+                    : instanceCopy(host, networkInterfaceId);
+            if (attached != null && !caller.equals(attached.getOwnerId() != null ? attached.getOwnerId()
+                    : hostAccount(record.accountId(), attachment))) {
+                throw new AwsException("AuthFailure", "Network interface '" + networkInterfaceId
+                        + "' is attached by another account that has an entry of it as well. That account can change"
+                        + " it, or detach it first.", 400);
+            }
+        }
+    }
+
+    /** Whether the instance a record names is there without the interface: a detach freed the other record alone. */
+    private boolean isLeftAttached(String region, AccountAwareStorageBackend.AccountEntry<NetworkInterface> record) {
+        NetworkInterface ni = record.value();
+        if (ni.getAttachment() == null || ni.getAttachment().getInstanceId() == null) {
+            return false;
+        }
+        Instance host = host(record.accountId(), region, ni.getAttachment());
+        return !isMissingOrTerminated(host) && host.getNetworkInterfaces().stream()
+                .noneMatch(eni -> ni.getNetworkInterfaceId().equals(eni.getNetworkInterfaceId()));
+    }
+
+    /** Only the record of {@code account} can go with the instance: the other may be the owner's, and is freed then. */
+    private void attachOtherRecords(String account, String region, NetworkInterface attached) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, attached.getNetworkInterfaceId())) {
+            NetworkInterfaceAttachment attachment = attached.getAttachment().copy();
+            attachment.setDeleteOnTermination(false);
+            other.value().setAttachment(attachment);
+            other.value().setStatus("in-use");
+            putNetworkInterface(other.accountId(), region, other.value());
+        }
+    }
+
+    private void releaseOtherRecords(String account, String region, String networkInterfaceId) {
+        for (AccountAwareStorageBackend.AccountEntry<NetworkInterface> other
+                : otherRecords(account, region, networkInterfaceId)) {
+            if (isLeftAttached(region, other)) {
+                markReleased(other.value());
+                putNetworkInterface(other.accountId(), region, other.value());
+            }
+        }
     }
 
     // ─── Pagination token encoding / decoding ──────────────────────────────────

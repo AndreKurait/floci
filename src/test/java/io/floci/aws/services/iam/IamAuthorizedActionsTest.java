@@ -230,6 +230,37 @@ class IamAuthorizedActionsTest {
     }
 
     /**
+     * The AWS Backup developer guide's permissions table gives CreateBackupVault backup-storage:MountCapsule beside its
+     * own action, and nothing of the kind for a logically air-gapped vault.
+     */
+    @Test
+    void aBackupVaultNeedsTheActionOfItsStorageOnAnyResource() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere("backup-storage:MountCapsule",
+                Map.of())), IamAuthorizedActions.companions("backup:CreateBackupVault"));
+        assertEquals(List.of(), IamAuthorizedActions.companions("backup:CreateLogicallyAirGappedBackupVault"));
+    }
+
+    /**
+     * The S3 user guide requires kms:Decrypt for every operation on vectors and gives S3 Vectors' own service principal
+     * that action; what makes a vector bucket or an index needs what AWS's create handler of its type does.
+     */
+    @Test
+    void theOperationsOfS3VectorsNeedTheKeyActionsOfTheirGuideAndHandlers() {
+        for (String operation : List.of("PutVectors", "GetVectors", "ListVectors", "DeleteVectors", "QueryVectors")) {
+            assertEquals(List.of("kms:Decrypt"), keyActions(operation));
+        }
+        assertEquals(List.of("kms:GenerateDataKey"), keyActions("CreateVectorBucket"));
+        assertEquals(List.of("kms:GenerateDataKey", "kms:Decrypt"), keyActions("CreateIndex"));
+        assertEquals(List.of(), keyActions("GetIndex"));
+        assertEquals(List.of("kms:Decrypt"), IamAuthorizedActions.grantedTo("indexing.s3vectors", "kms"));
+    }
+
+    private static List<String> keyActions(String operation) {
+        return IamAuthorizedActions.forwarded("s3vectors:" + operation).stream()
+                .map(IamAuthorizedActions.Forwarded::action).toList();
+    }
+
+    /**
      * The Data Exports user guide says "To create exports of the COST_AND_USAGE_REPORT or COST_AND_USAGE_DASHBOARD
      * table resources in Data Exports, IAM users must also have permissions for the respective cur action in IAM", and
      * its table gives CreateExport alone cur:PutReportDefinition. An UpdateExport needs it by the sentence after that
@@ -1890,6 +1921,28 @@ class IamAuthorizedActionsTest {
                 Map.of("aws:lambda:EventSourceArn", "arn:aws:sqs:us-west-2:111122223333:q")));
         assertEquals(Set.of("aws:lambda:EventSourceArn"), context.given());
         assertThrows(IllegalStateException.class, () -> context.request(function));
+    }
+
+    /** AWS Backup's: a policy of AWS's names the key of the grant's context, and no page what it holds. */
+    @Test
+    void aPairWhoseValueNoPageGivesIsSentWithItsKeyAloneAndLeavesTheConditionsOnItUnknown() throws IOException {
+        String table = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"backup": {"CreateBackupVault": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "backup",
+                   "context": {"member": "EncryptionContext", "pairs": {"aws:backup:backup-vault": "undocumented"}},
+                   "undocumented": ["%s"]}]}}}
+                """;
+        IamAuthorizedActions.Forwarded use = IamAuthorizedActions.parse(json(
+                table.formatted("kms:EncryptionContext:*"))).forwarded().get("backup:CreateBackupVault").getFirst();
+
+        ObjectNode expected = JsonNodeFactory.instance.objectNode();
+        expected.putObject("EncryptionContext").put("aws:backup:backup-vault", "");
+        assertEquals(expected, use.request("arn:aws:backup:us-west-2:111122223333:backup-vault:v", Map.of()));
+        assertEquals(Set.of("kms:EncryptionContext:*"), use.unknown());
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(json(table.formatted("kms:EncryptionContextKeys"))));
     }
 
     /** A service's principal is given only where AWS documents that {@code aws:CalledVia} names it. */

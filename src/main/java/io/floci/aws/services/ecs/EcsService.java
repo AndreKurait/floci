@@ -156,6 +156,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private static final ObjectMapper IDENTITY_DOCUMENT_JSON = JacksonConfig.jsonMapper();
     private static final String DEFAULT_CLUSTER = "default";
     private static final String SERVICE_NOT_FOUND = "Service not found.";
+    private static final Pattern SERVICE_NAME = Pattern.compile("^[a-zA-Z0-9\\-_]{1,255}$");
     /** What DeleteService says of a service that does not exist: AWS leaves the message empty. */
     private static final String NO_SERVICE_TO_DELETE = "";
 
@@ -3913,7 +3914,17 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return createService(request, region);
     }
 
+    /** Refuses a name AWS does not take, in its words. A service stored under one before is still found by it. */
+    private static void requireServiceName(String name) {
+        String given = Objects.requireNonNullElse(name, "");
+        if (!SERVICE_NAME.matcher(given).matches()) {
+            throw new AwsException("InvalidParameterException",
+                    "ServiceName must match " + SERVICE_NAME.pattern() + ", but was " + given, 400);
+        }
+    }
+
     public EcsServiceModel createService(CreateServiceRequest request, String region) {
+        requireServiceName(request.getServiceName());
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
         // AWS resolves family / family:revision at create time and stores the ARN; the
         // reconciler compares it with each task's taskDefinitionArn, so pin it here.

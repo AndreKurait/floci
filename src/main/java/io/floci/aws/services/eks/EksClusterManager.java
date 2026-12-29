@@ -228,8 +228,10 @@ public class EksClusterManager
     static final List<String> AGENTLESS_ENTRYPOINT = List.of("sh", "-c", agentlessEntrypointScript("/bin/k3s"));
     /**
      * On a node whose API server asks the token webhook's access-entries route and the authorization webhook:
-     * {@code true}. A node from before the label asks both when it was started with {@link #AUTHORIZATION_WEBHOOK_ARG};
-     * one from before that asks neither, so its callers keep the legacy identity.
+     * {@code true}. A node from before the label asks both when it was started with {@link #AUTHORIZATION_WEBHOOK_ARG},
+     * and is kept. One from before that asks neither, so its callers keep the legacy identity; where access entries
+     * decide who callers are (the token webhook on and {@link EksWorkerAuthentication#entriesApply}), it is replaced
+     * on its volume when the cluster is restored.
      */
     static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
     private static final Pattern HOSTNAME = Pattern.compile(

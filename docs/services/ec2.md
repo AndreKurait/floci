@@ -3197,6 +3197,15 @@ owner detaches it as any attachment of its interface, and terminating the instan
 interface from another account's instance: the request is checked on that instance in the instance's
 account, which grants the owner nothing.
 
+An earlier Floci could store such an interface in both accounts. Where the start can't tell whose it is, it keeps both
+entries and logs a warning ("Kept the records that accounts ..."). It is one interface all the same: whichever account
+attaches or detaches it, both show it `in-use` or `available`, and while an instance of either has it, attaching it or
+launching with it is `InvalidNetworkInterface.InUse`.
+
+While an instance has such an interface, only the account from whose entry it was attached can change its security
+groups and its addresses, its Elastic IP address too. The other account gets `AuthFailure`: let the attaching account
+make the change, or detach the interface first.
+
 
 ### Volumes
 
@@ -4322,6 +4331,34 @@ refuses it with `UnsupportedOperation`.
 This setting does not install, start or authenticate kubelet, or set up worker
 networking. The image and its bootstrap configuration must do that. If kubelet
 fails to join, Floci will not synthesize a Ready Node to hide the failure.
+
+#### Local disks
+
+A mount with `instanceStore: true` is on the instance's local disk when the launch maps no volume to its device and the
+type has [NVMe instance store volumes](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/add-instance-store-volumes.html),
+which EC2 attaches by itself. On AWS the image's boot formats and mounts them:
+
+```yaml
+volumeMounts:
+  - device: /dev/sdf
+    target: /data
+    filesystem: ext4
+    instanceStore: true
+```
+
+Floci makes one ext4 file system as large as all local disks of the type together, as a boot that stripes them has it:
+an `i3.large` gets 475 GB. The size is rounded down to whole GiB. Several such mounts of an
+image show the same file system. The guest has its device at `/dev/nvme1n1`. The disk takes only the space that is
+written, and that of an empty file system, 36 MiB for an `i3.large`. Its speed is the Docker host's.
+
+As the [EC2 User Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-store-lifetime.html) has it, the
+data outlives a reboot, but not a stop or a termination: the next start finds an empty file system. That includes an
+instance that is `stopped` because Floci shut down with persistent storage, or because its container ended by itself.
+An instance whose type is changed while it is stopped keeps a disk of the old type's size. A replacement of the
+root volume keeps the data. The disk is no EBS volume, so `DescribeVolumes` does not show it.
+
+Without that word in the image, or for a type whose instance store volumes are not NVMe (they need a mapping with a
+`VirtualName`), an instance gets no local disk, and what it writes goes to its root file system.
 
 ### Public IPv4 addresses
 

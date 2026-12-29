@@ -18,6 +18,19 @@ public class NetworkInterfaceAttachment {
 
     public NetworkInterfaceAttachment() {}
 
+    public NetworkInterfaceAttachment copy() {
+        NetworkInterfaceAttachment copy = new NetworkInterfaceAttachment();
+        copy.attachmentId = attachmentId;
+        copy.deviceIndex = deviceIndex;
+        copy.networkCardIndex = networkCardIndex;
+        copy.status = status;
+        copy.instanceId = instanceId;
+        copy.instanceOwnerId = instanceOwnerId;
+        copy.attachTime = attachTime;
+        copy.deleteOnTermination = deleteOnTermination;
+        return copy;
+    }
+
     public String getAttachmentId() { return attachmentId; }
     public void setAttachmentId(String attachmentId) { this.attachmentId = attachmentId; }
 

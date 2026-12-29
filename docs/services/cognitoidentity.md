@@ -33,7 +33,7 @@ backed by real IAM role sessions.
 | `GetOpenIdTokenForDeveloperIdentity` | Link developer users and issue a signed identity token |
 | `GetCredentialsForIdentity` | Exchange a guest identity or signed developer token for a scoped role session |
 | `LookupDeveloperIdentity` | Resolve an identity or page its developer user identifiers |
-| `UnlinkDeveloperIdentity` | Remove a developer user link and disable access after its last link |
+| `UnlinkDeveloperIdentity` | Remove a developer user link; an identity without any login left is disabled |
 <!-- floci:actions:end -->
 
 Pool ids use the AWS `<region>:<uuid>` format (`us-east-1:0f4a...`), and pool ARNs the
@@ -149,8 +149,11 @@ empty, as on AWS. An id given twice fails with `InvalidParameterException`.
 
 Developer token signing finishes before the identity or its new login links are published.
 Both retained developer APIs resolve the same identity. Deleting an identity removes its login
-links; unlinking the last developer user leaves an authenticated, disabled identity rather than
-turning it into a guest or letting the old link recreate it.
+links; unlinking its last login leaves an authenticated, disabled identity rather than
+turning it into a guest or letting the old link recreate it. An identity that loses its last
+developer user and still has a login of another provider stays in use with that login. A developer
+token names its user in `amr` and gets credentials only while the identity has that user. AWS does
+not say whether a token made before the user was unlinked still works; Floci refuses it.
 
 The discovery endpoint publishes public signing keys for both guest and developer token
 formats. Developer `PrincipalTags` remain signed claims and become session tags only after

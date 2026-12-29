@@ -72,7 +72,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         update(table, replicas("Create", "eu-west-1")).then().statusCode(200);
 
         describe(table).then().body("Table.MultiRegionConsistency", is("EVENTUAL"));
-        refused(update(table, replicas("Create", "us-west-2") + STRONG), "which cannot be changed");
+        refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "which cannot be changed");
         refused(update(table, witness("Create", "us-west-2")), "At least one of ProvisionedThroughput");
         refused(update(table, replicas("Delete", "eu-west-1") + witness("Delete", "us-west-2")),
                 "has no witness and can have none");
@@ -83,9 +83,9 @@ class DynamoDbStrongConsistencyIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {
-        "us-east-2, -, -, exactly three Regions",
-        "us-east-2, us-west-2, eu-west-1, exactly three Regions",
-        "us-east-2, -, us-east-2, another Region than the replicas",
+        "us-east-2, -, -, Unsupported replica count",
+        "us-east-2, us-west-2, eu-west-1, Unsupported replica count",
+        "us-east-2, -, us-east-2, Cannot target multiple regions with the same action",
         "us-east-2, -, us-east-1, another Region than the replicas",
         "us-east-2, sa-east-1, -, Region sa-east-1 does not support",
         "us-east-2, -, us-west-1, Region us-west-1 does not support"})
@@ -119,7 +119,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         String table = createTable("shape", "");
 
         refused(update(table, STRONG), "At least one of ProvisionedThroughput");
-        refused(update(table, replicas("Delete", "us-east-2") + STRONG), "only valid with a Create action");
+        refused(update(table, replicas("Delete", "us-east-2") + STRONG), "Only Replica Create actions are supported");
         refused(update(table, replicas("Create", "us-east-2") + ",\"MultiRegionConsistency\":\"BOTH\""),
                 "Value 'BOTH' at 'multiRegionConsistency' failed to satisfy constraint");
         refused(update(table, replicas("Create", "us-east-2") + ",\"GlobalTableWitnessUpdates\":[]" + STRONG),

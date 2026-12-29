@@ -32,6 +32,9 @@ public record ServerSettings(String certificate,
     private static final int MAX_CERTIFICATE = 1600;
     private static final int MAX_BANNER = 4096;
     private static final int MAX_PASSIVE_IP = 15;
+    private static final List<String> DOMAINS = List.of("S3", "EFS");
+    private static final List<String> PROTOCOLS = List.of("SFTP", "FTP", "FTPS", "AS2");
+    private static final List<String> ENDPOINT_TYPES = List.of("PUBLIC", "VPC", "VPC_ENDPOINT");
     private static final List<String> IP_ADDRESS_TYPES = List.of("IPV4", "DUALSTACK");
     private static final List<String> SET_STAT_OPTIONS = List.of("DEFAULT", "ENABLE_NO_OP");
     private static final List<String> TLS_SESSION_RESUMPTION_MODES = List.of("DISABLED", "ENABLED", "ENFORCED");
@@ -48,6 +51,15 @@ public record ServerSettings(String certificate,
         s3StorageOptions = checkedS3StorageOptions(s3StorageOptions);
         structuredLogDestinations = checkedStructuredLogDestinations(structuredLogDestinations);
         workflowDetails = checkedWorkflowDetails(workflowDetails);
+    }
+
+    /** Refuses a value of what a server serves its files from and over that the API does not have; null is none. */
+    public static void requireServed(String domain, List<String> protocols, String endpointType) {
+        requireOneOf("Domain", domain, DOMAINS);
+        if (protocols != null) {
+            protocols.forEach(protocol -> requireOneOf("Protocols", protocol, PROTOCOLS));
+        }
+        requireOneOf("EndpointType", endpointType, ENDPOINT_TYPES);
     }
 
     /** The settings a request (or a template's properties, which name them alike) gives: none for what it omits. */

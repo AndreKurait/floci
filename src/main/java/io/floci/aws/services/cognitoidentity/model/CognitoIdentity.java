@@ -11,7 +11,8 @@ import java.util.Set;
 
 /**
  * A stored identity. {@code logins} names the providers it has a login of, and is null for one an earlier Floci
- * stored, whose providers the links of its pool name.
+ * stored, whose providers the links of its pool name. An identity with a login is {@code active}, also one that an
+ * earlier Floci disabled with its last developer user.
  */
 @RegisterForReflection
 public record CognitoIdentity(String identityId, String identityPoolId, String accountId, String region,
@@ -21,6 +22,7 @@ public record CognitoIdentity(String identityId, String identityPoolId, String a
         developerUserIdentifiers = developerUserIdentifiers == null ? List.of()
                 : List.copyOf(developerUserIdentifiers);
         logins = logins == null ? null : List.copyOf(logins);
+        active = active || logins != null && !logins.isEmpty();
     }
 
     /** As the identity operations answer it. */
@@ -39,7 +41,7 @@ public record CognitoIdentity(String identityId, String identityPoolId, String a
                 joined(developerUserIdentifiers, developerUsers), joined(logins, providers));
     }
 
-    /** Without a user of the developer provider. Losing the last one disables the identity and makes it no guest. */
+    /** Without a user of the developer provider. Losing its last login disables the identity and makes it no guest. */
     public CognitoIdentity withoutDeveloperUser(String provider, String developerUser, Instant now) {
         List<String> users = new ArrayList<>(developerUserIdentifiers);
         users.remove(developerUser);
@@ -48,7 +50,7 @@ public record CognitoIdentity(String identityId, String identityPoolId, String a
             providers.remove(provider);
         }
         return new CognitoIdentity(identityId, identityPoolId, accountId, region, creationDate, now, true,
-                !users.isEmpty(), users, providers);
+                !providers.isEmpty(), users, providers);
     }
 
     private static List<String> joined(Collection<String> held, Collection<String> added) {

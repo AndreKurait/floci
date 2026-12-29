@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.acmpca.PrivateCaCertificateKeys;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupTagTarget;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -1198,7 +1199,8 @@ class IamConditionContextResolverTest {
         when(storedResources.isUnsatisfied()).thenReturn(true);
         resolver = new IamConditionContextResolver(
                 dynamoDbFacadeInstance, ec2ServiceInstance, s3ServiceInstance, iamServiceInstance,
-                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling()), storedResources,
+                lambdaWebServiceInstance, spellings(new ShapeNamingSpelling(), new PrivateCaCertificateKeys()),
+                storedResources,
                 requestContext, new RegionResolver("us-east-1", "123456789012"), config,
                 null, serviceCatalog);
         try {
@@ -3917,6 +3919,20 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
     }
 
+    /** An image's {@code ec2:ImageType} is the type DescribeImages reports for it, {@code machine}. */
+    @Test
+    void anImagesTypeKeyIsTheTypeDescribeImagesReports() {
+        Image image = new Image();
+        image.setImageId("ami-own");
+        when(ec2Service.heldResources("us-east-1", "image", List.of("ami-own")))
+                .thenReturn(Map.of("ami-own", image));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("machine"), context.get("ec2:ImageType"));
+    }
+
     @Test
     void ec2MainPortForeignArnCannotRetainCallerResourceTags() {
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
@@ -4454,7 +4470,7 @@ class IamConditionContextResolverTest {
                     }
 
                     @Override
-                    public Map<String, List<String>> vpcOf(String action, JsonNode body, List<String> resources) {
+                    public Map<String, List<String>> ofNamed(String action, JsonNode body, List<String> resources) {
                         return Map.of();
                     }
                 });

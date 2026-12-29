@@ -335,8 +335,9 @@ class CognitoIdentityServiceTest {
                 Set.copyOf(ids(service.listIdentities(poolId, 60, null, false, REGION))));
     }
 
+    // Catches: an identity that is disabled with its last developer user although a user pool's user still signs in to it.
     @Test
-    void anIdentityDisabledByItsLastUnlinkIsNotSignedInWithALoginItStillHas() {
+    void anIdentityWithoutItsLastDeveloperUserIsStillSignedInWithTheLoginItHas() {
         IdentityPool spec = new IdentityPool();
         spec.setIdentityPoolName("disabled");
         spec.setDeveloperProviderName(DEVELOPER);
@@ -349,12 +350,12 @@ class CognitoIdentityServiceTest {
 
         service.unlinkDeveloper(poolId, identity, DEVELOPER, "member", REGION);
 
-        assertEquals(List.of(NORTH), service.describeIdentity(identity, REGION).logins());
-        String missing = "Identity '" + identity + "' not found.";
-        assertRefused("ResourceNotFoundException", missing, () -> service.getId(poolId, north, REGION));
-        assertRefused("ResourceNotFoundException", missing,
-                () -> service.signIn(service.publicIdentity(identity, REGION), north, REGION));
-        assertRefused("ResourceNotFoundException", missing, () -> signIn(poolId, identity, "member"));
+        PooledIdentity left = service.describeIdentity(identity, REGION);
+        assertEquals(List.of(NORTH), left.logins());
+        assertEquals(List.of(left), service.listIdentities(poolId, 60, null, true, REGION).identities());
+        assertEquals(identity, service.getId(poolId, north, REGION));
+        assertTrue(service.signIn(service.publicIdentity(identity, REGION), north, REGION).contains(NORTH));
+        assertNotEquals(identity, signIn(poolId, null, "member"));
     }
 
     /** As an earlier Floci stored them: under the bare id, without the names of the login providers. */
@@ -393,6 +394,30 @@ class CognitoIdentityServiceTest {
         assertEquals(IDENTITY, restarted.getOpenIdTokenForDeveloperIdentity(pool.getIdentityPoolId(), null,
                 Map.of(DEVELOPER, "member"), Map.of(), null, REGION).identityId());
         assertEquals(member, restarted.describeIdentity(IDENTITY, REGION));
+    }
+
+    // Catches: an identity that stays disabled for good, as an earlier Floci stored it when it lost its last developer
+    // user although it had a login of another provider.
+    @ParameterizedTest
+    @ValueSource(strings = {"", ", \"logins\": [\"" + NORTH + "\"]"})
+    void anIdentityStoredAsDisabledIsActiveWhileItHasALogin(String logins) {
+        AccountAwareStorageBackend<CognitoIdentity> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        CognitoIdentityService restarted = new CognitoIdentityService(new InMemoryStorageFactory(ACCOUNT)
+                .withStore("cognitoidentity-identities.json", stored), new RegionResolver(REGION, ACCOUNT),
+                JacksonConfig.jsonMapper(), userPools, clock);
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("restarted");
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        IdentityPool pool = restarted.createIdentityPool(spec, REGION);
+        pool.getDeveloperIdentities().put(NORTH + ":user", IDENTITY);
+        stored.put(IDENTITY, JacksonConfig.jsonMapper().readValue("""
+                {"identityId": "%s", "identityPoolId": "%s", "accountId": "%s", "region": "%s",
+                 "creationDate": "2026-12-01T00:00:00Z", "lastModifiedDate": "2026-12-02T00:00:00Z",
+                 "authenticated": true, "active": false, "developerUserIdentifiers": []%s}""".formatted(IDENTITY,
+                pool.getIdentityPoolId(), ACCOUNT, REGION, logins), CognitoIdentity.class));
+
+        assertEquals(List.of(IDENTITY), ids(restarted.listIdentities(pool.getIdentityPoolId(), 60, null, true, REGION)));
+        assertEquals(List.of(NORTH), restarted.describeIdentity(IDENTITY, REGION).logins());
     }
 
     private String developerPool() {

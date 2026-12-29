@@ -5,6 +5,7 @@ import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -29,6 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 class CloudFormationServiceManagedStackSetsIntegrationTest {
     private static final String MANAGEMENT = "555555555555";
     private static final String REGION = "us-east-1";
+    private static final String UNIT = "DeploymentTargets.OrganizationalUnitIds.member.1";
+    private static final String ACCOUNT = "DeploymentTargets.Accounts.member.1";
+    private static final String FILTER = "DeploymentTargets.AccountFilterType";
 
     private final OrganizationsFixture organizationsFixture = new OrganizationsFixture();
 
@@ -542,15 +548,16 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
 
         organizationsFixture.moveAccount(management, account, rootId, childOu);
         assertQueueVisible(account, queue);
-        assertEquals(3, operationIds(management, stackSet).size());
-        cloudFormation(management, "ListStackInstances")
+        // The instance is listed once its stack is complete, which is after the queue can be seen.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> cloudFormation(management, "ListStackInstances")
                 .formParam("StackSetName", stackSet)
                 .formParam("StackInstanceAccount", account)
                 .post("/").then().statusCode(200)
                 .body(containsString("<Region>" + REGION + "</Region>"))
                 .body(containsString("<Region>us-west-2</Region>"))
                 .body(containsString("<OrganizationalUnitId>" + targetOu + "</OrganizationalUnitId>"))
-                .body(containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>"));
+                .body(containsString("<DetailedStatus>SUCCEEDED</DetailedStatus>")));
+        assertEquals(3, operationIds(management, stackSet).size());
 
         organizationsFixture.moveAccount(management, account, childOu, targetOu);
         assertQueueVisible(account, queue);
@@ -623,12 +630,123 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         String account = organizationsFixture.createAccount(management, "auto-region-" + suffix + "@example.com", "RemainingRegion");
         organizationsFixture.moveAccount(management, account, rootId, targetOu);
         assertQueueVisible(account, queue);
-        cloudFormation(management, "ListStackInstances")
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> cloudFormation(management, "ListStackInstances")
                 .formParam("StackSetName", stackSet)
                 .formParam("StackInstanceAccount", account)
                 .post("/").then().statusCode(200)
                 .body(containsString("<Region>" + REGION + "</Region>"))
-                .body(not(containsString("<Region>us-west-2</Region>")));
+                .body(not(containsString("<Region>us-west-2</Region>"))));
+    }
+
+    @Test
+    void anUpdateWithDeploymentTargetsUpdatesTheAccountsTheyName() {
+        String management = "454545454545";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "ou-update-" + suffix;
+        createAutoDeployingStackSet(management, stackSet, stackSet, "false");
+        String parent = organizationsFixture.createOu(management, rootId, "Parent");
+        String child = organizationsFixture.createOu(management, parent, "Child");
+        String beside = organizationsFixture.createOu(management, rootId, "Beside");
+        String below = accountWithInstance(management, stackSet, rootId, child, "below-" + suffix);
+        String other = accountWithInstance(management, stackSet, rootId, beside, "other-" + suffix);
+
+        assertEquals(Set.of(below), updated(management, stackSet, Map.of(UNIT, parent)));
+        assertEquals(Set.of(other), updated(management, stackSet, Map.of(UNIT, beside)));
+        assertEquals(Set.of(below, other), updated(management, stackSet, Map.of(UNIT, rootId)));
+        assertEquals(Set.of(below, other), updated(management, stackSet, Map.of(UNIT, child, ACCOUNT, other)));
+        assertEquals(Set.of(other), updated(management, stackSet, Map.of(ACCOUNT, other)));
+        assertEquals(Set.of(below), updated(management, stackSet, Map.of(UNIT, child, ACCOUNT, other, FILTER, "NONE")));
+        assertEquals(Set.of(other),
+                updated(management, stackSet, Map.of(UNIT, rootId, ACCOUNT, other, FILTER, "INTERSECTION")));
+        assertEquals(Set.of(below),
+                updated(management, stackSet, Map.of(UNIT, rootId, ACCOUNT, other, FILTER, "DIFFERENCE")));
+
+        for (Map<String, String> refused : List.of(Map.of(UNIT, rootId, FILTER, "EXCEPT"), Map.of(FILTER, "NONE"),
+                Map.of(UNIT, rootId, "DeploymentTargets.AccountsUrl", "https://s3.example.com/accounts.csv"))) {
+            updateTo(management, stackSet, refused).statusCode(400).body(containsString("ValidationError"));
+        }
+        assertEquals(Set.of(below), current(management, stackSet));
+    }
+
+    @Test
+    void instancesAreCreatedAndDeletedInTheAccountsTheFilterTakes() {
+        String management = "434343434343";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "ou-filter-" + suffix;
+        createAutoDeployingStackSet(management, stackSet, stackSet, "false");
+        String unit = organizationsFixture.createOu(management, rootId, "Filtered");
+        String one = accountIn(management, rootId, unit, "one-" + suffix);
+        String two = accountIn(management, rootId, unit, "two-" + suffix);
+        String elsewhere = organizationsFixture.createOu(management, rootId, "Elsewhere");
+        String moving = accountIn(management, rootId, elsewhere, "moving-" + suffix);
+
+        instances("CreateStackInstances", management, stackSet, Map.of(UNIT, unit, ACCOUNT, one)).statusCode(400)
+                .body(containsString("UNION"));
+        instances("CreateStackInstances", management, stackSet, Map.of(UNIT, unit, ACCOUNT, one, FILTER, "UNION"))
+                .statusCode(400).body(containsString("ValidationError"));
+        assertEquals(Set.of(), current(management, stackSet));
+
+        instances("CreateStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "DIFFERENCE")).statusCode(200);
+        assertEquals(Set.of(two), current(management, stackSet));
+        instances("CreateStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "INTERSECTION")).statusCode(200);
+        assertEquals(Set.of(one, two), current(management, stackSet));
+
+        instances("DeleteStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "DIFFERENCE")).statusCode(200);
+        assertEquals(Set.of(one), current(management, stackSet));
+        // The unit is still a target, so an account that comes gets an instance and the one left keeps its own.
+        organizationsFixture.moveAccount(management, moving, elsewhere, unit);
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertEquals(Set.of(one, moving), current(management, stackSet)));
+
+        instances("DeleteStackInstances", management, stackSet, Map.of(UNIT, elsewhere, ACCOUNT, moving))
+                .statusCode(200);
+        assertEquals(Set.of(one), current(management, stackSet));
+        instances("DeleteStackInstances", management, stackSet, Map.of(UNIT, unit)).statusCode(200);
+        assertEquals(Set.of(), current(management, stackSet));
+    }
+
+    private String accountIn(String management, String rootId, String unit, String name) {
+        String account = organizationsFixture.createAccount(management, name + "@example.com", name);
+        organizationsFixture.moveAccount(management, account, rootId, unit);
+        return account;
+    }
+
+    private ValidatableResponse instances(String action, String management, String stackSet,
+                                          Map<String, String> targets) {
+        return cloudFormation(management, action).formParam("StackSetName", stackSet).formParams(targets)
+                .formParam("Regions.member.1", REGION).formParam("RetainStacks", "false").post("/").then();
+    }
+
+    private String accountWithInstance(String management, String stackSet, String rootId, String unit, String name) {
+        String account = accountIn(management, rootId, unit, name);
+        createStackInstances(management, stackSet, unit, REGION);
+        return account;
+    }
+
+    /** The accounts with an instance that is up to date after an update to another template with {@code targets}. */
+    private Set<String> updated(String management, String stackSet, Map<String, String> targets) {
+        updateTo(management, stackSet, targets).statusCode(200);
+        return current(management, stackSet);
+    }
+
+    private ValidatableResponse updateTo(String management, String stackSet, Map<String, String> targets) {
+        return cloudFormation(management, "UpdateStackSet")
+                .formParam("StackSetName", stackSet)
+                .formParam("TemplateBody", queueTemplate("q-" + UUID.randomUUID()))
+                .formParams(targets)
+                .formParam("Regions.member.1", REGION)
+                .post("/").then();
+    }
+
+    private Set<String> current(String management, String stackSet) {
+        return Set.copyOf(cloudFormation(management, "ListStackInstances").formParam("StackSetName", stackSet)
+                .post("/").then().statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == 'member' && it.Status == 'CURRENT' }.Account", String.class));
     }
 
     @Test

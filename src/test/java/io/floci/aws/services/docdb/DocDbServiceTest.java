@@ -116,6 +116,38 @@ class DocDbServiceTest {
         verify(scoped, never()).scanForAccount(anyString(), any());
     }
 
+    // Catches: an identifier taken as the key of another Region's record, which is then moved to this Region.
+    @Test
+    void anIdentifierThatReadsAsTheKeyOfAnotherRecordNamesNone() {
+        String account = "000000000000";
+        DocDbCluster west = new DocDbCluster();
+        west.setDbClusterIdentifier("orders");
+        DocDbInstance westInstance = new DocDbInstance();
+        westInstance.setDbInstanceIdentifier("orders");
+        DocDbCluster old = new DocDbCluster();
+        old.setDbClusterIdentifier("a::b");
+        AccountAwareStorageBackend<DocDbInstance> instances = AccountAwareStorageBackend.inMemory(account);
+        clusterStore.put("eu-west-1::orders", west);
+        clusterStore.put("a::b", old);
+        instances.put("eu-west-1::orders", westInstance);
+        StorageFactory factory = Mockito.mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any())).thenAnswer(inv -> switch (inv.<String>getArgument(1)) {
+            case "docdb-clusters.json" -> clusterStore;
+            case "docdb-instances.json" -> instances;
+            default -> AccountAwareStorageBackend.inMemory(account);
+        });
+        DocDbService service = new DocDbService(Mockito.mock(EmulatorConfig.class), new RegionResolver("us-east-1", account),
+                containerManager, factory, rdsService, ec2Service, kmsService);
+
+        assertFalse(service.hasCluster("eu-west-1::orders", "us-east-1"));
+        assertFalse(service.hasInstance("eu-west-1::orders", "us-east-1"));
+
+        assertTrue(service.hasCluster("orders", "eu-west-1"));
+        assertTrue(service.hasInstance("orders", "eu-west-1"));
+        assertTrue(service.hasCluster("a::b", "us-east-1"));
+        assertEquals(Set.of("eu-west-1::orders", "us-east-1::a::b"), clusterStore.keys());
+    }
+
     @Test
     void createClusterInMockModeSkipsContainer() {
         DocDbCluster cluster = docDbService.createDbCluster(
