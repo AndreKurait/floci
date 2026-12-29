@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
@@ -232,8 +233,10 @@ class HttpApiAuthorizerPolicyTest {
         when(gateway.getAuthorizer("us-east-1", "api", "auth")).thenReturn(authorizer);
         when(gateway.getIntegration("us-east-1", "api", "backend")).thenReturn(integration);
 
+        ServiceConfigAccess services = mock(ServiceConfigAccess.class);
+        when(services.isEnabled("apigatewayv2")).thenReturn(true);
         ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(currentVertxRequest,
-                new ProxyPeerAddresses(), null, null);
+                new ProxyPeerAddresses(), null, null, services);
         routeContext.routeToHttpApi("us-east-1");
         return new ApiGatewayExecuteController(null, null, gateway, lambda,
                 new RegionResolver("us-east-1", "000000000000"), mapper, null, null, null, null, null,

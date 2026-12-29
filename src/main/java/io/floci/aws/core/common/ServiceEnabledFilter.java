@@ -50,7 +50,13 @@ public class ServiceEnabledFilter implements ContainerRequestFilter {
             return null;
         }
 
-        Optional<ServiceDescriptor> resourceMatch = catalog.byResourceClass(resourceClass());
+        Class<?> resource = resourceClass();
+        if (UnlistedRoutes.askForTheirService(resource)) {
+            return null;
+        }
+        String owner = UnlistedRoutes.serviceOf(resource);
+        Optional<ServiceDescriptor> resourceMatch = owner == null
+                ? catalog.byResourceClass(resource) : catalog.byExternalKey(owner);
         if (resourceMatch.isPresent()) {
             ServiceDescriptor descriptor = resourceMatch.get();
             return new ResolvedRequest(descriptor.externalKey(), descriptor.defaultProtocol());

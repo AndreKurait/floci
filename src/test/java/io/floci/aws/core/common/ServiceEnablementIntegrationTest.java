@@ -31,8 +31,9 @@ class ServiceEnablementIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/2016-08-19/account-settings", "/2018-10-31/layers",
-            "/2020-04-22/code-signing-configs", "/2021-10-31/functions/absent/url"})
-    void separateLambdaManagementControllersHonorServiceDisablement(String path) {
+            "/2020-04-22/code-signing-configs", "/2021-10-31/functions/absent/url", "/lambda-url/absent/",
+            "/_api/absent/items"})
+    void separateLambdaControllersHonorServiceDisablement(String path) {
         given().get(path).then().statusCode(400)
                 .body("__type", equalTo("ServiceNotAvailableException"))
                 .body("message", equalTo("Service lambda is not enabled."));

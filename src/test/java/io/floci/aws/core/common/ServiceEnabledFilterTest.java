@@ -6,11 +6,17 @@ import io.floci.aws.services.amplifygen3.Gen3GitConnectController;
 import io.floci.aws.services.amplifygen3.Gen3GitWebhookController;
 import io.floci.aws.services.amplifygen3.Gen3SignInController;
 import io.floci.aws.services.amplifygen3.Gen3SiteController;
+import io.floci.aws.services.apigateway.ApiGatewayAwsExecuteController;
+import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
+import io.floci.aws.services.apigateway.ApiGatewayUserRequestController;
 import io.floci.aws.services.codebuild.CodeBuildWebhookController;
 import io.floci.aws.services.cognito.CognitoConfirmUserController;
 import io.floci.aws.services.cognito.CognitoUserInfoController;
 import io.floci.aws.services.identitystore.ScimController;
+import io.floci.aws.services.lambda.ApiGatewayController;
+import io.floci.aws.services.lambda.LambdaUrlInvocationController;
 import io.floci.aws.services.s3.S3Controller;
+import io.floci.aws.services.ses.SesUnsubscribeController;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -21,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.stream.Stream;
@@ -75,10 +82,13 @@ class ServiceEnabledFilterTest {
                 arguments("codebuild", CodeBuildWebhookController.class),
                 arguments("cognito-idp", CognitoConfirmUserController.class),
                 arguments("cognito-idp", CognitoUserInfoController.class),
-                arguments("identitystore", ScimController.class));
+                arguments("email", SesUnsubscribeController.class),
+                arguments("identitystore", ScimController.class),
+                arguments("lambda", LambdaUrlInvocationController.class),
+                arguments("lambda", ApiGatewayController.class));
     }
 
-    /** No signature names the service of these, so they are off with it only when its descriptor lists them. */
+    /** No signature names the service of these, so their class does. */
     @ParameterizedTest
     @MethodSource("unsignedRoutes")
     void anUnsignedRouteIsOffWithItsService(String service, Class<?> controller) {
@@ -123,5 +133,23 @@ class ServiceEnabledFilterTest {
         verify(piRequest).abortWith(response.capture());
         assertEquals("ServiceNotAvailableException", response.getValue().getHeaderString("X-Amzn-Errortype"));
         verify(rdsRequest, never()).abortWith(any());
+    }
+
+    /** Only the API tells whether API Gateway or API Gateway V2 has to be on, also for a signed request. */
+    @ParameterizedTest
+    @ValueSource(classes = {ApiGatewayAwsExecuteController.class, ApiGatewayExecuteController.class,
+            ApiGatewayUserRequestController.class})
+    void anApisStageIsLeftToItsRoute(Class<?> controller) {
+        ServiceEnabledFilter filter = new ServiceEnabledFilter(mock(ServiceConfigAccess.class),
+                new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
+        filter.resourceInfo = mock(ResourceInfo.class);
+        doReturn(controller).when(filter.resourceInfo).getResourceClass();
+        ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+        when(ctx.getHeaderString("Authorization")).thenReturn("AWS4-HMAC-SHA256 "
+                + "Credential=key/20261221/us-east-1/execute-api/aws4_request, SignedHeaders=host, Signature=00");
+
+        filter.filter(ctx);
+
+        verify(ctx, never()).abortWith(any());
     }
 }

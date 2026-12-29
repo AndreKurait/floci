@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.ProxyPeerRegistrations;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServerRequest;
@@ -27,7 +28,8 @@ class ApiGatewayExecuteRouteContextTest {
     void aRequestThroughTheTlsProxyHasTheAddressOfTheClientTheProxyAccepted() {
         ProxyPeerAddresses peers = new ProxyPeerAddresses();
         ApiGatewayExecuteRouteContext context =
-                new ApiGatewayExecuteRouteContext(requestOnConnection(PROXY_END, PROXY_END), peers, null, null);
+                new ApiGatewayExecuteRouteContext(requestOnConnection(PROXY_END, PROXY_END), peers, null, null,
+                        mock(ServiceConfigAccess.class));
 
         Runnable unregister = ProxyPeerRegistrations.register(peers, PROXY_END, BACKEND, CLIENT);
         try {
@@ -43,7 +45,8 @@ class ApiGatewayExecuteRouteContextTest {
     void aRequestTheProxyDidNotCarryHasItsOwnRemoteAddress() {
         ApiGatewayExecuteRouteContext context = new ApiGatewayExecuteRouteContext(
                 requestOnConnection(PROXY_END, SocketAddress.inetSocketAddress(443, "203.0.113.7")),
-                new ProxyPeerAddresses(), null, null);
+                new ProxyPeerAddresses(), null, null,
+                mock(ServiceConfigAccess.class));
 
         assertEquals("203.0.113.7", context.sourceIp());
     }
@@ -51,7 +54,8 @@ class ApiGatewayExecuteRouteContextTest {
     @Test
     void aRequestWhoseConnectionNamesNoAddressHasNone() {
         ApiGatewayExecuteRouteContext context = new ApiGatewayExecuteRouteContext(
-                requestOnConnection(null, null), new ProxyPeerAddresses(), null, null);
+                requestOnConnection(null, null), new ProxyPeerAddresses(), null, null,
+                mock(ServiceConfigAccess.class));
 
         assertNull(context.sourceIp());
     }

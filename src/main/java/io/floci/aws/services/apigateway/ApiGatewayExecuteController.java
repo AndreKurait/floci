@@ -29,6 +29,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceEnabledFilter;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
@@ -355,6 +356,11 @@ public class ApiGatewayExecuteController {
 
     private static final String CONNECTIONS_PREFIX = "@connections/";
 
+    /** The service whose switch turns the REST APIs off. */
+    private static final String REST_APIS = "apigateway";
+    /** The service whose switch turns the HTTP and WebSocket APIs off. */
+    private static final String HTTP_AND_WEBSOCKET_APIS = "apigatewayv2";
+
     private boolean isWebSocketConnectionRequest(String apiId, String proxy) {
         if (proxy == null || !proxy.startsWith(CONNECTIONS_PREFIX) || routeContext.isRestApiRoute()) {
             return false;
@@ -385,6 +391,9 @@ public class ApiGatewayExecuteController {
      */
     private Response connectionsRefusal(String httpMethod, String apiId, String stageName, String proxy,
                                         HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        if (!routeContext.isEnabled(HTTP_AND_WEBSOCKET_APIS)) {
+            return serviceDisabled(HTTP_AND_WEBSOCKET_APIS);
+        }
         if (routeContext.mappedDomain() == null && apiGatewayV2Service.webSocketApiEndpointDisabled(apiId)) {
             return executeApiEndpointDisabled();
         }
@@ -430,6 +439,14 @@ public class ApiGatewayExecuteController {
         return Response.status(Response.Status.NOT_FOUND)
                 .entity(jsonMessage("Not Found"))
                 .type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** The answer to a request to an API of a disabled service, as {@link ServiceEnabledFilter} gives it. */
+    private static Response serviceDisabled(String service) {
+        return Response.status(400).header("X-Amzn-Errortype", "ServiceNotAvailableException")
+                .entity(new AwsErrorResponse("ServiceNotAvailableException", "Service " + service + " is not enabled."))
+                .type(MediaType.APPLICATION_JSON)
+                .build();
     }
 
     private static Response connectionsForbidden() {
@@ -829,6 +846,9 @@ public class ApiGatewayExecuteController {
         }
 
         routeContext.routeToRestApi();
+        if (!routeContext.isEnabled(REST_APIS)) {
+            return serviceDisabled(REST_APIS);
+        }
         StageWithResponseCache resolved;
         try {
             resolved = apiGatewayService.stageWithResponseCache(region, apiId, stageName);
@@ -3773,6 +3793,9 @@ public class ApiGatewayExecuteController {
     private Response dispatchV2(String httpMethod, String apiId, String stageName,
                                 String proxy, HttpHeaders headers, UriInfo uriInfo,
                                 byte[] body, String region) {
+        if (!routeContext.isEnabled(HTTP_AND_WEBSOCKET_APIS)) {
+            return serviceDisabled(HTTP_AND_WEBSOCKET_APIS);
+        }
         // disableExecuteApiEndpoint is enforced here rather than in the caller because both the
         // host-based route (*.execute-api.localhost.*, already rejected by ApiGatewayExecuteApiHostFilter)
         // and the direct /execute-api/{apiId}/{stage}/... route land here. Checking at the single
