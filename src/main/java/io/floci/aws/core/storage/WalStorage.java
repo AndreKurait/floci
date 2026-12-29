@@ -9,6 +9,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.SerializationFeature;
 
 import java.io.BufferedInputStream;
@@ -362,7 +363,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
             try {
                 try (InputStream file = Files.newInputStream(snapshotPath);
                         FingerprintingInput json = new FingerprintingInput(new BufferedInputStream(file))) {
-                    Map<K, V> data = snapshotMapper.readValue(json, typeReference);
+                    Map<K, V> data = StoredRecords.json(snapshotPath, typeReference.getType()).readValue(json);
                     // The bytes after the value are part of the file too.
                     json.transferTo(OutputStream.nullOutputStream());
                     StoreFile.requireEntries(snapshotPath, data);
@@ -1059,6 +1060,9 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read the size of WAL " + walPath, e);
         }
+        ObjectReader entriesReader = StoredRecords.cbor(walPath, typeReference.getType());
+        ObjectReader valueReader = entriesReader.forType(
+                walMapper.constructType(typeReference.getType()).getContentType());
         long consumed = 0;
         long recordEnd = 0;
         try (DataInputStream in = new DataInputStream(
@@ -1075,7 +1079,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                 }
                 recordEnd += 4 + keyBytes.length;
                 if (op == OP_BATCH) {
-                    Map<K, V> batch = walMapper.readValue(keyBytes, typeReference);
+                    Map<K, V> batch = entriesReader.readValue(keyBytes);
                     if (batch == null || batch.entrySet().stream()
                             .anyMatch(entry -> entry.getKey() == null || entry.getValue() == null)) {
                         throw new UnreadableRecordException("a batch holds a null");
@@ -1105,7 +1109,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     }
                     byte[] removes = new byte[removesLength];
                     payload.get(removes);
-                    Map<K, V> batch = walMapper.readValue(puts, typeReference);
+                    Map<K, V> batch = entriesReader.readValue(puts);
                     List<K> keys = walMapper.readValue(removes, walMapper.getTypeFactory().constructCollectionType(
                             List.class, walMapper.constructType(typeReference.getType()).getKeyType()));
                     if (batch == null || batch.entrySet().stream()
@@ -1122,8 +1126,7 @@ public class WalStorage<K, V> implements StorageBackend<K, V>, StorageWorkerLife
                     }
                     recordEnd += 4 + valueBytes.length;
                     K key = (K) walMapper.readValue(keyBytes, Object.class);
-                    V value = walMapper.readValue(valueBytes,
-                            walMapper.constructType(typeReference.getType()).getContentType());
+                    V value = valueReader.readValue(valueBytes);
                     if (key == null || value == null) {
                         throw new UnreadableRecordException("a put holds a null");
                     }

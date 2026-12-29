@@ -2,7 +2,6 @@ package io.floci.aws.core.storage;
 
 import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFiles;
-import io.floci.core.storage.StorageJson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.type.TypeReference;
@@ -24,7 +23,7 @@ final class StoreFile {
 
     static <M extends Map<?, ?>> M read(Path file, TypeReference<M> type) {
         try {
-            M entries = StorageJson.mapper().readValue(file.toFile(), type);
+            M entries = StoredRecords.json(file, type.getType()).readValue(file.toFile());
             requireEntries(file, entries);
             return entries;
         } catch (JacksonException e) {

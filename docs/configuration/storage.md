@@ -73,9 +73,15 @@ This also applies to the journaled stores under `persistent` mode described abov
 
 This build's journaled stores, in `wal` mode and under `persistent` mode, use their own journal writer, which does not create these archives yet.
 
+## Going back to an earlier version
+
+A newer version of Floci can store members that an older one does not know. The older one reads such a record without them and logs a `WARN` that names the file, the member and its class once. When it writes the record again, the members are gone, so keep a copy of the data directory before you go back.
+
+A member whose loss would let a request through or delete data has a name that begins with `must-`, and is stored only where it says something. A version that does not know it does not open the store, as described in the next section.
+
 ## A store file or journal that cannot be read
 
-When the JSON file of a store cannot be read, or its `.wal` journal holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, for a service that opens its stores on the first request, answers that service's requests with an error. The log names the file and the place in it. Start the newer version again, put back a copy of the file, or stop Floci and move the file away to go on without what it holds. This applies to every mode but `memory`, to the journaled stores under `persistent` mode and to the stores that keep a folder of files with a `journal.wal`: Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table. Only what a crash leaves at the end of a journal, an incomplete record or one that is zero from some byte on, is cut off.
+When the JSON file of a store cannot be read, or its `.wal` journal holds a record that cannot be read, for example because of a value only a newer version knows, Floci does not open the store and leaves its files as they are. It then does not start, or, for a service that opens its stores on the first request, answers that service's requests with an error. The log names the file and the place in it. Start the newer version again, put back a copy of the file, or stop Floci and move the file away to go on without what it holds. This applies to every mode but `memory`, to the journaled stores under `persistent` mode and to the stores that keep a folder of files with a `journal.wal`: Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table. Only what a crash leaves at the end of a journal, an incomplete record or one that is zero from some byte on, is cut off.
 
 A flush of a `hybrid` store, and the compaction of a journal, put the new file on the disk before it replaces the old one, so a power failure leaves one of the two. The few changes a `hybrid` store saves at once are covered from its next flush on. A `persistent` store does not wait for the disk on each change, so a change survives a stop or crash of Floci, but not always a power failure of the host: on some file systems that can leave an empty file, which is then not loaded either.
 
