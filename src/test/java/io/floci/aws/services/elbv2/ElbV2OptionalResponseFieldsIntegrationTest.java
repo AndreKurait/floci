@@ -10,10 +10,13 @@ import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.Action;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Certificate;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.FixedResponseActionConfig;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Listener;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.Matcher;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.RedirectActionConfig;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetGroup;
 
 import java.util.ArrayList;
@@ -234,6 +237,37 @@ class ElbV2OptionalResponseFieldsIntegrationTest {
         assertAll("Switching to an HTTP check takes a path and a matcher, and returns them",
                 () -> assertEquals("/ready", switchedToHttpCheck.healthCheckPath()),
                 () -> assertEquals("200-399", switchedToHttpCheck.matcher().httpCode()));
+    }
+
+    /**
+     * As AWS answers: https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6/wire/elbv2
+     * (elbv2rule-redirect-omitted-components-default-to-placeholders, forward-action-weight-boundary).
+     */
+    @Test
+    void actionsAnswerWithTheDefaultsOfWhatTheRequestLeftOut() {
+        String listener = createListener("HTTP", 80).listenerArn();
+        elb.modifyListener(request -> request.listenerArn(listener).defaultActions(action -> action.type("redirect")
+                .redirectConfig(redirect -> redirect.port("8080").statusCode("HTTP_302"))));
+        assertEquals(RedirectActionConfig.builder().protocol("#{protocol}").host("#{host}").port("8080")
+                .path("/#{path}").query("#{query}").statusCode("HTTP_302").build(), action(listener).redirectConfig());
+
+        elb.modifyListener(request -> request.listenerArn(listener).defaultActions(action -> action
+                .type("fixed-response").fixedResponseConfig(response -> response.statusCode("404"))));
+        assertEquals(FixedResponseActionConfig.builder().contentType("text/plain").statusCode("404").build(),
+                action(listener).fixedResponseConfig());
+
+        elb.modifyListener(request -> request.listenerArn(listener).defaultActions(action -> action.type("forward")
+                .forwardConfig(forward -> forward.targetGroups(group -> group.targetGroupArn(targetGroup)))));
+        assertEquals(Action.builder().type("forward").targetGroupArn(targetGroup)
+                .forwardConfig(forward -> forward
+                        .targetGroups(group -> group.targetGroupArn(targetGroup).weight(1))
+                        .targetGroupStickinessConfig(stickiness -> stickiness.enabled(false))).build(),
+                action(listener));
+    }
+
+    private Action action(String listener) {
+        return elb.describeListeners(request -> request.listenerArns(listener)).listeners().getFirst()
+                .defaultActions().getFirst();
     }
 
     private String createTargetGroup(String prefix, String protocol, String healthCheckProtocol) {

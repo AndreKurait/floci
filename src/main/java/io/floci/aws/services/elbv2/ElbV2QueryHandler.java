@@ -1174,7 +1174,9 @@ public class ElbV2QueryHandler {
         XmlBuilder xml = new XmlBuilder();
         xml.elem("Type", safe(a.getType()));
         if (a.getOrder() != null) xml.elem("Order", String.valueOf(a.getOrder()));
-        if (a.getTargetGroupArn() != null) xml.elem("TargetGroupArn", a.getTargetGroupArn());
+        String targetGroup = a.getTargetGroupArn() == null && a.getTargetGroups().size() == 1
+                ? a.getTargetGroups().getFirst().getTargetGroupArn() : a.getTargetGroupArn();
+        if (targetGroup != null) xml.elem("TargetGroupArn", targetGroup);
         boolean shortFormForward = "forward".equals(a.getType())
                 && a.getTargetGroupArn() != null && a.getTargetGroups().isEmpty();
         if (!a.getTargetGroups().isEmpty() || "forward".equals(a.getType())) {
@@ -1188,11 +1190,13 @@ public class ElbV2QueryHandler {
             for (Action.TargetGroupTuple t : a.getTargetGroups()) {
                 xml.start("member");
                 xml.elem("TargetGroupArn", safe(t.getTargetGroupArn()));
-                if (t.getWeight() != null) xml.elem("Weight", String.valueOf(t.getWeight()));
+                if (t.getWeight() != null || !gatewayListener) {
+                    xml.elem("Weight", String.valueOf(Objects.requireNonNullElse(t.getWeight(), 1)));
+                }
                 xml.end("member");
             }
             xml.end("TargetGroups");
-            if (a.getStickinessEnabled() != null || (shortFormForward && !gatewayListener)) {
+            if (a.getStickinessEnabled() != null || !gatewayListener) {
                 xml.start("TargetGroupStickinessConfig")
                    .elem("Enabled", String.valueOf(Boolean.TRUE.equals(a.getStickinessEnabled())));
                 if (a.getStickinessDurationSeconds() != null) {
@@ -1204,18 +1208,18 @@ public class ElbV2QueryHandler {
         }
         if ("redirect".equals(a.getType())) {
             xml.start("RedirectConfig");
-            if (a.getRedirectProtocol() != null) xml.elem("Protocol", a.getRedirectProtocol());
-            if (a.getRedirectPort() != null) xml.elem("Port", a.getRedirectPort());
-            if (a.getRedirectHost() != null) xml.elem("Host", a.getRedirectHost());
-            if (a.getRedirectPath() != null) xml.elem("Path", a.getRedirectPath());
-            if (a.getRedirectQuery() != null) xml.elem("Query", a.getRedirectQuery());
+            xml.elem("Protocol", Objects.requireNonNullElse(a.getRedirectProtocol(), "#{protocol}"));
+            xml.elem("Port", Objects.requireNonNullElse(a.getRedirectPort(), "#{port}"));
+            xml.elem("Host", Objects.requireNonNullElse(a.getRedirectHost(), "#{host}"));
+            xml.elem("Path", Objects.requireNonNullElse(a.getRedirectPath(), "/#{path}"));
+            xml.elem("Query", Objects.requireNonNullElse(a.getRedirectQuery(), "#{query}"));
             xml.elem("StatusCode", safe(a.getRedirectStatusCode()));
             xml.end("RedirectConfig");
         }
         if ("fixed-response".equals(a.getType())) {
             xml.start("FixedResponseConfig");
             xml.elem("StatusCode", safe(a.getFixedResponseStatusCode()));
-            if (a.getFixedResponseContentType() != null) xml.elem("ContentType", a.getFixedResponseContentType());
+            xml.elem("ContentType", Objects.requireNonNullElse(a.getFixedResponseContentType(), "text/plain"));
             if (a.getFixedResponseMessageBody() != null) xml.elem("MessageBody", a.getFixedResponseMessageBody());
             xml.end("FixedResponseConfig");
         }
