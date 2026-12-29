@@ -2,8 +2,10 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SnsTopicTemplates;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,8 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
 
+    @Order(1)
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-sns-rollback");
+
+    /** Runs before the stack is deleted, which a topic with an active archive policy would refuse. */
+    @Order(2)
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     // Catches: a topic update that swapped its inline subscriber and changed its message size and display
     // name left the new subscriber and the new settings in place, as nothing recorded them for the rollback.
@@ -97,18 +105,34 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
                 .get("DisplayName"));
     }
 
-    // Catches: RollbackStack gave a topic that two paused updates changed the settings of the first of them and
-    // reported UPDATE_ROLLBACK_COMPLETE. The snapshot is from between the two, so the rollback has to fail.
+    // Catches: an ArchivePolicy the stack sets that GetTopicAttributes does not show, and a failed update that
+    // leaves the policy it set in place of the one the topic had.
     @Test
-    void rollbackStackReportsATopicTwoPausedUpdatesChanged() {
+    void aLaterFailureGivesTheTopicItsPreviousArchivePolicy() {
+        SnsClient sns = stack.client(SnsClient.builder());
+        Stack created = stack.create(archiveTemplate("7", false));
+        String topic = output(created, "TopicArn");
+        cleanup.register(() -> sns.setTopicAttributes(request -> request.topicArn(topic)
+                .attributeName("ArchivePolicy").attributeValue("{}")));
+        assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
+
+        stack.update(archiveTemplate("30", true), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"MessageRetentionPeriod\":\"7\"}", archivePolicy(sns, topic));
+    }
+
+    // Catches: a RollbackStack that gives a topic two paused updates changed the settings of the first of them. What
+    // the second one replaced is from between the two, so the rollback takes the properties of the stable template.
+    @Test
+    void rollbackStackGivesATopicTwoPausedUpdatesChangedItsStableSettings() {
         SnsClient sns = stack.client(SnsClient.builder());
         String topic = output(stack.create(SnsTopicTemplates.topic("\"DisplayName\": \"stable\"", false)), "Arn");
         pauseUpdate(SnsTopicTemplates.topic("\"DisplayName\": \"first\"", true));
         pauseUpdate(SnsTopicTemplates.topic("\"DisplayName\": \"second\"", true));
 
-        rollbackStack("UPDATE_ROLLBACK_FAILED");
+        rollbackStack();
 
-        assertEquals("second", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
+        assertEquals("stable", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
                 .get("DisplayName"));
     }
 
@@ -125,7 +149,7 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         pauseUpdate(subscriptionTemplate("\"FilterPolicy\": {\"color\": [\"red\"]}, \"FilterPolicyScope\": \"%s\""
                 .formatted(pausedScope), true));
 
-        rollbackStack("UPDATE_ROLLBACK_COMPLETE");
+        rollbackStack();
 
         assertEquals("", subscriptionAttributes(sns, subscription).getOrDefault("FilterPolicy", ""));
         assertEquals("true", subscriptionAttributes(sns, subscription).get("RawMessageDelivery"));
@@ -142,10 +166,10 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
     }
 
-    private void rollbackStack(String expectedStatus) {
+    private void rollbackStack() {
         CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
         cloudFormation.rollbackStack(request -> request.stackName(stack.name()));
-        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), expectedStatus);
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
     }
 
     private static Map<String, String> subscriptionAttributes(SnsClient sns, String subscription) {
@@ -155,6 +179,22 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     private static List<String> endpoints(SnsClient sns, String topic) {
         return sns.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions().stream()
                 .map(Subscription::endpoint).toList();
+    }
+
+    private static String archivePolicy(SnsClient sns, String topic) {
+        return sns.getTopicAttributes(request -> request.topicArn(topic)).attributes().get("ArchivePolicy");
+    }
+
+    private static String archiveTemplate(String days, boolean fail) {
+        return """
+                {
+                  "Resources": {
+                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {
+                      "FifoTopic": true, "ArchivePolicy": {"MessageRetentionPeriod": "%s"}}}%s
+                  },
+                  "Outputs": {"TopicArn": {"Value": {"Ref": "Topic"}}}
+                }
+                """.formatted(days, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
     }
 
     private static String subscriber(String number) {
