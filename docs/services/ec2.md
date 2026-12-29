@@ -4239,6 +4239,19 @@ and run programs from them, as with a `tmpfs` that is mounted with no other opti
 the instance and is gone after a stop or a reboot, as on AWS. An image that boots a guest virtual machine mounts its own
 and can't name any.
 
+### Runtime of the container
+
+An image can name the OCI runtime that starts its instances' containers, by the name that the Docker daemon has it under:
+
+```yaml
+dockerRuntime: own-clock
+```
+
+Register the runtime first, under `runtimes` in the daemon's `daemon.json`. An instance whose image names a runtime that
+the daemon does not have fails to launch. Without the word, the daemon's default runtime starts it. One use is a runtime
+that gives the container a time namespace of its own, so that the instance's time since boot starts at zero with every
+launch and reboot, as on AWS. A container otherwise reads the Docker host's.
+
 ### Image-owned data-volume mounts
 
 An image with `guestRuntime: image` can declare its data mount:

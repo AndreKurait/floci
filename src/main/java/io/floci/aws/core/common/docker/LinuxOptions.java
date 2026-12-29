@@ -35,6 +35,7 @@ import java.util.Map;
  *        {@code com.docker.network.endpoint.sysctls} names them, with {@code IFNAME} for the interface
  * @param oomScoreAdj how much sooner (up to 1000) or later (down to -1000) than others the kernel ends the container's
  *        processes when the machine has no memory left (null = daemon default)
+ * @param runtime name that the Docker daemon knows the container's OCI runtime by (null = daemon default)
  */
 public record LinuxOptions(
         List<String> capAdd,
@@ -53,7 +54,8 @@ public record LinuxOptions(
         boolean noNewPrivileges,
         List<Ulimit> ulimits,
         Map<String, String> endpointSysctls,
-        Integer oomScoreAdj
+        Integer oomScoreAdj,
+        String runtime
 ) {
     public LinuxOptions {
         if (oomScoreAdj != null && Math.abs(oomScoreAdj) > 1000) {
@@ -88,7 +90,7 @@ public record LinuxOptions(
                         boolean noNewPrivileges, List<Ulimit> ulimits, Map<String, String> endpointSysctls) {
         this(capAdd, capDrop, devices, shmSizeBytes, tmpfs, storageOpts, memorySwapBytes, memorySwappiness,
                 networkSysctls, pidMode, apparmorProfile, stopSignal, pidsLimit, noNewPrivileges, ulimits,
-                endpointSysctls, null);
+                endpointSysctls, null, null);
     }
 
     public LinuxOptions(List<String> capAdd, List<String> capDrop, List<Device> devices,
