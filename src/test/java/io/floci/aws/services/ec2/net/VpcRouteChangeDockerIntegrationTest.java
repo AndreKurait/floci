@@ -218,6 +218,65 @@ class VpcRouteChangeDockerIntegrationTest {
     }
 
     /**
+     * Catches: each repeat of a write that failed opened the namespace until its guard was back. The peer knocks all
+     * the time, and its packets are counted where they arrive, so a try that met none shows.
+     */
+    @Test
+    void aClosedNamespaceTakesNoPacketUntilItsRoutesAreWritten() {
+        String own = address(workload);
+        execute(workload, routesTo(STAYS));
+        execute(workload, "socat -u UDP-RECV:90 CREATE:/tmp/heard > /dev/null 2>&1 &");
+        execute(peer, "(while :; do echo knock; sleep 0.01; done) | socat -u - UDP-SENDTO:" + own + ":90 > /dev/null 2>&1 &");
+        execute(workload, "until [ -s /tmp/heard ]; do sleep 0.05; done");
+        execute(workload, """
+                real=$(command -v ip)
+                mkdir -p /usr/local/sbin
+                cat > /usr/local/sbin/ip <<PROGRAM
+                #!/bin/sh
+                case "\\$*" in
+                  *-force*) step=neighbors ;;
+                  *-batch*) step=routes ;;
+                  *) exec $real "\\$@" ;;
+                esac
+                sleep 0.3
+                case "\\$(cat /tmp/fault)" in
+                  "\\$step refused") exit 2 ;;
+                  "\\$step killed") kill -KILL \\$PPID ;;
+                esac
+                exec $real "\\$@"
+                PROGRAM
+                chmod +x /usr/local/sbin/ip
+                """);
+        String guard = VpcRoutingCommands.endpointGuard();
+
+        execute(workload, guard);
+        execute(workload, "sleep 0.3");
+        String heard = heard();
+        for (String fault : List.of("neighbors refused", "routes refused", "routes killed")) {
+            execute(workload, "echo " + fault + " > /tmp/fault");
+            long came = packetsThatCame();
+            assertNotEquals(0L, ContainerExec.run(docker, workload, VpcRoutingCommands.shell(routesTo(STAYS, COMES)), 30)
+                    .throwIfTimedOut(workload).exitCode(), "the script did not fail: " + fault);
+            assertTrue(packetsThatCame() > came + 10, "the peer did not knock");
+            assertEquals(heard, heard(), "the closed namespace took a packet: " + fault);
+            execute(workload, guard);
+        }
+        execute(workload, "rm /usr/local/sbin/ip");
+        execute(workload, routesTo(STAYS, COMES));
+
+        execute(workload, "until [ $(wc -c < /tmp/heard) -gt " + heard + " ]; do sleep 0.05; done");
+        assertEquals("", connects(COMES, 1));
+    }
+
+    private String heard() {
+        return execute(workload, "sleep 0.1; wc -c < /tmp/heard").strip();
+    }
+
+    private long packetsThatCame() {
+        return Long.parseLong(execute(workload, "cat /sys/class/net/eth0/statistics/rx_packets").strip());
+    }
+
+    /**
      * Catches: a connection to an instance that had just started hung until the kernel gave it up, after two minutes.
      * It had begun before the caller's namespace knew the instance's address, which lies on the network of the
      * caller's control interface, and so it had that interface's address for good.
