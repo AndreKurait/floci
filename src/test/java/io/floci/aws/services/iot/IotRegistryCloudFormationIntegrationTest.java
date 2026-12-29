@@ -140,6 +140,26 @@ class IotRegistryCloudFormationIntegrationTest {
         }
     }
 
+    /** CloudFormation sets the status with UpdateCertificate, so neither an update nor its undo ends a revocation. */
+    @Test
+    void aStackCannotEndACertificatesRevocation() throws Exception {
+        String request = signingRequest();
+        String id = output(stack.create(certificate("REVOKED", request, "")), "Certificate");
+
+        stack.update(certificate("ACTIVE", request, ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("REVOKED", status(id));
+    }
+
+    @Test
+    void aFailedUpdateThatRevokedACertificateLeavesItRevoked() throws Exception {
+        String request = signingRequest();
+        String id = output(stack.create(certificate("ACTIVE", request, "")), "Certificate");
+
+        stack.update(certificate("REVOKED", request, CfnStackWaits.failingResourceAfter("Certificate")),
+                "UPDATE_ROLLBACK_FAILED");
+        assertEquals("REVOKED", status(id));
+    }
+
     @Test
     void aCertificateThatTheGivenCaDidNotSignIsRefused() throws Exception {
         IotCertificate signed = iot.createKeysAndCertificate(false, ELSEWHERE);
@@ -274,6 +294,14 @@ class IotRegistryCloudFormationIntegrationTest {
                 {"Resources": {"Group": {"Type": "AWS::IoT::ThingGroup", "Properties": {"QueryString": "%s",
                   "Tags": [{"Key": "Owner", "Value": "one"}]}}%s},
                  "Outputs": {"Group": {"Value": {"Ref": "Group"}}}}""".formatted(query, more);
+    }
+
+    private String certificate(String status, String request, String more) {
+        return """
+                {"Resources": {"Certificate": {"Type": "AWS::IoT::Certificate", "Properties": {"Status": "%s",
+                  "CertificateSigningRequest": %s}}%s},
+                 "Outputs": {"Certificate": {"Value": {"Ref": "Certificate"}}}}""".formatted(
+                status, json(request), more);
     }
 
     private String certificates(String status, String request, IotCertificate signed, IotCertificate alone) {
