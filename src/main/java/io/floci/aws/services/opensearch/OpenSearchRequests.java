@@ -33,12 +33,17 @@ public final class OpenSearchRequests {
 
     /** The optional configuration blocks of {@code request}; each one it leaves out is null. */
     public static OpenSearchService.DomainOptions domainOptions(JsonNode request) {
+        return domainOptions(request, null);
+    }
+
+    /** As above, the endpoint options that {@code DomainEndpointOptions} leaves out as they are in {@code current}. */
+    static OpenSearchService.DomainOptions domainOptions(JsonNode request, DomainEndpointOptions current) {
         return new OpenSearchService.DomainOptions(
                 vpcOptions(request.path("VPCOptions")),
                 advancedSecurityOptions(request.path("AdvancedSecurityOptions")),
                 encryptionAtRestOptions(request.path("EncryptionAtRestOptions")),
                 nodeToNodeEncryptionOptions(request.path("NodeToNodeEncryptionOptions")),
-                domainEndpointOptions(request.path("DomainEndpointOptions")),
+                domainEndpointOptions(request.path("DomainEndpointOptions"), current),
                 advancedOptions(request.path("AdvancedOptions")),
                 JsonNodes.asText(request.path("IPAddressType"), null),
                 offPeakWindowOptions(request.path("OffPeakWindowOptions")),
@@ -191,11 +196,18 @@ public final class OpenSearchRequests {
         return opts;
     }
 
-    private static DomainEndpointOptions domainEndpointOptions(JsonNode node) {
+    private static DomainEndpointOptions domainEndpointOptions(JsonNode node, DomainEndpointOptions current) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
         DomainEndpointOptions opts = new DomainEndpointOptions();
+        if (current != null) {
+            opts.setEnforceHttps(current.isEnforceHttps());
+            opts.setTlsSecurityPolicy(current.getTlsSecurityPolicy());
+            opts.setCustomEndpointEnabled(current.isCustomEndpointEnabled());
+            opts.setCustomEndpoint(current.getCustomEndpoint());
+            opts.setCustomEndpointCertificateArn(current.getCustomEndpointCertificateArn());
+        }
         if (node.hasNonNull("EnforceHTTPS")) {
             opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
         }

@@ -186,7 +186,10 @@ public class OpenSearchController {
             ClusterConfig clusterConfig = OpenSearchRequests.clusterConfig(req.path("ClusterConfig"));
             EbsOptions ebsOptions = OpenSearchRequests.ebsOptions(req.path("EBSOptions"));
 
-            OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
+            // The endpoint options that the request leaves out stay as the domain has them.
+            OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req,
+                    service.findDomain(domainName, regionResolver.resolveRegion(headers))
+                            .map(Domain::getDomainEndpointOptions).orElse(null));
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
                     ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun,
