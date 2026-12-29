@@ -1,11 +1,13 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -31,6 +33,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -70,7 +73,7 @@ public class OpenSearchController {
 
     @POST
     @Path("/opensearch/domain")
-    public Response createDomain(@Context HttpHeaders headers, String body) {
+    public Response createDomain(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body);
@@ -84,7 +87,7 @@ public class OpenSearchController {
             OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.createDomain(domainName, engineVersion, clusterConfig,
-                    ebsOptions, tags, accessPolicies, options, region);
+                    ebsOptions, tags, accessPolicies, options, region, caller(headers, uriInfo));
 
             ObjectNode response = objectMapper.createObjectNode();
             response.set("DomainStatus", toDomainStatusNode(domain));
@@ -172,7 +175,7 @@ public class OpenSearchController {
 
     @POST
     @Path("/opensearch/domain/{domainName}/config")
-    public Response updateDomainConfig(@Context HttpHeaders headers,
+    public Response updateDomainConfig(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                         @PathParam("domainName") String domainName,
                                         String body) {
         try {
@@ -186,7 +189,8 @@ public class OpenSearchController {
             OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
-                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
+                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun,
+                    caller(headers, uriInfo));
             String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
                     clusterConfig, ebsOptions, accessPolicies, options) : null;
 
@@ -893,6 +897,12 @@ public class OpenSearchController {
             }
         }
         return node;
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     private ObjectNode toEncryptionAtRestNode(EncryptionAtRestOptions enc) {

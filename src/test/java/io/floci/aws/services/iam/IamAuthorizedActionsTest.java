@@ -280,6 +280,16 @@ class IamAuthorizedActionsTest {
         assertEquals(List.of(), keyActions("dsql:GetCluster"));
     }
 
+    /** "You must also have permissions to create grants for the key", by the OpenSearch and the Elasticsearch names. */
+    @Test
+    void theOperationsThatEncryptAnOpenSearchDomainNeedToCreateAGrant() {
+        for (String operation : List.of("CreateDomain", "UpdateDomainConfig", "CreateElasticsearchDomain",
+                "UpdateElasticsearchDomainConfig")) {
+            assertEquals(List.of("kms:CreateGrant"), keyActions("es:" + operation));
+        }
+        assertEquals(List.of(), keyActions("es:UpgradeDomain"));
+    }
+
     /** The EventBridge user guide's example key policy allows these three to a pipe's execution role. */
     @Test
     void theRoleOfAPipeNeedsTheKeyActionsOfTheEventBridgeGuide() {

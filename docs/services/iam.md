@@ -3953,6 +3953,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   Aurora DSQL's come from the create and update handlers of `AWS::DSQL::Cluster`, for each operation with a
   `kmsEncryptionKey`, where its user guide requires them too, with the encryption context the guide gives: see
   [KMS keys](dsql.md#kms-keys).
+  OpenSearch Service's come from its developer guide's page on encryption at rest, for each operation with a `KmsKeyId`
+  in `EncryptionAtRestOptions`. It doesn't say what the grant holds, so the condition keys on it are undecided: see
+  [KMS keys](opensearch.md#kms-keys).
   What the execution role of an EventBridge pipe needs on the pipe's customer managed key is under `roleKeys` instead,
   by the resource, from the EventBridge user guide: no operation's caller makes those requests. See
   [Customer managed keys](pipes.md#kms-keys).

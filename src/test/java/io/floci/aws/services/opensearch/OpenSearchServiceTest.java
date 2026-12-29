@@ -10,10 +10,12 @@ import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.EbsOptions;
+import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.SideBySideStops;
@@ -86,6 +88,7 @@ class OpenSearchServiceTest {
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
     private OpenSearchSettingAccess settingAccess;
+    private OpenSearchDomainKeys keys;
     private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
@@ -97,6 +100,7 @@ class OpenSearchServiceTest {
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
         settingAccess = mock(OpenSearchSettingAccess.class);
+        keys = mock(OpenSearchDomainKeys.class);
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
@@ -108,7 +112,64 @@ class OpenSearchServiceTest {
 
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = Mockito.spy(AccountAwareStorageBackend.<Domain>inMemory(ACCOUNT));
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess);
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess, keys);
+    }
+
+    // Catches: a domain stored under a key its caller may not use, or an update that gives a domain one.
+    @Test
+    void aDomainIsGivenOnlyAKeyItsCallerMayUse() {
+        Caller caller = Caller.role("arn:aws:iam::" + ACCOUNT + ":role/search");
+        AwsException refusal = new AwsException("AccessDeniedException", "not authorized", 403);
+        String arn = "arn:aws:es:us-east-1:" + ACCOUNT + ":domain/keyed";
+        Mockito.doThrow(refusal).when(keys).requireUsable("CreateDomain", caller, "alias/refused", arn);
+        Mockito.doThrow(refusal).when(keys).requireUsable("UpdateDomainConfig", caller, "alias/refused", arn);
+
+        assertSame(refusal, assertThrows(AwsException.class, () -> createKeyed("alias/refused", caller)));
+        assertThrows(AwsException.class, () -> service.describeDomain("keyed", US_EAST_1));
+        createKeyed("alias/search", caller);
+        Mockito.verify(keys).requireUsable("CreateDomain", caller, "alias/search", arn);
+
+        for (boolean dryRun : List.of(true, false)) {
+            assertSame(refusal, assertThrows(AwsException.class,
+                    () -> updateKeyed(encrypted(true, "alias/refused"), dryRun, caller)));
+        }
+        assertEquals("alias/search",
+                service.describeDomain("keyed", US_EAST_1).getEncryptionAtRestOptions().getKmsKeyId());
+    }
+
+    // Catches: a key asked for again where the domain has it, or one asked for that the domain isn't encrypted with;
+    // a key that comes back into use without being asked for.
+    @Test
+    void anUpdateAsksOnlyForAKeyTheDomainIsNotEncryptedWithYet() {
+        Caller caller = Caller.role("arn:aws:iam::" + ACCOUNT + ":role/search");
+        createKeyed("alias/search", caller);
+        Mockito.clearInvocations(keys);
+        updateKeyed(encrypted(true, "alias/search"), false, caller);
+        updateKeyed(null, false, caller);
+        updateKeyed(encrypted(true, null), false, caller);
+        updateKeyed(encrypted(false, "alias/search"), false, caller);
+        Mockito.verifyNoInteractions(keys);
+
+        updateKeyed(encrypted(true, "alias/search"), false, caller);
+        Mockito.verify(keys).requireUsable("UpdateDomainConfig", caller, "alias/search",
+                "arn:aws:es:us-east-1:" + ACCOUNT + ":domain/keyed");
+    }
+
+    private void createKeyed(String key, Caller caller) {
+        service.createDomain("keyed", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, null, encrypted(true, key), null, null), US_EAST_1, caller);
+    }
+
+    private void updateKeyed(EncryptionAtRestOptions encryption, boolean dryRun, Caller caller) {
+        service.updateDomainConfig("keyed", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, null, encryption, null, null), US_EAST_1, dryRun, caller);
+    }
+
+    private static EncryptionAtRestOptions encrypted(boolean enabled, String key) {
+        EncryptionAtRestOptions options = new EncryptionAtRestOptions();
+        options.setEnabled(enabled);
+        options.setKmsKeyId(key);
+        return options;
     }
 
     @Test
@@ -178,7 +239,7 @@ class OpenSearchServiceTest {
         assertEquals("floci:9400", service.endpointHost(domain));
         when(osConfig.endpointStrategy()).thenReturn(EndpointStrategy.AWS);
         OpenSearchService inAwssForm = new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager, settingAccess);
+                domainManager, settingAccess, keys);
         assertEquals(OpenSearchDomainHost.of(domain), inAwssForm.endpointHost(domain));
 
         for (OpenSearchService either : List.of(service, inAwssForm)) {
@@ -262,7 +323,7 @@ class OpenSearchServiceTest {
     private OpenSearchService withDomainIds(String... entries) {
         when(osConfig.domainIds()).thenReturn(Optional.of(List.of(entries)));
         return new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager,
-                settingAccess);
+                settingAccess, keys);
     }
 
     @Test
@@ -522,7 +583,7 @@ class OpenSearchServiceTest {
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
-                settingAccess);
+                settingAccess, keys);
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
@@ -787,7 +848,7 @@ class OpenSearchServiceTest {
     @Test
     void everyDomainWriterWaitsForATagWriteInFlight() throws Exception {
         waitsForATagWrite(guarded -> guarded.updateDomainConfig("guarded", null, null, null, null,
-                OpenSearchService.DomainOptions.EMPTY, US_EAST_1, false));
+                OpenSearchService.DomainOptions.EMPTY, US_EAST_1));
         waitsForATagWrite(guarded -> guarded.upgradeDomain("guarded", "OpenSearch_2.13", US_EAST_1));
         waitsForATagWrite(OpenSearchService::pollReadiness);
         assertNull(waitsForATagWrite(guarded -> guarded.deleteDomain("guarded", US_EAST_1)));
@@ -800,7 +861,7 @@ class OpenSearchServiceTest {
     private Domain waitsForATagWrite(Consumer<OpenSearchService> writer) throws Exception {
         ParkingStore<Domain> parking = new ParkingStore<>();
         OpenSearchService guarded = new OpenSearchService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
-                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess);
+                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess, keys);
         when(domainManager.tryStartDomain(any())).thenReturn(true);
         when(domainManager.isReady(any())).thenReturn(true);
         String arn = guarded.createDomain("guarded", "OpenSearch_2.11", null, null, Map.of("owner", "platform"),
@@ -1045,7 +1106,7 @@ class OpenSearchServiceTest {
         };
         AccountAwareStorageBackend<Domain> store = new AccountAwareStorageBackend<>(copying, null, ACCOUNT);
         OpenSearchService restarted = new OpenSearchService(store, config, new RegionResolver(US_EAST_1, ACCOUNT),
-                domainManager, settingAccess);
+                domainManager, settingAccess, keys);
         Domain stored = storedDomain("tagged", ACCOUNT, US_EAST_1);
         stored.setTags(Map.of("owner", "platform"));
         store.putForAccount(ACCOUNT, US_EAST_1 + "::tagged", stored);

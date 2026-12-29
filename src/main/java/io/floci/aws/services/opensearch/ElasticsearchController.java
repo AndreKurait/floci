@@ -19,6 +19,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -68,8 +69,8 @@ public class ElasticsearchController {
 
     @POST
     @Path("/es/domain")
-    public Response createElasticsearchDomain(@Context HttpHeaders headers, String body) {
-        return toLegacy(delegate.createDomain(headers, toOpenSearch(body, true)));
+    public Response createElasticsearchDomain(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        return toLegacy(delegate.createDomain(headers, uriInfo, toOpenSearch(body, true)));
     }
 
     @GET
@@ -101,10 +102,10 @@ public class ElasticsearchController {
 
     @POST
     @Path("/es/domain/{domainName}/config")
-    public Response updateElasticsearchDomainConfig(@Context HttpHeaders headers,
+    public Response updateElasticsearchDomainConfig(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                                     @PathParam("domainName") String domainName,
                                                     String body) {
-        return toLegacy(delegate.updateDomainConfig(headers, domainName, toOpenSearch(body, false)));
+        return toLegacy(delegate.updateDomainConfig(headers, uriInfo, domainName, toOpenSearch(body, false)));
     }
 
     @DELETE

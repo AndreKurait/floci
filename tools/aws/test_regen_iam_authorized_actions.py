@@ -10332,6 +10332,83 @@ def test_a_dsql_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         dsql_forwarded(**changed)
 
 
+# The OpenSearch Service developer guide on the key of a domain, as tools/aws/fetch_opensearch_kms_permissions.py copies
+# it.
+DOMAIN_KEY_SOURCE = {"required": {"action": "kms:CreateGrant"},
+                     "condition": {"endpoint": "es", "keys": ["kms:ViaService", "kms:GrantIsForAWSResource"]}}
+DOMAIN_KEY_REFERENCE = [
+    {"Name": "es", "Actions": [{"Name": name} for name in ("CreateDomain", "CreateElasticsearchDomain",
+                                                           "DescribeDomain")]},
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantIsForAWSResource", "kms:GrantOperations", "kms:ViaService"]}]}]
+DOMAIN_VIA = {"Amazon OpenSearch Service": "es.AWS_region.amazonaws.com, aoss.AWS_region.amazonaws.com"}
+
+
+def domain_model(create, endpoint="es", key="KmsKeyId"):
+    """One of botocore's two models of the API, whose create takes a key and whose read doesn't."""
+    return {"metadata": {"endpointPrefix": endpoint},
+            "operations": {create: {"input": {"shape": "Create"}}, "DescribeDomain": {"input": {"shape": "Describe"}}},
+            "shapes": {"Create": {"type": "structure", "members": {"EncryptionAtRestOptions": {"shape": "AtRest"}}},
+                       "Describe": {"type": "structure", "members": {"DomainName": {"shape": "Text"}}},
+                       "AtRest": {"type": "structure", "members": {"Enabled": {"shape": "Flag"},
+                                                                   key: {"shape": "Text"}}},
+                       "Flag": {"type": "boolean"}, "Text": {"type": "string"}}}
+
+
+DOMAIN_MODELS = [domain_model("CreateDomain"), domain_model("CreateElasticsearchDomain")]
+
+
+def opensearch_forwarded(documents=DOMAIN_KEY_REFERENCE, source=DOMAIN_KEY_SOURCE, via=None, models=None):
+    return r.opensearch_forwarded(documents, source, DOMAIN_VIA if via is None else via, models or DOMAIN_MODELS)
+
+
+def test_a_request_giving_a_domain_its_key_needs_the_grant_the_guide_names():
+    uses = [{"action": "kms:CreateGrant", "type": "key", "viaService": "kms:ViaService", "endpoint": "es",
+             "request": dict.fromkeys((*r.UNDOCUMENTED_GRANT, "Operations"))}]
+    found = opensearch_forwarded()
+    # Not an operation that names no key.
+    assert found == {"es": {"CreateDomain": uses, "CreateElasticsearchDomain": uses}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert opensearch_forwarded(DOMAIN_KEY_REFERENCE[1:]) == opensearch_forwarded(DOMAIN_KEY_REFERENCE[:1]) == {}
+
+
+def test_the_vendored_source_of_opensearch_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["es"]
+    assert sorted(vendored) == ["CreateDomain", "CreateElasticsearchDomain", "UpdateDomainConfig",
+                                "UpdateElasticsearchDomainConfig"]
+    documents = [{"Name": "es", "Actions": [{"Name": name} for name in vendored]}, DOMAIN_KEY_REFERENCE[1]]
+    found = r.opensearch_forwarded(documents, r.load_opensearch_kms_permissions(), r.load_via_services())
+    assert found["es"] == vendored
+
+
+def test_the_vendored_opensearch_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_opensearch_kms_permissions(tmp_path / "opensearch-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the same"),
+    ({"via": {"Amazon OpenSearch Service": "aoss.AWS_region.amazonaws.com"}}, "not the same"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CreateElasticsearchDomain", endpoint="elasticsearch")]},
+     "not the same"),
+    ({"source": {**DOMAIN_KEY_SOURCE, "required": {"action": "kms:RetireGrant"}}}, "does not list as a grant's"),
+    ({"source": {**DOMAIN_KEY_SOURCE, "condition": {"endpoint": "es", "keys": ["kms:CallerAccount"]}}},
+     "does not list as a grant's"),
+    ({"documents": [DOMAIN_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "does not list as a grant's"),
+    ({"documents": [DOMAIN_KEY_REFERENCE[0], {"Name": "kms", "Actions": [
+        {**DOMAIN_KEY_REFERENCE[1]["Actions"][0], "Resources": [{"Name": "alias"}, {"Name": "key"}]}]}]},
+     "does not give a key alone"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CreateElasticsearchDomain", key="KeyArn")]}, "not some of each API"),
+    ({"models": [DOMAIN_MODELS[0], domain_model("CopyUnlisted")]}, "not some of each API"),
+])
+def test_an_opensearch_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        opensearch_forwarded(**changed)
+
+
 # The EventBridge user guide on the key of a pipe, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KEY_SOURCE = {"required": {"actions": ["kms:DescribeKey", "kms:Decrypt"]}, "role": "pipe-execution-role",
                     "context": {"key": "aws:pipe:arn", "service": "pipes", "resource": "pipe",

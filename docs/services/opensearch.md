@@ -80,6 +80,19 @@ With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a domain's `AccessPolicies` 
 
 The policy is checked at the domain's AWS host and at the front of a domain with fine-grained access control. With IAM enforcement on, set `FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY=aws`: the `Endpoint` clients are given is then the AWS host of every domain, and each request they send to it is checked. With `floci`, the default, `Endpoint` is the front of a domain that has one and the container of any other domain; clients of those can call the AWS host, which Floci serves whatever the strategy.
 
+### KMS keys {#kms-keys}
+
+`CreateDomain` and `UpdateDomainConfig`, and their names in the [legacy API](#legacy-elasticsearch-service-api), take the key that encrypts a domain's data at rest in `EncryptionAtRestOptions.KmsKeyId`, as a key ID, a key ARN, an alias or an alias ARN. Floci stores and returns it as the request gave it.
+
+- **The key itself:** one that is asymmetric is refused with `ValidationException` (400): "[OpenSearch Service supports only symmetric encryption KMS keys](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/encryption-at-rest.html)". With IAM enforcement on, so is one that is disabled or pending deletion, or does not exist in the domain's Region. With enforcement off such a key is taken, since no AWS source gives an answer for it.
+- **The caller's permission:** "[If you want to use a key other than the AWS owned key, you must also have permissions to create grants for the key](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/encryption-at-rest.html#permissions-ear)". With IAM enforcement on, the caller therefore also needs `kms:CreateGrant` on a customer managed key, and one who lacks it is answered `AccessDeniedException` (403). A domain of a stack needs it of whoever the stack acts as.
+- **When it is asked for:** on a create that names a key, and on an update that names another one than the domain is encrypted with, a dry run included. A request that names no key, or the service's own AWS managed key, `aws/es`, asks for nothing.
+- **Conditions:** the request carries `kms:ViaService` as `es.<region>.amazonaws.com` and `kms:GrantIsForAWSResource` as `true`, the two in the guide's example of a key policy's condition. The guide does not say what the grant holds, so a policy that limits it by anything else of it, such as `kms:GrantOperations`, refuses the request.
+
+A refused request makes no domain and changes nothing. The guide does not give the answers to a key it cannot use or a missing permission: the error codes, and the messages, which are those of AWS KMS, are Floci's choice.
+
+Floci creates no grant and does not encrypt what a domain stores, so a key disabled later does not make the domain inaccessible, as it does on AWS.
+
 ## Supported Operations
 
 ### Domain Lifecycle
@@ -375,7 +388,7 @@ os_client.delete_domain(DomainName="my-search")
 ## Limitations
 
 - In mock mode, no data-plane endpoints (`/_search`, `/_index`, etc.) are served — only the management API is emulated.
-- `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` decides only under [IAM enforcement](#access-policies-under-iam-enforcement). Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
+- `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` decides only under [IAM enforcement](#access-policies-under-iam-enforcement). The key in `EncryptionAtRestOptions` is [checked](#kms-keys). Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
 - The legacy `2015-01-01` API serves no packages, cross-cluster connections, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.

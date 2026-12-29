@@ -4,6 +4,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VpcOptions;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -20,7 +23,9 @@ class OpenSearchEndpointTest {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.resolveRegion(any())).thenReturn("us-east-1");
         Domain domain = new Domain();
-        when(service.createDomain(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain);
+        when(service.createDomain(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(domain);
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         when(service.describeDomain(anyString(), anyString())).thenReturn(domain);
         when(service.describeDomains(anyList(), anyString())).thenReturn(List.of(domain));
         when(service.deleteDomain(anyString(), anyString())).thenReturn(domain);
@@ -32,7 +37,8 @@ class OpenSearchEndpointTest {
                 {"host", "host"}, {"http://[::1]:9200", "[::1]:9200"}, {null, ""}, {"", ""}};
         for (String[] testCase : cases) {
             domain.setEndpoint(testCase[0]);
-            JsonNode create = (JsonNode) controller.createDomain(null, "{\"DomainName\":\"test\"}").getEntity();
+            JsonNode create = (JsonNode) controller.createDomain(mock(HttpHeaders.class), uriInfo,
+                    "{\"DomainName\":\"test\"}").getEntity();
             JsonNode describe = (JsonNode) controller.describeDomain(null, "test").getEntity();
             JsonNode bulk = (JsonNode) controller.describeDomains(null, "{\"DomainNames\":[\"test\"]}").getEntity();
             JsonNode delete = (JsonNode) controller.deleteDomain(null, "test").getEntity();

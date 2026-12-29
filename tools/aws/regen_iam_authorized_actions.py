@@ -610,6 +610,9 @@ FIREHOSE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/firehose-kms-permissio
 # What the principal who selects a customer managed key for an Aurora DSQL cluster needs of AWS KMS, and the encryption
 # context of the requests: the user guide's page, as tools/aws/fetch_dsql_kms_permissions.py copies it.
 DSQL_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dsql-kms-permissions.json"
+# What whoever encrypts an OpenSearch Service domain with a customer managed key needs of AWS KMS: the developer guide's
+# page, as tools/aws/fetch_opensearch_kms_permissions.py copies it.
+OPENSEARCH_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/opensearch-kms-permissions.json"
 # What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
 # the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
 PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
@@ -2648,6 +2651,13 @@ def load_dsql_kms_permissions(source: Path = DSQL_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_opensearch_kms_permissions(source: Path = OPENSEARCH_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon OpenSearch Service developer guide's sentence on the AWS KMS permission of whoever encrypts a
+    domain with a key other than the AWS owned key, with the condition it gives a key policy. The file is required:
+    without it a caller could have a domain encrypted with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_pipes_kms_permissions(source: Path = PIPES_KMS_PERMISSIONS) -> dict:
     """The vendored Amazon EventBridge user guide's list of the AWS KMS permissions a pipe requires on its customer
     managed key, with the role its example key policy allows them and the encryption context. The file is required:
@@ -3202,6 +3212,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **s3vectors_forwarded(documents, load_s3vectors_kms_permissions()),
             **firehose_forwarded(documents, load_firehose_kms_permissions(), via_services),
             **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
+            **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
             **route53_forwarded(documents)}
 
 
@@ -9120,6 +9131,57 @@ def firehose_forwarded(documents: list[dict], source: dict, via_services: dict[s
                          for name in sorted(needed)}}
 
 
+# How the AWS KMS guide's table of `kms:ViaService` values names OpenSearch Service, botocore's names of its two APIs,
+# and the member of a request that has a domain encrypted with a key, with the one that names it.
+OPENSEARCH_VIA_SERVICE_NAME = "Amazon OpenSearch Service"
+OPENSEARCH_APIS = ("opensearch", "es")
+OPENSEARCH_AT_REST = "EncryptionAtRestOptions"
+OPENSEARCH_KEY_MEMBER = "KmsKeyId"
+
+
+def opensearch_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                         models: list[dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an OpenSearch Service operation that has a domain encrypted with a customer managed key makes
+    as the caller, on the key the request names, from the developer guide (`source`,
+    `load_opensearch_kms_permissions`): "If you want to use a key other than the AWS owned key, you must also have
+    permissions to create grants for the key". The operations are those whose request holds `EncryptionAtRestOptions`
+    with a `KmsKeyId` in botocore's `models` of the two APIs: the create and the update of a domain, by its OpenSearch
+    and its Elasticsearch name. The Service Reference lists only the Elasticsearch ones among its operations, and an
+    action of the name of each.
+
+    It carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and the
+    endpoint, which the guide's condition, the AWS KMS guide's row (`via_services`, `load_via_services`) and botocore
+    agree on. The guide says nothing of the grant but that it is for an AWS resource, so a condition on anything else of
+    it is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint, an action the reference doesn't list with the guide's condition keys or doesn't give a key alone,
+    an API with no such operation, or an operation without its action, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get("es")
+    if reference is None or "kms" not in by_name:
+        return {}
+    models = models or [_botocore_model(api) for api in OPENSEARCH_APIS]
+    endpoint = source["condition"]["endpoint"]
+    values = via_services.get(OPENSEARCH_VIA_SERVICE_NAME, "").split(", ")
+    if f"{endpoint}.AWS_region.amazonaws.com" not in values \
+            or {model["metadata"]["endpointPrefix"] for model in models} != {endpoint}:
+        raise ValueError(f"the OpenSearch Service guide gives the endpoint {endpoint}, the AWS KMS guide {values} and "
+                         f"botocore {[model['metadata']['endpointPrefix'] for model in models]}, not the same")
+    action = source["required"]["action"]
+    listed, _ = _action_and_types(by_name, action)
+    if action != CREATE_GRANT or not set(source["condition"]["keys"]) <= set(
+            (listed or {}).get("ActionConditionKeys") or []):
+        raise ValueError(f"the OpenSearch Service guide requires {action} under {source['condition']['keys']}, which "
+                         f"the Service Reference does not list as a grant's creation with these condition keys")
+    taking = [[name for name in _operations_taking(model, OPENSEARCH_AT_REST)
+               if OPENSEARCH_KEY_MEMBER in _member_members(model, name, OPENSEARCH_AT_REST)] for model in models]
+    names = sorted(name for each in taking for name in each)
+    if not all(taking) or not set(names) <= {each.get("Name") for each in reference.get("Actions") or []}:
+        raise ValueError(f"the operations taking {OPENSEARCH_AT_REST} with a {OPENSEARCH_KEY_MEMBER} are {taking}, not "
+                         f"some of each API that the Service Reference lists an action for")
+    return {"es": {name: _undocumented_uses(by_name, [action], endpoint, name) for name in names}}
+
+
 # The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
 # managed policy with the permissions of someone who selects one.
 DSQL_CLUSTER = "AWS::DSQL::Cluster"
@@ -13752,6 +13814,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_backup_kms_permissions
                 import fetch_codeartifact_kms_permissions
                 import fetch_dsql_kms_permissions
+                import fetch_opensearch_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_ecr_kms_permissions
@@ -13821,6 +13884,8 @@ def main(argv: list[str] | None = None) -> int:
                      fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
                     (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
                      fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,
+                     fetch_opensearch_kms_permissions.fetch_all, "Amazon OpenSearch Service developer guide"),
                     (PIPES_KMS_PERMISSIONS, load_pipes_kms_permissions(), fetch_pipes_kms_permissions,
                      fetch_pipes_kms_permissions.fetch_all, "Amazon EventBridge user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,

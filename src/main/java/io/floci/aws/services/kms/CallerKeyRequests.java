@@ -143,11 +143,26 @@ public class CallerKeyRequests {
      * @param service   the service the AWS managed key is named after, {@code rds} for {@code aws/rds}
      */
     public String requireDataKey(String operation, String service, Caller caller, String key, String holderArn) {
-        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
-        Optional<String> managed = kms.findKeyArnOfAccount(key, holder.accountId(), holder.region())
-                .filter(arn -> kms.isAwsManagedKeyOf(arn, service, holder.accountId()));
         List<Forwarded> uses = uses(operation);
+        Optional<String> managed = managedKey(service, key, holderArn);
         return requireDataKey(managed.isPresent() ? List.of() : uses, caller, managed.orElse(key), holderArn);
+    }
+
+    /**
+     * As {@link #requireDataKey(String, String, Caller, String, String)}, for a service whose answer to a key that is
+     * not enabled no AWS source gives ({@link #requireKey(List, Caller, String, String)}).
+     */
+    public String requireKey(String operation, String service, Caller caller, String key, String holderArn) {
+        List<Forwarded> uses = uses(operation);
+        Optional<String> managed = managedKey(service, key, holderArn);
+        return requireKey(managed.isPresent() ? List.of() : uses, caller, managed.orElse(key), holderArn);
+    }
+
+    /** The ARN of the key {@code key} names if it is the AWS managed key of {@code service} in the holder's account. */
+    private Optional<String> managedKey(String service, String key, String holderArn) {
+        AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
+        return kms.findKeyArnOfAccount(key, holder.accountId(), holder.region())
+                .filter(arn -> kms.isAwsManagedKeyOf(arn, service, holder.accountId()));
     }
 
     /** Whether AWS KMS refuses the key for not being enabled, and not for its kind or for not being there. */

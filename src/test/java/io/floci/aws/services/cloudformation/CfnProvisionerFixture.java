@@ -1349,7 +1349,7 @@ final class CfnProvisionerFixture {
                         mock(CfnOperationCaller.class)));
             }
             if (openSearchService != null) {
-                discovered.add(new OpenSearchCfnProvisioner(openSearchService));
+                discovered.add(new OpenSearchCfnProvisioner(openSearchService, mock(CfnOperationCaller.class)));
             }
             if (redshiftService != null) {
                 discovered.add(new RedshiftClusterCfnProvisioner(redshiftService, mock(CfnOperationCaller.class),
