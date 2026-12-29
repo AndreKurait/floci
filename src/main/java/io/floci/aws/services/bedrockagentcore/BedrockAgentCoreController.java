@@ -68,7 +68,8 @@ public class BedrockAgentCoreController {
                                        @QueryParam("accountId") String accountId,
                                        @Context ContainerRequestContext requestContext,
                                        byte[] payload) {
-        jwtAuthorizer.requireAdmitted(requestContext, agentRuntimeArn, qualifier);
+        jwtAuthorizer.requireAdmitted(requestContext, agentRuntimeArn, qualifier,
+                () -> controlService.jwtAuthorizer(agentRuntimeArn, qualifier));
         String region = regionResolver.resolveRegion(headers);
         if (validateRuntimeExists && !controlService.runtimeArnExists(region, agentRuntimeArn)) {
             return Response.status(404)

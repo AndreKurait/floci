@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -58,6 +59,8 @@ class BedrockAgentCoreJwtAuthorizerTest {
               {"inboundTokenClaimName": "groups", "inboundTokenClaimValueType": "STRING_ARRAY",
                "authorizingClaimMatchValue": {"claimMatchOperator": "CONTAINS_ANY",
                  "claimMatchValue": {"matchValueStringList": ["admin", "dev"]}}}]}""".formatted(DISCOVERY);
+
+    private static final Supplier<Optional<JsonNode>> NONE = Optional::empty;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final JwtSignatureVerifier signatures = inlineMock(JwtSignatureVerifier.class);
@@ -154,13 +157,27 @@ class BedrockAgentCoreJwtAuthorizerTest {
         when(request.getProperty(BedrockAgentCoreJwtAuthorizer.AUTHORIZER_PROPERTY)).thenReturn(
                 new InboundAuthorizer("arn", "pinned", mapper.readTree(EVERY_CHECK)));
 
-        assertDoesNotThrow(() -> authorizer.requireAdmitted(request, "arn", "pinned"));
-        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", null));
-        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", "other"));
-        assertNotValid(() -> authorizer.requireAdmitted(request, "another", "pinned"));
+        assertDoesNotThrow(() -> authorizer.requireAdmitted(request, "arn", "pinned", NONE));
+        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", null, NONE));
+        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", "other", NONE));
+        assertNotValid(() -> authorizer.requireAdmitted(request, "another", "pinned", NONE));
         when(request.getProperty(BedrockAgentCoreJwtAuthorizer.AUTHORIZER_PROPERTY)).thenReturn(null);
-        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", "pinned"));
-        assertDoesNotThrow(() -> authorizer(false).requireAdmitted(request, "arn", "pinned"));
+        assertNotValid(() -> authorizer.requireAdmitted(request, "arn", "pinned", NONE));
+        assertDoesNotThrow(() -> authorizer(false).requireAdmitted(request, "arn", "pinned", NONE));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "AWS4-HMAC-SHA256 Credential=AKID/20270115/us-east-1/bedrock-agentcore/aws4_request")
+    void aRequestWithoutABearerTokenIsRefusedByATargetThatTakesThemWithEnforcementOn(String authorization) {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString("Authorization")).thenReturn(authorization);
+        Supplier<Optional<JsonNode>> served = () -> Optional.of(mapper.readTree(EVERY_CHECK));
+
+        assertRefused("AccessDeniedException", 403, "Authorization method mismatch",
+                () -> authorizer.requireAdmitted(request, "arn", null, served));
+        assertDoesNotThrow(() -> authorizer.requireAdmitted(request, "arn", null, NONE));
+        assertDoesNotThrow(() -> authorizer(false).requireAdmitted(request, "arn", null, served));
     }
 
     /** The guide's discovery URL of a user pool is Amazon Cognito's; Floci's pools serve theirs at Floci's address. */

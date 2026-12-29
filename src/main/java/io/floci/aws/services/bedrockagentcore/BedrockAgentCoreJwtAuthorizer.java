@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -78,12 +79,22 @@ public class BedrockAgentCoreJwtAuthorizer {
      * filter found, not one read again: a target that changed in between would run what neither IAM nor an authorizer
      * decided. A bearer request that was left to none, or to that of another target than {@code arn} and
      * {@code qualifier}, is refused: the filter reads the query before the names of the operation are known.
+     *
+     * <p>A signed request, which IAM has allowed by now, is refused by a target that takes bearer tokens, whose
+     * authorizer {@code served} reads. The answer is the one AWS's agent toolkit gives for a runtime "configured for
+     * {@code CUSTOM_JWT} but the caller's request is being SigV4-signed".
      */
-    void requireAdmitted(ContainerRequestContext request, String arn, String qualifier) {
+    void requireAdmitted(ContainerRequestContext request, String arn, String qualifier,
+                         Supplier<Optional<JsonNode>> served) {
+        if (!enforcementEnabled) {
+            return;
+        }
         String authorization = request.getHeaderString(HttpHeaders.AUTHORIZATION);
-        if (enforcementEnabled && BearerTokens.isBearerToken(authorization)) {
+        if (BearerTokens.isBearerToken(authorization)) {
             requireAdmitted(request.getProperty(AUTHORIZER_PROPERTY) instanceof InboundAuthorizer read
                     && read.isFor(arn, qualifier) ? read.configuration() : MissingNode.getInstance(), authorization);
+        } else if (served.get().isPresent()) {
+            throw new AwsException("AccessDeniedException", "Authorization method mismatch", 403);
         }
     }
 
