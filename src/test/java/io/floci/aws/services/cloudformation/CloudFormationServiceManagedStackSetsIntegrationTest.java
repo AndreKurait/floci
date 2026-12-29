@@ -668,9 +668,61 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
         assertEquals(Set.of(below), current(management, stackSet));
     }
 
-    private String accountWithInstance(String management, String stackSet, String rootId, String unit, String name) {
+    @Test
+    void instancesAreCreatedAndDeletedInTheAccountsTheFilterTakes() {
+        String management = "434343434343";
+        String rootId = createOrganizationWithTrustedAccess(management);
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String stackSet = "ou-filter-" + suffix;
+        createAutoDeployingStackSet(management, stackSet, stackSet, "false");
+        String unit = organizationsFixture.createOu(management, rootId, "Filtered");
+        String one = accountIn(management, rootId, unit, "one-" + suffix);
+        String two = accountIn(management, rootId, unit, "two-" + suffix);
+        String elsewhere = organizationsFixture.createOu(management, rootId, "Elsewhere");
+        String moving = accountIn(management, rootId, elsewhere, "moving-" + suffix);
+
+        instances("CreateStackInstances", management, stackSet, Map.of(UNIT, unit, ACCOUNT, one)).statusCode(400)
+                .body(containsString("UNION"));
+        instances("CreateStackInstances", management, stackSet, Map.of(UNIT, unit, ACCOUNT, one, FILTER, "UNION"))
+                .statusCode(400).body(containsString("ValidationError"));
+        assertEquals(Set.of(), current(management, stackSet));
+
+        instances("CreateStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "DIFFERENCE")).statusCode(200);
+        assertEquals(Set.of(two), current(management, stackSet));
+        instances("CreateStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "INTERSECTION")).statusCode(200);
+        assertEquals(Set.of(one, two), current(management, stackSet));
+
+        instances("DeleteStackInstances", management, stackSet,
+                Map.of(UNIT, unit, ACCOUNT, one, FILTER, "DIFFERENCE")).statusCode(200);
+        assertEquals(Set.of(one), current(management, stackSet));
+        // The unit is still a target, so an account that comes gets an instance and the one left keeps its own.
+        organizationsFixture.moveAccount(management, moving, elsewhere, unit);
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertEquals(Set.of(one, moving), current(management, stackSet)));
+
+        instances("DeleteStackInstances", management, stackSet, Map.of(UNIT, elsewhere, ACCOUNT, moving))
+                .statusCode(200);
+        assertEquals(Set.of(one), current(management, stackSet));
+        instances("DeleteStackInstances", management, stackSet, Map.of(UNIT, unit)).statusCode(200);
+        assertEquals(Set.of(), current(management, stackSet));
+    }
+
+    private String accountIn(String management, String rootId, String unit, String name) {
         String account = organizationsFixture.createAccount(management, name + "@example.com", name);
         organizationsFixture.moveAccount(management, account, rootId, unit);
+        return account;
+    }
+
+    private ValidatableResponse instances(String action, String management, String stackSet,
+                                          Map<String, String> targets) {
+        return cloudFormation(management, action).formParam("StackSetName", stackSet).formParams(targets)
+                .formParam("Regions.member.1", REGION).formParam("RetainStacks", "false").post("/").then();
+    }
+
+    private String accountWithInstance(String management, String stackSet, String rootId, String unit, String name) {
+        String account = accountIn(management, rootId, unit, name);
         createStackInstances(management, stackSet, unit, REGION);
         return account;
     }

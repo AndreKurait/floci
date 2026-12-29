@@ -79,7 +79,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     private static final String STACKSETS_SERVICE_PRINCIPAL = ServicePrincipals.of("stacksets.cloudformation");
     private static final String INSTANCE_CHANGE_SET = "stackset-instance";
     private static final String UPDATE_CHANGE_SET = "stackset-update";
-    private static final List<String> ACCOUNT_FILTER_TYPES = List.of("NONE", "INTERSECTION", "DIFFERENCE", "UNION");
+    private static final String UNION = "UNION";
+    private static final List<String> ACCOUNT_FILTER_TYPES = List.of("NONE", "INTERSECTION", "DIFFERENCE", UNION);
     private static final String ORGANIZATIONS_ACCESS_KEY = "organizations-access";
     private static final String STACK_SET_RESOURCE = CloudFormationResourceType.STACK_SET.prefix();
     private static final int STACK_SET_LIMIT = 1000;
@@ -654,40 +655,22 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                List<String> organizationalUnits,
                                                                String requestedOperationId,
                                                                StackSetOperationPreferences preferences) {
-        return createStackInstances(name, accounts, regions, organizationalUnits, requestedOperationId, preferences,
-                false);
+        return createStackInstances(name, new InstanceTargets(accounts, organizationalUnits, regions),
+                requestedOperationId, preferences, false);
     }
 
     /**
      * As above. Of the instances already there, one that an update of the stack set left {@code OUTDATED} is updated
      * where {@code updatesOutdated}, and every other is passed over.
      */
-    public synchronized StackSetOperation createStackInstances(String name, List<String> accounts, List<String> regions,
-                                                               List<String> organizationalUnits,
+    public synchronized StackSetOperation createStackInstances(String name, InstanceTargets requested,
                                                                String requestedOperationId,
                                                                StackSetOperationPreferences preferences,
                                                                boolean updatesOutdated) {
         StackSet ss = getStackSetOrThrow(name);
         requireValidPreferences(preferences);
-        validateRegions(regions);
-        requireKnownRegions(regions);
-        List<String> directAccounts = accounts == null ? List.of() : accounts;
-        List<String> targetOus = organizationalUnits == null ? List.of() : organizationalUnits;
-        if (!directAccounts.isEmpty() && !targetOus.isEmpty()) {
-            throw new AwsException("InvalidOperationException",
-                    "Specify Accounts or DeploymentTargets, but not both.", 400);
-        }
-        if (directAccounts.isEmpty() && targetOus.isEmpty()) {
-            throw new AwsException("ValidationError", "Accounts or DeploymentTargets must contain at least one value.", 400);
-        }
-        if (!targetOus.isEmpty() && !"SERVICE_MANAGED".equals(ss.getPermissionModel())) {
-            throw new AwsException("InvalidOperationException",
-                    "DeploymentTargets can be used only with SERVICE_MANAGED StackSets.", 400);
-        }
-        if (!directAccounts.isEmpty() && "SERVICE_MANAGED".equals(ss.getPermissionModel())) {
-            throw new AwsException("InvalidOperationException",
-                    "Accounts can be used only with SELF_MANAGED StackSets. Use DeploymentTargets for SERVICE_MANAGED StackSets.", 400);
-        }
+        List<String> regions = requested.regions();
+        List<String> directAccounts = requested.accounts();
         if (directAccounts.stream().anyMatch(account -> account == null || !account.matches("[0-9]{12}"))) {
             throw SmithyValidationErrors.validationError(
                     "Value '" + directAccounts
@@ -696,14 +679,20 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                             + "greater than or equal to 12, Member must satisfy regular expression pattern: "
                             + "^[0-9]{12}$]");
         }
-        for (String ou : targetOus) validateOuOrRoot(ou);
+        requireTargets(ss, requested);
+        if (UNION.equals(requested.accountFilterType())
+                || requested.accountFilterType() == null && !requested.unitAccounts().isEmpty()) {
+            throw new AwsException("ValidationError", "AccountFilterType " + UNION
+                    + ", which is the default beside Accounts, is not supported for CreateStackInstances.", 400);
+        }
 
         String operationId = reserveOperation(name, "CREATE", requestedOperationId, preferences).getOperationId();
         List<StackInstance> deployed = new ArrayList<>();
         try {
             List<TargetAccount> targets = !directAccounts.isEmpty()
                     ? directAccounts.stream().map(account -> new TargetAccount(account, Set.of())).toList()
-                    : resolveOrganizationTargets(targetOus, regions, name);
+                    : resolveOrganizationTargets(requested.organizationalUnits(), regions, name).stream()
+                            .filter(target -> requested.takes(target.accountId(), true)).toList();
             for (TargetAccount target : targets) {
                 for (String region : regions) {
                     String instanceKey = instanceKey(name, target.accountId(), region);
@@ -945,9 +934,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     public StackSetOperation deleteStackInstances(String name, List<String> accounts, List<String> regions,
                                                   List<String> organizationalUnits, boolean retainStacks,
                                                   StackSetOperationPreferences preferences) {
+        return deleteStackInstances(name, new InstanceTargets(accounts, organizationalUnits, regions), retainStacks,
+                preferences);
+    }
+
+    /** As above. */
+    public StackSetOperation deleteStackInstances(String name, InstanceTargets targets, boolean retainStacks,
+                                                  StackSetOperationPreferences preferences) {
         StackSet stackSet = getStackSetOrThrow(name);
         requireValidPreferences(preferences);
-        InstanceTargets targets = new InstanceTargets(accounts, organizationalUnits, regions);
         requireTargets(stackSet, targets);
 
         Set<String> requestedRegions = Set.copyOf(targets.regions());
@@ -963,7 +958,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             // Service-managed instances can be covered by multiple DeploymentTargets when a
             // parent OU and one of its descendants are both targeted. Removing one target must not
             // tear down the backing stack while another recorded target still covers the instance.
-            if (!requestedDeploymentTargets.isEmpty()) {
+            if (!requestedDeploymentTargets.isEmpty() && !targets.addsAccount(account)) {
                 Set<String> remainingTargets = deploymentTargetsFor(inst);
                 remainingTargets.removeAll(requestedDeploymentTargets);
                 if (!remainingTargets.isEmpty()) {
@@ -977,7 +972,10 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             removeInstance(stackSet, inst, retainStacks);
             results.add(inst);
         }
-        return finishDeleteStackInstances(stackSet, requestedDeploymentTargets, requestedRegions,
+        // A unit some of whose accounts keep their instances stays a target, or the next move of one would take its
+        // instance away.
+        return finishDeleteStackInstances(stackSet, targets.narrowsUnits() ? Set.of() : requestedDeploymentTargets,
+                requestedRegions,
                 deriveOperationStatus(results), preferences);
     }
 
@@ -1188,13 +1186,28 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             }
             boolean ofUnits = accountsOfUnits.contains(instance.getAccount())
                     || deploymentTargetsFor(instance).stream().anyMatch(organizationalUnits::contains);
-            boolean listed = unitAccounts.contains(instance.getAccount());
-            return switch (Objects.requireNonNullElse(accountFilterType, "UNION")) {
+            return takes(instance.getAccount(), ofUnits);
+        }
+
+        /** Whether the deployment targets take {@code account}, which is one of the units' or not. */
+        boolean takes(String account, boolean ofUnits) {
+            boolean listed = unitAccounts.contains(account);
+            return switch (Objects.requireNonNullElse(accountFilterType, UNION)) {
                 case "NONE" -> ofUnits;
                 case "INTERSECTION" -> ofUnits && listed;
                 case "DIFFERENCE" -> ofUnits && !listed;
                 default -> ofUnits || listed;
             };
+        }
+
+        /** Whether the targets take {@code account} by itself, whatever unit it is in. */
+        boolean addsAccount(String account) {
+            return takes(account, false);
+        }
+
+        /** Whether the targets leave accounts of the units out. */
+        boolean narrowsUnits() {
+            return "INTERSECTION".equals(accountFilterType) || "DIFFERENCE".equals(accountFilterType);
         }
     }
 

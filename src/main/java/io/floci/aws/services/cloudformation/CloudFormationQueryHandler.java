@@ -1493,11 +1493,8 @@ public class CloudFormationQueryHandler {
 
     private Response createStackInstances(MultivaluedMap<String, String> params) {
         try {
-            StackSetService.InstanceTargets targets = instanceTargets(params);
             StackSetOperation op = stackSetService.createStackInstances(
-                    params.getFirst("StackSetName"),
-                    targets.accounts(), targets.regions(), targets.organizationalUnits(),
-                    params.getFirst("OperationId"),
+                    params.getFirst("StackSetName"), instanceTargets(params), params.getFirst("OperationId"),
                     operationPreferences(params), true);
             return operationResponse("CreateStackInstances", op.getOperationId());
         } catch (AwsException e) {
@@ -1570,10 +1567,8 @@ public class CloudFormationQueryHandler {
 
     private Response deleteStackInstances(MultivaluedMap<String, String> params) {
         try {
-            StackSetService.InstanceTargets targets = instanceTargets(params);
             StackSetOperation op = stackSetService.deleteStackInstances(
-                    params.getFirst("StackSetName"),
-                    targets.accounts(), targets.regions(), targets.organizationalUnits(),
+                    params.getFirst("StackSetName"), instanceTargets(params),
                     Boolean.parseBoolean(params.getFirst("RetainStacks")),
                     operationPreferences(params));
             return operationResponse("DeleteStackInstances", op.getOperationId());
