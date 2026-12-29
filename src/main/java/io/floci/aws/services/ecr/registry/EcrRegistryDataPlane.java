@@ -873,7 +873,7 @@ public class EcrRegistryDataPlane {
 
     private void permit(RoutingContext context, EcrRegistryAuthorization.Identity identity, RegistryRequest request,
                         String repository, String action) {
-        if (!repository.matches("[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*")) {
+        if (!EcrService.isRepositoryName(repository)) {
             throw new AwsException("DENIED", "Invalid repository name", 403);
         }
         Repository metadata = ecrService.registryRepository(repository, request.accountId(), request.region())

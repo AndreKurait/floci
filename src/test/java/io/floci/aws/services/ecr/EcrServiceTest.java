@@ -31,6 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -365,6 +367,23 @@ class EcrServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.createRepository("Invalid_Caps", null, null, null, null, null, null, REGION));
         assertEquals("InvalidParameterException", ex.getErrorCode());
+    }
+
+    // Catches: a name with two underscores or several hyphens in a row, which ECR takes, refused.
+    @ParameterizedTest
+    @ValueSource(strings = {"edge__scan", "edge--scan", "edge---scan", "team/edge__v1.0-rc", "team--a/scan_1"})
+    void aRepositoryNameMayHaveTwoUnderscoresOrSeveralHyphensInARow(String name) {
+        assertEquals(name, service.createRepository(name, null, null, null, null, null, null, REGION)
+                .getRepositoryName());
+        assertEquals(name, service.describeRepositories(List.of(name), null, REGION).getFirst().getRepositoryName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"edge___scan", "edge..scan", "edge._scan", "edge_", "-edge", "team//scan", "team/"})
+    void aRepositoryNameEcrDoesNotTakeIsRefused(String name) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createRepository(name, null, null, null, null, null, null, REGION));
+        assertEquals("InvalidParameterException", refused.getErrorCode());
     }
 
     @Test
