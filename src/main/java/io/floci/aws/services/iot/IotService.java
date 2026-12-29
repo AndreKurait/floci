@@ -1769,55 +1769,59 @@ public class IotService {
 
     public IotJob createJob(String jobId, JsonNode request, String region) {
         synchronized (jobWriteLock) {
-            startMqttIfEnabled();
-            if (findJob(jobId, region).isPresent()) {
-                throw new AwsException("ResourceAlreadyExistsException", "Job already exists: " + jobId, 409);
-            }
-            JsonNode targetsNode = request.path("targets");
-            if (!targetsNode.isArray() || targetsNode.isEmpty()) {
-                throw new AwsException("InvalidRequestException", "targets is required", 400);
-            }
-
-            Instant now = Instant.now();
-            IotJob job = new IotJob();
-            job.setJobId(jobId);
-            job.setJobArn(regionResolver.buildArn("iot", region, IotResourceType.JOB.prefix() + jobId));
-            job.setDocument(JsonNodes.asText(request.path("document"), null));
-            job.setDocumentSource(JsonNodes.asText(request.path("documentSource"), null));
-            job.setDescription(JsonNodes.asText(request.path("description"), null));
-            job.setJobTemplateArn(JsonNodes.asText(request.path("jobTemplateArn"), null));
-            job.setTargetSelection(JsonNodes.asText(request.path("targetSelection"), "SNAPSHOT"));
-            job.setCreatedAt(now);
-            job.setLastUpdatedAt(now);
-
-            List<String> targets = new ArrayList<>();
-            Set<String> thingNames = new TreeSet<>();
-            targetsNode.forEach(target -> {
-                String value = JsonNodes.asText(target);
-                if (value != null && !value.isBlank()) {
-                    targets.add(value);
-                    thingNames.addAll(thingNamesForJobTarget(value, region));
-                }
-            });
-            if (thingNames.isEmpty()) {
-                throw new AwsException("ResourceNotFoundException", "No job targets found", 404);
-            }
-            job.setTargets(targets);
-            jobStore.put(jobKey(region, jobId), job);
-
-            for (String thingName : thingNames) {
-                Thing thing = describeThing(thingName, region);
-                IotJobExecution execution = new IotJobExecution();
-                execution.setJobId(jobId);
-                execution.setThingName(thingName);
-                execution.setThingArn(thing.getThingArn());
-                execution.setStatus("QUEUED");
-                execution.setQueuedAt(now);
-                execution.setLastUpdatedAt(now);
-                jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
-            }
-            return job;
+            return createJobLocked(jobId, request, region);
         }
+    }
+
+    private IotJob createJobLocked(String jobId, JsonNode request, String region) {
+        startMqttIfEnabled();
+        if (findJob(jobId, region).isPresent()) {
+            throw new AwsException("ResourceAlreadyExistsException", "Job already exists: " + jobId, 409);
+        }
+        JsonNode targetsNode = request.path("targets");
+        if (!targetsNode.isArray() || targetsNode.isEmpty()) {
+            throw new AwsException("InvalidRequestException", "targets is required", 400);
+        }
+
+        Instant now = Instant.now();
+        IotJob job = new IotJob();
+        job.setJobId(jobId);
+        job.setJobArn(regionResolver.buildArn("iot", region, IotResourceType.JOB.prefix() + jobId));
+        job.setDocument(JsonNodes.asText(request.path("document"), null));
+        job.setDocumentSource(JsonNodes.asText(request.path("documentSource"), null));
+        job.setDescription(JsonNodes.asText(request.path("description"), null));
+        job.setJobTemplateArn(JsonNodes.asText(request.path("jobTemplateArn"), null));
+        job.setTargetSelection(JsonNodes.asText(request.path("targetSelection"), "SNAPSHOT"));
+        job.setCreatedAt(now);
+        job.setLastUpdatedAt(now);
+
+        List<String> targets = new ArrayList<>();
+        Set<String> thingNames = new TreeSet<>();
+        targetsNode.forEach(target -> {
+            String value = JsonNodes.asText(target);
+            if (value != null && !value.isBlank()) {
+                targets.add(value);
+                thingNames.addAll(thingNamesForJobTarget(value, region));
+            }
+        });
+        if (thingNames.isEmpty()) {
+            throw new AwsException("ResourceNotFoundException", "No job targets found", 404);
+        }
+        job.setTargets(targets);
+        jobStore.put(jobKey(region, jobId), job);
+
+        for (String thingName : thingNames) {
+            Thing thing = describeThing(thingName, region);
+            IotJobExecution execution = new IotJobExecution();
+            execution.setJobId(jobId);
+            execution.setThingName(thingName);
+            execution.setThingArn(thing.getThingArn());
+            execution.setStatus("QUEUED");
+            execution.setQueuedAt(now);
+            execution.setLastUpdatedAt(now);
+            jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
+        }
+        return job;
     }
 
     public IotJob describeJob(String jobId, String region) {
@@ -1917,48 +1921,59 @@ public class IotService {
 
     public IotJobExecution startNextPendingJobExecution(String thingName, Map<String, String> statusDetails, String region) {
         synchronized (jobWriteLock) {
-            IotJobExecution execution = listJobExecutionsForThing(thingName, region, null, null).items().stream()
-                    .filter(item -> "QUEUED".equals(item.getStatus()) || "IN_PROGRESS".equals(item.getStatus()))
-                    .findFirst()
-                    .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No pending job executions for thing: " + thingName, 404));
-            if ("QUEUED".equals(execution.getStatus())) {
-                execution.setStatus("IN_PROGRESS");
-                execution.setStartedAt(Instant.now());
-                execution.setVersionNumber(execution.getVersionNumber() + 1);
-            }
-            if (statusDetails != null && !statusDetails.isEmpty()) {
-                execution.setStatusDetails(statusDetails);
-            }
-            execution.setLastUpdatedAt(Instant.now());
-            jobExecutionStore.put(jobExecutionKey(region, thingName, execution.getJobId()), execution);
-            return execution;
+            return startNextPendingJobExecutionLocked(thingName, statusDetails, region);
         }
+    }
+
+    private IotJobExecution startNextPendingJobExecutionLocked(String thingName, Map<String, String> statusDetails,
+                                                               String region) {
+        IotJobExecution execution = listJobExecutionsForThing(thingName, region, null, null).items().stream()
+                .filter(item -> "QUEUED".equals(item.getStatus()) || "IN_PROGRESS".equals(item.getStatus()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "No pending job executions for thing: " + thingName, 404));
+        if ("QUEUED".equals(execution.getStatus())) {
+            execution.setStatus("IN_PROGRESS");
+            execution.setStartedAt(Instant.now());
+            execution.setVersionNumber(execution.getVersionNumber() + 1);
+        }
+        if (statusDetails != null && !statusDetails.isEmpty()) {
+            execution.setStatusDetails(statusDetails);
+        }
+        execution.setLastUpdatedAt(Instant.now());
+        jobExecutionStore.put(jobExecutionKey(region, thingName, execution.getJobId()), execution);
+        return execution;
     }
 
     public IotJobExecution updateJobExecution(String thingName, String jobId, String status, Map<String, String> statusDetails,
                                              Long expectedVersion, String region) {
         synchronized (jobWriteLock) {
-            IotJobExecution execution = describeJobExecution(thingName, jobId, region);
-            validateJobExecutionStatus(status);
-            if (expectedVersion != null && execution.getVersionNumber() != expectedVersion) {
-                throw new AwsException("VersionConflictException", "Job execution version does not match expectedVersion", 409);
-            }
-            if (TERMINAL_JOB_EXECUTION_STATES.contains(execution.getStatus())) {
-                throw new AwsException("InvalidStateTransitionException", "Job execution is already terminal", 409);
-            }
-            execution.setStatus(status);
-            if ("IN_PROGRESS".equals(status) && execution.getStartedAt() == null) {
-                execution.setStartedAt(Instant.now());
-            }
-            if (statusDetails != null) {
-                execution.setStatusDetails(statusDetails);
-            }
-            execution.setVersionNumber(execution.getVersionNumber() + 1);
-            execution.setLastUpdatedAt(Instant.now());
-            jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
-            completeSnapshotJob(jobId, region);
-            return execution;
+            return updateJobExecutionLocked(thingName, jobId, status, statusDetails, expectedVersion, region);
         }
+    }
+
+    private IotJobExecution updateJobExecutionLocked(String thingName, String jobId, String status,
+                                                     Map<String, String> statusDetails,
+                                                     Long expectedVersion, String region) {
+        IotJobExecution execution = describeJobExecution(thingName, jobId, region);
+        validateJobExecutionStatus(status);
+        if (expectedVersion != null && execution.getVersionNumber() != expectedVersion) {
+            throw new AwsException("VersionConflictException", "Job execution version does not match expectedVersion", 409);
+        }
+        if (TERMINAL_JOB_EXECUTION_STATES.contains(execution.getStatus())) {
+            throw new AwsException("InvalidStateTransitionException", "Job execution is already terminal", 409);
+        }
+        execution.setStatus(status);
+        if ("IN_PROGRESS".equals(status) && execution.getStartedAt() == null) {
+            execution.setStartedAt(Instant.now());
+        }
+        if (statusDetails != null) {
+            execution.setStatusDetails(statusDetails);
+        }
+        execution.setVersionNumber(execution.getVersionNumber() + 1);
+        execution.setLastUpdatedAt(Instant.now());
+        jobExecutionStore.put(jobExecutionKey(region, thingName, jobId), execution);
+        completeSnapshotJob(jobId, region);
+        return execution;
     }
 
     private void completeSnapshotJob(String jobId, String region) {
