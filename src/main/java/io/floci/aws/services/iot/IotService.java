@@ -110,6 +110,7 @@ public class IotService {
 
     public static final String NON_EXCLUSIVE_THING = "NON_EXCLUSIVE_THING";
     private static final String EXCLUSIVE_THING = "EXCLUSIVE_THING";
+    private static final String REVOKED = "REVOKED";
     /** The AWS IoT Core Developer Guide's "Maximum number of tags per resource". */
     private static final int MAX_TAGS_PER_RESOURCE = 50;
 
@@ -612,12 +613,28 @@ public class IotService {
                 .toList();
     }
 
+    /**
+     * Sets a certificate's status. A revoked certificate stays revoked, as AWS's evaluation suite records it
+     * (behavioral/iot/check_update_certificate_revoked_to_active_rejected.py). Asking for the status it has changes
+     * nothing: "This operation is idempotent." A certificate that is not {@code ACTIVE} keeps no device connected:
+     * "Within a few minutes of updating a certificate from the ACTIVE state to any other state, AWS IoT disconnects all
+     * devices that used that certificate to connect." Floci does so at once.
+     *
+     * @throws AwsException {@code CertificateStateException} for another status of a revoked certificate
+     */
     public void updateCertificate(String certificateId, String status, String region) {
         validateCertificateStatus(status);
         synchronized (certificateRegistrationLock) {
             IotCertificate certificate = describeCertificate(certificateId, region);
+            if (REVOKED.equals(certificate.getStatus()) && !REVOKED.equals(status)) {
+                throw new AwsException("CertificateStateException",
+                        "Not allowed to update from REVOKED status using UpdateCertificate call", 406);
+            }
             certificate.setStatus(status);
             certificateStore.put(certificateKey(region, certificateId), certificate);
+        }
+        if (!"ACTIVE".equals(status)) {
+            mqttBrokerService.disconnectCertificate(regionResolver.getAccountId(), region, certificateId);
         }
     }
 
@@ -723,11 +740,23 @@ public class IotService {
 
     /**
      * The policies of a device's certificate, re-read on every check, so an attach, a detach or a
-     * new default version applies to a session that is already open.
+     * new default version applies to a session that is already open. There are none while the
+     * certificate is not {@code ACTIVE}, so a session it opened just before that is allowed nothing.
      */
     public ConnectionPolicies devicePolicies(RegisteredDevice device, String clientId, String sourceIp, String domainName) {
-        return new ConnectionPolicies(() -> attachedPolicyDocuments(device.certificate().getCertificateArn(), device.region(), device.accountId()),
+        String certificateArn = device.certificate().getCertificateArn();
+        return new ConnectionPolicies(
+                () -> isActive(device)
+                        ? attachedPolicyDocuments(certificateArn, device.region(), device.accountId())
+                        : List.of(),
                 connectionVariables(device, clientId, sourceIp, domainName), device.region(), device.accountId());
+    }
+
+    private boolean isActive(RegisteredDevice device) {
+        String key = certificateKey(device.region(), device.certificate().getCertificateId());
+        return getInAccount(certificateStore, device.accountId(), key)
+                .filter(certificate -> "ACTIVE".equals(certificate.getStatus()))
+                .isPresent();
     }
 
     /** The policies a custom authorizer returned, fixed for the session at connect. */
@@ -2846,7 +2875,7 @@ public class IotService {
     }
 
     private void validateCertificateStatus(String status) {
-        if (!Set.of("ACTIVE", "INACTIVE", "REVOKED").contains(status)) {
+        if (!Set.of("ACTIVE", "INACTIVE", REVOKED).contains(status)) {
             throw new AwsException("InvalidRequestException", "Unsupported certificate status: " + status, 400);
         }
     }
