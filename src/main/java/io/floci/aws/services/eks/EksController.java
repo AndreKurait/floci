@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -46,8 +47,10 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -126,7 +129,8 @@ public class EksController {
      */
     @POST
     @Path("/clusters")
-    public Response createCluster(@HeaderParam("Authorization") String authorization, JsonNode body) {
+    public Response createCluster(@HeaderParam("Authorization") String authorization, @Context UriInfo uriInfo,
+                                  JsonNode body) {
         CreateClusterRequest request = null;
         if (body != null) {
             EksRequestShapes.check("CreateCluster", body);
@@ -139,7 +143,7 @@ public class EksController {
                 throw new AwsException("InvalidParameterException", "The roleArn parameter is required", 400);
             }
         }
-        Cluster cluster = eksService.createCluster(request, body, Caller.signer(authorization));
+        Cluster cluster = eksService.createCluster(request, body, caller(authorization, uriInfo));
         return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
     }
 
@@ -577,10 +581,15 @@ public class EksController {
     @POST
     @Path("/clusters/{name}/encryption-config/associate")
     public Response associateEncryptionConfig(@HeaderParam("Authorization") String authorization,
+                                              @Context UriInfo uriInfo,
                                               @PathParam("name") String name, JsonNode body) {
         return Response.ok(Map.of("update", eksService.associateEncryptionConfig(name,
                 bound("AssociateEncryptionConfig", body, AssociateEncryptionConfigRequest.class),
-                Caller.signer(authorization)))).build();
+                caller(authorization, uriInfo)))).build();
+    }
+
+    private static Caller caller(String authorization, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(authorization, uriInfo.getQueryParameters()));
     }
 
     @POST
