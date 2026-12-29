@@ -22258,7 +22258,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "description" -> matchesFilterValue(values, image.getDescription());
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> matchesFilterValue(values, image.getImageId());
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "manifest-location" -> matchesFilterValue(values, imageLocation(image));
             case "name" -> matchesFilterValue(values, image.getName());

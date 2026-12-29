@@ -5735,7 +5735,8 @@ floci populates:
   `OwnerId` the one member documented as an account's ID, "The ID of the Amazon Web Services account that owns the
   image", as the row gives the key as the owner of the resource), so the EC2 User Guide's policy that "tests whether
   ec2:Owner is amazon" lets a launch of the catalog's Amazon images through and refuses one of an image the account
-  registers.
+  registers. An image's `ec2:ImageType` is `machine`, the `ImageType` `DescribeImages` reports for every image Floci
+  holds, as Floci registers, creates and copies no kernel or RAM disk image.
 - EC2 keys whose name gives no member of the resource they are on (`members` in
   `tools/aws/sources/ec2-condition-keys.json`, which `tools/aws/fetch_ec2_conditions.py` vendors with the Service
   Authorization Reference's row of each key and botocore's sentence on the member): an instance's
