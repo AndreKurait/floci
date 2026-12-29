@@ -498,7 +498,7 @@ class OrganizationsAccessReportIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
             .body("ErrorResponse.Error.Message", equalTo(
                     "1 validation error detected: Value at 'jobId' failed to satisfy constraint: "
-                            + "Member must have length equal to 36"));
+                            + "Member must have length greater than or equal to 36"));
     }
 
     /**

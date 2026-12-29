@@ -2,8 +2,10 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import jakarta.ws.rs.core.MultivaluedMap;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,6 +34,12 @@ import java.util.Set;
  * value, so AWS looks to have reworded it between. {@code docs/services/iam.md} carries both and
  * says which is followed.
  *
+ * <p>AWS's evaluation suite adds two cases. An ARN with a path or a name longer than IAM's own can be is
+ * {@code Invalid ARN:  Could not be parsed!} on every side, attaching included, and on the ARN members of the role
+ * templates, of the last accessed reports and of the delegation requests' owner. An ARN of something that is no
+ * policy, a role's among them, is {@code ARN <value> is not valid.} everywhere: {@code ValidationError} where a
+ * policy is attached, {@code InvalidInput} where one is read, tagged or detached.
+ *
  * <p>{@code PolicySourceArn} is the same type on the two operations that resolve a principal from
  * one, and a value of {@code *} is refused ahead of the declared length rather than by it: AWS
  * answers that value with an entity sentence of its own where the length it publishes for the
@@ -53,25 +61,61 @@ final class IamArnShapes {
 
     private static final String POLICY_ARN = "PolicyArn";
 
+    /** The operations whose ARN is parsed as a policy's is, with the member that carries it. */
+    private static final Map<String, String> PARSED_ARNS = Map.of(
+            "AcquireRole", "TemplateArn",
+            "GetRoleTemplateVersion", "TemplateArn",
+            "GenerateServiceLastAccessedDetails", "Arn",
+            "ListDelegationRequests", "OwnerId");
+
+    /** {@code pathType}'s and the longest name type's maximum. */
+    private static final int MAX_PATH = 512;
+    private static final int MAX_NAME = 128;
+
     private IamArnShapes() {
     }
 
     /**
-     * Refuses a {@code PolicyArn} that parses as no ARN, on every operation whose generated input
-     * shape declares the member. Runs after the declared constraints, so a value too short to be
-     * any ARN keeps answering the length it breaks.
+     * Refuses an ARN that can name nothing the operation takes: a {@code PolicyArn} on every operation whose generated
+     * input shape declares the member, and the members of {@link #PARSED_ARNS}. Runs after the declared constraints,
+     * so a value too short to be any ARN keeps answering the length it breaks.
      */
-    static void checkPolicyArn(String action, MultivaluedMap<String, String> params) {
-        if (!IamRequestShapes.hasMember(action, POLICY_ARN)) {
-            return;
+    static void checkArns(String action, MultivaluedMap<String, String> params) {
+        String parsed = PARSED_ARNS.get(action);
+        String value = parsed == null ? null : params.getFirst(parsed);
+        if (value != null && !(AwsArnUtils.isArn(value) && fits(AwsArnUtils.parse(value).resource()))) {
+            throw unparseable();
         }
-        String value = params.getFirst(POLICY_ARN);
-        if (value == null || AwsArnUtils.isArn(value)) {
-            return;
+        if (IamRequestShapes.hasMember(action, POLICY_ARN) && params.getFirst(POLICY_ARN) != null) {
+            checkPolicyArn(ATTACH_POLICY.contains(action), params.getFirst(POLICY_ARN));
         }
-        throw ATTACH_POLICY.contains(action)
-                ? new AwsException("ValidationError", "ARN " + value + " is not valid.", 400)
-                : new AwsException("ValidationError", UNPARSEABLE_ARN, 400);
+    }
+
+    private static void checkPolicyArn(boolean attaching, String value) {
+        if (!AwsArnUtils.isArn(value)) {
+            throw attaching ? notValid("ValidationError", value) : unparseable();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        if (!"iam".equals(arn.service()) || !arn.resource().startsWith(IamResourceType.POLICY.prefix())) {
+            throw notValid(attaching ? "ValidationError" : "InvalidInput", value);
+        }
+        if (!fits(arn.resource())) {
+            throw unparseable();
+        }
+    }
+
+    /** Whether the path and the name of {@code resource}, {@code policy/team/name}, are no longer than IAM's can be. */
+    private static boolean fits(String resource) {
+        int name = resource.lastIndexOf('/') + 1;
+        return resource.length() - name <= MAX_NAME && name - Math.max(0, resource.indexOf('/')) <= MAX_PATH;
+    }
+
+    private static AwsException unparseable() {
+        return new AwsException("ValidationError", UNPARSEABLE_ARN, 400);
+    }
+
+    private static AwsException notValid(String code, String value) {
+        return new AwsException(code, "ARN " + value + " is not valid.", 400);
     }
 
     /**

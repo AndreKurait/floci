@@ -5,10 +5,10 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
-import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -44,8 +44,8 @@ import java.util.regex.Pattern;
  * <p>The operations are the twelve AWS lists for the endpoint; Glue supports single-level namespaces only. Amazon S3
  * Tables' own endpoint ({@link S3TablesIcebergCatalog}) serves a table bucket through the overloads taking a store.
  *
- * <p>The overloads taking a catalog, on a table bucket, first check that whom Athena asks for may have S3 Tables do
- * what the request does ({@link IcebergMetadataAccess#requireS3Tables}).
+ * <p>The overloads taking a catalog, on a table bucket, first check that the caller may have S3 Tables do what the
+ * request does ({@link IcebergMetadataAccess#requireS3Tables}).
  */
 @ApplicationScoped
 public class GlueIcebergCatalog {
@@ -121,7 +121,7 @@ public class GlueIcebergCatalog {
             prefix = catalog;
         } else {
             GlueCatalogService.FederatedBucket bucket = requireFederatedBucket(catalog);
-            requireS3Tables(bucket, "GetTableBucket", null, null);
+            metadataAccess.requireS3Tables(bucket, "GetTableBucket", null, null);
             prefix = bucket.catalogId().replace('/', ':');
         }
         ObjectNode config = mapper.createObjectNode();
@@ -164,7 +164,9 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode createNamespace(String catalog, JsonNode request) {
-        return createNamespace(store(catalog, "CreateNamespace", null, null), SINGLE_LEVEL_NAMESPACES, request);
+        requireBody(request);
+        return createNamespace(store(catalog, "CreateNamespace", JsonNodes.asText(request.path("namespace").path(0)),
+                null), SINGLE_LEVEL_NAMESPACES, request);
     }
 
     ObjectNode createNamespace(IcebergCatalogStore store, String singleLevelOnly, JsonNode request) {
@@ -322,7 +324,8 @@ public class GlueIcebergCatalog {
     public Optional<String> tableLocation(String catalog, String namespace, String name) {
         return federatedBucket(catalog).flatMap(bucket -> {
             try {
-                return tableBucketStore(bucket).table(namespace, name).map(IcebergCatalogStore.StoredTable::location);
+                return tableBucketStore(bucket, S3TablesCatalogAccess.Allowed.EVERYTHING).table(namespace, name)
+                        .map(IcebergCatalogStore.StoredTable::location);
             } catch (IcebergRestException e) {
                 LOG.debugv("No table {0}.{1} in {2}: {3}", namespace, name, bucket.bucketArn(), e.getMessage());
                 return Optional.empty();
@@ -473,30 +476,19 @@ public class GlueIcebergCatalog {
     /**
      * The store of the catalog a request's path names. A table bucket's is given only to a request whose
      * {@code operation}, as S3 Tables names it, on {@code namespace} and {@code name}, null for none, is allowed
-     * ({@link #requireS3Tables}).
+     * ({@link IcebergMetadataAccess#requireS3Tables}).
      */
     private IcebergCatalogStore store(String catalog, String operation, String namespace, String name) {
         if (isDefault(catalog)) {
             return glueStore;
         }
         GlueCatalogService.FederatedBucket bucket = requireFederatedBucket(catalog);
-        requireS3Tables(bucket, operation, namespace, name);
-        return tableBucketStore(bucket);
+        return tableBucketStore(bucket, metadataAccess.requireS3Tables(bucket, operation, namespace, name));
     }
 
-    private S3TablesIcebergStore tableBucketStore(GlueCatalogService.FederatedBucket bucket) {
-        return new S3TablesIcebergStore(s3Tables, bucket.bucketArn(), regionResolver.getRegion(), false);
-    }
-
-    /**
-     * Refuses {@code operation} on {@code bucket} to a caller Athena asks it for who may not have S3 Tables do it. A
-     * table the bucket doesn't hold is any of its tables, as S3 Tables has not given it an ID yet.
-     */
-    private void requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation, String namespace,
-                                 String name) {
-        metadataAccess.requireS3Tables(operation, bucket.bucketArn(), namespace, name,
-                () -> s3Tables.tableArn(bucket.bucketArn(), namespace, name, regionResolver.getRegion())
-                        .orElse(bucket.bucketArn() + S3TablesResourceType.TABLE.prefix() + "*"));
+    private S3TablesIcebergStore tableBucketStore(GlueCatalogService.FederatedBucket bucket,
+                                                  S3TablesCatalogAccess.Allowed allowed) {
+        return new S3TablesIcebergStore(s3Tables, bucket.bucketArn(), regionResolver.getRegion(), false, allowed);
     }
 
     private GlueCatalogService.FederatedBucket requireFederatedBucket(String catalog) {

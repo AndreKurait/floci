@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Generates, persists, and validates Cognito verification codes used for
@@ -160,9 +161,18 @@ public final class VerificationCodeService {
      */
     public String consume(String userPoolId, String username,
                           VerificationCode.Purpose purpose, String code) {
+        return consume(userPoolId, username, purpose, code, destination -> { });
+    }
+
+    /**
+     * As {@link #consume(String, String, VerificationCode.Purpose, String)}, with {@code admit} called for a right
+     * code before it is spent, with the destination recorded for it: what it throws leaves the code usable.
+     */
+    public String consume(String userPoolId, String username, VerificationCode.Purpose purpose, String code,
+                          Consumer<String> admit) {
         String key = VerificationCode.storageKey(userPoolId, username, purpose);
         synchronized (lockFor(key)) {
-            return consumeUnderLock(key, purpose, code);
+            return consumeUnderLock(key, purpose, code, admit);
         }
     }
 
@@ -189,7 +199,8 @@ public final class VerificationCodeService {
         }
     }
 
-    private String consumeUnderLock(String key, VerificationCode.Purpose purpose, String code) {
+    private String consumeUnderLock(String key, VerificationCode.Purpose purpose, String code,
+                                    Consumer<String> admit) {
         VerificationCode vc = store.get(key).orElseThrow(() -> new VerificationCodeException(
             VerificationCodeException.Kind.NOT_FOUND,
             "Invalid verification code provided, please try again"));
@@ -227,6 +238,7 @@ public final class VerificationCodeService {
                 "Invalid verification code provided, please try again");
         }
 
+        admit.accept(vc.getDestination());
         vc.markConsumed();
         if (retainsConsumedTombstone(purpose)) {
             store.put(key, vc);

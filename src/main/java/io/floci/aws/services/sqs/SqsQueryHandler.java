@@ -326,7 +326,8 @@ public class SqsQueryHandler {
         String queueUrl = getParam(params, "QueueUrl");
         Integer requestedMax = getOptionalIntParam(params, "MaxNumberOfMessages");
         int maxMessages = requestedMax == null ? 1 : requestedMax;
-        int visibilityTimeout = getIntParam(params, "VisibilityTimeout", -1);
+        int visibilityTimeout = sqsService.receiveVisibilityTimeout(
+                getOptionalIntParam(params, "VisibilityTimeout"), queueUrl, region);
         Integer waitTimeSeconds = getOptionalIntParam(params, "WaitTimeSeconds");
 
         Set<String> requestedAttrs = new LinkedHashSet<>();
@@ -511,7 +512,7 @@ public class SqsQueryHandler {
             if (name == null) {
                 break;
             }
-            messageAttributes.put(name, SqsService.messageAttributeValue(name,
+            messageAttributes.put(name, SqsService.requestedMessageAttribute(name,
                     getParam(params, attributePrefix + ".Value.DataType"),
                     getParam(params, attributePrefix + ".Value.StringValue"),
                     getParam(params, attributePrefix + ".Value.BinaryValue")));
@@ -659,6 +660,8 @@ public class SqsQueryHandler {
             if (key == null) break;
             tags.put(key, value);
         }
+        sqsService.requireQueue(queueUrl, region);
+        SqsQueueTags.checkAny(tags);
         sqsService.tagQueue(queueUrl, tags, region);
         return Response.ok(AwsQueryResponse.envelopeNoResult("TagQueue", null)).build();
     }

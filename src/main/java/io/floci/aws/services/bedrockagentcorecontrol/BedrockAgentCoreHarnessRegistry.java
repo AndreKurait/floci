@@ -211,24 +211,25 @@ public class BedrockAgentCoreHarnessRegistry {
     }
 
     /**
-     * Whether the harness an invocation names takes a JWT bearer token in place of a SigV4 signature, read in the
-     * account and Region its ARN names: whether the version its {@code qualifier} endpoint serves holds a
-     * {@code customJWTAuthorizer}. The developer guide invokes such a harness "with a Bearer token instead of SigV4
-     * credentials". Floci serves a harness through its {@code DEFAULT} endpoint only, which an invocation naming none
-     * reaches ("If omitted, the DEFAULT endpoint is used"), at its current version, so another name serves no version.
+     * The {@code customJWTAuthorizer} of the harness an invocation names, with which it takes a JWT bearer token in
+     * place of a SigV4 signature, read in the account and Region its ARN names, of the version its {@code qualifier}
+     * endpoint serves; empty for one that takes SigV4. The developer guide invokes such a harness "with a Bearer token
+     * instead of SigV4 credentials". Floci serves a harness through its {@code DEFAULT} endpoint only, which an
+     * invocation naming none reaches ("If omitted, the DEFAULT endpoint is used"), at its current version, so another
+     * name serves no version.
      */
-    public synchronized boolean takesJwtBearerToken(String harnessArn, String qualifier) {
+    public synchronized Optional<JsonNode> jwtAuthorizer(String harnessArn, String qualifier) {
         if (qualifier != null && !qualifier.isEmpty()
                 && !BedrockAgentCoreControlService.DEFAULT_ENDPOINT.equals(qualifier)) {
-            return false;
+            return Optional.empty();
         }
         return BedrockAgentCoreArns.named(harnessArn, BedrockAgentCoreResourceType.HARNESS)
                 .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
                         key(named.region(), named.id())))
                 .map(Harness::getCurrentVersion)
-                .filter(version -> version.getConfiguration().path("authorizerConfiguration")
-                        .hasNonNull("customJWTAuthorizer"))
-                .isPresent();
+                .map(version -> version.getConfiguration().path("authorizerConfiguration"))
+                .filter(authorizer -> authorizer.hasNonNull("customJWTAuthorizer"))
+                .map(authorizer -> authorizer.get("customJWTAuthorizer"));
     }
 
     public synchronized boolean runtimeArnExists(String region, String arn) {

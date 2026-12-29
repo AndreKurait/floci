@@ -17,8 +17,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
@@ -48,10 +51,12 @@ class Ec2ClientVpnHandler {
 
     private final Ec2ClientVpnService clientVpn;
     private final Ec2Service ec2;
+    private final Ec2CreationTokens creationTokens;
 
-    Ec2ClientVpnHandler(Ec2ClientVpnService clientVpn, Ec2Service ec2) {
+    Ec2ClientVpnHandler(Ec2ClientVpnService clientVpn, Ec2Service ec2, Ec2CreationTokens creationTokens) {
         this.clientVpn = clientVpn;
         this.ec2 = ec2;
+        this.creationTokens = creationTokens;
     }
 
     Response create(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
@@ -177,10 +182,36 @@ class Ec2ClientVpnHandler {
     }
 
     Response authorize(MultivaluedMap<String, String> p, String region) {
-        clientVpn.authorize(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
-                p.getFirst("AccessGroupId"), boolParam(p, "AuthorizeAllGroups"), p.getFirst("Description"),
-                Ec2QueryHandler.dryRun(p));
+        String rule = String.join(" ", p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
+                Objects.requireNonNullElse(p.getFirst("AccessGroupId"), ""));
+        creationTokens.one(region, "AuthorizeClientVpnIngress", p, Ec2ClientTokens.PARAMETERS_DIFFER,
+                Function.identity(), made -> Optional.of(made).filter(key -> hasRule(region, key)), () -> {
+                    clientVpn.authorize(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("TargetNetworkCidr"),
+                            p.getFirst("AccessGroupId"), boolParam(p, "AuthorizeAllGroups"),
+                            p.getFirst("Description"), Ec2QueryHandler.dryRun(p));
+                    return rule;
+                });
         return endResponse(status(startResponse("AuthorizeClientVpnIngress"), "authorizing"), "AuthorizeClientVpnIngress");
+    }
+
+    /** Whether the endpoint still has the rule: its id, the CIDR and the group, with a space between them. */
+    private boolean hasRule(String region, String rule) {
+        String[] parts = rule.split(" ", 3);
+        return endpointById(region, parts[0]).stream().flatMap(found -> found.getAuthorizationRules().stream())
+                .anyMatch(held -> parts[1].equals(held.getDestinationCidr()) && parts[2].equals(held.getGroupId()));
+    }
+
+    /** As {@link #hasRule}, for a route: the endpoint's id, the CIDR and the subnet. */
+    private boolean hasRoute(String region, String route) {
+        String[] parts = route.split(" ", 3);
+        return endpointById(region, parts[0]).stream().flatMap(found -> found.getRoutes().stream())
+                .anyMatch(held -> parts[1].equals(held.getDestinationCidr())
+                        && parts[2].equals(held.getTargetSubnet()));
+    }
+
+    private Optional<ClientVpnEndpoint> endpointById(String region, String id) {
+        return clientVpn.describeEndpoints(region, List.of()).stream()
+                .filter(endpoint -> id.equals(endpoint.getClientVpnEndpointId())).findFirst();
     }
 
     Response describeAuthorizationRules(MultivaluedMap<String, String> p, String region) {
@@ -226,8 +257,15 @@ class Ec2ClientVpnHandler {
     Response createRoute(MultivaluedMap<String, String> p, String region) {
         // As associate: an unknown or malformed endpoint still gets DryRunOperation (measured in us-east-1).
         Ec2QueryHandler.checkDryRun(p, "ClientVpnEndpointId", "DestinationCidrBlock");
-        clientVpn.createRoute(region, p.getFirst("ClientVpnEndpointId"), p.getFirst("DestinationCidrBlock"),
-                p.getFirst("TargetVpcSubnetId"), p.getFirst("Description"));
+        String route = String.join(" ", p.getFirst("ClientVpnEndpointId"), p.getFirst("DestinationCidrBlock"),
+                p.getFirst("TargetVpcSubnetId"));
+        creationTokens.one(region, "CreateClientVpnRoute", p, Ec2ClientTokens.PARAMETERS_DIFFER,
+                Function.identity(), made -> Optional.of(made).filter(key -> hasRoute(region, key)), () -> {
+                    clientVpn.createRoute(region, p.getFirst("ClientVpnEndpointId"),
+                            p.getFirst("DestinationCidrBlock"), p.getFirst("TargetVpcSubnetId"),
+                            p.getFirst("Description"));
+                    return route;
+                });
         return endResponse(status(startResponse("CreateClientVpnRoute"), "creating"), "CreateClientVpnRoute");
     }
 

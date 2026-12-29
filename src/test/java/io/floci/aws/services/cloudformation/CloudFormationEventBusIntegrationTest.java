@@ -47,6 +47,8 @@ class CloudFormationEventBusIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
+    /** What an event bus reports in front of the alias it is given. */
+    private static final String KEY_ARNS = "arn:aws:kms:us-east-1:000000000000:";
     private static final String EVENTS_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/events/aws4_request";
 
@@ -808,7 +810,7 @@ class CloudFormationEventBusIntegrationTest {
                 + "\"LogConfig\":{\"IncludeDetail\":\"FULL\",\"Level\":\"INFO\"}", ""));
         assertStackStatus(stackName, "CREATE_COMPLETE");
         Map<String, Object> created = describeBus(busName);
-        assertEquals(keyA, created.get("KmsKeyIdentifier"));
+        assertEquals(KEY_ARNS + keyA, created.get("KmsKeyIdentifier"));
         assertEquals(Map.of("Arn", queueA), created.get("DeadLetterConfig"));
         assertEquals(Map.of("IncludeDetail", "FULL", "Level", "INFO"), created.get("LogConfig"));
 
@@ -818,7 +820,7 @@ class CloudFormationEventBusIntegrationTest {
         assertStackStatus(stackName, "UPDATE_COMPLETE");
         Map<String, Object> updated = describeBus(busName);
         assertEquals(created.get("Arn"), updated.get("Arn"));
-        assertEquals(keyB, updated.get("KmsKeyIdentifier"));
+        assertEquals(KEY_ARNS + keyB, updated.get("KmsKeyIdentifier"));
         assertEquals(Map.of("Arn", queueB), updated.get("DeadLetterConfig"));
         assertEquals(Map.of("IncludeDetail", "NONE", "Level", "ERROR"), updated.get("LogConfig"));
 
@@ -855,7 +857,7 @@ class CloudFormationEventBusIntegrationTest {
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(before, describeBus(busName));
-        assertEquals(keyA, describeBus(busName).get("KmsKeyIdentifier"));
+        assertEquals(KEY_ARNS + keyA, describeBus(busName).get("KmsKeyIdentifier"));
 
         deleteStack(stackName);
         CfnStackWaits.awaitStackDeleted(stackName);

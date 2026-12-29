@@ -89,17 +89,21 @@ Every IAM operation whose request models `Marker` pages through one path, driven
 `ListServiceSpecificCredentials`, `ListDelegationRequests` and `ListPoliciesGrantingServiceAccess`).
 An operation AWS starts paging later needs `make aws-data-sync`, not new handler code.
 
-- `MaxItems` must be between 1 and 1000, as `maxItemsType` declares, and a `Marker` between 1 and
-  320 characters of `markerType`'s pattern. Both are read from the model rather than from the table:
-  every paged operation is in the `IamRequestShapes` wave (`tools/aws/regen_iam_shapes.py`), so a
-  value outside either is a `ValidationError` before the operation runs. An omitted `MaxItems` is the default the reference documents ("the number of
-  items defaults to 100"), and the whole list where it documents none
+- `MaxItems` must be between 1 and 1000, as `maxItemsType` declares, and is read from the model rather
+  than from the table: every paged operation is in the `IamRequestShapes` wave
+  (`tools/aws/regen_iam_shapes.py`), so a value outside is a `ValidationError` before the operation
+  runs, and so is an empty `Marker`. An omitted `MaxItems` is the default the reference documents
+  ("the number of items defaults to 100"), and the whole list where it documents none
   (`ListServiceSpecificCredentials`). `ListPoliciesGrantingServiceAccess` models no `MaxItems`, so it
   is never truncated.
 - A truncated page carries `IsTruncated=true` and a `Marker`; the last page carries no `Marker`.
 - A `Marker` is opaque and resumes only the listing that issued it. AWS documents it as "the value
   of the `Marker` element in the response that you received", so any value Floci did not issue, a
-  bare number included, is `InvalidInput`. The marker is signed over the account, the operation and
+  bare number and one longer than `markerType`'s 320 characters included, is refused in the words AWS's
+  evaluation suite records: `ValidationError`, "Invalid Marker.", on most lists, `InvalidInput` with the
+  same sentence on `ListAttachedGroupPolicies`, `ListAttachedRolePolicies` and
+  `ListAttachedUserPolicies`, and `ValidationError`, "Invalid pagination marker", on
+  `ListDelegationRequests`. The marker is signed over the account, the operation and
   every request member except `Marker` and `MaxItems`, so a marker from another operation, another
   principal or filter, or another account is refused, while the page size may change between calls.
   On the lists whose `UserName` defaults to the caller (`ListAccessKeys`, `ListMFADevices`,
@@ -377,8 +381,8 @@ list's member. That is what takes the last operations into the file: the maps on
 `PutAccountProperties`, the structure holding a list on `CreateDelegationRequest` and the context
 entries on both simulators. `GetAccountAuthorizationDetails` is
 the first operation read through the walk, and nothing of it was read before: a `Filter` member
-outside the model's enum, a `MaxItems` outside 1 to 1000 and a `Marker` breaking its length or its
-pattern were all answered with a 200. A number too large for a 64-bit integer is a number all the
+outside the model's enum, a `MaxItems` outside 1 to 1000 and a `Marker` of any value
+were all answered with a 200. A number too large for a 64-bit integer is a number all the
 same, so a `MaxItems` of `9223372036854775808` breaks the maximum rather than reading as no number
 at all.
 
@@ -412,11 +416,27 @@ matching [\w+=,.@-].` and the group, server certificate and instance profile nam
 path refusal that spelled out its own rule, `AuthenticationCode1 must be exactly 6 digits.`,
 `VirtualMFADeviceName must be at least 1 character matching [\w+=,.@-].` and `SerialNumber must be
 9-256 characters matching [\w+=/:,.@-].`. A member whose shape fixes one length is answered for
-that length rather than for a bound it sits under, `Member must have length equal to 6`, which is
-the wording a report's 36-character job id already answered and which now comes from one writer for
-every member like it. The two checks that stay, on a name and a path, are reached by a caller inside
+the bound the value breaks, as every other member is and as [STS](sts.md#request-constraints) answers:
+a report's `JobId` of four characters reads `Member must have length greater than or equal to 36`.
+The two checks that stay, on a name and a path, are reached by a caller inside
 the emulator rather than by a request, a seeded configuration or a role template, and they answer
-in those same words.
+in the same words a request is answered.
+
+A name or a path with a character its shape doesn't allow is told what it may contain, in a sentence
+AWS's evaluation suite records in place of the pattern:
+
+- `UserName`, `GroupName`, `RoleName`, `PolicyName` and `ServerCertificateName`: "The specified value for
+  roleName is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-".
+- `Path` and `NewPath`: "The specified value for path is invalid. It must begin and end with / and
+  contain only alphanumeric characters and/or / characters."
+- `PathPrefix`: "The specified value for pathPrefix is invalid. It must begin with the / character and
+  contain only alphanumeric characters and/or / characters."
+
+It is answered alone and before every declared constraint, the length of the same value included, so an
+empty name, a role's ARN given for its name and a request that breaks something else besides all read it.
+A name that is only too long keeps `Member must have length less than or equal to 64`, and an
+`InstanceProfileName` keeps the pattern, both as recorded. `NewUserName`, `NewGroupName` and
+`NewServerCertificateName` have no recording and follow `NewPath`, which has one.
 
 Some refusals stay as this service answers them, and the members behind them are left out of the
 vendored shapes so the walk cannot reword them. A service-linked role's custom suffix answers
@@ -426,11 +446,14 @@ vendored shapes so the walk cannot reword them. A service-linked role's custom s
 read off the model, which the section below sets out. An
 account alias carries AWS's own sentence about its own bounds, which is why neither alias operation
 is read at all. `Encoding` on `GetSSHPublicKey` answers the modelled
-`UnrecognizedPublicKeyEncoding` rather than a constraint violation. And
-`TagKeys` on the eight untag operations is answered against the list as a whole, `Value at
-'tagKeys' failed to satisfy constraint: Member must satisfy constraint: [...]`, where the walk
-names the member that broke it under its own index: both forms are readings, nothing recorded
-settles which one AWS answers on this protocol, and these operations keep the one they merged.
+`UnrecognizedPublicKeyEncoding` rather than a constraint violation.
+
+A list with a value that breaks its shape is one violation of the whole list, with every rule its
+values are held to and "Member must not be null" behind them, `Value at 'filter' failed to satisfy
+constraint: Member must satisfy constraint: [Member must satisfy enum value set: [User, Role, Group,
+LocalManagedPolicy, AWSManagedPolicy], Member must not be null]`, as AWS's evaluation suite records it.
+`TagKeys` on the eight untag operations reads the same. A list of structures, `Tags` among them, names
+the field under its entry instead, `tags.1.member.key`.
 
 Every constraint violation IAM answers names the member and leaves the offending value out,
 `Value at 'roleName' failed to satisfy constraint: Member must have length greater than or equal to
@@ -440,8 +463,11 @@ messages in LocalStack's AWS-validated IAM snapshot, recorded 2025-03-06, a 2026
 `UserName` over 64 characters, and the messages the Identity Center guide lists as the ones that
 "commonly appear in CloudTrail events", which read `Value at 'name.familyName'`. With it: two older
 issue reports, from 2019 and 2024. So the reading is that IAM stopped carrying the value between
-them and the older captures are stale, and this service answers the newer form everywhere, from a
-check written by hand to a constraint read off the model. STS keeps the value, which its own 2024
+them and the older captures are stale, and this service answers the newer form, from a
+check written by hand to a constraint read off the model, on every operation but four. The policy
+simulators, `SimulateCustomPolicy`, `SimulatePrincipalPolicy`, `GetContextKeysForCustomPolicy` and
+`GetContextKeysForPrincipalPolicy`, quote it, `Value 'short' at 'policySourceArn'`, as AWS's evaluation
+suite records them. STS keeps the value, which its own 2024
 capture carries and which is the same split recorded here for pattern and enum messages.
 
 A list is named the same way, with its members left out: a tag list over its limit, or one holding a
@@ -532,8 +558,8 @@ generator's own test holds the entry to, the test that pins the comma, and this 
 
 `PolicyArn` is `arnType` on every operation that takes one, 20 to 2048 characters and no pattern,
 so the declared check refuses a shorter value and nothing holds the rest to parsing as an ARN. What
-AWS answers beyond that length is recorded rather than published, and it is two sentences rather
-than one, both `ValidationError` with a 400 and a sender fault.
+AWS answers beyond that length is recorded rather than published, and for a value that is no ARN it is
+two sentences rather than one, both `ValidationError` with a 400 and a sender fault.
 
 - Attaching names the value: `ARN <value> is not valid.` Recorded on `AttachRolePolicy` for a bare
   policy name on 2026-11-03, and on `AttachUserPolicy`, `AttachGroupPolicy` and `AttachRolePolicy`
@@ -546,8 +572,18 @@ than one, both `ValidationError` with a 400 and a sender fault.
 The remaining operations that take the member, the tag and version families among them, carry no
 recording and answer the parse sentence with those eight: one member read by one parser answers one
 way, and the attach side is the exception the recordings name. That is this emulator's reading
-under the standing decision rather than a measurement. A value that parses as an ARN and names no
-policy is unchanged by all of this, still the 404 `NoSuchEntity` each operation already answered.
+under the standing decision rather than a measurement. A policy's ARN that names no policy
+is unchanged by all of this, still the 404 `NoSuchEntity` each operation already answered.
+
+AWS's evaluation suite records two more answers for a value that is an ARN:
+
+- One of something that is no policy, a role's among them, is `ARN <value> is not valid.` on every
+  operation: `ValidationError` where a policy is attached, `InvalidInput` where one is read, tagged or
+  detached.
+- One whose name is longer than 128 characters or whose path is longer than 512 is `Invalid ARN:  Could
+  not be parsed!`, attaching included. The `TemplateArn` of `AcquireRole` and `GetRoleTemplateVersion`,
+  the `Arn` of `GenerateServiceLastAccessedDetails` and the `OwnerId` of `ListDelegationRequests` read
+  the same for a value like it and for one that is no ARN.
 
 An older recording disagrees about the attach side and is no longer followed. LocalStack's
 AWS-validated snapshots have `AttachUserPolicy` and `AttachRolePolicy` answering the parse sentence
@@ -565,6 +601,7 @@ is one character, so AWS's entity parse runs ahead of its length check for it. R
 through the same resolver and answers it the same way, which is a reading rather than a recording.
 A value that clears 20 characters and parses as no ARN keeps the sentence its own capture settled,
 `Invalid ARN provided in the request: <value>`, and a value under 20 keeps the declared length.
+
 ### What a policy ARN that names nothing answers
 
 IAM answers two sentences for a managed policy ARN it cannot resolve, both 404 `NoSuchEntity`, and
@@ -595,10 +632,11 @@ rather than a measurement. `UntagPolicy` and `ListPolicyTags` read with `TagPoli
 `DeletePolicy` reads with `GetPolicy`. A recording for any of those moves that operation alone,
 the sentences being sited per operation in `IamService.PolicyNotFound`.
 
-### Three rules a policy document is held to
+### Rules a policy document is held to
 
-Three rules AWS applies before it stores a document, all 400 `MalformedPolicyDocument`, all
-recorded against a real account on 2026-10-29, and none of them read here until now.
+AWS applies these rules before it stores a document, all 400 `MalformedPolicyDocument`, and all recorded against a
+real account: the first three on 2026-10-29, the others in AWS's
+[evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/tree/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/iam).
 
 An identity policy may not name a principal: `Policy document should not specify a principal.`, on
 `CreatePolicy` and on the three inline writes. An identity policy says who it is for by being
@@ -613,11 +651,27 @@ actions.`, on the same two operations.
 
 Neither rule about principals reads `NotPrincipal` as one. The IAM reference puts both policies in
 one sentence: "You cannot use the `NotPrincipal` element in an IAM identity-based policy nor in an
-IAM role trust policy." So a trust statement carrying it and no `Principal` names no principal and
-is answered by the sentence recorded for a missing one, and an identity statement carrying it is
-answered by the sentence recorded for a principal. Which sentence AWS gives for the exclusion
-itself is not recorded, and these are the sentences AWS gives for the element each rule was
-recorded on; nothing here invents a third.
+IAM role trust policy." A trust statement carrying it is refused with `Allow with NotPrincipal is not
+allowed.`, or with `AssumeRole policy must not contain NotPrincipal field.` where its effect is `Deny`,
+and an identity statement carrying it is answered by the sentence recorded for a principal.
+
+A trust policy has no `Resource` (`Has prohibited field Resource`), the role being what it is about, and
+its principals have to be some. An `AWS` principal that is neither `*`, a 12-digit account ID, an ARN nor
+the unique ID of a role or user, and a `Service` principal that is no host name, as `lambda` is none, are
+refused with `Invalid principal in policy: "AWS":"<value>"` and `Invalid principal in policy:
+"SERVICE":"<value>"`, and a type other than `AWS`, `Service`, `Federated` and `CanonicalUser` with `Syntax
+error at position (<line>,<column>)`, which is where its value begins. A type in other letters, as
+`service`, is stored as before: no recording tells what AWS answers one.
+
+A managed policy, on `CreatePolicy` and `CreatePolicyVersion`, has the elements of the
+[policy grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html) and no others. An
+element of another name, `Action` beside `NotAction` or `Resource` beside `NotResource` in one statement, and a
+`Condition` that is not a map of operators to condition keys and their values are refused with `Syntax errors in
+policy.`, a `Sid` of other characters than letters and digits with `Statement IDs (SID) must be alpha-numeric. Check
+that your input satisfies the regular expression [0-9A-Za-z]*`, one that two statements carry with `Statement IDs (SID)
+in a single policy must be unique.`, and version `2008-10-17` with `Policy document must be version 2012-10-17 or
+greater.` An inline policy may declare that version, which is recorded too, and is not held to the others, of which
+nothing is recorded there. A policy that declares no version is taken by both.
 
 The trust rule asks that a principal is named, not that the element is present. A `Principal` that
 is null or an empty list names nobody, which is what the evaluator makes of such a value as well,
@@ -694,9 +748,9 @@ policy was the sharpest case: the evaluator reads a document it cannot parse as 
 a role written that way could no longer be assumed.
 
 Which reading an operation applies follows what the document is. A trust policy, on `CreateRole` and
-`UpdateAssumeRolePolicy`, is held to the grammar alone and under the wording IAM's trust-policy
-validator uses: `This policy contains invalid Json` for a text that is not, in its entirety, a JSON object,
-and `Policy has no statements` for an object carrying no `Statement`, "the main element for a policy.
+`UpdateAssumeRolePolicy`, is held to the grammar and to its
+[own rules](#rules-a-policy-document-is-held-to), under the wording IAM's trust-policy validator uses: `This
+policy contains invalid Json` for a text that is not, in its entirety, a JSON object, and `Policy has no statements` for an object carrying no `Statement`, "the main element for a policy.
 This element is required." Its statements name a principal and the actions it may take rather than
 resources, so the elements an identity statement must carry are not asked of one. An inline policy,
 on `PutUserPolicy`, `PutGroupPolicy` and `PutRolePolicy`, is held to that grammar under the identity
@@ -1307,7 +1361,8 @@ This emulator refused nothing and published that member as a flat zero on every 
 caller could neither see what its session cost nor be told it was over. Both are answered now, on
 the four operations that carry state into the token they mint: `AssumeRole`, `AssumeRoleWithSAML`,
 `AssumeRoleWithWebIdentity` and `GetFederationToken`. The refusal is read before anything is
-minted, which is where AWS answers it. A token asked through `MinimumSessionTokenSize` to be the
+minted, once the caller may have the session and its inline policy is one, which is the order AWS
+answers in. A token asked through `MinimumSessionTokenSize` to be the
 limit itself therefore leaves nothing to carry a policy or a tag on top of it, and a request that
 asks for both is refused. `GetDelegatedAccessToken` carries no such state, and the member stays out
 of its response as the model deprecates it there.
@@ -1728,10 +1783,10 @@ Declared constraints are read before any of those lookups, because the validatio
 an operation never reaches its store: a request that breaks one is a 400 whether or not the job or
 the entity exists, and checking it afterwards would answer `NoSuchEntity` 404 for a request AWS
 refuses with a `ValidationError`. So `JobId` is held to the fixed 36 characters `jobIDType`
-declares, `MaxItems` and `Marker` are read before the job they page is fetched, and `Granularity` is
-read before the ARN it is filed against is resolved. A fixed length reports as one constraint,
-"Member must have length equal to 36", which is the form Auto Scaling already uses for the same
-shape, and the offending value is left out, which is how the most recent IAM length and pattern
+declares, `MaxItems` is read before the job it pages is fetched, and `Granularity` is
+read before the ARN it is filed against is resolved. A fixed length reports the bound the value
+breaks, "Member must have length greater than or equal to 36", and the offending value is left out,
+which is how the most recent IAM length and pattern
 recordings render one. Whether an id that clears the shape names a job is still a 404.
 
 The report is produced when the job is created and stored with it, matching AWS, where
@@ -1952,9 +2007,11 @@ is already the user's. A second virtual device at the same path and
 name is `EntityAlreadyExists` 409 with `MFA device already exists.`, recorded the same day, where
 this emulator used to name the entity type and describe the collision.
 
-`GetSessionToken` answers a failed claim 403 `AccessDenied` in one of two sentences, by which half
-of the claim failed, both wholly fixed and neither echoing the serial or the code:
+`GetSessionToken` and `AssumeRole` answer a failed claim 403 `AccessDenied` in one of three
+sentences, by what the claim failed for, each wholly fixed and none echoing the serial or the code:
 
+- a serial without a code, or a code without a serial, `MultiFactorAuthentication failed, must
+  provide both MFA serial number and one time pass code.`
 - a serial no device of the caller's answers to, `MultiFactorAuthentication failed, unable to
   validate MFA code.  Please verify your MFA serial number is valid and associated with this
   user.`, recorded 2026-10-29. The two consecutive spaces after `MFA code.` are AWS's own.
@@ -1962,11 +2019,10 @@ of the claim failed, both wholly fixed and neither echoing the serial or the cod
   `MultiFactorAuthentication failed with invalid MFA one time pass code. `, recorded 2026-11-13.
   That sentence ends in a single space, which is also AWS's own.
 
-A caller cannot tell the two apart from the code or the status, so the sentence is the only signal,
-which is why it is held byte for byte here. `AssumeRole` takes the same pair through the same seam
-and carries no recording of its own, so it answers the same two sentences, which is a reading
-rather than a measurement. A request naming one member and not the other is read as the half it
-left out: no code is a code that cannot validate, no serial a device nothing can be looked up by.
+A caller cannot tell them apart from the code or the status, so the sentence is the only signal,
+which is why it is held byte for byte here. AWS's evaluation suite records the first on
+`GetSessionToken` and the other two on both operations; `AssumeRole` answers the first through the
+same seam, which is a reading rather than a measurement.
 
 #### What a device affects
 
@@ -2643,9 +2699,8 @@ and the credentials the owner then releases carry that administrator's access. T
 period starts at the release rather than at the exchange, so every exchange of one token answers
 the same expiry, release plus `SessionDuration`, and exchanging late simply buys a shorter session.
 Only the account that filed the request may
-exchange its token. A token past that window, and one nothing matches, both answer
-`ExpiredTradeInTokenException`: the operation models three errors and none of them says "no such
-token", and the remedy the reference gives, requesting a new token, is the same either way. A
+exchange its token. A token past that window answers `ExpiredTradeInTokenException`, and one nothing
+matches `ValidationError` with `Invalid trade-in token`. A
 token offered by any other account answers `AccessDenied`, which is a refusal rather than an
 expiry. `PackedPolicySize` is left out of the response, the model deprecating it and stating it is
 not populated here, and this operation declares neither of the two members that replace it.
@@ -6012,6 +6067,14 @@ floci populates:
   override's subnet refuses the fleet. An override's placement group, a type the Service Reference lists for
   `CreateFleet`, is checked though Floci's fleet does not yet place its instances in one, and so is an override after
   one giving nothing the fleet reads, which Floci's fleet does not launch from.
+  An override's `SubnetId` is checked on each subnet it names, as botocore documents it ("Separate multiple subnet IDs
+  using commas (for example, `subnet-1234abcdeexample1, subnet-0987cdef6example2`)"), and so is each subnet of a
+  `RequestSpotFleet` launch specification's (`SpotFleetRequestConfig.LaunchSpecifications[].SubnetId`, "To specify
+  multiple subnets, separate them using commas"): the generator records each such member under the operation's
+  `separated`, and the reader splits its value at the commas, each ID stripped, a value of nothing but commas and
+  blanks checked as given. Floci's fleet does not yet launch
+  into several subnets of one override: a `maintain` or `request` fleet refuses such an override with
+  `UnsupportedOperation`, and an `instant` one takes its whole value as one subnet ID.
   The rows are generated by `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference.
   What each launch takes from its config's template is checked as `ec2:RunInstances`, as the Service Authorization
   Reference's `CreateFleet` says ("To specify resource-level permissions for resources specified in a launch template,
@@ -6065,8 +6128,7 @@ floci populates:
   (`SubnetId`) names one, each a resource of its own. The rows are generated by
   `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference. Floci does not serve
   `RequestSpotFleet`, so a request these checks let through is answered `UnsupportedOperation`. Not checked yet: the
-  security groups a specification names by `GroupName`, and several subnets given in one `SubnetId` separated by
-  commas, which is read as one subnet, as a fleet override's is.
+  security groups a specification names by `GroupName`.
 - A spot request's launch: botocore documents the `LaunchSpecification` of `RequestSpotInstances` as "the launch
   specification for an instance" and each of a spot fleet's `LaunchSpecifications` as one "for one or more Spot
   Instances", and both hold `RunInstances`' own members, so each resource `RunInstances` names by one of them is
@@ -6983,9 +7045,10 @@ floci populates:
 - The CloudFormation keys the
   [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html)
   gives a stack set's Regions and an import: `cloudformation:TargetRegion` holds the `Regions` of a
-  `CreateStackInstances`, `UpdateStackSet` or `DeleteStackInstances`, and `cloudformation:ImportResourceTypes` the
-  `ResourceType` of each of the `ResourcesToImport` of a `CreateChangeSet`, a single-valued key each of whose values has
-  to be allowed. An `UpdateStackSet` that names no Region updates every instance and gives the first no value. A stack's
+  `CreateStackInstances`, `UpdateStackInstances`, `UpdateStackSet` or `DeleteStackInstances`, and
+  `cloudformation:ImportResourceTypes` the `ResourceType` of each of the `ResourcesToImport` of a `CreateChangeSet`, a
+  single-valued key each of whose values has to be allowed. An `UpdateStackSet` that names no Region updates every
+  instance and gives the first no value. A stack's
   `AWS::CloudFormation::StackSet` is checked with the Regions of the instances it makes or drops, and its own
   `UpdateStackSet` names none. The same script vendors the rows into
   `tools/aws/sources/cloudformation-request-condition-keys.json`.
@@ -7593,7 +7656,7 @@ A bearer token invoking an AgentCore runtime or harness configured with a `custo
 left to that target, as the account and in the Region its ARN names: "An AgentCore Runtime can support
 either IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously". For a runtime,
 the authorizer is the one of the version the invocation's `qualifier` endpoint serves, the newest for
-`DEFAULT`. Floci does not validate the token against the authorizer's discovery URL. A bearer token on a
+`DEFAULT`. The [authorizer checks the token](bedrock-agentcore.md#inbound-auth). A bearer token on a
 target that takes SigV4 is refused as below.
 
 A path recognized by a service model under another HTTP method also requires credentials.

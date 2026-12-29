@@ -70,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 @ApplicationScoped
 public class GlueJsonHandler {
@@ -123,6 +124,7 @@ public class GlueJsonHandler {
     private final GlueCustomEntityService customEntities;
     private final GlueTableOptimizers tableOptimizers;
     private final GlueIcebergInputs icebergInputs;
+    private final S3TablesCatalogAccess tableBuckets;
 
     public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
                            GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
@@ -154,7 +156,7 @@ public class GlueJsonHandler {
                            GlueJobConnectionResolver connectionResolver, ObjectMapper mapper,
                            GlueCustomEntityService customEntities) {
         this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
-                connectionResolver, mapper, customEntities, null, null);
+                connectionResolver, mapper, customEntities, null, null, null);
     }
 
     @Inject
@@ -168,7 +170,8 @@ public class GlueJsonHandler {
                            ObjectMapper mapper,
                            GlueCustomEntityService customEntities,
                            GlueTableOptimizers tableOptimizers,
-                           GlueIcebergInputs icebergInputs) {
+                           GlueIcebergInputs icebergInputs,
+                           S3TablesCatalogAccess tableBuckets) {
         this.glueService = glueService;
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
@@ -180,6 +183,7 @@ public class GlueJsonHandler {
         this.customEntities = customEntities;
         this.tableOptimizers = tableOptimizers;
         this.icebergInputs = icebergInputs;
+        this.tableBuckets = tableBuckets;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
@@ -246,8 +250,11 @@ public class GlueJsonHandler {
                         request.has("Tags") ? mapper.convertValue(request.get("Tags"), STRING_MAP) : null, region);
                 yield Response.ok(Map.of()).build();
             }
-            case "GetCatalog" -> Response.ok(Map.of("Catalog",
-                    catalogService.getCatalog(JsonNodes.asText(request.path("CatalogId"), null), region))).build();
+            case "GetCatalog" -> {
+                String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+                requireS3Tables(catalogId, "GetTableBucket", null, null, region);
+                yield Response.ok(Map.of("Catalog", catalogService.getCatalog(catalogId, region))).build();
+            }
             case "GetCatalogs" -> {
                 GlueService.Page<GlueCatalog> page = catalogService.getCatalogs(
                         JsonNodes.asText(request.path("ParentCatalogId"), null), JsonNodes.asBoolean(request.path("Recursive"), false),
@@ -268,6 +275,7 @@ public class GlueJsonHandler {
             case "GetDatabase" -> {
                 String name = JsonNodes.asText(request.path("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+                requireS3Tables(catalogId, "GetNamespace", name, null, region);
                 Database db = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getDatabase(name)
                         : catalogService.getDatabase(catalogId, name, region);
@@ -307,6 +315,7 @@ public class GlueJsonHandler {
                 String dbName = JsonNodes.asText(request.path("DatabaseName"));
                 String tableName = JsonNodes.asText(request.path("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+                requireS3Tables(catalogId, "GetTable", dbName, tableName, region);
                 Table table = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTableEntity(dbName, tableName)
                         : catalogService.getTable(catalogId, dbName, tableName, region);
@@ -344,9 +353,10 @@ public class GlueJsonHandler {
                 String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
                 GlueTableProjection projection = GlueTableProjection.of(request.get("AttributesToGet"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+                BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListTables", dbName, null, region);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, expression, maxResults, nextToken)
-                        : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
+                        : catalogService.getTables(catalogId, dbName, shown, maxResults, nextToken, region);
                 List<Object> tables = page.items().stream().map(projection::apply).toList();
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
@@ -1051,6 +1061,18 @@ public class GlueJsonHandler {
                 "Errors", glueService.batchDeletePartitions(dbName, tableName, partitionValues))).build();
     }
 
+    /**
+     * Refuses {@code operation}, S3 Tables' name of what a request asks of the table bucket {@code catalogId} names, to
+     * a caller who may not have it done ({@link S3TablesCatalogAccess#require}), and gives what a list may show the
+     * others. Any other catalog needs none of it.
+     */
+    private BiPredicate<String, String> requireS3Tables(String catalogId, String operation, String namespace,
+                                                        String name, String region) {
+        return catalogService.federatedTableBucket(catalogId, region)
+                .map(bucket -> tableBuckets.require(bucket, operation, namespace, name))
+                .orElse(S3TablesCatalogAccess.Allowed.EVERYTHING).shown();
+    }
+
     private Response handleSearchTables(JsonNode request, String region) {
         List<GlueService.SearchFilter> filters = request.hasNonNull("Filters")
                 ? mapper.convertValue(request.get("Filters"), new TypeReference<List<GlueService.SearchFilter>>() {})
@@ -1060,12 +1082,14 @@ public class GlueJsonHandler {
                 : null;
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
         boolean defaultCatalog = isDefaultOrExistingCatalog("SearchTables", catalogId, region);
+        BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListTables", null, null, region);
         String searchText = JsonNodes.asText(request.path("SearchText"), null);
         Integer maxResults = readMaxResults(request);
         String nextToken = readNextToken(request);
         GlueService.Page<Table> page = defaultCatalog
                 ? glueService.searchTables(searchText, filters, sortCriteria, maxResults, nextToken)
-                : catalogService.searchTables(catalogId, searchText, filters, sortCriteria, maxResults, nextToken, region);
+                : catalogService.searchTables(catalogId, shown, searchText, filters, sortCriteria, maxResults, nextToken,
+                        region);
         List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
         return Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
     }
@@ -1396,9 +1420,10 @@ public class GlueJsonHandler {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
+        BiPredicate<String, String> shown = requireS3Tables(catalogId, "ListNamespaces", null, null, region);
         GlueService.Page<Database> page = catalogService.isDefaultCatalog(catalogId)
                 ? glueService.getDatabases(maxResults, nextToken)
-                : catalogService.getDatabases(catalogId, maxResults, nextToken, region);
+                : catalogService.getDatabases(catalogId, shown, maxResults, nextToken, region);
         return Response.ok(pageResponse("DatabaseList", page.items(), page.nextToken())).build();
     }
 

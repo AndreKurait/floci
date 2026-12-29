@@ -185,8 +185,8 @@ public class SsoOidcController {
             }
         }
         String idToken = localIdToken(applicationArn, requestContext.getAccountId());
-        String identityContext = Base64Url.encode(requestContext.getAccountId() + ":" + applicationArn);
-        return tokenResponse(session, scopes, issuedTokenType, new String[]{idToken, identityContext});
+        return tokenResponse(session, scopes, issuedTokenType,
+                new String[]{idToken, service.issueIdentityContext(session)});
     }
 
     private Response tokenResponse(TokenSession session, List<String> scopes,

@@ -5,14 +5,14 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import java.util.Map;
 
 /**
- * Eleven services switched off, with settings that each reach only the class relying on them, for
+ * Twelve services switched off, with settings that each reach only the class relying on them, for
  * classes that call none of those services. Quarkus builds the application once per distinct
  * profile class, and keeps every one it built for the rest of the test JVM, so they share this one
  * rather than each declaring their own.
  *
  * <p>The overrides, and who relies on them:
  * <ul>
- *   <li>{@code enabled=false} for ACM, CloudWatch metrics, CodeArtifact, DynamoDB, ECS, FIS, Lambda,
+ *   <li>{@code enabled=false} for ACM, API Gateway V2, CloudWatch metrics, CodeArtifact, DynamoDB, ECS, FIS, Lambda,
  *   OpenSearch, RDS Data, SQS and SWF. {@code ServiceEnablementIntegrationTest} relies on them, to check how a
  *   disabled service answers.</li>
  *   <li>{@code floci.services.iam.partner-permission-boundaries-path} names
@@ -52,6 +52,7 @@ public class ServicesOffSettingsProfile implements QuarkusTestProfile {
     public Map<String, String> getConfigOverrides() {
         return Map.ofEntries(
                 Map.entry("floci.services.acm.enabled", "false"),
+                Map.entry("floci.services.apigatewayv2.enabled", "false"),
                 Map.entry("floci.services.cloudwatchmetrics.enabled", "false"),
                 Map.entry("floci.services.codeartifact.enabled", "false"),
                 Map.entry("floci.services.dynamodb.enabled", "false"),

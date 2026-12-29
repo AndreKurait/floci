@@ -4,11 +4,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.lakeformation.model.Condition;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
 import io.floci.aws.services.lakeformation.model.DataLakeSettings;
 import io.floci.aws.services.lakeformation.model.GrantPermissionsRequest;
 import io.floci.aws.services.lakeformation.model.PrincipalResourcePermissions;
 import io.floci.aws.services.lakeformation.model.Resource;
+import io.floci.aws.services.lakeformation.model.RevokePermissionsRequest;
 import io.floci.aws.services.lakeformation.model.TableResource;
 import io.floci.aws.services.lakeformation.model.TableWildcard;
 import org.junit.jupiter.api.BeforeEach;
@@ -141,11 +143,41 @@ class LakeFormationGrantSpellingTest {
         assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
     }
 
+    // Catches: a grant under a condition stored, listed or decided as one without, or merged into it.
+    @Test
+    void aGrantUnderAConditionIsOneOfItsOwnAndLetsNobodyRead() {
+        LakeFormationService service = new LakeFormationService(storage, new RegionResolver(REGION, ACCOUNT));
+        PrincipalResourcePermissions conditional = select(null, "sales", "orders");
+        Condition condition = new Condition();
+        condition.setExpression("context.iam.principalTags[\"team\"] == \"sales\"");
+        conditional.setCondition(condition);
+        service.grantPermissions(REGION, request(conditional));
+        assertFalse(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+        assertEquals(condition.getExpression(), storage.listPermissions(REGION, ACCOUNT, null, null, null, false, null,
+                null).getFirst().getCondition().getExpression());
+
+        service.grantPermissions(REGION, request(select(null, "sales", "orders")));
+        assertEquals(2, grants.keys().size());
+        assertTrue(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+
+        RevokePermissionsRequest revoke = new RevokePermissionsRequest();
+        revoke.setPrincipal(conditional.getPrincipal());
+        revoke.setResource(conditional.getResource());
+        revoke.setPermissions(conditional.getPermissions());
+        service.revokePermissions(REGION, revoke);
+        assertFalse(authorizer.canSelect(ACCOUNT, ROLE, "sales", "orders"));
+        assertEquals(1, grants.keys().size());
+        revoke.setCondition(condition);
+        service.revokePermissions(REGION, revoke);
+        assertTrue(grants.keys().isEmpty());
+    }
+
     private static GrantPermissionsRequest request(PrincipalResourcePermissions permissions) {
         GrantPermissionsRequest request = new GrantPermissionsRequest();
         request.setPrincipal(permissions.getPrincipal());
         request.setResource(permissions.getResource());
         request.setPermissions(permissions.getPermissions());
+        request.setCondition(permissions.getCondition());
         return request;
     }
 

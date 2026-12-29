@@ -337,4 +337,13 @@ class ServiceEnablementIntegrationTest {
         return "AWS4-HMAC-SHA256 Credential=test/20260411/us-east-1/" + service
                 + "/aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef";
     }
+
+    /** API Gateway, which is on, and API Gateway V2 share a controller. */
+    @Test
+    void theOperationsOfApiGatewayV2AreOffWithItAlone() {
+        given().get("/v2/apis").then().statusCode(400)
+                .body("__type", equalTo("ServiceNotAvailableException"))
+                .body("message", equalTo("Service apigatewayv2 is not enabled."));
+        given().get("/restapis").then().statusCode(200);
+    }
 }

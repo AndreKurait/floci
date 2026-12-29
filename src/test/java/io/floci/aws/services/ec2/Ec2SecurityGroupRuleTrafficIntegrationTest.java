@@ -128,6 +128,54 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
         assertEquals(List.of("tcp 80 443"), authorize(permission("tcp", 80, 443)));
     }
 
+    /** Either end, and the first one is named when both are. */
+    @ParameterizedTest
+    @CsvSource({"tcp, -1, -1, (from) port (-1)", "udp, -1, -1, (from) port (-1)", "tcp, 80, -1, (to) port (-1)",
+            "tcp, 22, 65536, (to) port (65536)", "17, 65536, 65536, (from) port (65536)"})
+    void aPortThatCannotExistIsRefusedWithTheWholeRequest(String protocol, int from, int to, String port) {
+        refused("InvalidParameterValue", "TCP/UDP " + port + " out of range", permission("tcp", 443, 443),
+                permission(protocol, from, to));
+        assertEquals(List.of(), rules());
+
+        assertEquals(List.of("tcp 0 65535"), authorize(permission("tcp", 0, 65535)));
+    }
+
+    @Test
+    void aRuleIsNotChangedToAPortThatCannotExist() {
+        String rule = ec2.authorizeSecurityGroupIngress(request -> request.groupId(group)
+                .ipPermissions(permission("tcp", 22, 22))).securityGroupRules().getFirst().securityGroupRuleId();
+
+        Ec2Exception refusal = assertThrows(Ec2Exception.class, () -> ec2.modifySecurityGroupRules(request -> request
+                .groupId(group).securityGroupRules(update -> update.securityGroupRuleId(rule).securityGroupRule(
+                        change -> change.ipProtocol("tcp").fromPort(22).toPort(65536).cidrIpv4(PEER)))));
+
+        assertEquals("TCP/UDP (to) port (65536) out of range", refusal.awsErrorDetails().errorMessage());
+        assertEquals(List.of("tcp 22 22"), rules());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8, 256, code (256)", "256, 0, type (256)", "8, -2, code (-2)", "-2, -1, type (-2)"})
+    void anIcmpTypeOrCodeThatCannotExistIsRefused(int type, int code, String number) {
+        refused("InvalidParameterValue", "ICMP " + number + " out of range", permission("icmp", type, code));
+        refused("InvalidParameterValue", "ICMPv6 " + number + " out of range", ipv6(type, code));
+        assertEquals(List.of(), rules());
+
+        assertEquals(List.of("icmp 255 255"), authorize(permission("icmp", 255, 255)));
+        assertEquals(List.of("icmpv6 255 0"), authorize(ipv6(255, 0)));
+    }
+
+    /** Otherwise it would be a rule for every type or code. */
+    @Test
+    void anIcmpv6TypeNeedsACode() {
+        String both = "Invalid value for portRange. Must specify both from and to ports with ICMPv6.";
+        refused("InvalidParameterValue", both, ipv6(8, null));
+        refused("InvalidParameterValue", both, ipv6(null, 0));
+        refused("InvalidParameterValue", "Wildcard ICMPv6 type MUST have wildcard ICMPv6 code", ipv6(-1, 0));
+        assertEquals(List.of(), rules());
+
+        assertEquals(List.of("icmpv6 8 -1"), authorize(ipv6(8, -1)));
+    }
+
     @Test
     void oneCodeOfEveryIcmpTypeIsRefused() {
         assertEquals(List.of("icmp 8 0"), authorize(permission("icmp", 8, 0)));
@@ -136,7 +184,7 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
         assertEquals(List.of("icmp -1 -1"), authorize(permission("icmp", -1, -1)));
     }
 
-    /** Otherwise it would be a rule for every type or code. AWS's own text is not recorded. */
+    /** Otherwise it would be a rule for every type or code. */
     @ParameterizedTest
     @CsvSource({", ", "8, ", ", 0"})
     void icmpNeedsATypeAndACode(Integer type, Integer code) {
@@ -204,6 +252,11 @@ class Ec2SecurityGroupRuleTrafficIntegrationTest {
         return ec2.describeSecurityGroups(request -> request.groupIds(group)).securityGroups().getFirst()
                 .ipPermissions().stream().map(permission -> permission.ipProtocol() + " " + permission.fromPort() + " "
                         + permission.toPort()).sorted().toList();
+    }
+
+    private static IpPermission ipv6(Integer type, Integer code) {
+        return IpPermission.builder().ipProtocol("icmpv6").fromPort(type).toPort(code)
+                .ipv6Ranges(range -> range.cidrIpv6("2001:db8::/32")).build();
     }
 
     private static IpPermission permission(String protocol, Integer from, Integer to) {

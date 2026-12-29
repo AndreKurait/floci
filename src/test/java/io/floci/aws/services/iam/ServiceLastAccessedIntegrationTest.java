@@ -824,7 +824,8 @@ class ServiceLastAccessedIntegrationTest {
             .formParam("JobId", generateJobFor(arn)).formParam("Marker", "-1")
         .when().post("/").then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid Marker."));
     }
 
     /**
@@ -852,7 +853,8 @@ class ServiceLastAccessedIntegrationTest {
             .formParam("Marker", "1")
         .when().post("/").then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid Marker."));
     }
 
     @Test
@@ -864,7 +866,8 @@ class ServiceLastAccessedIntegrationTest {
             .formParam("Marker", "not-a-marker")
         .when().post("/").then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid Marker."));
     }
 
     /**
@@ -1149,7 +1152,7 @@ class ServiceLastAccessedIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
             .body("ErrorResponse.Error.Message", equalTo(
                     "1 validation error detected: Value at 'jobId' failed to satisfy constraint: "
-                            + "Member must have length equal to 36"))
+                            + "Member must have length greater than or equal to 36"))
             .body(not(containsString("NoSuchEntity")));
     }
 
@@ -1161,7 +1164,7 @@ class ServiceLastAccessedIntegrationTest {
         .when().post("/").then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", containsString("Member must have length equal to 36"));
+            .body("ErrorResponse.Error.Message", containsString("Member must have length greater than or equal to 36"));
     }
 
     /**
@@ -1184,7 +1187,8 @@ class ServiceLastAccessedIntegrationTest {
             .formParam("JobId", UNKNOWN_JOB_ID).formParam("Marker", "not-a-marker")
         .when().post("/").then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid Marker."));
 
         // The unknown job on its own is still a 404, so the ordering is what changed and not the
         // answer for a request that breaks nothing.

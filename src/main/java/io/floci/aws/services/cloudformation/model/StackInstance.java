@@ -5,7 +5,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -25,6 +27,9 @@ public class StackInstance {
     /** The operation that last deployed, removed or passed over this instance. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String lastOperationId;
+    /** The values of its own that parameters of the stack set have there. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> parameterOverrides = new LinkedHashMap<>();
     private String organizationalUnitId;
     /**
      * Service-managed DeploymentTargets that currently cover this instance.
@@ -57,6 +62,11 @@ public class StackInstance {
 
     public String getLastOperationId() { return lastOperationId; }
     public void setLastOperationId(String lastOperationId) { this.lastOperationId = lastOperationId; }
+    public Map<String, String> getParameterOverrides() { return parameterOverrides; }
+    public void setParameterOverrides(Map<String, String> parameterOverrides) {
+        this.parameterOverrides = parameterOverrides == null ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(parameterOverrides);
+    }
     public String getOrganizationalUnitId() { return organizationalUnitId; }
     public void setOrganizationalUnitId(String organizationalUnitId) { this.organizationalUnitId = organizationalUnitId; }
     public List<String> getDeploymentTargetIds() { return deploymentTargetIds; }

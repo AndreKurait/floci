@@ -44,6 +44,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -89,6 +90,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
@@ -186,7 +188,7 @@ class CognitoServiceTest {
                 () -> service.adminUpdateUserAttributes(pool.getId(), "alice", attributes),
                 () -> service.updateUserAttributes(token, attributes),
                 () -> service.adminCreateMigratedUser(pool.getId(), "migrated", "Pass1234!", attributes,
-                        "CONFIRMED"))) {
+                        "CONFIRMED", false))) {
             AwsException error = assertThrows(AwsException.class, operation::run);
             assertEquals("InvalidParameterException", error.getErrorCode());
             assertTrue(error.getMessage().contains("Attribute does not exist in the schema"));
@@ -365,6 +367,24 @@ class CognitoServiceTest {
         service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), "TempPass1!");
         service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
         return pool;
+    }
+
+    /** A template may give the setting as a text. An administrator still creates users. */
+    @ParameterizedTest
+    @MethodSource("onlyAdministratorsCreateUsers")
+    void aPoolThatLeavesUsersToAdministratorsRefusesSignUp(Object setting) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "AdminOnly",
+                "AdminCreateUserConfig", Map.of("AllowAdminCreateUserOnly", setting)), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "SignUp is not permitted for this user pool",
+                () -> service.signUp(client.getClientId(), "alice", "Perm1234!", Map.of(), Map.of(), Map.of()));
+        assertThrows(AwsException.class, () -> service.adminGetUser(pool.getId(), "alice"));
+        assertEquals("alice", service.adminCreateUser(pool.getId(), "alice", Map.of(), "TempPass1!").getUsername());
+    }
+
+    static Stream<Object> onlyAdministratorsCreateUsers() {
+        return Stream.of(true, "true");
     }
 
     @ParameterizedTest
@@ -1186,6 +1206,23 @@ class CognitoServiceTest {
         // n-1 in history and Pass2 (now two changes back) is free to reuse again.
         service.adminSetUserPassword(pool.getId(), "alice", "Pass4word!", true);
         assertDoesNotThrow(() -> service.adminSetUserPassword(pool.getId(), "alice", "Pass2word!", true));
+    }
+
+    /** The password of an invitation is no password to forget; one the user or an administrator set is. */
+    @Test
+    void forgotPasswordRefusesAUserStillOnATemporaryPassword() {
+        service = serviceThatSendsCodes();
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ForgotTemporaryPool"), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "User password cannot be reset in the current state.",
+                () -> service.forgotPassword(client.getClientId(), "alice"));
+        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+
+        service.adminSetUserPassword(pool.getId(), "alice", "Perm1234!", true);
+        assertEquals("EMAIL", service.forgotPassword(client.getClientId(), "alice").get("DeliveryMedium"));
     }
 
     @Test
@@ -2850,7 +2887,7 @@ class CognitoServiceTest {
 
         assertSubRefused(() -> service.adminCreateUser(pool.getId(), "bob", Map.of("sub", sub), "TempPass1!"));
         assertSubRefused(() -> service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!",
-                Map.of("sub", sub), null));
+                Map.of("sub", sub), null, false));
         assertEquals(1, service.listUsers(pool.getId(), null).size());
 
         UserPool other = service.createUserPool(Map.of("PoolName", "OtherPool"), "us-east-1");
@@ -2879,7 +2916,7 @@ class CognitoServiceTest {
         String sub = CognitoService.subjectOf(service.adminGetUser(pool.getId(), "alice"));
 
         service.adminCreateMigratedUser(pool.getId(), "alice", "Passw0rd!",
-                Map.of("sub", "another-sub", "name", "Alice"), null);
+                Map.of("sub", "another-sub", "name", "Alice"), null, false);
 
         CognitoUser migrated = service.adminGetUser(pool.getId(), "alice");
         assertEquals(sub, CognitoService.subjectOf(migrated));
@@ -3191,8 +3228,8 @@ class CognitoServiceTest {
                 VerificationCodeException.Kind.EXPIRED,
                 "Invalid code provided, please request code again"))
                 .when(verificationCodeService)
-                .consume(pool.getId(), "alice",
-                        VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION, "123456");
+                .consume(eq(pool.getId()), eq("alice"),
+                        eq(VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION), eq("123456"), any());
 
         AwsException error = assertThrows(AwsException.class,
                 () -> serviceWithVerification.verifyUserAttribute(accessToken, "email", "123456"));
@@ -4280,6 +4317,66 @@ class CognitoServiceTest {
 
         assertNotNull(result.get("AuthenticationResult"),
                 "selecting PASSWORD with the password already attached should complete sign-in immediately");
+    }
+
+    /** The session outlives an answer for another user: its own user can still give one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"bob", "nobody"})
+    void selectChallengeAnsweredForAnotherUserIsRefusedAndKeepsTheSession(String named) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+
+        AwsRefusals.assertRefused("CodeMismatchException", 400, "Invalid code or auth state for the user.",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", named, "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+        assertNotNull(service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                Map.of("USERNAME", "alice", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!"))
+                .get("AuthenticationResult"));
+    }
+
+    @Test
+    void selectChallengeAnsweredForAnUnconfirmedUserSaysSo() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.signUp(client.getClientId(), "pending", "Perm1234!", Map.of(), Map.of(), Map.of());
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+
+        AwsRefusals.assertRefused("UserNotConfirmedException", 400, "User is not confirmed",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", "pending", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+    }
+
+    @Test
+    void selectChallengeOfAUserDeletedMeanwhileIsRefused() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice")).get("Session");
+        service.adminDeleteUser(pool.getId(), "alice");
+
+        AwsRefusals.assertRefused("CodeMismatchException", 400, "Invalid code or auth state for the user.",
+                () -> service.respondToAuthChallenge(client.getClientId(), "SELECT_CHALLENGE", session,
+                        Map.of("USERNAME", "alice", "ANSWER", "PASSWORD", "PASSWORD", "Perm1234!")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PASSWORD", "PASSWORD_SRP"})
+    void aChosenChallengeIsAnsweredByTheSessionsUserAlone(String challenge) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        service.adminCreateUser(pool.getId(), "bob", Map.of(), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "bob", "Perm1234!", true);
+        String session = (String) service.initiateAuth(client.getClientId(), "USER_AUTH",
+                Map.of("USERNAME", "alice", "PREFERRED_CHALLENGE", challenge)).get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", 400, "Session does not match user",
+                () -> service.respondToAuthChallenge(client.getClientId(), challenge, session,
+                        Map.of("USERNAME", "bob", "PASSWORD", "Perm1234!", "SRP_A", "ABCDEF1234567890")));
     }
 
     @Test
@@ -5443,6 +5540,40 @@ class CognitoServiceTest {
         assertEquals("bob", found.getUsername());
     }
 
+    /** Such a name would answer to the address or number by which another user signs in. */
+    @ParameterizedTest
+    @CsvSource({"email, alice@example.com, email format, email",
+            "email, alice@intranet, email format, email",
+            "phone_number, +15551234567, phone number format, phone number"})
+    void aPoolWithAContactAliasTakesNoUsernameOfItsFormat(String alias, String contact, String format, String name) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool",
+                "AliasAttributes", List.of(alias, "preferred_username")), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", false);
+        String poolId = pool.getId();
+        service.adminCreateUser(poolId, "bob", Map.of(alias, contact, alias + "_verified", "true"), "TempPass1!");
+        String refusal = "Username cannot be of " + format + ", since user pool is configured for " + name + " alias.";
+
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.signUp(client.getClientId(), contact, "Perm1234!", Map.of(), Map.of(), Map.of()));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminCreateUser(poolId, contact, Map.of(), "TempPass1!"));
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminCreateUser(poolId, "carol", Map.of("preferred_username", contact), "TempPass1!"));
+        service.adminCreateUser(poolId, "dave", Map.of(), "TempPass1!");
+        AwsRefusals.assertRefused("InvalidParameterException", 400, refusal,
+                () -> service.adminUpdateUserAttributes(poolId, "dave", Map.of("preferred_username", contact)));
+        assertEquals("bob", service.adminGetUser(poolId, contact).getUsername());
+    }
+
+    @Test
+    void aUsernameOfTheOtherContactsFormatIsTaken() {
+        UserPool pool = service.createUserPool(
+                Map.of("PoolName", "TestPool", "AliasAttributes", List.of("phone_number")), "us-east-1");
+
+        assertEquals("alice@example.com", service.adminCreateUser(pool.getId(), "alice@example.com",
+                Map.of("preferred_username", "+15551234567"), "TempPass1!").getUsername());
+    }
+
     @Test
     void adminGetUserByEmailAlias() {
         UserPool pool = service.createUserPool(
@@ -5546,13 +5677,21 @@ class CognitoServiceTest {
         assertEquals(400, ex.getHttpStatus());
     }
 
+    /** As one an earlier version of Floci took: a pool with the email alias makes none now. */
+    private void storeUserNamedAsAnAddress(UserPool pool, String username) {
+        CognitoUser user = service.adminCreateUser(pool.getId(), "owner", Map.of("email", "owner@example.com"), null);
+        user.setUsername(username);
+        userStore.delete(pool.getId() + "::owner");
+        userStore.put(pool.getId() + "::" + username, user);
+    }
+
     @Test
     void adminGetUserRejectsAmbiguousLookupValueCreatedViaAdminCreateUser() {
         UserPool pool = service.createUserPool(
                 Map.of("PoolName", "TestPool", "AliasAttributes", List.of("email")),
                 "us-east-1"
         );
-        service.adminCreateUser(pool.getId(), "shared-lookup@example.com", Map.of("email", "owner@example.com"), null);
+        storeUserNamedAsAnAddress(pool, "shared-lookup@example.com");
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "shared-lookup@example.com", "email_verified", "true"), null);
 
@@ -5568,7 +5707,7 @@ class CognitoServiceTest {
                 Map.of("PoolName", "TestPool", "AliasAttributes", List.of("email")),
                 "us-east-1"
         );
-        service.adminCreateUser(pool.getId(), "shared-lookup@example.com", Map.of("email", "owner@example.com"), null);
+        storeUserNamedAsAnAddress(pool, "shared-lookup@example.com");
         service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.com"), null);
         service.adminUpdateUserAttributes(pool.getId(), "alice",
                 Map.of("email", "shared-lookup@example.com", "email_verified", "true"));
@@ -6535,7 +6674,11 @@ class CognitoServiceTest {
     }
 
     @Test
-    void newPasswordAnswerTakingAnotherUsersAliasIsRefusedBeforeThePasswordIsSet() {
+    void newPasswordAnswerTakesAnotherUsersAddressUnverifiedAndNotItsAlias() {
+        VerificationCodeService codes = inlineMock(VerificationCodeService.class);
+        when(codes.issueTracked(any(), any(), any(), any()))
+                .thenReturn(new VerificationCodeService.IssuedCode("123456", "hash"));
+        service = serviceWithVerification(codes, inlineMock(CognitoMessageDispatcher.class));
         UserPool pool = service.createUserPool(Map.of("PoolName", "AliasNewPasswordPool",
                 "AliasAttributes", List.of("email")), "us-east-1");
         service.adminCreateUser(pool.getId(), "frank", Map.of("email", "frank@example.com", "email_verified", "true"),
@@ -6544,14 +6687,16 @@ class CognitoServiceTest {
         UserPoolClient client = openClient(service, pool.getId(), "alias-answer-client", false);
         Map<String, Object> challenge = service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "gina", "PASSWORD", "TempPass1!"));
-        Map<String, String> responses = Map.of("USERNAME", "gina", "NEW_PASSWORD", "Permanent99!",
-                "userAttributes.email", "frank@example.com");
 
-        AwsException error = assertThrows(AwsException.class, () -> service.respondToAuthChallenge(
-                client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"), responses));
+        service.respondToAuthChallenge(client.getClientId(), "NEW_PASSWORD_REQUIRED", (String) challenge.get("Session"),
+                Map.of("USERNAME", "gina", "NEW_PASSWORD", "Permanent99!",
+                        "userAttributes.email", "frank@example.com"));
 
-        assertEquals("AliasExistsException", error.getErrorCode());
-        assertEquals("FORCE_CHANGE_PASSWORD", service.adminGetUser(pool.getId(), "gina").getUserStatus());
+        CognitoUser gina = service.adminGetUser(pool.getId(), "gina");
+        assertEquals("CONFIRMED", gina.getUserStatus());
+        assertEquals("frank@example.com", gina.getAttributes().get("email"));
+        assertEquals("false", gina.getAttributes().get("email_verified"));
+        assertEquals("frank", service.adminGetUser(pool.getId(), "frank@example.com").getUsername());
     }
 
     @Test
@@ -7428,7 +7573,7 @@ class CognitoServiceTest {
                     () -> svc.verifyUserAttribute(idToken, "email", "123456"));
 
             assertEquals("NotAuthorizedException", ex.getErrorCode());
-            verify(verificationCodeService, never()).consume(any(), any(), any(), any());
+            verify(verificationCodeService, never()).consume(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -7445,7 +7590,7 @@ class CognitoServiceTest {
                     () -> svc.verifyUserAttribute(accessToken, "email", "123456"));
 
             assertEquals("NotAuthorizedException", ex.getErrorCode());
-            verify(verificationCodeService, never()).consume(any(), any(), any(), any());
+            verify(verificationCodeService, never()).consume(any(), any(), any(), any(), any());
         }
 
         @Test
@@ -7454,8 +7599,8 @@ class CognitoServiceTest {
 
             svc.verifyUserAttribute(accessToken, "email", "123456");
 
-            verify(verificationCodeService).consume(pool.getId(), user.getUsername(),
-                    VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION, "123456");
+            verify(verificationCodeService).consume(eq(pool.getId()), eq(user.getUsername()),
+                    eq(VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION), eq("123456"), any());
         }
     }
 
@@ -7846,7 +7991,7 @@ class CognitoServiceTest {
         Map<String, String> lambdaAttributes = new HashMap<>(Map.of(
                 "email", "migrated@example.com", "sub", "attacker-controlled"));
         service.adminCreateMigratedUser(pool.getId(), "migrated@example.com", "Passw0rd!",
-                lambdaAttributes, "CONFIRMED");
+                lambdaAttributes, "CONFIRMED", false);
 
         CognitoUser user = service.adminGetUser(pool.getId(), "migrated@example.com");
         assertNotEquals("attacker-controlled", user.getUsername());
@@ -9147,6 +9292,6 @@ class CognitoServiceTest {
                 () -> svc.verifyUserAttribute(token, "email", "123456"));
         assertEquals("CodeMismatchException", refused.getErrorCode());
         verify(codes).invalidatePrevious(pool.getId(), "alice", VerificationCode.Purpose.EMAIL_ATTRIBUTE_VERIFICATION);
-        verify(codes, never()).consume(any(), any(), any(), any());
+        verify(codes, never()).consume(any(), any(), any(), any(), any());
     }
 }

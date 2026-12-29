@@ -4,18 +4,17 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.glue.GlueCatalogService;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
-import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * Whether the caller of Glue's Iceberg REST catalog may read or write a metadata file in Amazon S3. A table of the
@@ -26,29 +25,28 @@ import java.util.function.Supplier;
  * request a CloudFormation stack makes is the identity the stack acts as. Nothing is checked with IAM enforcement off.
  *
  * <p>A table bucket of the federated S3 Tables catalog keeps its own tables' files, so what its caller needs there is
- * S3 Tables' to say ({@link #requireS3Tables}).
+ * S3 Tables' to say ({@link S3TablesCatalogAccess}).
  */
 @ApplicationScoped
 public class IcebergMetadataAccess {
-
-    private static final String NAMESPACE_KEY = "s3tables:namespace";
-    private static final String TABLE_NAME_KEY = "s3tables:tableName";
-    private static final String TABLE_BUCKET = "TableBucket";
 
     private final IamEnforcementFilter enforcement;
     private final RequestContext requestContext;
     private final S3Service s3;
     private final RoleResourceAccessAuthorizer roleAccess;
     private final IamConditionContextResolver conditions;
+    private final S3TablesCatalogAccess tableBuckets;
 
     @Inject
     public IcebergMetadataAccess(IamEnforcementFilter enforcement, RequestContext requestContext, S3Service s3,
-                                 RoleResourceAccessAuthorizer roleAccess, IamConditionContextResolver conditions) {
+                                 RoleResourceAccessAuthorizer roleAccess, IamConditionContextResolver conditions,
+                                 S3TablesCatalogAccess tableBuckets) {
         this.enforcement = enforcement;
         this.requestContext = requestContext;
         this.s3 = s3;
         this.roleAccess = roleAccess;
         this.conditions = conditions;
+        this.tableBuckets = tableBuckets;
     }
 
     /**
@@ -75,41 +73,13 @@ public class IcebergMetadataAccess {
         }
     }
 
-    /**
-     * Refuses {@code operation}, S3 Tables' name of what a request asks of the catalog of the table bucket
-     * {@code bucketArn}, where a service asks it for a caller who may not have S3 Tables do it. Athena runs a statement
-     * as its caller, who needs the actions of S3 Tables its user guide lists
-     * ({@link IamAuthorizedActions#catalogActions}): each on the table bucket or on the table {@code tableArn} gives,
-     * with the condition keys {@code namespace} and {@code name} give it, null for an operation that names none. A
-     * request signed for AWS Glue is none a service asks: it is decided on Glue's actions before it gets here.
-     */
-    void requireS3Tables(String operation, String bucketArn, String namespace, String name,
-                         Supplier<String> tableArn) {
-        String service = requestContext.getForwardedVia();
-        if (!enforcement.enforces() || service == null) {
-            return;
-        }
-        List<IamAuthorizedActions.CatalogAction> needed = IamAuthorizedActions.catalogActions(
-                service.split("\\.", 2)[0], operation);
-        if (needed.isEmpty()) {
-            throw IcebergRestException.refused("No action of S3 Tables permits " + operation + " through " + service);
-        }
-        for (IamAuthorizedActions.CatalogAction use : needed) {
-            List<String> taken = IamConditionContextResolver.ownKeys(use.action());
-            Map<String, List<String>> keys = new HashMap<>();
-            if (namespace != null && taken.contains(NAMESPACE_KEY)) {
-                keys.put(NAMESPACE_KEY, List.of(namespace));
-            }
-            if (name != null && taken.contains(TABLE_NAME_KEY)) {
-                keys.put(TABLE_NAME_KEY, List.of(name));
-            }
-            try {
-                enforcement.authorizeDelegatedResource(use.action(),
-                        TABLE_BUCKET.equals(use.type()) ? bucketArn : tableArn.get(),
-                        IamEnforcementFilter.withForwardedCall(keys, service));
-            } catch (AwsException e) {
-                throw IcebergRestException.refused(e);
-            }
+    /** Refuses {@code operation} as {@link S3TablesCatalogAccess#require} does, in the catalog's error model. */
+    S3TablesCatalogAccess.Allowed requireS3Tables(GlueCatalogService.FederatedBucket bucket, String operation,
+                                                  String namespace, String name) {
+        try {
+            return tableBuckets.require(bucket, operation, namespace, name);
+        } catch (AwsException e) {
+            throw IcebergRestException.refused(e);
         }
     }
 

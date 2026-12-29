@@ -1,7 +1,11 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.QueryConstraintCheck;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+
+import java.util.List;
+import java.util.Set;
 
 /**
  * The declared constraints IAM reads from its model rather than from a hand-written check, as
@@ -38,6 +42,15 @@ public final class IamRequestShapes {
     private static final QueryConstraintCheck CHECK = QueryConstraintCheck.load(
             "aws/iam-request-shapes.json", "IAM request shapes", IamValidationErrors.MESSAGES);
 
+    private static final QueryConstraintCheck SIMULATOR_CHECK =
+            CHECK.answering(IamValidationErrors.SIMULATOR_MESSAGES);
+
+    /** The operations whose violations quote the value, see {@link IamValidationErrors#SIMULATOR_MESSAGES}. */
+    private static final Set<String> SIMULATORS = Set.of("SimulateCustomPolicy", "SimulatePrincipalPolicy",
+            "GetContextKeysForCustomPolicy", "GetContextKeysForPrincipalPolicy");
+
+    private static final String MARKER = "Marker";
+
     private IamRequestShapes() {
     }
 
@@ -46,8 +59,30 @@ public final class IamRequestShapes {
         return CHECK.hasMember(operation, member);
     }
 
-    /** Throws {@code ValidationError} when the request breaks a constraint the model declares. */
+    /** Every constraint the model declares for {@code operation}'s {@code member} that {@code value} breaks. */
+    static List<String> valueViolations(String operation, String member, String value) {
+        return CHECK.valueViolations(operation, member, value);
+    }
+
+    /** Whether {@code value} breaks the pattern the operation's input declares for {@code member}. */
+    static boolean breaksPattern(String operation, String member, String value) {
+        return CHECK.breaksPattern(operation, member, value);
+    }
+
+    /**
+     * Throws {@code ValidationError} when the request breaks a constraint the model declares, a name or a path in the
+     * words {@link IamNameShapes} has for it. A {@code Marker} is held to none unless it is empty: one IAM didn't
+     * issue is told so by the page that reads it, one longer than the 320 characters the model gives it included.
+     */
     public static void check(String action, MultivaluedMap<String, String> params) {
-        CHECK.check(action, params);
+        IamNameShapes.check(action, params);
+        MultivaluedMap<String, String> read = params;
+        String marker = params.getFirst(MARKER);
+        if (marker != null && !marker.isEmpty()) {
+            read = new MultivaluedHashMap<>();
+            read.putAll(params);
+            read.remove(MARKER);
+        }
+        (SIMULATORS.contains(action) ? SIMULATOR_CHECK : CHECK).check(action, read);
     }
 }

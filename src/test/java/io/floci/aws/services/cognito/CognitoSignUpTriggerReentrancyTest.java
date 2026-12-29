@@ -543,7 +543,7 @@ class CognitoSignUpTriggerReentrancyTest {
                     callback(() -> {
                         service.adminDeleteUser(pool.getId(), "alice");
                         service.adminCreateMigratedUser(pool.getId(), "alice", "Replacement123!",
-                                Map.of("phone_number", PHONE, "name", "replacement"), "UNCONFIRMED");
+                                Map.of("phone_number", PHONE, "name", "replacement"), "UNCONFIRMED", false);
                         codes.invalidatePrevious(pool.getId(), "alice", VerificationCode.Purpose.SIGNUP_CONFIRMATION);
                         replacementCode.set(codes.issue(pool.getId(), "alice",
                                 VerificationCode.Purpose.SIGNUP_CONFIRMATION, Duration.ofHours(24)));

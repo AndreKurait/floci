@@ -7,6 +7,7 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -72,7 +73,7 @@ class Ec2SecurityGroupDeletionIntegrationTest {
     @Test
     void defaultGroupCannotBeDeleted() {
         RequestScopes.runAs(ACCOUNT, () -> {
-            String vpc = service.createDefaultVpc(REGION).getVpcId();
+            String vpc = Ec2ServiceFixtures.defaultVpc(service, REGION);
             String group = service.describeSecurityGroups(
                     REGION, List.of(), List.of("default"),
                     Map.of("vpc-id", List.of(vpc))).getFirst().getGroupId();
@@ -87,7 +88,7 @@ class Ec2SecurityGroupDeletionIntegrationTest {
     @Test
     void nameWithoutDefaultVpcCannotSelectACustomVpcGroup() {
         RequestScopes.runAs(ACCOUNT, () -> {
-            String defaultVpc = service.createDefaultVpc(REGION).getVpcId();
+            String defaultVpc = Ec2ServiceFixtures.defaultVpc(service, REGION);
             for (Subnet subnet : service.describeSubnets(
                     REGION, List.of(), Map.of("vpc-id", List.of(defaultVpc)))) {
                 service.deleteSubnet(REGION, subnet.getSubnetId());

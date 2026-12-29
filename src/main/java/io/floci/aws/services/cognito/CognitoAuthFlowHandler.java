@@ -524,11 +524,11 @@ final class CognitoAuthFlowHandler {
             return handleSelectChallenge(pool, client, session, responses, clientMetadata);
         }
         if ("PASSWORD".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD"));
+            consumeSessionOfUser(pool, client, session, "PASSWORD", responses);
             return authenticateWithPassword(pool, client, responses, clientMetadata, false);
         }
         if ("PASSWORD_SRP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD_SRP"));
+            consumeSessionOfUser(pool, client, session, "PASSWORD_SRP", responses);
             return handleUserSrpAuth(pool, client, responses, clientMetadata, false);
         }
         if ("SMS_MFA".equals(challengeName)) {
@@ -543,7 +543,7 @@ final class CognitoAuthFlowHandler {
             return handleSelectMfaType(pool, client, session, responses, clientMetadata, false);
         }
         if ("EMAIL_OTP".equals(challengeName) || "SMS_OTP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, challengeName));
+            consumeSessionOfUser(pool, client, session, challengeName, responses);
             return handleOtpChallengeResponse(pool, client, challengeName, responses, clientMetadata);
         }
         if ("WEB_AUTHN".equals(challengeName)) {
@@ -1315,20 +1315,26 @@ final class CognitoAuthFlowHandler {
     /**
      * Responds to {@code SELECT_CHALLENGE}: {@code ANSWER} names the chosen factor. If the same
      * request already carries that factor's answer ({@code PASSWORD} or {@code SRP_A}), this
-     * completes in one round trip instead of two.
+     * completes in one round trip instead of two. An answer that names another user than the session's is
+     * refused and leaves the session to its user, who can still answer it.
      */
     private Map<String, Object> handleSelectChallenge(UserPool pool, UserPoolClient client, String session,
                                                         Map<String, String> responses,
                                                         Map<String, String> clientMetadata) {
-        rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"));
+        UserAuthSession state = findUserAuthSession(pool, client, session, "SELECT_CHALLENGE");
         String username = responses.get("USERNAME");
         String answer = responses.get("ANSWER");
         if (username == null || answer == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and ANSWER are required", 400);
         }
         validateSecretHash(client, responses, username);
-        CognitoUser user = service.adminGetUser(pool.getId(), username);
-        List<String> available = signInChallenges(pool, user);
+        CognitoUser user = service.userNamed(pool.getId(), username);
+        // A user who cannot sign in at all reads why before the session is looked at, as from InitiateAuth.
+        List<String> available = user == null ? List.of() : signInChallenges(pool, user);
+        if (!isSessionUser(pool, username, state.username()) || user == null && state.userExists()) {
+            throw new AwsException("CodeMismatchException", "Invalid code or auth state for the user.", 400);
+        }
+        rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"));
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
     }
 
@@ -1554,6 +1560,17 @@ final class CognitoAuthFlowHandler {
             }
         }
         return checkUserAuthSession(pool, client, state, expectedChallenge);
+    }
+
+    /** As {@link #consumeUserAuthSession}, for an answer whose {@code USERNAME} has to name the session's user. */
+    private void consumeSessionOfUser(UserPool pool, UserPoolClient client, String session, String challengeName,
+                                      Map<String, String> responses) {
+        UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
+        rejectSimulatedUser(state);
+        String username = responses.get("USERNAME");
+        if (username != null && !isSessionUser(pool, username, state.username())) {
+            throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
+        }
     }
 
     /**
@@ -2737,7 +2754,8 @@ final class CognitoAuthFlowHandler {
         });
         String finalStatus = response.get("finalUserStatus") instanceof String s ? s : "CONFIRMED";
 
-        service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus);
+        service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus,
+                Boolean.TRUE.equals(response.get("forceAliasCreation")));
         return service.adminGetUser(pool.getId(), username);
     }
 

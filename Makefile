@@ -1648,6 +1648,12 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/sources/athena-s3tables-permissions.json \
 	tools/aws/fetch_athena_s3tables_permissions.py \
 	tools/aws/test_fetch_athena_s3tables_permissions.py \
+	tools/aws/sources/glue-s3tables-permissions.json \
+	tools/aws/fetch_glue_s3tables_permissions.py \
+	tools/aws/test_fetch_glue_s3tables_permissions.py \
+	tools/aws/sources/lakeformation-permissions.json \
+	tools/aws/fetch_lakeformation_permissions.py \
+	tools/aws/test_fetch_lakeformation_permissions.py \
 	tools/aws/sources/s3tables-data-actions.json \
 	tools/aws/fetch_s3tables_data_actions.py \
 	tools/aws/test_fetch_s3tables_data_actions.py \
@@ -2268,7 +2274,10 @@ CODEBUILD_SHARING_ACTIONS_PATHS := src/main/resources/aws/codebuild-sharing-acti
 S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
 	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
 REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json tools/aws/fetch_redshift_role_trust.py \
-	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py
+	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/fetch_secretsmanager_required_permissions.py tools/aws/fetch_sns_source_keys.py \
+	tools/aws/fetch_service_principal_grants.py
 IAM_DELEGATION_OWNER_PATHS := src/main/resources/aws/iam-delegation-owner-permissions.json \
 	tools/aws/fetch_iam_delegation_owner_permissions.py tools/aws/test_fetch_iam_delegation_owner_permissions.py \
 	tools/aws/vendored_sources.py

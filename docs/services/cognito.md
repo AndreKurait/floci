@@ -18,6 +18,9 @@ Private Network Access and explicit wildcard-origin configuration.
 `FLOCI_SECURITY_DISABLE_CORS_HEADERS=true` disables CORS headers. Disabling the Cognito
 service disables its extra exposed headers. S3 and API Gateway retain their existing CORS policies.
 
+A refused request names its error in `x-amzn-ErrorType` too, followed by a colon as AWS writes it, for user pools and
+identity pools alike.
+
 Floci serves pool-specific discovery and JWKS endpoints, plus a relaxed OAuth token endpoint, so local clients can mint and validate Cognito-like access tokens against RS256 signing keys.
 
 When configured, `PreAuthentication`, `PostAuthentication` and `PreTokenGeneration` Lambda triggers
@@ -94,7 +97,7 @@ format. Validation runs before pool or client lookup.
 | Action | Description |
 |--------|-------------|
 | CreateUserPool | Creates a local user pool, applying supported `floci:*` creation-time overrides from tags. |
-| DescribeUserPool | Returns the stored user pool configuration. |
+| DescribeUserPool | Returns the user pool configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60, required) and a `NextToken` while more remain. |
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
@@ -198,12 +201,38 @@ rollback puts back the former key without asking. Floci does not encrypt the use
 | UntagResource | Removes tags from a user pool's persisted tag map. |
 | ListTagsForResource | Returns the persisted user-pool tags. |
 
+### Settings that were never given {#settings-that-were-never-given}
+
+The answers that show a user pool or an app client report the value AWS does for a setting the caller left out, as
+recorded in [AWS's evaluation
+suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/cognito-idp/user-pool-minimal-create-defaults-and-mfa-off.json):
+
+| Setting | Reported |
+|---|---|
+| `AccountRecoverySetting` | `verified_email`, then `verified_phone_number` |
+| `AdminCreateUserConfig` | `AllowAdminCreateUserOnly` `false`, `UnusedAccountValidityDays` `7` unless the password policy has days of its own |
+| `VerificationMessageTemplate` | `DefaultEmailOption` `CONFIRM_WITH_CODE` |
+| `UserAttributeUpdateSettings` | an empty `AttributesRequireVerificationBeforeUpdate` |
+| `Policies.PasswordPolicy`, given without them | `RequireUppercase`, `RequireLowercase`, `RequireNumbers`, `RequireSymbols` `false`, `TemporaryPasswordValidityDays` `7` |
+| `UserPoolAddOns`, with threat protection on | `AdvancedSecurityAdditionalFlows.CustomAuthMode` `AUDIT` |
+| `SchemaAttributes` | every flag and the constraints of each attribute, and `identities` in `DescribeUserPool` |
+| `IssuerConfiguration`, `AcrConfiguration` | `ORIGINAL` and `urn:cognito:loa:1` to `4`; Floci keeps neither from a request |
+| App client: `RefreshTokenValidity`, `TokenValidityUnits`, `ClientType` | `30`, an empty structure, `REGULAR` |
+
+A list or structure with nothing in it (`AliasAttributes`, `UsernameAttributes`, `AutoVerifiedAttributes`,
+`SmsConfiguration`, `UsernameConfiguration`, an app client's lists) is left out, as on AWS. What is stored stays as the
+caller gave it. Two answers differ from AWS's: a user pool made without a `PasswordPolicy` reports none and enforces
+none, where AWS gives it one of eight characters of all four kinds, and an app client made without
+`SupportedIdentityProviders` reports `COGNITO`, the provider its managed login offers. A pool that was never given
+`AccountRecoverySetting` still asks for a second factor by email where MFA is required; once the reported value is sent
+in `UpdateUserPool`, email is the pool's primary recovery and no second factor.
+
 ### User Pool Clients
 
 | Action | Description |
 |--------|-------------|
 | CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
-| DescribeUserPoolClient | Returns the stored app client configuration. |
+| DescribeUserPoolClient | Returns the app client configuration, with [AWS's value for a setting that was never given](#settings-that-were-never-given). |
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
@@ -531,7 +560,7 @@ passwordless pool generates a password.
 
 | Action | Description |
 |--------|-------------|
-| SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. |
+| SignUp | Creates a self-service user for an app client. With `VerificationMessageTemplate.DefaultEmailOption` of `CONFIRM_WITH_LINK`, the confirmation email carries a link instead of a code. Fails with `NotAuthorizedException` in a pool whose `AdminCreateUserConfig.AllowAdminCreateUserOnly` is `true`. |
 | ConfirmSignUp | Confirms a pending self-service signup and returns a first sign-in session for eligible OTP users. |
 | ResendConfirmationCode | Issues a new sign-up confirmation to an unconfirmed user, replacing the previous one, and returns where it was sent. A `CONFIRM_WITH_LINK` pool sends another confirmation link. |
 | GetUser | Returns attributes for the authenticated access-token user, filtered by the app client's `ReadAttributes` (`sub` is always returned; an unset or empty list returns every attribute; AdminGetUser and ListUsers return every attribute), and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
@@ -549,7 +578,7 @@ passwordless pool generates a password.
 | CompleteWebAuthnRegistration | Verifies the `RegistrationResponseJSON` in `Credential` and registers the passkey. |
 | ListWebAuthnCredentials | Lists the authenticated access-token user's passkeys, oldest first, up to 20 per page. `NextToken` is a cursor on the last passkey listed, so deleting a passkey between two pages skips none. |
 | DeleteWebAuthnCredential | Deletes one of the authenticated access-token user's passkeys. |
-| ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. |
+| ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. Refused with `NotAuthorizedException` for a user still in `FORCE_CHANGE_PASSWORD`, as `AdminResetUserPassword` is. |
 | ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
 
 For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
@@ -774,6 +803,9 @@ the list, because the policy leaves it out or the user has not set it up, gets `
 the list, as on AWS; one that names no challenge Cognito supports fails with
 `InvalidParameterException`. A `SELECT_CHALLENGE` answer outside the list fails with
 `InvalidParameterException`. It requires the user pool's tier to be Essentials or higher.
+The session belongs to the user who started the sign-in: a `SELECT_CHALLENGE` answer that names another user fails
+with `CodeMismatchException` and leaves the session to its user, and an answer to the chosen challenge that names
+another user fails with `NotAuthorizedException`.
 
 After a successful email or SMS code confirmation, `ConfirmSignUp` returns a `Session` when the
 client allows `USER_AUTH` and the user can sign in with that OTP factor. Pass it as the top-level
@@ -1369,6 +1401,28 @@ Floci follows real Cognito semantics for pools created with `UsernameAttributes`
 
 Pools **without** `UsernameAttributes` (classic pools, and pools using `AliasAttributes`) keep the
 literal `Username` you supply, unchanged.
+
+A pool with `email` or `phone_number` in its `AliasAttributes` takes no `Username`, and no `preferred_username` that is
+an alias too, in the format of an email address or phone number: `SignUp`, `AdminCreateUser`, `UpdateUserAttributes` and
+`AdminUpdateUserAttributes` fail with `InvalidParameterException`, as on AWS. Users stored with such a name stay.
+
+In a pool with `email` or `phone_number` in `AliasAttributes`, a verified address or number signs in one
+user, the last who verified it. It moves to that user, and the user who had it keeps it unverified, with
+`AdminCreateUser` and `ForceAliasCreation=true`, with `AdminUpdateUserAttributes` that sets the `*_verified`
+attribute, with `VerifyUserAttribute`, with `ConfirmSignUp` and `ForceAliasCreation=true`, with a pre sign-up
+function that answers `autoVerifyEmail` or `autoVerifyPhone`, and with a user migration function that answers
+`forceAliasCreation`. Without `ForceAliasCreation`, `AdminCreateUser` answers `UsernameExistsException`
+("User account already exists") and `ConfirmSignUp` `AliasExistsException` ("User account already exists for the
+alias."), and the sign-up code stays usable. `UpdateUserAttributes` takes an address that is another user's
+alias, unverified; where `AttributesRequireVerificationBeforeUpdate` lists the attribute, `VerifyUserAttribute`
+then answers `AliasExistsException`.
+
+Where `AliasAttributes` has `preferred_username`, a value names one user, by username or by
+`preferred_username`. One that names another user is refused: with `AliasExistsException` by
+`UpdateUserAttributes`, `AdminUpdateUserAttributes` and an answer to `NEW_PASSWORD_REQUIRED`, with
+`UsernameExistsException` by `AdminCreateUser`, also with `ForceAliasCreation`. A new user's username that is
+another user's `preferred_username` counts as taken. `SignUp` takes no `preferred_username` in such a pool
+(`InvalidParameterException`), only a user who exists does.
 
 With `UsernameConfiguration.CaseSensitive=false`, username, email and `preferred_username`
 lookups and duplicate checks ignore case. An omitted setting or `CaseSensitive=true` keeps

@@ -213,25 +213,28 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
         Integer from = ctx.resolveOptionalInt(portRange, "From");
         Integer to = ctx.resolveOptionalInt(portRange, "To");
         JsonNode icmp = props != null && props.hasNonNull("Icmp") ? props.get("Icmp") : null;
-        String protocol = ctx.resolveOptional(props, "Protocol");
+        String givenProtocol = ctx.resolveOptional(props, "Protocol");
+        String protocol = givenProtocol != null ? givenProtocol : "-1";
+        String ruleAction = ctx.resolveOptional(props, "RuleAction");
+        String cidrBlock = ctx.resolveOptional(props, "CidrBlock");
+        String ipv6CidrBlock = ctx.resolveOptional(props, "Ipv6CidrBlock");
+        Integer icmpType = ctx.resolveOptionalInt(icmp, "Type");
+        Integer icmpCode = ctx.resolveOptionalInt(icmp, "Code");
         String entryId = aclId + "|" + ruleNumber + "|" + (egress ? "egress" : "ingress");
         // Only an entry that already holds this key rewrites it. Any other write, a create or an update that
         // changes the key, makes a new entry beside the old one, which goes only once the update commits, so a key
         // that is taken is refused as CreateNetworkAclEntry refuses it: replacing the entry there would overwrite
         // one the stack still has, and the cleanup of the old key would then delete the new one.
         boolean holdsKey = ctx.isUpdate() && entryId.equals(ctx.priorPhysicalId());
-        ec2Service.createNetworkAclEntry(ctx.region(), aclId, ruleNumber,
-                protocol != null ? protocol : "-1",
-                ctx.resolveOptional(props, "RuleAction"),
-                egress,
-                ctx.resolveOptional(props, "CidrBlock"),
-                ctx.resolveOptional(props, "Ipv6CidrBlock"),
-                ctx.resolveOptionalInt(icmp, "Type"),
-                ctx.resolveOptionalInt(icmp, "Code"),
-                // RuleNumber, Egress and NetworkAclId are the createOnly key, so re-provisioning
-                // the same key is an update. replace=false would raise NetworkAclEntryAlreadyExists
-                // on every stack update.
-                from, to, holdsKey);
+        if (holdsKey && ctx.restoresPrevious()) {
+            ec2Service.restoreNetworkAclEntry(ctx.region(), aclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to);
+        } else {
+            // RuleNumber, Egress and NetworkAclId are the createOnly key, so re-provisioning the same key is an
+            // update. replace=false would raise NetworkAclEntryAlreadyExists on every stack update.
+            ec2Service.createNetworkAclEntry(ctx.region(), aclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to, holdsKey);
+        }
         r.setPhysicalId(entryId);
         // Id is the type's primaryIdentifier and its only readOnlyProperty, so Fn::GetAtt Id must
         // agree with what Ref returns. Without it the reference resolves to the literal

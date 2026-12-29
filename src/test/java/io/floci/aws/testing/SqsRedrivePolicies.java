@@ -34,6 +34,14 @@ public final class SqsRedrivePolicies {
         return "Invalid value for maxReceiveCount: " + count + ", valid values are from 1 to 1000 both inclusive.";
     }
 
+    /** The {@code InvalidParameterValue} message for a dead-letter queue whose RedriveAllowPolicy shuts the source out. */
+    public static String permissionRefusal(String dlqArn, int maxReceiveCount) {
+        return redrivePolicyRefusal(
+                "RedrivePolicy(maxReceiveCount=" + maxReceiveCount + ", deadLetterTargetArn=" + dlqArn + ")",
+                "The value for the dead-letter queue's RedriveAllowPolicy attribute prevents you from completing this "
+                        + "request.");
+    }
+
     /** The {@code InvalidParameterValue} message, which repeats {@code policy} exactly as it was sent. */
     public static String redrivePolicyRefusal(String policy, String reason) {
         return "Value " + policy + " for parameter RedrivePolicy is invalid. Reason: " + reason;

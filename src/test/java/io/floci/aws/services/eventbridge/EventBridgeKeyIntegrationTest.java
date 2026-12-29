@@ -4,12 +4,14 @@ import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 
@@ -73,14 +75,40 @@ class EventBridgeKeyIntegrationTest {
     void anEventBusTakesNoAliasThatNamesNoKey(EventBridgeKeyRequest request) {
         request.prepare(events, name);
         String alias = "alias/" + name;
-        if (request == EventBridgeKeyRequest.CREATE_EVENT_BUS || request == EventBridgeKeyRequest.UPDATE_EVENT_BUS) {
+        if (ofEventBus(request)) {
             assertRefused(request, alias, "Parameter Alias arn:aws:kms:us-east-1:" + account + ":" + alias
                     + " is not found. is not valid.");
             kms.createAlias(create -> create.aliasName(alias)
                     .targetKeyId(kms.createKey().keyMetadata().keyId()));
         }
         request.send(events, name, alias);
-        assertEquals(alias, request.keyOf(events, name));
+        assertEquals(ofEventBus(request) ? "arn:aws:kms:us-east-1:" + account + ":" + alias : alias,
+                request.keyOf(events, name));
+    }
+
+    // Catches: an event bus that reports the ID or the alias it was given and not the ARN, as AWS's emulator evaluation
+    // suite records it.
+    @ParameterizedTest
+    @EnumSource(names = {"CREATE_EVENT_BUS", "UPDATE_EVENT_BUS"})
+    void anEventBusReportsTheArnOfItsKey(EventBridgeKeyRequest request) {
+        request.prepare(events, name);
+        KeyMetadata key = kms.createKey().keyMetadata();
+        request.send(events, name, key.keyId());
+        assertEquals(key.arn(), request.keyOf(events, name));
+    }
+
+    // Catches: an empty identifier that leaves an event bus its key, or one that is kept by a key gone since.
+    @Test
+    void anEmptyIdentifierTakesTheKeyOffAnEventBus() {
+        String alias = "alias/" + name;
+        kms.createAlias(create -> create.aliasName(alias).targetKeyId(kms.createKey().keyMetadata().keyId()));
+        EventBridgeKeyRequest.CREATE_EVENT_BUS.send(events, name, alias);
+        kms.deleteAlias(delete -> delete.aliasName(alias));
+
+        assertNull(events.updateEventBus(update -> update.name(name).description("orders").kmsKeyIdentifier(""))
+                .kmsKeyIdentifier());
+        assertNull(EventBridgeKeyRequest.UPDATE_EVENT_BUS.keyOf(events, name));
+        assertEquals("orders", events.describeEventBus(read -> read.name(name)).description());
     }
 
     // Catches: a check of the key's state or its policy where no AWS source has one for enforcement off.
@@ -102,6 +130,10 @@ class EventBridgeKeyIntegrationTest {
         assertRefused(request, "alias/orders key!", "1 validation error detected: Value 'alias/orders key!' at "
                 + "'kmsKeyIdentifier' failed to satisfy constraint: Member must satisfy regular expression pattern: "
                 + "^[a-zA-Z0-9_\\-/:]*$");
+    }
+
+    private static boolean ofEventBus(EventBridgeKeyRequest request) {
+        return request == EventBridgeKeyRequest.CREATE_EVENT_BUS || request == EventBridgeKeyRequest.UPDATE_EVENT_BUS;
     }
 
     private void assertRefused(EventBridgeKeyRequest request, String key, String message) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.testing.RestControllers;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -205,7 +206,7 @@ class OperationsCheckedOnEveryResourceTest {
     /** The operations of the scopes' models whose route a controller serves. */
     private static Set<String> servedRoutes(Set<String> scopes) throws Exception {
         Set<String> served = new HashSet<>();
-        for (Class<?> controller : RestControllerCatalogTest.controllers()) {
+        for (Class<?> controller : RestControllers.all()) {
             for (Method method : controller.getDeclaredMethods()) {
                 String httpMethod = RestControllerCatalogTest.httpMethod(method);
                 if (httpMethod == null) {

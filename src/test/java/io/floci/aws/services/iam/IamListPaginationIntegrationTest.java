@@ -417,10 +417,9 @@ class IamListPaginationIntegrationTest {
         String forged = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("pg-anchor-forged.not-a-signature".getBytes(StandardCharsets.UTF_8));
 
-        iam("ListRoles").formParam("Marker", forged)
-        .when().post("/").then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+        refusedMarker("ListRoles", iam("ListRoles").formParam("Marker", forged));
+        // The same for one longer than the 320 characters the model gives a marker.
+        refusedMarker("ListRoles", iam("ListRoles").formParam("Marker", "m".repeat(400)));
     }
 
     private static List<String> roleNames(String tag, int count) {
@@ -547,10 +546,8 @@ class IamListPaginationIntegrationTest {
             .when().post("/").then()
                 .statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
-            iam("ListAttachedRolePolicies").formParam("RoleName", name).formParam("Marker", "not-a-marker")
-            .when().post("/").then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            refusedMarker("ListAttachedRolePolicies", iam("ListAttachedRolePolicies").formParam("RoleName", name)
+                    .formParam("Marker", "not-a-marker"));
         } finally {
             for (String[] h : holders) {
                 for (int i = 0; i < 3; i++) {
@@ -621,16 +618,12 @@ class IamListPaginationIntegrationTest {
                     .formParam("PathPrefix", "/pg-scope-" + tag + "/").formParam("MaxItems", "1")).marker();
             assertNotNull(usersMarker);
 
-            List<RequestSpecification> misuses = List.of(
-                    iam("ListAttachedRolePolicies").formParam("RoleName", roleB).formParam("Marker", attachedA),
-                    iam("ListRolePolicies").formParam("RoleName", roleA).formParam("Marker", attachedA),
-                    iam("ListGroups").formParam("PathPrefix", "/pg-scope-" + tag + "/")
-                            .formParam("Marker", usersMarker));
-            for (RequestSpecification misuse : misuses) {
-                misuse.when().post("/").then()
-                    .statusCode(400)
-                    .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
-            }
+            refusedMarker("ListAttachedRolePolicies", iam("ListAttachedRolePolicies").formParam("RoleName", roleB)
+                    .formParam("Marker", attachedA));
+            refusedMarker("ListRolePolicies", iam("ListRolePolicies").formParam("RoleName", roleA)
+                    .formParam("Marker", attachedA));
+            refusedMarker("ListGroups", iam("ListGroups").formParam("PathPrefix", "/pg-scope-" + tag + "/")
+                    .formParam("Marker", usersMarker));
             assertEquals(List.of(arns.get(1)), listPage("ListAttachedRolePolicies", "AttachedPolicies",
                     "PolicyArn", "RoleName", roleA, "1", attachedA).names(), "the issuing listing still resumes");
         } finally {
@@ -677,16 +670,11 @@ class IamListPaginationIntegrationTest {
             assertNotNull(usersMarker);
             assertNotNull(inlineMarker);
 
-            given().header("Authorization", accountB).formParam("Action", "ListUsers")
-                    .formParam("PathPrefix", path).formParam("Marker", usersMarker)
-            .when().post("/").then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
-            given().header("Authorization", accountB).formParam("Action", "ListUserPolicies")
-                    .formParam("UserName", names.getFirst()).formParam("Marker", inlineMarker)
-            .when().post("/").then()
-                .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("InvalidInput"));
+            refusedMarker("ListUsers", given().header("Authorization", accountB).formParam("Action", "ListUsers")
+                    .formParam("PathPrefix", path).formParam("Marker", usersMarker));
+            refusedMarker("ListUserPolicies", given().header("Authorization", accountB)
+                    .formParam("Action", "ListUserPolicies").formParam("UserName", names.getFirst())
+                    .formParam("Marker", inlineMarker));
         } finally {
             for (String account : List.of(accountA, accountB)) {
                 for (String name : names) {
@@ -738,8 +726,8 @@ class IamListPaginationIntegrationTest {
                 assertTrue(first.truncated(), op[0] + " as " + a + " is cut at one item");
                 assertNotNull(first.marker());
 
-                refused(given().header("Authorization", as.apply(b)).formParam("Action", op[0])
-                        .formParam("Marker", first.marker()), "InvalidInput");
+                refusedMarker(op[0], given().header("Authorization", as.apply(b)).formParam("Action", op[0])
+                        .formParam("Marker", first.marker()));
 
                 List<String> all = new ArrayList<>(first.names());
                 all.addAll(page(op[0], op[1], op[2], given().header("Authorization", as.apply(a))
@@ -873,6 +861,16 @@ class IamListPaginationIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo(code));
     }
 
+    /** AWS's answer to a marker it did not issue, whose code and sentence depend on the list. */
+    private static void refusedMarker(String action, RequestSpecification request) {
+        boolean attached = action.startsWith("ListAttached");
+        request.when().post("/").then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo(attached ? "InvalidInput" : "ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("ListDelegationRequests".equals(action)
+                    ? "Invalid pagination marker" : "Invalid Marker."));
+    }
+
     /**
      * botocore's {@code paginators-1.json} lists every IAM operation that pages, and the vendored
      * table carries each one. Each must hold {@code MaxItems} to the model's range, cut a page at
@@ -896,6 +894,11 @@ class IamListPaginationIntegrationTest {
             refused(listRequest(action, fixture, Integer.toString(MAX_ITEMS_MIN - 1), null), "ValidationError");
             refused(listRequest(action, fixture, Integer.toString(MAX_ITEMS_MAX + 1), null), "ValidationError");
         }
+    }
+
+    /** IAM leaves the refused value out of its sentence, except in the two policy simulators, which quote it. */
+    private static String valueNamedBy(String action, int value) {
+        return action.startsWith("Simulate") ? "Value '" + value + "'" : "Value";
     }
 
     @Test
@@ -922,13 +925,13 @@ class IamListPaginationIntegrationTest {
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + valueNamedBy(action, min - 1) + " at 'maxItems' failed to satisfy constraint: "
                             + "Member must have value greater than or equal to " + min));
                 listRequest(action, fixture, Integer.toString(max + 1), null).when().post("/").then()
                     .statusCode(400)
                     .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                     .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: "
-                            + "Value at 'maxItems' failed to satisfy constraint: "
+                            + valueNamedBy(action, max + 1) + " at 'maxItems' failed to satisfy constraint: "
                             + "Member must have value less than or equal to " + max));
 
                 List<String> all = walkFrom(action, paginator, fixture, Integer.toString(max), null);
@@ -948,7 +951,7 @@ class IamListPaginationIntegrationTest {
                     assertEquals(all, resumed, action + ": the Marker resumes after the item it ended on");
 
                     if (foreignMarker != null) {
-                        refused(listRequest(action, fixture, null, foreignMarker), "InvalidInput");
+                        refusedMarker(action, listRequest(action, fixture, null, foreignMarker));
                     }
                     foreignMarker = first.marker();
                 }
@@ -959,8 +962,8 @@ class IamListPaginationIntegrationTest {
                         action + ": an omitted MaxItems is the documented " + pageSize);
                 assertEquals(all.size() > pageSize, unlimited.truncated(), action);
 
-                refused(listRequest(action, fixture, null, "not-a-marker"), "InvalidInput");
-                refused(listRequest(action, fixture, null, "1"), "InvalidInput");
+                refusedMarker(action, listRequest(action, fixture, null, "not-a-marker"));
+                refusedMarker(action, listRequest(action, fixture, null, "1"));
             } catch (AssertionError e) {
                 throw new AssertionError(action + ": " + e.getMessage(), e);
             } finally {

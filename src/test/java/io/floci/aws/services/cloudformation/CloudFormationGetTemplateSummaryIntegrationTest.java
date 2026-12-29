@@ -1,7 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -17,6 +22,9 @@ import static org.hamcrest.xml.HasXPath.hasXPath;
  */
 @QuarkusTest
 class CloudFormationGetTemplateSummaryIntegrationTest {
+
+    private static final String ONE_TEMPLATE =
+            "Exactly one of Template URL, Template Body, Stack Name must be specified.";
 
     @Test
     void byTemplateBody_returnsResourceTypesParametersAndVersion() {
@@ -307,14 +315,48 @@ class CloudFormationGetTemplateSummaryIntegrationTest {
 
     @Test
     void withoutAnyTemplateSource_returnsValidationError() {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetTemplateSummary")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(400)
-            .body(containsString("ValidationError"));
+        assertRefused(Map.of(), "ValidationError", ONE_TEMPLATE);
+    }
+
+    @Test
+    void withTwoTemplateSources_returnsValidationError() {
+        String body = "{\"Resources\":{}}";
+        for (Map<String, String> given : List.of(Map.of("StackName", "any", "TemplateBody", body),
+                Map.of("StackSetName", "any", "TemplateBody", body), Map.of("StackName", "any", "StackSetName", "any"),
+                Map.of("TemplateURL", "https://s3.amazonaws.com/bucket/template", "TemplateBody", body))) {
+            assertRefused(given, "ValidationError", ONE_TEMPLATE);
+        }
+    }
+
+    @Test
+    void byStackSetName_readsTheStackSetsTemplate() {
+        String name = "summarized-" + UUID.randomUUID().toString().substring(0, 8);
+        String template = """
+                {"Description":"Of a set","Parameters":{"Shade":{"Type":"String","Default":"teal"}},
+                 "Resources":{"Topic":{"Type":"AWS::SNS::Topic"}}}""";
+        String id = request("CreateStackSet", Map.of("StackSetName", name, "TemplateBody", template))
+                .statusCode(200).extract().xmlPath().getString("**.find { it.name() == 'StackSetId' }");
+
+        for (String given : List.of(name, id)) {
+            request("GetTemplateSummary", Map.of("StackSetName", given)).statusCode(200)
+                    .body("**.find { it.name() == 'ResourceTypes' }.member", equalTo("AWS::SNS::Topic"))
+                    .body("**.find { it.name() == 'Description' }", equalTo("Of a set"))
+                    .body("**.find { it.name() == 'ParameterKey' }", equalTo("Shade"))
+                    .body("**.find { it.name() == 'DefaultValue' }", equalTo("teal"));
+        }
+
+        request("DeleteStackSet", Map.of("StackSetName", id)).statusCode(200);
+        assertRefused(Map.of("StackSetName", name), "StackSetNotFoundException", "StackSet " + name + " not found");
+    }
+
+    private static void assertRefused(Map<String, String> given, String code, String message) {
+        request("GetTemplateSummary", given).body("ErrorResponse.Error.Code", equalTo(code))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
+    private static ValidatableResponse request(String action, Map<String, String> params) {
+        return given().contentType("application/x-www-form-urlencoded").formParam("Action", action).formParams(params)
+                .when().post("/").then();
     }
 
     @Test

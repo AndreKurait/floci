@@ -1150,6 +1150,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The image builds and servers run in. AWS has both on Node.js 24, and publishes no copy of its own image. */
         @WithDefault("node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f")
         String buildImage();
+
+        /** The PostgreSQL image of the databases of an app's backend. AWS has version 17. */
+        @WithDefault("postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325")
+        String databaseImage();
     }
 
     interface AmplifyUiBuilderServiceConfig {

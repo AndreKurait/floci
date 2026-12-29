@@ -10,7 +10,7 @@ AWS::AutoScaling::AutoScalingGroup	TargetGroupARNs	autoscaling:AttachLoadBalance
 AWS::CloudFormation::StackSet	CallAs	cloudformation:UpdateStackInstances cloudformation:UpdateStackSet	not made: it says who makes the request for what else changes
 AWS::CloudFormation::StackSet	OperationPreferences	cloudformation:UpdateStackInstances cloudformation:UpdateStackSet	not made: it says how the request for what else changes runs
 AWS::CloudFormation::StackSet	StackInstancesGroup	cloudformation:CreateStackInstances	tested: CloudFormationRollbackRequestsIamIntegrationTest
-AWS::CloudFormation::StackSet	StackInstancesGroup	cloudformation:UpdateStackInstances	not made: Floci keeps no parameters of an instance
+AWS::CloudFormation::StackSet	StackInstancesGroup	cloudformation:UpdateStackInstances	tested: CloudFormationTargetRegionIamIntegrationTest
 AWS::CodeArtifact::PackageGroup	DomainOwner	codeartifact:UpdatePackageGroup codeartifact:UpdatePackageGroupOriginConfiguration	not made: it names whose domain the group of each request is in
 AWS::CodeBuild::Project	Triggers	codebuild:CreateWebhook codebuild:UpdateWebhook	tested: CloudFormationHandlerAccessIntegrationTest
 AWS::DynamoDB::GlobalTable	GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings	dynamodb:UpdateTable dynamodb:UpdateTableReplicaAutoScaling	either: UpdateTable takes the capacity of an index and the other how it scales, and AWS does not say which the handler makes

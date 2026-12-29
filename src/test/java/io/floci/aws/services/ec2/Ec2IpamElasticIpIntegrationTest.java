@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IpamCleanup;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -51,7 +52,7 @@ class Ec2IpamElasticIpIntegrationTest {
     void anIpam() {
         ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
         ipam = ec2.createIpam(request -> request.operatingRegions(region -> region.regionName("us-east-1"))).ipam();
-        cleanup.register(() -> ec2.deleteIpam(request -> request.ipamId(ipam.ipamId()).cascade(true)));
+        cleanup.register(() -> IpamCleanup.delete(ec2, ipam));
     }
 
     @Test

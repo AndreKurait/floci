@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.concurrent.KeyedWorkQueue;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
@@ -12,7 +13,6 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.lifecycle.Resettable;
-import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.quarkus.runtime.Startup;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
@@ -22,7 +22,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -34,7 +33,6 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -63,7 +61,8 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
     private final long maxHealthCheckIntervalMillis;
     private final LongSupplier nanoTime;
     private final DeadlineWaits probeDeadline;
-    private final SSLSocketFactory backendTls = backendTls();
+    // ALB encrypts target connections without validating target certificates.
+    private final SSLSocketFactory backendTls = HttpProbes.anyCertificate().getSocketFactory();
     private final Set<ProbeIdentity> activeProbes = new HashSet<>();
 
     // tgArn → (targetKey → TargetState)
@@ -518,17 +517,6 @@ public class ElbV2HealthChecker implements Resettable, AccountPurgeable {
             throw new IOException("The target answered without an HTTP status: " + status);
         }
         return Integer.parseInt(status.substring(9, 12));
-    }
-
-    private static SSLSocketFactory backendTls() {
-        try {
-            // ALB encrypts target connections without validating target certificates.
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, InsecureTrustManagerFactory.INSTANCE.getTrustManagers(), null);
-            return context.getSocketFactory();
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot initialize ELBv2 backend TLS", e);
-        }
     }
 
     /**

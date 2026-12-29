@@ -7,7 +7,9 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationService;
+import io.floci.aws.services.cloudformation.InstanceOverrides;
 import io.floci.aws.services.cloudformation.StackSetService;
+import io.floci.aws.services.cloudformation.StackSetService.InstanceTargets;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.model.StackSet;
@@ -17,14 +19,17 @@ import io.floci.aws.services.cloudformation.model.StackSetOperationPreferences;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,10 +41,11 @@ import java.util.Set;
  * Provisions {@code AWS::CloudFormation::StackSet}: the stack set, then a stack instance in every account and
  * Region its {@code StackInstancesGroup} names, through {@link StackSetService} as the StackSets API does.
  * {@code Ref} and {@code Fn::GetAtt StackSetId} return the stack set's id. An update applies the template,
- * parameters and settings to every instance, deploys to targets the template adds and removes the instances
- * of the targets and Regions it drops; deleting the resource deletes every instance and then the stack set.
- * An update of the instances alone leaves the stack set as it is, unless its template is given by a URL, which
- * may have another one by then: the type's published handler sends no {@code UpdateStackSet} for it either.
+ * parameters and settings to every instance, deploys to targets the template adds, updates the instances whose
+ * {@code ParameterOverrides} it changes and removes those of the targets and Regions it drops; deleting the resource
+ * deletes every instance and then the stack set. An update of the instances alone leaves the stack set as it is,
+ * unless its template is given by a URL, which may have another one by then: the type's published handler sends no
+ * {@code UpdateStackSet} for it either.
  *
  * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-stackset.html">AWS::CloudFormation::StackSet</a>
  * @see <a href="https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Comparator.java">Comparator.isStackSetConfigEquals</a>
@@ -54,8 +60,20 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private static final String[] NOT_OF_THE_SET = {"StackInstancesGroup", "OperationPreferences", "CallAs"};
     private static final String CREATE_INSTANCES = "cloudformation:CreateStackInstances";
     private static final String DELETE_INSTANCES = "cloudformation:DeleteStackInstances";
+    private static final String UPDATE_INSTANCES = "cloudformation:UpdateStackInstances";
+    private static final Set<String> ACCOUNT_FILTERS = Set.of("NONE", "INTERSECTION", "DIFFERENCE");
     /** Marks the snapshot of an update that changed the instances and not the stack set. */
     private static final String INSTANCES_ALONE = "instancesAlone";
+    private static final String OVERRIDES = "overrides";
+    private static final TypeReference<Map<String, Map<String, String>>> OVERRIDES_TYPE = new TypeReference<>() { };
+    private static final String CURRENT_INSTANCES = "currentInstances";
+    private static final TypeReference<Set<String>> INSTANCES_TYPE = new TypeReference<>() { };
+    /** The accounts the template took of each unit before the update, and those it takes with it. */
+    private static final String FORMER_ACCOUNTS = "formerAccounts";
+    private static final String TAKEN_ACCOUNTS = "takenAccounts";
+    private static final String FORMER_INSTANCES = "formerInstances";
+    private static final TypeReference<Map<String, Map<String, AccountSelection>>> ACCOUNTS_TYPE =
+            new TypeReference<>() { };
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
@@ -91,14 +109,20 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         String templateUrl = ctx.resolveOptional(props, "TemplateURL");
         String templateBody = cfnService.get().resolveTemplateBody(
                 ctx.resolveOptional(props, "TemplateBody"), templateUrl, ctx.region());
-        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> parameters = resolveParameters(props, "Parameters", ctx);
         List<String> capabilities = ctx.resolveStringList(props, "Capabilities");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String description = ctx.resolveOptional(props, "Description");
         String administrationRoleArn = ctx.resolveOptionalWritten(props, "AdministrationRoleARN");
         String executionRoleName = ctx.resolveOptionalWritten(props, "ExecutionRoleName");
         JsonNode autoDeployment = props.path("AutoDeployment");
-        List<InstanceGroup> groups = resolveGroups(props, ctx);
+        List<InstanceGroup> groups = resolveGroups(props, SERVICE_MANAGED.equals(permissionModel), ctx);
+        for (JsonNode entry : groupEntries(props, ctx)) {
+            if (ctx.resolveOptionalWritten(entry.path("DeploymentTargets"), "AccountsUrl") != null) {
+                throw invalid("DeploymentTargets.AccountsUrl is not supported. Give the accounts as Accounts.");
+            }
+        }
+        requireDistinctInstances(groups, SERVICE_MANAGED.equals(permissionModel));
         StackSetOperationPreferences preferences = resolvePreferences(props, ctx);
 
         if (ctx.isUpdate()) {
@@ -126,7 +150,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, true, () -> delete(STACK_SET, stackSet.getStackSetId(), ctx.region()), () -> { },
                     () -> {
                         for (InstanceGroup group : groups) {
-                            ctx.requireUpdateCall(r, CREATE_INSTANCES, instancesIn(stackSet, group.regions()));
+                            ctx.requireUpdateCall(r, CREATE_INSTANCES,
+                                    instancesIn(stackSet, group.targets().regions()));
                         }
                         createInstances(stackSets, name, groups, preferences);
                     });
@@ -161,16 +186,29 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     access.requireAction(UPDATE, UPDATE, updateOf(stackSet, templateUrl, tags), ctx.region());
                 }
                 boolean serviceManaged = SERVICE_MANAGED.equals(stackSet.getPermissionModel());
-                Map<String, Set<String>> deployed = deployedTargets(stackSets, name, serviceManaged);
-                Map<String, Set<String>> wanted = wantedTargets(groups, serviceManaged);
-                Map<String, Set<String>> dropped = without(deployed, wanted);
-                requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, without(wanted, deployed), ctx);
+                List<InstanceGroup> formerGroups = resolveGroups(ctx.priorValues(), serviceManaged, ctx);
+                StackSetTargets deployed = deployedTargets(stackSets, name, serviceManaged)
+                        .selectedAs(targetsOf(formerGroups, serviceManaged));
+                StackSetTargets wanted = targetsOf(groups, serviceManaged);
+                StackSetTargets dropped = deployed.without(wanted);
+                requireInstances(r, CREATE_INSTANCES, DELETE_INSTANCES, stackSet, wanted.without(deployed), ctx);
                 requireInstances(r, DELETE_INSTANCES, CREATE_INSTANCES, stackSet, dropped, ctx);
+                List<InstanceGroup> overridden = overriddenAnew(groups, formerGroups, deployed, serviceManaged);
+                for (InstanceGroup group : overridden) {
+                    ctx.requireUpdateCall(r, UPDATE_INSTANCES, instancesIn(stackSet, group.targets().regions()));
+                    ctx.undoneBy(r, UPDATE_INSTANCES, instancesIn(stackSet, group.targets().regions()));
+                }
                 Map<String, String> given = ctx.leavesTags(r) ? stackSet.getTags()
                         : MovedTags.whole(r, stackSet.getTags(), tags, ctx);
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
-                snapshot.set("targets", MAPPER.valueToTree(deployed));
+                snapshot.set("targets", MAPPER.valueToTree(deployed.regions()));
+                snapshot.set(FORMER_ACCOUNTS, MAPPER.valueToTree(deployed.asMap()));
+                snapshot.set(TAKEN_ACCOUNTS, MAPPER.valueToTree(wanted.asMap()));
+                snapshot.set(FORMER_INSTANCES,
+                        MAPPER.valueToTree(instancesByTarget(stackSets, name, serviceManaged).asMap()));
+                snapshot.set(OVERRIDES, MAPPER.valueToTree(stackSets.parameterOverrides(name)));
+                snapshot.set(CURRENT_INSTANCES, MAPPER.valueToTree(stackSets.currentInstances(name)));
                 if (updatesSet) {
                     ObjectNode former = ctx.priorValues();
                     ctx.undoneBy(r, CfnHandlerAccess.request(UPDATE, UPDATE), updateOf(stackSet,
@@ -189,6 +227,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                             administrationRoleArn, executionRoleName, preferences));
                 }
                 createInstances(stackSets, name, groups, preferences);
+                for (InstanceGroup group : overridden) {
+                    requireSuccess(stackSets.updateStackInstances(name, group.targets(), preferences,
+                            group.toOverrides()));
+                }
                 removeTargets(stackSets, name, serviceManaged, dropped, preferences);
                 setIdentity(r, stackSet);
                 CREATE_ONLY_INPUTS.record(r, ctx, attributesBefore, inputs);
@@ -259,7 +301,10 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     StackSet held = stackSets.describeStackSet(
                             CfnRollback.snapshotText(before.path("stackSet"), "stackSetName"));
                     before.set("targets", MAPPER.valueToTree(deployedTargets(stackSets, held.getStackSetName(),
-                            SERVICE_MANAGED.equals(held.getPermissionModel()))));
+                            SERVICE_MANAGED.equals(held.getPermissionModel())).regions()));
+                    if (before.has(OVERRIDES)) {
+                        before.set(OVERRIDES, MAPPER.valueToTree(stackSets.parameterOverrides(held.getStackSetName())));
+                    }
                     return before.set("stackSet", MAPPER.valueToTree(held));
                 }));
     }
@@ -291,22 +336,35 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private void restoreUpdateSnapshot(JsonNode snapshot) {
         StackSet prior = MAPPER.convertValue(snapshot.path("stackSet"), StackSet.class);
         boolean serviceManaged = SERVICE_MANAGED.equals(prior.getPermissionModel());
-        List<InstanceGroup> groups = new ArrayList<>();
+        StackSetTargets inPlace = new StackSetTargets();
         snapshot.path("targets").properties().forEach(target -> {
             List<String> regions = new ArrayList<>();
             target.getValue().forEach(region -> regions.add(JsonNodes.asText(region)));
-            List<String> accounts = serviceManaged ? List.of() : List.of(target.getKey());
-            List<String> organizationalUnits = serviceManaged ? List.of(target.getKey()) : List.of();
-            groups.add(new InstanceGroup(accounts, organizationalUnits, regions));
+            inPlace.add(target.getKey(), regions, AccountSelection.ALL);
         });
+        StackSetTargets former = inPlace.selectedAs(accountsIn(snapshot, FORMER_ACCOUNTS));
+        StackSetTargets taken = accountsIn(snapshot, TAKEN_ACCOUNTS);
+        StackSetTargets instancesBefore = accountsIn(snapshot, FORMER_INSTANCES);
+        Map<String, Map<String, String>> overrides = snapshot.has(OVERRIDES)
+                ? MAPPER.convertValue(snapshot.path(OVERRIDES), OVERRIDES_TYPE) : Map.of();
+        Set<String> currentBefore = snapshot.has(CURRENT_INSTANCES)
+                ? MAPPER.convertValue(snapshot.path(CURRENT_INSTANCES), INSTANCES_TYPE) : Set.of();
         boolean restored = RequestScopes.callAs(JsonNodes.asText(snapshot.path("account")), JsonNodes.asText(snapshot.path("region")),
                 () -> {
                     StackSetService stackSets = stackSetService.get();
                     return stackSets.mutateStackSetResource(prior.getStackSetId(), current -> {
                         String name = prior.getStackSetName();
-                        removeTargets(stackSets, name, serviceManaged,
-                                without(deployedTargets(stackSets, name, serviceManaged),
-                                        wantedTargets(groups, serviceManaged)), null);
+                        StackSetTargets added = deployedTargets(stackSets, name, serviceManaged).selectedAs(taken)
+                                .without(former).without(instancesBefore);
+                        // An instance from before the update keeps its stack, whatever target the update added to it.
+                        StackSetTargets addedToFormer = added.and(instancesByTarget(stackSets, name, serviceManaged)
+                                .coveredBy(instancesBefore));
+                        removeTargets(stackSets, name, serviceManaged, added.without(addedToFormer), null);
+                        if (snapshot.has(OVERRIDES)) {
+                            stackSets.restoreParameterOverrides(name, overrides, currentBefore,
+                                            snapshot.has(INSTANCES_ALONE))
+                                    .ifPresent(StackSetCfnProvisioner::requireSuccess);
+                        }
                         if (!snapshot.has(INSTANCES_ALONE)) {
                             requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
                                     prior.getParameters(), prior.getCapabilities(), prior.getTags(),
@@ -315,7 +373,13 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                             stackSets.restoreRoles(name, prior.getAdministrationRoleArn(),
                                     prior.getExecutionRoleName());
                         }
-                        createInstances(stackSets, name, groups, null);
+                        for (StackSetTargets.Part part : former.parts()) {
+                            requireSuccess(stackSets.createStackInstances(name, instancesOf(part, serviceManaged), null,
+                                    StackSetService.overridesIn(overrides)));
+                        }
+                        // With another target left, a delete takes only its own from the instance.
+                        removeTargets(stackSets, name, serviceManaged, addedToFormer.coveredBy(
+                                instancesByTarget(stackSets, name, serviceManaged)), null);
                     });
                 });
         if (!restored) {
@@ -327,16 +391,30 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         StackSetService stackSets = stackSetService.get();
         stackSets.mutateStackSetResource(physicalId, stackSet -> {
-            Map<String, Set<String>> deployed = deployedTargets(stackSets, stackSet.getStackSetName(), false);
-            for (Set<String> regions : new LinkedHashSet<>(deployed.values())) {
+            for (Set<String> regions : deployedTargets(stackSets, stackSet.getStackSetName(), false).regionSets()) {
                 access.require(DELETE_INSTANCES, instancesIn(stackSet, regions), region);
             }
             stackSets.deleteStackSetWithInstances(stackSet.getStackSetName());
         });
     }
 
-    /** One {@code StackInstancesGroup} entry: the accounts or the root and OUs it targets, and its Regions. */
-    private record InstanceGroup(List<String> accounts, List<String> organizationalUnits, List<String> regions) {
+    /**
+     * One {@code StackInstancesGroup} entry: the instances it names, and the parameters that have a value of their own
+     * in them.
+     */
+    private record InstanceGroup(InstanceTargets targets, Map<String, String> overrides) {
+
+        List<String> named(boolean serviceManaged) {
+            return serviceManaged ? targets.organizationalUnits() : targets.accounts();
+        }
+
+        AccountSelection selection() {
+            return AccountSelection.of(targets.accountFilterType(), targets.unitAccounts());
+        }
+
+        InstanceOverrides toOverrides() {
+            return (account, region, present) -> overrides;
+        }
     }
 
     private static void setIdentity(StackResource r, StackSet stackSet) {
@@ -347,9 +425,41 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
     private static void createInstances(StackSetService stackSets, String name, List<InstanceGroup> groups,
                                         StackSetOperationPreferences preferences) {
         for (InstanceGroup group : groups) {
-            requireSuccess(stackSets.createStackInstances(name, group.accounts(), group.regions(),
-                    group.organizationalUnits(), null, preferences));
+            requireSuccess(stackSets.createStackInstances(name, group.targets(), preferences, group.toOverrides()));
         }
+    }
+
+    /**
+     * The instances in {@code deployed}, one group for each target, whose overrides {@code groups} gives otherwise than
+     * {@code former}, the previous template's groups. An override changed outside the stack stays until the template
+     * changes it: the type's published handler compares the two templates as well, in the InstancesAnalyzer beside the
+     * Comparator linked above.
+     */
+    private static List<InstanceGroup> overriddenAnew(List<InstanceGroup> groups, List<InstanceGroup> former,
+                                                      StackSetTargets deployed, boolean serviceManaged) {
+        Map<List<String>, Map<String, String>> before = new HashMap<>();
+        for (InstanceGroup group : former) {
+            for (String target : group.named(serviceManaged)) {
+                group.targets().regions().forEach(region ->
+                        before.putIfAbsent(List.of(target, region), group.overrides()));
+            }
+        }
+        List<InstanceGroup> changed = new ArrayList<>();
+        for (InstanceGroup group : groups) {
+            StackSetTargets kept = new StackSetTargets();
+            for (String target : group.named(serviceManaged)) {
+                for (String region : group.targets().regions()) {
+                    AccountSelection selection = deployed.in(target, region).and(group.selection());
+                    if (!selection.takesNone()
+                            && !group.overrides().equals(before.getOrDefault(List.of(target, region), Map.of()))) {
+                        kept.add(target, List.of(region), selection);
+                    }
+                }
+            }
+            kept.parts().forEach(part ->
+                    changed.add(new InstanceGroup(instancesOf(part, serviceManaged), group.overrides())));
+        }
+        return changed;
     }
 
     /**
@@ -357,44 +467,56 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
      * service-managed stack set, which also covers a target that has no instance, and the instances of a
      * self-managed one.
      */
-    private static Map<String, Set<String>> deployedTargets(StackSetService stackSets, String name,
-                                                            boolean serviceManaged) {
-        Map<String, Set<String>> deployed = new LinkedHashMap<>();
+    private static StackSetTargets deployedTargets(StackSetService stackSets, String name, boolean serviceManaged) {
+        StackSetTargets deployed = new StackSetTargets();
         if (serviceManaged) {
             for (StackSetAutoDeploymentTarget target : stackSets.listStackSetAutoDeploymentTargets(name)) {
-                deployed.computeIfAbsent(target.getOrganizationalUnitId(), ignored -> new LinkedHashSet<>())
-                        .addAll(target.getRegions());
+                deployed.add(target.getOrganizationalUnitId(), target.getRegions(), AccountSelection.ALL);
             }
         } else {
             for (StackInstance instance : stackSets.listStackInstances(name, null, null)) {
-                deployed.computeIfAbsent(instance.getAccount(), ignored -> new LinkedHashSet<>()).add(instance.getRegion());
+                deployed.add(instance.getAccount(), List.of(instance.getRegion()), AccountSelection.ALL);
             }
         }
         return deployed;
     }
 
-    /** The targets the template names and their Regions. */
-    private static Map<String, Set<String>> wantedTargets(List<InstanceGroup> groups, boolean serviceManaged) {
-        Map<String, Set<String>> wanted = new LinkedHashMap<>();
-        for (InstanceGroup group : groups) {
-            for (String target : serviceManaged ? group.organizationalUnits() : group.accounts()) {
-                wanted.computeIfAbsent(target, ignored -> new LinkedHashSet<>()).addAll(group.regions());
+    /** The accounts that have an instance of a service-managed stack set, by the targets it was made for. */
+    private static StackSetTargets instancesByTarget(StackSetService stackSets, String name, boolean serviceManaged) {
+        StackSetTargets made = new StackSetTargets();
+        if (serviceManaged) {
+            for (StackInstance instance : stackSets.listStackInstances(name, null, null)) {
+                AccountSelection account = new AccountSelection(false, Set.of(instance.getAccount()));
+                StackSetService.deploymentTargetsFor(instance)
+                        .forEach(target -> made.add(target, List.of(instance.getRegion()), account));
             }
         }
-        return wanted;
+        return made;
     }
 
-    /** The targets and Regions of {@code targets} that {@code others} has not: a target, or a Region of one it has. */
-    private static Map<String, Set<String>> without(Map<String, Set<String>> targets, Map<String, Set<String>> others) {
-        Map<String, Set<String>> left = new LinkedHashMap<>();
-        targets.forEach((target, regions) -> {
-            Set<String> only = new LinkedHashSet<>(regions);
-            only.removeAll(others.getOrDefault(target, Set.of()));
-            if (!only.isEmpty()) {
-                left.put(target, only);
+    /** The targets the groups of a template name. */
+    private static StackSetTargets targetsOf(List<InstanceGroup> groups, boolean serviceManaged) {
+        StackSetTargets named = new StackSetTargets();
+        for (InstanceGroup group : groups) {
+            for (String target : group.named(serviceManaged)) {
+                named.add(target, group.targets().regions(), group.selection());
             }
-        });
-        return left;
+        }
+        return named;
+    }
+
+    private static StackSetTargets accountsIn(JsonNode snapshot, String member) {
+        return snapshot.has(member) ? StackSetTargets.of(MAPPER.convertValue(snapshot.path(member), ACCOUNTS_TYPE))
+                : new StackSetTargets();
+    }
+
+    /** The instances of {@code part}, as a request names them. */
+    private static InstanceTargets instancesOf(StackSetTargets.Part part, boolean serviceManaged) {
+        List<String> target = List.of(part.target());
+        return serviceManaged
+                ? new InstanceTargets(null, target, part.regions(), List.copyOf(part.selection().accounts()),
+                        part.selection().filter())
+                : new InstanceTargets(target, null, part.regions(), null, null);
     }
 
     /**
@@ -402,8 +524,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
      * not: one for each set of Regions that a target, or several of them, has.
      */
     private static void requireInstances(StackResource r, String operation, String undo, StackSet stackSet,
-                                         Map<String, Set<String>> targets, ProvisionContext ctx) {
-        for (Set<String> regions : new LinkedHashSet<>(targets.values())) {
+                                         StackSetTargets targets, ProvisionContext ctx) {
+        for (Set<String> regions : targets.regionSets()) {
             ctx.requireUpdateCall(r, operation, instancesIn(stackSet, regions));
             ctx.undoneBy(r, undo, instancesIn(stackSet, regions));
         }
@@ -433,35 +555,80 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     /** Deletes the instances of {@code dropped}, the targets and Regions the template no longer names. */
     private static void removeTargets(StackSetService stackSets, String name, boolean serviceManaged,
-                                      Map<String, Set<String>> dropped, StackSetOperationPreferences preferences) {
-        dropped.forEach((target, regions) -> requireSuccess(serviceManaged
-                ? stackSets.deleteStackInstances(name, List.of(), List.copyOf(regions), List.of(target), false,
-                        preferences)
-                : stackSets.deleteStackInstances(name, List.of(target), List.copyOf(regions), List.of(), false,
-                        preferences)));
+                                      StackSetTargets dropped, StackSetOperationPreferences preferences) {
+        for (StackSetTargets.Part part : dropped.parts()) {
+            requireSuccess(stackSets.deleteStackInstances(name, instancesOf(part, serviceManaged), preferences));
+        }
     }
 
     private static void requireSuccess(StackSetOperation operation) {
-        if ("FAILED".equals(operation.getStatus())) {
+        if ("FAILED".equals(operation.getStatus()) || "STOPPED".equals(operation.getStatus())) {
             throw new AwsException("ValidationError", "Stack set operation " + operation.getOperationId()
                     + " was unexpectedly stopped or failed", 400);
         }
     }
 
-    private static List<InstanceGroup> resolveGroups(JsonNode props, ProvisionContext ctx) {
+    private static List<InstanceGroup> resolveGroups(JsonNode props, boolean serviceManaged, ProvisionContext ctx) {
         List<InstanceGroup> groups = new ArrayList<>();
-        JsonNode group = props.path("StackInstancesGroup");
-        JsonNode entries = group.isMissingNode() || group.isNull() ? null : ctx.engine().resolveNode(group);
-        if (entries == null || !entries.isArray()) {
-            return groups;
-        }
-        for (JsonNode entry : entries) {
+        for (JsonNode entry : groupEntries(props, ctx)) {
             JsonNode targets = entry.path("DeploymentTargets");
-            groups.add(new InstanceGroup(ctx.resolveStringList(targets, "Accounts"),
-                    ctx.resolveStringList(targets, "OrganizationalUnitIds"),
-                    ctx.resolveStringList(entry, "Regions")));
+            List<String> accounts = ctx.resolveStringList(targets, "Accounts");
+            List<String> units = ctx.resolveStringList(targets, "OrganizationalUnitIds");
+            boolean ofUnits = serviceManaged && !units.isEmpty();
+            groups.add(new InstanceGroup(new InstanceTargets(ofUnits ? null : accounts, units,
+                    ctx.resolveStringList(entry, "Regions"), ofUnits ? accounts : null,
+                    ofUnits ? ctx.resolveOptionalWritten(targets, "AccountFilterType") : null),
+                    resolveParameters(entry, "ParameterOverrides", ctx)));
         }
         return groups;
+    }
+
+    private static JsonNode groupEntries(JsonNode props, ProvisionContext ctx) {
+        JsonNode group = props == null ? MissingNode.getInstance() : props.path("StackInstancesGroup");
+        JsonNode entries = group.isMissingNode() || group.isNull() ? null : ctx.engine().resolveNode(group);
+        return entries == null || !entries.isArray() ? MissingNode.getInstance() : entries;
+    }
+
+    /**
+     * Refuses groups that don't tell which accounts of a unit they take, or that name an instance twice, as the type's
+     * published handler does. Where one takes some accounts of a unit, whether two of them have an account in common is
+     * not known, so they may name the unit twice with the same overrides alone.
+     *
+     * @see <a href="https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Validator.java">Validator</a>
+     */
+    private static void requireDistinctInstances(List<InstanceGroup> groups, boolean serviceManaged) {
+        boolean filters = groups.stream().anyMatch(group -> group.targets().accountFilterType() != null);
+        Map<String, Map<String, String>> overrides = new HashMap<>();
+        Set<List<String>> named = new HashSet<>();
+        for (InstanceGroup group : groups) {
+            InstanceTargets targets = group.targets();
+            String filter = Objects.requireNonNullElse(targets.accountFilterType(), "NONE");
+            if (!ACCOUNT_FILTERS.contains(filter)) {
+                throw invalid(filter + " is not a valid AccountFilterType");
+            }
+            if ("NONE".equals(filter) && !targets.unitAccounts().isEmpty()) {
+                throw invalid("AccountFilterType should be specified when both OrganizationalUnitIds and Accounts are "
+                        + "provided");
+            }
+            if (!"NONE".equals(filter) && targets.unitAccounts().isEmpty()) {
+                throw invalid("Accounts should be specified when Account-level Targeting is enabled");
+            }
+            for (String target : new LinkedHashSet<>(group.named(serviceManaged))) {
+                if (filters && !group.overrides().equals(
+                        overrides.computeIfAbsent(target, ignored -> group.overrides()))) {
+                    throw invalid("An OrganizationalUnitIds cannot be associated with more than one Parameters set");
+                }
+                for (String region : new LinkedHashSet<>(targets.regions())) {
+                    if (!named.add(List.of(target, region)) && !filters) {
+                        throw invalid("Stack instance [" + target + "," + region + "] is duplicated");
+                    }
+                }
+            }
+        }
+    }
+
+    private static AwsException invalid(String message) {
+        return new AwsException("InvalidRequest", message, 400);
     }
 
     /** The {@code OperationPreferences} the resource declares, which every operation it starts goes by. */
@@ -486,9 +653,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         return preferences;
     }
 
-    private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {
+    private static Map<String, String> resolveParameters(JsonNode props, String property, ProvisionContext ctx) {
         Map<String, String> parameters = new LinkedHashMap<>();
-        JsonNode declared = props.path("Parameters");
+        JsonNode declared = props.path(property);
         JsonNode entries = declared.isMissingNode() || declared.isNull() ? null : ctx.engine().resolveNode(declared);
         if (entries == null || !entries.isArray()) {
             return parameters;

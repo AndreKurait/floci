@@ -2,7 +2,6 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.AwsException;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -150,12 +149,8 @@ public final class SqsSystemAttributes {
                     ? "Message system attribute '" + name + "' with type '" + dataType + "' must use field 'String'."
                     : emptyValue(name, dataType));
         }
-        if (prefix.equals("Number")) {
-            try {
-                new BigDecimal(attribute.stringValue());
-            } catch (NumberFormatException e) {
-                throw invalid("Can't cast the value of message system attribute '" + name + "' to a number.");
-            }
+        if (prefix.equals("Number") && !SqsService.isNumber(attribute.stringValue())) {
+            throw invalid("Can't cast the value of message system attribute '" + name + "' to a number.");
         }
     }
 

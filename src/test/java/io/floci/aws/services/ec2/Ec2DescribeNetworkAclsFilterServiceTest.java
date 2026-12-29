@@ -51,9 +51,9 @@ class Ec2DescribeNetworkAclsFilterServiceTest {
                 List.of(entry("vpc-id", vpc.getVpcId()), entry("default", "true"))).getFirst();
         web = service.createNetworkAcl(REGION, vpc.getVpcId());
         bare = service.createNetworkAcl(REGION, vpc.getVpcId());
-        service.createNetworkAclEntry(REGION, web.getNetworkAclId(), 100, "tcp", "allow", false, "10.71.0.0/16", null,
+        service.createNetworkAclEntry(REGION, web.getNetworkAclId(), 100, "6", "allow", false, "10.71.0.0/16", null,
                 null, null, 80, 443, false);
-        service.createNetworkAclEntry(REGION, web.getNetworkAclId(), 110, "icmp", "deny", true, "192.168.0.0/16", null,
+        service.createNetworkAclEntry(REGION, web.getNetworkAclId(), 110, "1", "deny", true, "192.168.0.0/16", null,
                 8, 0, null, null, false);
         service.createNetworkAclEntry(REGION, web.getNetworkAclId(), 120, "17", "allow", false, null, "2001:db8::/32",
                 null, null, 53, 53, false);

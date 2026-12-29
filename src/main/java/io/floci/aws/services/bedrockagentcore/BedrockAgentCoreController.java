@@ -12,6 +12,7 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -40,16 +41,19 @@ public class BedrockAgentCoreController {
 
     private final BedrockAgentCoreService service;
     private final BedrockAgentCoreControlService controlService;
+    private final BedrockAgentCoreJwtAuthorizer jwtAuthorizer;
     private final RegionResolver regionResolver;
     private final boolean validateRuntimeExists;
 
     @Inject
     public BedrockAgentCoreController(BedrockAgentCoreService service,
                                       BedrockAgentCoreControlService controlService,
+                                      BedrockAgentCoreJwtAuthorizer jwtAuthorizer,
                                       RegionResolver regionResolver,
                                       EmulatorConfig config) {
         this.service = service;
         this.controlService = controlService;
+        this.jwtAuthorizer = jwtAuthorizer;
         this.regionResolver = regionResolver;
         this.validateRuntimeExists = config.services().bedrockAgentCore().validateRuntimeExists();
     }
@@ -62,7 +66,9 @@ public class BedrockAgentCoreController {
                                        @PathParam("agentRuntimeArn") String agentRuntimeArn,
                                        @QueryParam("qualifier") String qualifier,
                                        @QueryParam("accountId") String accountId,
+                                       @Context ContainerRequestContext requestContext,
                                        byte[] payload) {
+        jwtAuthorizer.requireAdmitted(requestContext, agentRuntimeArn, qualifier);
         String region = regionResolver.resolveRegion(headers);
         if (validateRuntimeExists && !controlService.runtimeArnExists(region, agentRuntimeArn)) {
             return Response.status(404)

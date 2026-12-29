@@ -17,6 +17,7 @@ import io.floci.aws.services.lambda.ApiGatewayController;
 import io.floci.aws.services.lambda.LambdaUrlInvocationController;
 import io.floci.aws.services.s3.S3Controller;
 import io.floci.aws.services.ses.SesUnsubscribeController;
+import io.floci.aws.testing.RestControllers;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -30,6 +31,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -39,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -71,6 +76,66 @@ class ServiceEnabledFilterTest {
         XmlPath body = XmlPath.from((String) refused.getValue().getEntity());
         assertThat(body.getString("ErrorResponse.Error.Code"), equalTo("ServiceNotAvailableException"));
         assertThat(body.getString("ErrorResponse.RequestId"), matchesPattern(S3_REQUEST_ID));
+    }
+
+    /** The controllers an unsigned request reaches with every service disabled, and why. */
+    private static final Set<String> NOT_REFUSED_HERE = Set.of(
+            // The protocol of the request names the service.
+            "core.common.AwsJson11Controller", "core.common.AwsJsonCborController", "core.common.AwsJsonController",
+            "core.common.AwsQueryController",
+            // The ARN or the signature tells which of several services is meant.
+            "core.common.SharedTagsController", "core.common.V1TagsController",
+            "services.securityadmin.SecurityAdminController",
+            // The API tells which of two services has to be on, so the route asks.
+            "services.apigateway.ApiGatewayAwsExecuteController", "services.apigateway.ApiGatewayExecuteController",
+            "services.apigateway.ApiGatewayUserRequestController",
+            // Floci itself.
+            "lifecycle.EmulatorInfoController", "lifecycle.HealthController", "lifecycle.UiController",
+            "services.iam.DerivedSigningKeyController", "services.iam.IssuedSessionController",
+            "services.iam.LambdaIssuedIdentityController",
+            // Called only by what the service itself started or handed out.
+            "services.appsync.graphql.resolver.ResolverCallbackResource",
+            "services.cloudformation.CfnResponseController", "services.cloudformation.CfnWaitConditionController",
+            "services.ecs.EcsTaskMetadataController", "services.ecs.EcsTaskMetadataV3Controller",
+            "services.eks.EksAuthorizationWebhookController", "services.eks.EksOidcTokenController",
+            "services.eks.EksOidcWellKnownController", "services.eks.EksPodIdentityCredentialsController",
+            "services.eks.EksPodIdentityWebhookController", "services.eks.EksTokenWebhookController",
+            "services.emr.EmrAppUiController", "services.emrserverless.EmrServerlessDashboardController",
+            "services.iam.StsWebIdentityWellKnownController", "services.mwaa.MwaaAuthorizationController",
+            // For a test to look into a store or to set one up. Other services write into these stores too.
+            "services.ec2.Ec2InstanceAgeController", "services.ecr.registry.EcrGcController",
+            "services.kinesis.KinesisInspectionController", "services.ses.SesInspectionController",
+            "services.sns.SnsInspectionController", "services.sns.SnsPushInspectionController",
+            "services.sqs.SqsInspectionController");
+
+    /** A new controller either is off with its service or is named above with the reason why not. */
+    @Test
+    void anUnsignedRequestReachesNoOtherControllerWithEveryServiceDisabled() throws Exception {
+        ServiceEnabledFilter filter = new ServiceEnabledFilter(mock(ServiceConfigAccess.class),
+                new ResolvedServiceCatalog(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
+        Set<String> reached = new TreeSet<>();
+        for (Class<?> controller : RestControllers.all()) {
+            filter.resourceInfo = mock(ResourceInfo.class);
+            doReturn(controller).when(filter.resourceInfo).getResourceClass();
+            ContainerRequestContext ctx = mock(ContainerRequestContext.class);
+            UriInfo uri = mock(UriInfo.class);
+            when(uri.getPath()).thenReturn("/");
+            when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+            when(ctx.getUriInfo()).thenReturn(uri);
+            AtomicBoolean refused = new AtomicBoolean();
+            doAnswer(call -> {
+                refused.set(true);
+                return null;
+            }).when(ctx).abortWith(any());
+
+            filter.filter(ctx);
+
+            if (!refused.get()) {
+                reached.add(controller.getName().substring("io.floci.aws.".length()));
+            }
+        }
+
+        assertEquals(new TreeSet<>(NOT_REFUSED_HERE), reached);
     }
 
     private static Stream<Arguments> unsignedRoutes() {

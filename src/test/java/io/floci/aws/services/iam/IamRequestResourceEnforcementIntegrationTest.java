@@ -1511,9 +1511,10 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/department\":\"test\"}}}");
 
         refused(replaceProfile(user, other, replacement), "ec2:ReplaceIamInstanceProfileAssociation");
-        replaceProfile(user, tested, replacement).statusCode(200);
+        String replaced = replaceProfile(user, tested, replacement).statusCode(200).extract()
+                .path("ReplaceIamInstanceProfileAssociationResponse.iamInstanceProfileAssociation.associationId");
         refused(detachProfile(user, other), "ec2:DisassociateIamInstanceProfile");
-        detachProfile(user, tested).statusCode(200);
+        detachProfile(user, replaced).statusCode(200);
     }
 
     /**

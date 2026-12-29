@@ -281,6 +281,44 @@ public class S3TablesService implements Resettable, AccountPurgeable {
         return value;
     }
 
+    /**
+     * Keeps {@code principalArn} as who created the namespace, or its table {@code name} where that isn't null, through
+     * the Data Catalog under Lake Formation's access control.
+     */
+    public synchronized void recordCatalogCreator(String tableBucketArn, String namespaceName, String name,
+                                                  String principalArn, String region) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        if (name == null) {
+            getNamespace(bucket, namespaceName).setCatalogCreator(principalArn);
+        } else {
+            getTable(bucket, namespaceName, name).setCatalogCreator(principalArn);
+        }
+        persist(bucket, region);
+    }
+
+    /**
+     * Whether {@link #recordCatalogCreator} keeps {@code principalArn} for the namespace, or for its table {@code name}
+     * where that isn't null; false for one that isn't there.
+     */
+    public synchronized boolean isCatalogCreator(String tableBucketArn, String namespaceName, String name,
+                                                 String principalArn, String region) {
+        Namespace namespace = getTableBucket(tableBucketArn, region).getNamespaces().get(namespaceName);
+        if (namespace == null) {
+            return false;
+        }
+        S3Table table = name == null ? null : namespace.getTables().get(name);
+        return principalArn.equals(name == null ? namespace.getCatalogCreator()
+                : table == null ? null : table.getCatalogCreator());
+    }
+
+    /** Whether {@link #isCatalogCreator} holds for a table of the namespace; false for a namespace that isn't there. */
+    public synchronized boolean isCatalogCreatorWithin(String tableBucketArn, String namespaceName,
+                                                       String principalArn, String region) {
+        Namespace namespace = getTableBucket(tableBucketArn, region).getNamespaces().get(namespaceName);
+        return namespace != null && namespace.getTables().values().stream()
+                .anyMatch(table -> principalArn.equals(table.getCatalogCreator()));
+    }
+
     public synchronized Namespace getNamespace(String tableBucketArn, String namespaceName, String region) {
         return getNamespace(getTableBucket(tableBucketArn, region), namespaceName);
     }

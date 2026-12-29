@@ -10821,6 +10821,10 @@ def test_the_vendored_s3_tables_sources_are_required(tmp_path):
         r.load_s3tables_data_actions(tmp_path / "s3tables-data-actions.json")
     with pytest.raises(FileNotFoundError):
         r.load_athena_s3tables_permissions(tmp_path / "athena-s3tables-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_glue_s3tables_permissions(tmp_path / "glue-s3tables-permissions.json")
+    with pytest.raises(FileNotFoundError):
+        r.load_lakeformation_permissions(tmp_path / "lakeformation-permissions.json")
 
 
 TABLES_DATA = {"s3tables:GetTableData": ["GetObject", "ListParts"],
@@ -10873,23 +10877,46 @@ TABLES_CATALOG_TYPES = {"CreateTable": "TableBucket", "GetTable": "Table", "GetT
                         "GetTableMetadataLocation": "Table", "ListTables": "TableBucket", "PutTableData": "Table",
                         "RenameTable": "Table", "RevealTable": "Table"}
 TABLES_CATALOG_LIST = ("CreateTable", "GetTable", "GetTableData", "ListTables", "PutTableData")
+GLUE_CATALOG_TYPES = {name: ("catalog", "database", "rootcatalog", "table")
+                      for name in ("CreateTable", "GetTable", "GetTables")}
+# Where a request of Glue's Iceberg REST endpoint names its database and its table, by the Glue operation it is.
+GLUE_DATABASE = {"CatalogId": "{catalog}", "DatabaseName": "{namespace}"}
+GLUE_TABLE = {**GLUE_DATABASE, "Name": "{table}"}
 
 
 def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None, routes=True, model=None,
-                    companions=("s3tables:GetTableData",)):
-    """`r.catalog_actions` on a list of the Athena guide and the S3 guide's operations of the Iceberg REST endpoint."""
-    documents = [{"Name": "s3tables", "Actions": [
-        {"Name": name, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
-        for name, kind in {**TABLES_CATALOG_TYPES, **(types or {})}.items()]}]
-    operations = {"GetTableMetadataLocation": {"companions": [{"action": action} for action in companions]},
-                  "CreateTable": {"companions": [{"action": "s3tables:PutTableData"}]}, "ListTables": {},
-                  "RenameTable": {}}
+                    companions=("s3tables:GetTableData",), glue_types=None, glue_routes=None,
+                    registered=("lakeformation:GetDataAccess",), resources="*"):
+    """`r.catalog_actions` on a list of the Athena guide, the operations of both Iceberg REST endpoints, the S3 guide's
+    of S3 Tables and the Glue guide's of Glue, and the statement on Lake Formation of a client of Glue's."""
+    documents = [{"Name": name, "Actions": [
+        {"Name": action, "Resources": [{"Name": each} for each in ([kind] if isinstance(kind, str) else kind)]}
+        for action, kind in kinds.items()]}
+        for name, kinds in (("s3tables", {**TABLES_CATALOG_TYPES, **(types or {})}),
+                            ("glue", {**GLUE_CATALOG_TYPES, **(glue_types or {})}),
+                            ("lakeformation", {"GetDataAccess": (), "GrantPermissions": "catalog"}))]
+    below = "/iceberg/v1/{prefix}/namespaces/{namespace}/tables"
+    operations = {"GetTableMetadataLocation": {"method": "GET", "requestUri": below + "/{table}",
+                                               "companions": [{"action": action} for action in companions]},
+                  "CreateTable": {"method": "POST", "requestUri": below,
+                                  "companions": [{"action": "s3tables:PutTableData"}]},
+                  "GetTable": {"method": "HEAD", "requestUri": below + "/{table}"},
+                  "ListTables": {"method": "GET", "requestUri": below},
+                  "RenameTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename"}}
+    below = "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables"
+    glue = {"CreateTable": {"method": "POST", "requestUri": below,
+                            "located": {**GLUE_DATABASE, "TableInput.Name": "body.name"}},
+            "GetTable": {"method": "GET", "requestUri": below + "/{table}", "located": GLUE_TABLE, "alternatives": [
+                {"method": "HEAD", "requestUri": below + "/{table}", "located": GLUE_TABLE}]},
+            "GetTables": {"method": "GET", "requestUri": below, "located": GLUE_DATABASE}, **(glue_routes or {})}
     answers = {"GetTable": ("metadataLocation", "versionToken", "name"), "ListTables": ("tables",),
                "GetTableMetadataLocation": ("metadataLocation", "versionToken"),
                "RevealTable": ("metadataLocation", "versionToken"), "CreateTable": ("versionToken",)}
     return r.catalog_actions(
-        documents, {"s3tables-iceberg-rest": {"operations": operations}} if routes else {},
+        documents, {"s3tables-iceberg-rest": {"operations": operations},
+                    "glue-iceberg-rest": {"operations": glue}} if routes else {},
         {"namespace": namespace, "actions": [f"s3tables:{name}" for name in listed]},
+        {"registered": {"actions": list(registered), "resources": resources}},
         model or {"operations": {**{name: {"output": {"shape": name}} for name in answers}, "RenameTable": {}},
                   "shapes": {name: {"members": dict.fromkeys(members)} for name, members in answers.items()}})
 
@@ -10897,21 +10924,41 @@ def catalog_actions(listed=TABLES_CATALOG_LIST, namespace="s3tables", types=None
 def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guides():
     found = catalog_actions()
     # The Athena guide lists no action for a table's metadata location, which GetTable answers too, and no rename.
-    assert found == {"athena": {
+    in_glue = [{"action": "glue:GetTable", "type": "database"}, {"action": "glue:GetTable", "type": "table"}]
+    assert found["athena"] == {
+        "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
+                        {"action": "s3tables:PutTableData", "type": "Table"},
+                        {"action": "glue:CreateTable", "type": "database"},
+                        {"action": "glue:CreateTable", "type": "table"}],
+        "GetTable": [{"action": "s3tables:GetTable", "type": "Table"}, *in_glue],
+        "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
+                                     {"action": "s3tables:GetTableData", "type": "Table"}, *in_glue],
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"},
+                       {"action": "glue:GetTables", "type": "database"}]}
+    # Glue's own endpoint has no rename. A request signed for it has Glue's action already.
+    assert found["glue"] == {
         "CreateTable": [{"action": "s3tables:CreateTable", "type": "TableBucket"},
                         {"action": "s3tables:PutTableData", "type": "Table"}],
-        "GetTableMetadataLocation": [{"action": "s3tables:GetTable", "type": "Table"},
+        "GetTable": [{"action": "s3tables:GetTable", "type": "Table"}],
+        "GetTableMetadataLocation": [{"action": "s3tables:GetTableMetadataLocation", "type": "Table"},
                                      {"action": "s3tables:GetTableData", "type": "Table"}],
-        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}}
+        "ListTables": [{"action": "s3tables:ListTables", "type": "TableBucket"}]}
+    assert found["lakeformation"] == dict.fromkeys(
+        found["glue"], [{"action": "lakeformation:GetDataAccess", "type": "*"}])
     assert r._section_problems({"catalogActions": found}, {}) == r._section_problems({}, {})
     assert catalog_actions((*TABLES_CATALOG_LIST, "GetTableMetadataLocation"))["athena"]["GetTableMetadataLocation"][0] \
         == {"action": "s3tables:GetTableMetadataLocation", "type": "Table"}
     assert catalog_actions(routes=False) == {}
-    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}}}, {}) == {}
+    assert r.catalog_actions([], {"s3tables-iceberg-rest": {"operations": {}},
+                                  "glue-iceberg-rest": {"operations": {}}}, {}, {}) == {}
     vendored = json.loads(r.OUTPUT.read_text())["catalogActions"]
-    assert list(vendored) == ["athena"]
-    assert {each["action"] for needed in vendored["athena"].values() for each in needed} == set(
-        r.load_athena_s3tables_permissions()["actions"])
+    assert list(vendored) == ["athena", "glue", "lakeformation"]
+    assert set(vendored["glue"]) == set(vendored["lakeformation"]) == set(vendored["athena"])
+    assert {each["action"] for needed in vendored["athena"].values() for each in needed
+            if each["action"].startswith("s3tables:")} == set(r.load_athena_s3tables_permissions()["actions"])
+    # A request that names the catalog alone needs nothing of Glue: the guides don't agree on the catalog's ARN.
+    assert {operation for operation, needed in vendored["athena"].items()
+            if not any(each["action"].startswith("glue:") for each in needed)} == {"GetTableBucket", "ListNamespaces"}
 
 
 @pytest.mark.parametrize("changed, message", [
@@ -10920,6 +10967,15 @@ def test_what_athena_asks_of_an_s3_tables_catalog_needs_the_actions_of_both_guid
     ({"types": {"CreateTable": []}}, "not one"),
     ({"listed": (*TABLES_CATALOG_LIST, "RevealTable")}, "lacks s3tables:GetTableMetadataLocation, and"),
     ({"companions": ("s3tables:GetTableData", "s3tables:RenameTable")}, "list doesn't hold them all"),
+    ({"glue_routes": {"GetTables": {"method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/tables"}}},
+     "no route for ListTables of S3 Tables"),
+    ({"registered": ("lakeformation:GrantPermissions",)}, "lists on no resource"),
+    ({"registered": ("lakeformation:GetAccess",)}, "lists on no resource"),
+    ({"resources": "arn:aws:glue:us-east-1:111122223333:catalog"}, "lists on no resource"),
+    ({"glue_types": {"GetTables": ["catalog", "table"]}}, r"glue:GetTables names \['database'\]"),
+    ({"glue_routes": {"GetTables": {
+        "method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables",
+        "located": {**GLUE_DATABASE, "Expression": "?pattern"}}}}, r"names \['\?pattern', 'database'\]"),
 ])
 def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
@@ -10932,6 +10988,69 @@ def test_a_permission_of_athenas_the_generator_cannot_place_fails_rather_than_dr
 def test_a_catalog_action_without_an_action_on_a_type_is_a_problem(needed):
     assert [each for each in r._section_problems({"catalogActions": {"athena": {"DeleteTable": needed}}}, {})
             if each.startswith("catalogActions")] != []
+
+
+LAKE_FORMATION_REFERENCE = (("CREATE_TABLE", "DATABASE", "glue:CreateTable"), ("DROP", "DATABASE", "glue:DeleteDatabase"),
+                            ("DROP", "TABLE", "glue:DeleteTable"), ("DROP", "LF-Tag", "glue:DeleteTable"),
+                            ("CREATE_DATABASE", "Data Catalog", "glue:CreateDatabase"))
+
+
+def catalog_grants(reference=LAKE_FORMATION_REFERENCE):
+    """`r.catalog_grants` on the operations of both Iceberg REST endpoints and rows of the Lake Formation guide."""
+    below = "/{prefix}/namespaces/{namespace}"
+    operations = {"CreateNamespace": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces"},
+                  "CreateTable": {"method": "POST", "requestUri": f"/iceberg/v1{below}/tables"},
+                  "DeleteNamespace": {"method": "DELETE", "requestUri": f"/iceberg/v1{below}"},
+                  "DeleteTable": {"method": "DELETE", "requestUri": f"/iceberg/v1{below}/tables/{{table}}"},
+                  "ListTables": {"method": "GET", "requestUri": f"/iceberg/v1{below}/tables"},
+                  "RenameTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/tables/rename"}}
+    below = "/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}"
+    glue = {"CreateDatabase": {"method": "POST", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces",
+                               "located": {"CatalogId": "{catalog}", "DatabaseInput.Name": "body.namespace"}},
+            "CreateTable": {"method": "POST", "requestUri": below + "/tables",
+                            "located": {**GLUE_DATABASE, "TableInput.Name": "body.name"}},
+            "DeleteDatabase": {"method": "DELETE", "requestUri": below, "located": GLUE_DATABASE},
+            "DeleteTable": {"method": "DELETE", "requestUri": below + "/tables/{table}", "located": GLUE_TABLE},
+            "GetTables": {"method": "GET", "requestUri": below + "/tables", "located": GLUE_DATABASE}}
+    return r.catalog_grants([{"Name": "s3tables"}],
+                            {"s3tables-iceberg-rest": {"operations": operations},
+                             "glue-iceberg-rest": {"operations": glue}},
+                            {"permissions": [{"permission": permission, "resource": resource, "needs": [action]}
+                                             for permission, resource, action in reference]})
+
+
+def test_a_request_to_a_catalog_needs_the_permission_of_lake_formation_that_stands_beside_glues_action():
+    found = catalog_grants()
+    assert found == {"CreateNamespace": {"permission": "CREATE_DATABASE", "on": "catalog"},
+                     "CreateTable": {"permission": "CREATE_TABLE", "on": "database"},
+                     "DeleteNamespace": {"permission": "DROP", "on": "database"},
+                     "DeleteTable": {"permission": "DROP", "on": "table"}}
+    assert r._section_problems({"catalogGrants": found}, {}) == r._section_problems({}, {})
+    assert r.catalog_grants([{"Name": "s3tables"}], {}, {}) == {}
+    vendored = json.loads(r.OUTPUT.read_text())["catalogGrants"]
+    assert found.items() <= vendored.items()
+    assert vendored["GetTableMetadataLocation"] == vendored["GetTable"] == {"permission": "DESCRIBE", "on": "table"}
+    assert vendored["UpdateTableMetadataLocation"] == {"permission": "ALTER", "on": "table"}
+    # The reference has no permission beside a list or the catalog's configuration.
+    assert set(json.loads(r.OUTPUT.read_text())["catalogActions"]["glue"]) - set(vendored) == {
+        "GetTableBucket", "ListNamespaces", "ListTables"}
+
+
+@pytest.mark.parametrize("reference, message", [
+    ((*LAKE_FORMATION_REFERENCE, ("DELETE", "TABLE", "glue:DeleteTable")), "not one permission"),
+    ((("SELECT", "TABLE", "glue:GetPartitions"),), "no permission stand beside"),
+])
+def test_a_permission_of_lake_formation_the_generator_cannot_place_fails_rather_than_dropping_a_check(
+        reference, message):
+    with pytest.raises(ValueError, match=message):
+        catalog_grants(reference)
+
+
+@pytest.mark.parametrize("granted", [{}, "DROP", {"permission": "DROP"}, {"permission": "drop", "on": "table"},
+                                     {"permission": "DROP", "on": "view"}])
+def test_a_catalog_grant_without_a_permission_on_a_resource_is_a_problem(granted):
+    assert [each for each in r._section_problems({"catalogGrants": {"DeleteTable": granted}}, {})
+            if each.startswith("catalogGrants")] != []
 
 
 @pytest.mark.parametrize("changed, message", [

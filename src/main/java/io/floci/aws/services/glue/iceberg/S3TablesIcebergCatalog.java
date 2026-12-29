@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.s3tables.S3TablesResourceType;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -211,7 +212,8 @@ public class S3TablesIcebergCatalog {
     /** The store of the table bucket a request's {@code {prefix}}, its URL-encoded ARN, names. */
     private S3TablesIcebergStore store(String prefix) {
         AwsArnUtils.Arn bucket = existingBucket(prefixArn(prefix));
-        return new S3TablesIcebergStore(s3Tables, bucket.toString(), regionResolver.getRegion(), true);
+        return new S3TablesIcebergStore(s3Tables, bucket.toString(), regionResolver.getRegion(), true,
+                S3TablesCatalogAccess.Allowed.EVERYTHING);
     }
 
     /** The table bucket ARN a path's {@code {prefix}} encodes. */

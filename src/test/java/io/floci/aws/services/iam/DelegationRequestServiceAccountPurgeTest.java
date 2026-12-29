@@ -117,7 +117,7 @@ class DelegationRequestServiceAccountPurgeTest {
 
         service.purgeAccount(CUSTOMER);
 
-        assertEquals("ExpiredTradeInTokenException", assertThrows(AwsException.class,
+        assertEquals("ValidationError", assertThrows(AwsException.class,
                 () -> service.redeem(PARTNER, token)).getErrorCode());
     }
 

@@ -403,9 +403,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 }
                 reconcileIamInstanceProfile(region, prior, profileToApply,
                         attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
-                if (profileChange && profileBefore == null) {
-                    // Asked for only once there is an association, which is what names the instance.
-                    ctx.undoneBy(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
+                if (profileChange) {
+                    undoneByProfileBefore(r, ctx, profileBefore, requireInstance(region, prior.getInstanceId()));
                 }
                 if (metadataOptionsChange) {
                     ec2Service.modifyInstanceMetadataOptions(region, prior.getInstanceId(), metadataOptionsToApply);
@@ -990,7 +989,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         switch (profileChange(prior, desiredArn, priorDeclaredArn)) {
             case ASSOCIATE -> ctx.requireUpdateCall(r, "ec2:AssociateIamInstanceProfile",
                     profileRequest(desiredArn).put("InstanceId", prior.getInstanceId()));
-            case REPLACE -> ctx.requireCall(r, "ec2:ReplaceIamInstanceProfileAssociation",
+            case REPLACE -> ctx.requireUpdateCall(r, "ec2:ReplaceIamInstanceProfileAssociation",
                     profileRequest(desiredArn).setAll(associationRequest(prior)));
             case DISASSOCIATE -> {
                 ctx.requireUpdateCall(r, "ec2:DisassociateIamInstanceProfile", associationRequest(prior));
@@ -1001,10 +1000,24 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * Has the rollback ask for the request that gives the instance {@code profileBefore} again, or none when it is
+     * null. It names the instance by the association that the change made, so it can be told only once that is there.
+     */
+    private static void undoneByProfileBefore(StackResource r, ProvisionContext ctx, String profileBefore,
+                                              Instance changed) {
+        if (profileBefore == null) {
+            ctx.undoneBy(r, "ec2:DisassociateIamInstanceProfile", associationRequest(changed));
+        } else if (changed.getIamInstanceProfileArn() != null) {
+            ctx.undoneBy(r, "ec2:ReplaceIamInstanceProfileAssociation",
+                    profileRequest(profileBefore).setAll(associationRequest(changed)));
+        }
+    }
+
     /** Makes the {@link #profileChange} there is. */
     private void reconcileIamInstanceProfile(String region, Instance prior, String desiredArn,
                                              String priorDeclaredArn) {
-        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior.getInstanceId());
+        String associationId = Ec2Service.iamInstanceProfileAssociationId(prior);
         switch (profileChange(prior, desiredArn, priorDeclaredArn)) {
             case ASSOCIATE -> ec2Service.associateIamInstanceProfile(region, prior.getInstanceId(), desiredArn);
             case REPLACE -> ec2Service.replaceIamInstanceProfileAssociation(region, associationId, desiredArn);
@@ -1014,8 +1027,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static ObjectNode associationRequest(Instance instance) {
-        return MAPPER.createObjectNode().put("AssociationId",
-                Ec2Service.iamInstanceProfileAssociationId(instance.getInstanceId()));
+        return MAPPER.createObjectNode().put("AssociationId", Ec2Service.iamInstanceProfileAssociationId(instance));
     }
 
     private static ObjectNode profileRequest(String profileArn) {

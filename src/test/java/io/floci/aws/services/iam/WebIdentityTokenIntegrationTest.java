@@ -249,7 +249,8 @@ class WebIdentityTokenIntegrationTest {
 
     /**
      * "You can specify Scope only when SubjectMode is OriginIdentity and you request exactly one
-     * audience", so a scope beside the default subject mode, or beside two audiences, is refused.
+     * audience", so a scope beside the default subject mode, or beside two audiences, is refused: the
+     * first in the sentence AWS is recorded answering, the second in the reference's.
      */
     @Test
     void aScopeNeedsTheOriginIdentityModeAndOneAudience() {
@@ -257,13 +258,13 @@ class WebIdentityTokenIntegrationTest {
 
         token("RS256").formParam("Scope", "read write").when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("You can specify Scope only when SubjectMode is OriginIdentity and you"
-                    + " request exactly one audience."));
+            .body(MESSAGE, equalTo("Scope can be specified only when SubjectMode is OriginIdentity."));
         token("RS256").formParam("Scope", "read").formParam("SubjectMode", "OriginIdentity")
             .formParam("Audience.member.2", "other")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, containsString("You can specify Scope only when SubjectMode is OriginIdentity"));
+            .body(MESSAGE, equalTo("You can specify Scope only when SubjectMode is OriginIdentity and you"
+                    + " request exactly one audience."));
     }
 
     /**
@@ -324,8 +325,9 @@ class WebIdentityTokenIntegrationTest {
             .formParam("Audience.member.1", "")
             .formParam("SigningAlgorithm", "RS256")
         .when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value '' at 'audience.1.member' failed to satisfy"
-                    + " constraint: Member must have length greater than or equal to 1"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value '[]' at 'audience' failed to satisfy"
+                    + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                    + " 1000, Member must have length greater than or equal to 1]"));
 
         RequestSpecification eleven = sts("GetWebIdentityToken")
                 .formParam("SigningAlgorithm", "RS256");
@@ -333,14 +335,15 @@ class WebIdentityTokenIntegrationTest {
             eleven.formParam("Audience.member." + audience, "app" + audience);
         }
         eleven.when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value at 'audience' failed to satisfy constraint:"
-                    + " Member must have length less than or equal to 10"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value '[app1, app2, app3, app4, app5, app6, app7,"
+                    + " app8, app9, app10, app11]' at 'audience' failed to satisfy constraint: Member must have"
+                    + " length less than or equal to 10"));
     }
 
     /**
      * {@code jwtAlgorithmType} publishes a fixed length of 5 and no enum, so the length is the
-     * declared constraint, answered for the length it fixes rather than for a bound a value sits
-     * under, and the two values the Reference names are read from it.
+     * declared constraint, answered with the bound the value breaks, and an algorithm of that length
+     * outside the two the Reference names has AWS's own refusal.
      */
     @Test
     void aSigningAlgorithmIsHeldToItsLengthAndThenToTheTwoValues() {
@@ -348,11 +351,12 @@ class WebIdentityTokenIntegrationTest {
 
         token("RS25").when().post("/").then().statusCode(400)
             .body(MESSAGE, containsString("Value 'RS25' at 'signingAlgorithm' failed to satisfy"
-                    + " constraint: Member must have length equal to 5"));
+                    + " constraint: Member must have length greater than or equal to 5"));
 
         token("HS256").when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value 'HS256' at 'signingAlgorithm' failed to satisfy"
-                    + " constraint: Member must satisfy enum value set: [RS256, ES384]"));
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("Requested SigningAlgorithm is not supported. See the GetWebIdentityToken"
+                    + " documentation for supported algorithms"));
     }
 
     /**
@@ -419,7 +423,7 @@ class WebIdentityTokenIntegrationTest {
                     .formParam("Tags.member." + tag + ".Value", "value" + tag);
         }
         fiftyOne.when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value at 'tags' failed to satisfy constraint: Member"
-                    + " must have length less than or equal to 50"));
+            .body(MESSAGE, containsString("Tag(key=Key51, value=value51)]' at 'tags' failed to satisfy"
+                    + " constraint: Member must have length less than or equal to 50"));
     }
 }

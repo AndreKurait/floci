@@ -138,8 +138,11 @@ class TestSTSUtilities:
     """Test STS utility operations."""
 
     def test_decode_authorization_message(self, sts_client):
-        """Test DecodeAuthorizationMessage decodes message."""
-        response = sts_client.decode_authorization_message(
-            EncodedMessage="test-encoded-message"
-        )
-        assert response.get("DecodedMessage")
+        """Test DecodeAuthorizationMessage refuses text that is no encoded message."""
+        with pytest.raises(ClientError) as exc_info:
+            sts_client.decode_authorization_message(
+                EncodedMessage="test-encoded-message"
+            )
+        error = exc_info.value.response
+        assert error["Error"]["Code"] == "InvalidAuthorizationMessageException"
+        assert error["ResponseMetadata"]["HTTPStatusCode"] == 400

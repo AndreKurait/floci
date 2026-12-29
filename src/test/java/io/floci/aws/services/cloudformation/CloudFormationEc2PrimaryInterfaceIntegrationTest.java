@@ -195,7 +195,7 @@ class CloudFormationEc2PrimaryInterfaceIntegrationTest {
                    "Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
                      "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.227.1.0/24"}},
                    "Group":{"Type":"AWS::EC2::SecurityGroup","Properties":{
-                     "VpcId":{"Ref":"Vpc"},"GroupDescription":"the launch template's"}},
+                     "VpcId":{"Ref":"Vpc"},"GroupDescription":"launch template group"}},
                    "Card":{"Type":"AWS::EC2::NetworkInterface","Properties":{"SubnetId":{"Ref":"Subnet"}}},
                    "Template":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":{
                      "ImageId":"ami-12345678","InstanceType":"t3.micro","NetworkInterfaces":[%s]}}},

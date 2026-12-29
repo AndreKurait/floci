@@ -137,6 +137,7 @@ class CognitoIdentityIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
+            .header("x-amzn-ErrorType", equalTo("ResourceNotFoundException:"))
             .body("__type", equalTo("ResourceNotFoundException"));
     }
 

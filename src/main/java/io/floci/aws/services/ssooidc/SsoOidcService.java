@@ -4,7 +4,9 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IdentityContexts;
 import io.floci.aws.services.ssoadmin.SsoResourceType;
 import io.floci.aws.services.ssooidc.model.AuthorizationCode;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -22,12 +24,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class SsoOidcService implements Resettable {
+public class SsoOidcService implements Resettable, IdentityContexts {
     private static final long CLIENT_SECRET_LIFETIME_SECONDS = 90L * 24L * 60L * 60L;
     private static final int DEVICE_CODE_LIFETIME_SECONDS = 600;
     private static final int DEVICE_POLL_INTERVAL_SECONDS = 5;
@@ -38,6 +41,8 @@ public class SsoOidcService implements Resettable {
             "authorization_code",
             "urn:ietf:params:oauth:grant-type:device_code",
             "refresh_token");
+    /** What a stored session is found under by the identity context issued for it. */
+    private static final String IDENTITY_CONTEXT = "context:";
     private static final Pattern APPLICATION_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":sso::[0-9]{12}:"
                     + SsoResourceType.APPLICATION.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}/apl-[a-zA-Z0-9]{16}");
@@ -406,6 +411,22 @@ public class SsoOidcService implements Resettable {
 
     public TokenSession issueIamToken(String applicationArn, List<String> scopes, boolean issueRefreshToken) {
         return issueToken(applicationArn, scopes, issueRefreshToken, null);
+    }
+
+    /** A context for the user of {@code session}, kept for as long as the session's access token is valid. */
+    public String issueIdentityContext(TokenSession session) {
+        String context = randomToken();
+        tokenSessions.put(IDENTITY_CONTEXT + context, session);
+        return context;
+    }
+
+    @Override
+    public boolean issued(String assertion) {
+        String key = IDENTITY_CONTEXT + assertion;
+        Optional<TokenSession> session = tokenSessions instanceof AccountAwareStorageBackend<TokenSession> aware
+                ? aware.findAnyAccount(key) : tokenSessions.get(key);
+        return session.filter(issued ->
+                issued.accessTokenExpiresAtEpochSeconds() > System.currentTimeMillis() / 1000L).isPresent();
     }
 
     private TokenSession issueToken(String clientId, List<String> scopes, boolean issueRefreshToken,

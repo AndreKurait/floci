@@ -105,7 +105,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         // An omitted name keeps the generated name, unless this update removed an explicit one.
         SecurityGroup reconciled = groupName == null && ctx.previouslyDeclared("GroupName") ? null
                 : existingSecurityGroupToReconcile(ctx.priorPhysicalId(), groupName, description, vpcId, region);
-        if (reconciled == null && groupName == null) {
+        boolean generatedName = reconciled == null && groupName == null;
+        if (generatedName) {
             groupName = ctx.generatePhysicalName(r.getLogicalId(), 255, false);
         }
         JsonNode declaredEgress = props == null ? null : props.get("SecurityGroupEgress");
@@ -123,6 +124,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         SecurityGroup sg;
         if (reconciled != null) {
             sg = reconciled;
+        } else if (generatedName && groupName.startsWith("sg-")) {
+            sg = ec2Service.createSecurityGroupUnderGeneratedName(region, groupName, description, vpcId,
+                    initialEgressDescription);
         } else if (initialEgressDescription != null) {
             sg = ec2Service.createSecurityGroupWithIpv4AllowAllEgress(region, groupName, description,
                     vpcId, initialEgressDescription);

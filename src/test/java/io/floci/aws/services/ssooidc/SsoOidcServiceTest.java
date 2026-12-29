@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -179,6 +180,19 @@ class SsoOidcServiceTest {
 
         assertOidcError("invalid_grant",
                 () -> service.createIamToken(exchange, sourceApplication, List.of("openid")));
+    }
+
+    @Test
+    void anIdentityContextIsKnownForAsLongAsTheTokenItCameWith() {
+        String application = "arn:aws:sso::123456789012:application/ssoins-7223b02a5d9f7c8e/apl-1111111111111111";
+        TokenSession valid = service.issueIamToken(application, List.of("openid"), false);
+        TokenSession expired = new TokenSession(
+                valid.accessToken(), null, application, valid.scopes(), 1L, 0L, null);
+
+        assertTrue(service.issued(service.issueIdentityContext(valid)));
+        assertFalse(service.issued(service.issueIdentityContext(expired)));
+        assertFalse(service.issued(valid.accessToken()));
+        assertFalse(service.issued("another"));
     }
 
     @Test

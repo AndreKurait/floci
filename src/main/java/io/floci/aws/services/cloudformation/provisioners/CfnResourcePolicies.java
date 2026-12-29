@@ -84,6 +84,11 @@ public class CfnResourcePolicies {
 
         void put(String id, Policy policy, String region);
 
+        /** Puts back the policy the target had before a failed update, which its service may no longer take anew. */
+        default void restore(String id, Policy policy, String region) {
+            put(id, policy, region);
+        }
+
         void delete(String id, String region);
     }
 
@@ -142,6 +147,11 @@ public class CfnResourcePolicies {
         @Override
         public void put(String id, Policy policy, String region) {
             queues.setQueueAttributes(id, Map.of("Policy", policy.document()), region);
+        }
+
+        @Override
+        public void restore(String id, Policy policy, String region) {
+            queues.restoreQueueAttributes(id, Map.of("Policy", policy.document()), region);
         }
 
         /** SQS has no request of its own for this: an empty policy takes the queue's off. */

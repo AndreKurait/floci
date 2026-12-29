@@ -279,7 +279,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
-    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]{1,128}");
+    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    private static final int IAM_RESOURCE_NAME_MAX_LENGTH = 128;
     /**
      * serviceSpecificCredentialId, kept as the model spells it because the pattern is quoted
      * back in the error message. AWS checks the format before it looks for the credential.
@@ -1765,8 +1766,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private static AwsException invalidTrustPrincipal(String principal) {
-        return new AwsException("MalformedPolicyDocument", "Invalid principal in policy: \"AWS\":\""
-                + principal + "\"", 400);
+        return IamPolicyDocuments.invalidPrincipal("AWS", principal);
     }
 
     /** One identity view per document; account/root policies do not need a storage scan. */
@@ -1925,24 +1925,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 "Value at 'description' failed to satisfy constraint: " + constraint);
     }
 
-    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported the way AWS reports a model constraint. */
+    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported as {@link IamNameShapes} and a constraint are. */
     private static void validateRoleName(String roleName) {
-        String constraint;
-        if (roleName == null) {
-            constraint = "Member must not be null";
-        } else if (roleName.isEmpty()) {
-            constraint = "Member must have length greater than or equal to 1";
-        } else if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
-            constraint = "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH;
-        } else if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
-            constraint = "Member must satisfy regular expression pattern: " + ROLE_NAME_PATTERN.pattern();
-        } else {
-            return;
-        }
         if (roleName == null) {
             throw IamValidationErrors.notNull("roleName");
         }
-        throw IamValidationErrors.validationError("roleName", roleName, constraint);
+        if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
+            throw IamNameShapes.refusal("RoleName").orElseThrow();
+        }
+        if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
+            throw IamValidationErrors.validationError("roleName", roleName,
+                    "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH);
+        }
     }
 
     /**
@@ -2698,6 +2692,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return managedPolicySnapshot(policy, managedPolicyAttachmentCount(policy.getArn()));
         }
         return policy;
+    }
+
+    /** The policy an ARN names, AWS's own included, or empty where it names none. */
+    Optional<IamPolicy> findPolicy(String policyArn) {
+        return resolvePolicy(policyArn);
     }
 
     /**
@@ -4895,9 +4894,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw IamValidationErrors.notNull(memberPath(paramName));
         }
         if (!IAM_RESOURCE_NAME_PATTERN.matcher(value).matches()) {
+            throw IamNameShapes.refusal(paramName).orElseGet(() -> IamValidationErrors.validationError(
+                    memberPath(paramName), value, "Member must satisfy regular expression pattern: "
+                            + IAM_RESOURCE_NAME_PATTERN.pattern()));
+        }
+        if (value.length() > IAM_RESOURCE_NAME_MAX_LENGTH) {
             throw IamValidationErrors.validationError(memberPath(paramName), value,
-                    "Member must satisfy regular expression pattern: "
-                            + IAM_RESOURCE_NAME_PATTERN.pattern());
+                    "Member must have length less than or equal to " + IAM_RESOURCE_NAME_MAX_LENGTH);
         }
     }
 
@@ -4909,14 +4912,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The same for a path, which the model holds to its own length and pattern. */
     private void validateIamPath(String value, String paramName) {
         if (value == null) return;
-        String path = memberPath(paramName);
-        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
-        }
         if (!IAM_PATH_PATTERN.matcher(value).matches()) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must satisfy regular expression pattern: " + IAM_PATH_PATTERN.pattern());
+            throw IamNameShapes.refusal(paramName).orElseThrow();
+        }
+        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
+            throw IamValidationErrors.validationError(memberPath(paramName), value,
+                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
         }
     }
 
@@ -6407,9 +6408,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return RequestMfaClaim.NONE;
         }
         if (serialNumber == null || tokenCode == null) {
-            // Which half is missing decides the sentence: no code is a code that cannot validate,
-            // and no serial is a device nothing can be looked up by.
-            return tokenCode == null ? RequestMfaClaim.invalidCode() : RequestMfaClaim.unknownSerial();
+            return RequestMfaClaim.incomplete();
         }
         Optional<String> userName = mfaUserName(accessKeyId);
         if (userName.isEmpty()) {
@@ -7744,17 +7743,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (tokenCode != null && !Totp.isSixDigits(tokenCode)) {
             throw new AwsException("ValidationError", "TokenCode must contain six digits.", 400);
         }
+        if (serialNumber == null || tokenCode == null) {
+            throw mfaRefused(RequestMfaClaim.Failure.INCOMPLETE);
+        }
         synchronized (mfaDeviceLock) {
-            VirtualMfaDevice device = serialNumber == null ? null
-                    : virtualMfaDevices.get(serialNumber).orElse(null);
+            VirtualMfaDevice device = virtualMfaDevices.get(serialNumber).orElse(null);
             IamUser user = device == null || device.getUserName() == null ? null
                     : users.get(device.getUserName()).orElse(null);
             if (user == null || !user.getArn().equals(issuerArn)
-                    || !user.getUserId().equals(issuerUserId)
-                    || !Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
-                throw new AwsException("AccessDenied", "MultiFactorAuthentication failed.", 403);
+                    || !user.getUserId().equals(issuerUserId)) {
+                throw mfaRefused(RequestMfaClaim.Failure.SERIAL);
+            }
+            if (!Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
+                throw mfaRefused(RequestMfaClaim.Failure.CODE);
             }
         }
+    }
+
+    private static AwsException mfaRefused(RequestMfaClaim.Failure failure) {
+        return new AwsException("AccessDenied", failure.message(), 403);
     }
 
     /** GetSessionToken credentials have API restrictions in addition to the issuer's policies. */

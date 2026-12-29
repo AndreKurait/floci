@@ -90,9 +90,7 @@ public class IamQueryHandler {
 
     /** {@code markerType}'s maximum, which every marker issued has to fit to be accepted back. */
     private static final int MARKER_MAX_LENGTH = 320;
-    /** {@code jobIDType} on every report reader: min 36 and max 36, which is a UUID string. */
-    private static final int JOB_ID_LENGTH = 36;
-    /** {@code arnType} on {@code PolicySourceArn} and {@code TemplateArn}: 20 to 2048, no pattern. */
+    /** {@code arnType} on {@code PolicySourceArn}: 20 to 2048, no pattern. */
     private static final int ARN_MIN_LENGTH = 20;
     private static final int ARN_MAX_LENGTH = 2048;
     /** {@code serialNumberType} on every MFA member: 9 to 256, pattern {@code [\w+=/:,.@-]+}. */
@@ -170,7 +168,7 @@ public class IamQueryHandler {
         try {
             IamArnShapes.checkPolicySourceArn(action, params);
             IamRequestShapes.check(action, params);
-            IamArnShapes.checkPolicyArn(action, params);
+            IamArnShapes.checkArns(action, params);
             return switch (action) {
             // Users
             case "CreateUser" -> handleCreateUser(params);
@@ -1642,7 +1640,7 @@ public class IamQueryHandler {
      * the lookup rather than this 404.
      */
     private Response handleGetRoleTemplateVersion(MultivaluedMap<String, String> params) {
-        String templateArn = requiredArn(params, "TemplateArn");
+        String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "MinorVersion");
         throw noSuchRoleTemplate(templateArn);
     }
@@ -1661,7 +1659,7 @@ public class IamQueryHandler {
      * count and each entry's required values among it, by {@link IamRequestShapes} ahead of this.
      */
     private Response handleAcquireRole(MultivaluedMap<String, String> params) {
-        String templateArn = requiredArn(params, "TemplateArn");
+        String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "TemplateMinorVersion");
         throw noSuchRoleTemplate(templateArn);
     }
@@ -2410,9 +2408,6 @@ public class IamQueryHandler {
     private Response handleSimulatePrincipalPolicy(MultivaluedMap<String, String> params) {
         String policySourceArn = validatedPolicySourceArn(params);
         String suppliedCallerArn = getParam(params, "CallerArn");
-        if (suppliedCallerArn != null) {
-            arnOfDeclaredLength(suppliedCallerArn, "callerArn", 1);
-        }
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
@@ -2940,7 +2935,7 @@ public class IamQueryHandler {
      * shape, over the service list captured when the job ran.
      */
     private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
-        String jobId = validatedJobId(params);
+        String jobId = requireParam(params, "JobId");
         validatePagingInputs("GetServiceLastAccessedDetails", params);
         ServiceLastAccessedJob job = serviceLastAccessedService.get(
                 regionResolver.getAccountId(), jobId);
@@ -2996,7 +2991,7 @@ public class IamQueryHandler {
      * synchronous error for one.
      */
     private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params) {
-        String jobId = validatedJobId(params);
+        String jobId = requireParam(params, "JobId");
         // Read before the lookup, because a value outside the enum is a bad request whether or not
         // the job exists: validating it after would answer NoSuchEntity for a request AWS rejects.
         String sortKey = validatedSortKey(params);
@@ -3038,34 +3033,14 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code JobId} held to the fixed 36 characters {@code jobIDType} declares, before the job is
-     * looked up. The order is the whole point: a value that breaks a declared constraint is a bad
-     * request whether or not the job exists, and the validation AWS runs ahead of an operation
-     * never reaches its store, so checking it afterwards answers {@code NoSuchEntity} 404 where
-     * AWS answers 400.
-     *
-     * <p>A fixed length reports as one constraint rather than as both bounds, the form
-     * {@code lifecycleActionToken} already uses for the same shape in Auto Scaling, and the
-     * offending value is left out, which is how the most recent IAM recordings render one.
-     */
-    private String validatedJobId(MultivaluedMap<String, String> params) {
-        String jobId = requireParam(params, "JobId");
-        if (jobId.length() != JOB_ID_LENGTH) {
-            throw SmithyValidationErrors.validationError("Value at 'jobId' failed to satisfy "
-                    + "constraint: Member must have length equal to " + JOB_ID_LENGTH);
-        }
-        return jobId;
-    }
-
-    /**
-     * The paging members, read ahead of the lookup whose result they page, for the reason
-     * {@link #validatedJobId} is: the limit and the marker {@code action} issued, checked exactly
-     * as {@link #paginate} checks them when it runs over the list.
+     * The paging members, read ahead of the lookup whose result they page, as every other member of the request is:
+     * the limit and the marker {@code action} issued, checked exactly as {@link #paginate} checks them when it runs
+     * over the list.
      */
     private void validatePagingInputs(String action, MultivaluedMap<String, String> params) {
         IamPaginators.Paginator paginator = IamPaginators.of(action);
         limit(paginator, params, 0);
-        resumeIndex(List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
+        resumeIndex(action, List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
                 markerScope(action, paginator, params));
     }
 
@@ -3087,26 +3062,10 @@ public class IamQueryHandler {
         if (arn == null) {
             return null;
         }
-        return arnOfDeclaredLength(arn, "policySourceArn", ARN_MIN_LENGTH);
-    }
-
-    /**
-     * A required {@code arnType} member, held to the same 20 to 2048 characters before whatever it
-     * names is looked up. {@code TemplateArn} is read through here on both role template
-     * operations, which have nothing to look it up in.
-     */
-    private String requiredArn(MultivaluedMap<String, String> params, String name) {
-        return arnOfDeclaredLength(requireParam(params, name), memberPath(name), ARN_MIN_LENGTH);
-    }
-
-    private static String arnOfDeclaredLength(String arn, String path, int minLength) {
-        if (arn.length() < minLength) {
-            throw SmithyValidationErrors.validationError("Value at '" + path + "' failed to satisfy "
-                    + "constraint: Member must have length greater than or equal to " + minLength);
-        }
-        if (arn.length() > ARN_MAX_LENGTH) {
-            throw SmithyValidationErrors.validationError("Value at '" + path + "' failed to satisfy "
-                    + "constraint: Member must have length less than or equal to " + ARN_MAX_LENGTH);
+        String violation = IamValidationErrors.SIMULATOR_MESSAGES.lengthOutOfRange("policySourceArn", arn,
+                ARN_MIN_LENGTH, ARN_MAX_LENGTH);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationError(violation);
         }
         return arn;
     }
@@ -3194,7 +3153,7 @@ public class IamQueryHandler {
      * Floci records no access.
      */
     private Response handleGetServiceLastAccessedDetailsWithEntities(MultivaluedMap<String, String> params) {
-        String jobId = validatedJobId(params);
+        String jobId = requireParam(params, "JobId");
         String namespace = requireParam(params, "ServiceNamespace");
         validatePagingInputs("GetServiceLastAccessedDetailsWithEntities", params);
         ServiceLastAccessedJob job = serviceLastAccessedService.get(
@@ -3576,7 +3535,7 @@ public class IamQueryHandler {
         IamPaginators.Paginator paginator = IamPaginators.of(action);
         int limit = limit(paginator, params, items.size());
         String scope = markerScope(action, paginator, params);
-        int from = resumeIndex(items, keyOf, params.getFirst(paginator.inputToken()), scope);
+        int from = resumeIndex(action, items, keyOf, params.getFirst(paginator.inputToken()), scope);
         if (from >= items.size()) {
             return new Page<>(paginator, List.of(), false, null);
         }
@@ -3622,13 +3581,14 @@ public class IamQueryHandler {
      * whose key sorts after it, since every list whose items can be deleted is ordered by the key
      * its reader passes.
      */
-    private <T> int resumeIndex(List<T> items, Function<T, String> keyOf, String marker, String scope) {
+    private <T> int resumeIndex(String action, List<T> items, Function<T, String> keyOf, String marker,
+                                String scope) {
         if (marker == null || marker.isBlank()) {
             return 0;
         }
         String anchor = markers.cursorOf(scope, marker.trim());
         if (anchor == null) {
-            throw new AwsException("InvalidInput", "The marker " + marker + " is not valid.", 400);
+            throw invalidMarker(action);
         }
         for (int i = 0; i < items.size(); i++) {
             if (keyOf.apply(items.get(i)).equals(anchor)) {
@@ -3641,6 +3601,19 @@ public class IamQueryHandler {
             }
         }
         return items.size();
+    }
+
+    /**
+     * AWS's recorded answer to a marker it did not issue: one sentence under two codes, the lists of attached policies
+     * having the other one, and a sentence of its own for the delegation requests.
+     */
+    private static AwsException invalidMarker(String action) {
+        return switch (action) {
+            case "ListDelegationRequests" -> new AwsException("ValidationError", "Invalid pagination marker", 400);
+            case "ListAttachedGroupPolicies", "ListAttachedRolePolicies", "ListAttachedUserPolicies" ->
+                    new AwsException("InvalidInput", "Invalid Marker.", 400);
+            default -> new AwsException("ValidationError", "Invalid Marker.", 400);
+        };
     }
 
     /** The page's truncation flag and continuing marker, under the names the operation's response models. */
@@ -4270,12 +4243,10 @@ public class IamQueryHandler {
     private List<String> extractTagKeys(MultivaluedMap<String, String> params) {
         List<String> keys = getMemberList(params, "TagKeys");
         checkListLength(keys.size(), "tagKeys");
-        for (String key : keys) {
-            String violation = tagKeyViolation(key);
-            if (violation != null) {
-                throw validationError(keys.toString(), "tagKeys",
-                        "Member must satisfy constraint: [" + violation + "]");
-            }
+        if (keys.stream().anyMatch(key -> tagKeyViolation(key) != null)) {
+            throw SmithyValidationErrors.validationError(IamValidationErrors.MESSAGES.listValues("tagKeys",
+                    keys.toString(), SmithyValidationErrors.constraintSet(1, MAX_TAG_KEY_LENGTH,
+                            TAG_KEY_PATTERN.pattern(), null)));
         }
         return keys;
     }

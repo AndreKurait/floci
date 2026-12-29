@@ -201,18 +201,68 @@ public final class SmithyValidationErrors {
         /** The offending value quoted beside the member, which is what most services answer. */
         public static final Violations QUOTED = new Violations(true, "Value");
 
-        /** The member named with no value beside it, which is what IAM answers. */
+        /**
+         * As {@link #QUOTED}, with a list quoted whole for its size and for a value of it that breaks a rule, all the
+         * rules of a value given with it, and a string of a fixed length told the bound it breaks: what STS answers.
+         */
+        public static final Violations QUOTED_WHOLE = new Violations(true, "Value", true);
+
+        /** The member named with no value beside it, which is what most of IAM's captures read. */
         public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
+
+        /**
+         * As {@link #WITHOUT_VALUES}, with a list answered for as {@link #QUOTED_WHOLE} has it, "Member must not be
+         * null" among the rules of its values: what IAM answers.
+         */
+        public static final Violations WITHOUT_VALUES_WHOLE = new Violations(false, "Value", true, true);
+
+        /** As {@link #WITHOUT_VALUES_WHOLE} with the values quoted: what IAM's policy simulators answer. */
+        public static final Violations QUOTED_WHOLE_NOT_NULL = new Violations(true, "Value", true, true);
 
         /** The member named as one of the input, "Value of the input at 'sortBy'", which is what ACM answers. */
         public static final Violations OF_THE_INPUT = new Violations(false, "Value of the input");
 
         private final boolean quoted;
         private final String subject;
+        private final boolean whole;
+        private final boolean nullRule;
 
         private Violations(boolean quoted, String subject) {
+            this(quoted, subject, false, false);
+        }
+
+        private Violations(boolean quoted, String subject, boolean whole) {
+            this(quoted, subject, whole, false);
+        }
+
+        private Violations(boolean quoted, String subject, boolean whole, boolean nullRule) {
             this.quoted = quoted;
             this.subject = subject;
+            this.whole = whole;
+            this.nullRule = nullRule;
+        }
+
+        /** Whether a list is answered for whole, as {@link #QUOTED_WHOLE} has it. */
+        boolean whole() {
+            return whole;
+        }
+
+        /** This form for a value the model marks sensitive, which no message quotes. */
+        Violations withoutValue() {
+            return quoted ? new Violations(false, subject, whole, nullRule) : this;
+        }
+
+        /**
+         * The violation for a list with a value that breaks one of the {@code rules} its values are held to, told for
+         * the whole list: "Value '[a, ]' at 'names' failed to satisfy constraint: Member must satisfy constraint:
+         * [Member must have length less than or equal to 255, Member must have length greater than or equal to 1]".
+         */
+        public String listValues(String path, String list, List<String> rules) {
+            List<String> all = new ArrayList<>(rules);
+            if (nullRule) {
+                all.add("Member must not be null");
+            }
+            return constraint(path, list, "Member must satisfy constraint: " + all);
         }
 
         /**
@@ -257,15 +307,15 @@ public final class SmithyValidationErrors {
         /**
          * The violation for a string outside its length bounds, or null for one inside. A shape
          * whose bounds are the same length names that length rather than the bound the value sits
-         * under, "Member must have length equal to 36", which is what this package answers for a
-         * report's job id and what the recorded refusals for such a member carry.
+         * under, "Member must have length equal to 36". STS and IAM name the bound
+         * ({@link #QUOTED_WHOLE}, {@link #WITHOUT_VALUES_WHOLE}).
          */
         public String lengthOutOfRange(String path, String value, int min, int max) {
             int length = value.codePointCount(0, value.length());
             if (length >= min && length <= max) {
                 return null;
             }
-            if (min == max) {
+            if (min == max && !whole) {
                 return constraint(path, value, "Member must have length equal to " + min);
             }
             return length < min

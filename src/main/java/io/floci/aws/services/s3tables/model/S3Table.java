@@ -25,6 +25,7 @@ public class S3Table {
     private Map<String, String> tags = new LinkedHashMap<>();
     private String resourcePolicy;
     private Map<String, Object> maintenanceConfigurations = new LinkedHashMap<>();
+    private String catalogCreator;
 
     public S3Table() {
     }
@@ -83,6 +84,12 @@ public class S3Table {
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags); }
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+    /**
+     * The ARN of the principal who created the table through the Data Catalog under Lake Formation's access control, who
+     * has every permission of Lake Formation on it; null for any other table. S3 Tables answers it to no one.
+     */
+    public String getCatalogCreator() { return catalogCreator; }
+    public void setCatalogCreator(String catalogCreator) { this.catalogCreator = catalogCreator; }
     public Map<String, Object> getMaintenanceConfigurations() { return maintenanceConfigurations; }
     public void setMaintenanceConfigurations(Map<String, Object> maintenanceConfigurations) { this.maintenanceConfigurations = maintenanceConfigurations == null ? new LinkedHashMap<>() : new LinkedHashMap<>(maintenanceConfigurations); }
 }

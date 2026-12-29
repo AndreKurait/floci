@@ -12,8 +12,8 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -88,7 +88,7 @@ class CloudFormationCognitoUpdateRollbackIntegrationTest {
             .statusCode(200)
             .body("UserPool.Name", equalTo(poolName))
             .body("UserPool.UserPoolTags.team", equalTo("auth"))
-            .body("UserPool.AutoVerifiedAttributes", empty());
+            .body("UserPool.AutoVerifiedAttributes", nullValue());
         describeUserPoolClient(poolId, clientId).then()
             .statusCode(200)
             .body("UserPoolClient.ClientName", equalTo("web"));

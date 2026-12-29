@@ -110,8 +110,8 @@ public final class ContainerStorageHelper {
     static final String LEGACY_PREFIX = "floci-";
 
     /** The services whose containers keep their data under the persistent path when that is a host directory. */
-    static final Set<String> HOST_PATH_SERVICES = Set.of("amazonmq", "aps", "docdb", "dsql", "ec2", "memorydb", "msk",
-            "neptune", "opensearch", "rds", "timestream-influxdb");
+    static final Set<String> HOST_PATH_SERVICES = Set.of("amazonmq", "amplifygen3", "aps", "docdb", "dsql", "ec2",
+            "memorydb", "msk", "neptune", "opensearch", "rds", "timestream-influxdb");
 
     private ContainerStorageHelper() {}
 

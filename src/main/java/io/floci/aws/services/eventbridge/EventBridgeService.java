@@ -438,9 +438,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     description,
                     clock.instant()
             );
-            if (kmsKeyIdentifier != null && !kmsKeyIdentifier.isBlank()) {
-                bus.setKmsKeyIdentifier(kmsKeyIdentifier);
-            }
+            bus.setKmsKeyIdentifier(busKeyArn(kmsKeyIdentifier, arn));
             if (deadLetterConfig != null && !deadLetterConfig.isBlank()) {
                 bus.setDeadLetterConfig(deadLetterConfig);
             }
@@ -500,7 +498,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveName));
     }
 
-    /** @param keyUse asked for the key, when the request gives one, before anything of the bus changes */
+    /** The key an event bus reports for the one a request gives: its ARN or its alias's, null for an empty one. */
+    private static String busKeyArn(String kmsKeyIdentifier, String busArn) {
+        return kmsKeyIdentifier == null || kmsKeyIdentifier.isEmpty() ? null
+                : EventBridgeKeyAccess.arnOf(kmsKeyIdentifier, busArn);
+    }
+
+    /**
+     * Changes what the request gives of a bus. An empty {@code kmsKeyIdentifier} takes the bus's key off it.
+     *
+     * @param keyUse asked for the key the request gives or takes off, before anything of the bus changes
+     */
     public EventBus updateEventBus(String name,
                                    String description,
                                    String kmsKeyIdentifier,
@@ -516,7 +524,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         // Name identifies the bus; never mutated (AWS does not support rename).
         String effectiveName = name == null ? "default" : name;
         if (kmsKeyIdentifier != null) {
-            keyUse.requireNamed(describeEventBus(effectiveName, region).getArn(), kmsKeyIdentifier);
+            EventBus bus = describeEventBus(effectiveName, region);
+            keyUse.requireNamed(bus.getArn(), kmsKeyIdentifier);
+            if (kmsKeyIdentifier.isEmpty() && bus.getKmsKeyIdentifier() != null) {
+                keyUse.requireTakenOff(bus.getArn(), bus.getKmsKeyIdentifier());
+            }
         }
         synchronized (busLock(region, effectiveName)) {
             return updateEventBusLocked(effectiveName, description, kmsKeyIdentifier, deadLetterConfig, logConfig,
@@ -538,9 +550,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             bus.setDescription(description);
             dirty = true;
         }
-        if (kmsKeyIdentifier != null && !kmsKeyIdentifier.isBlank()
-                && !kmsKeyIdentifier.equals(bus.getKmsKeyIdentifier())) {
-            bus.setKmsKeyIdentifier(kmsKeyIdentifier);
+        String busKey = busKeyArn(kmsKeyIdentifier, bus.getArn());
+        if (kmsKeyIdentifier != null && !Objects.equals(busKey, bus.getKmsKeyIdentifier())) {
+            bus.setKmsKeyIdentifier(busKey);
             dirty = true;
         }
         if (deadLetterConfig != null && !deadLetterConfig.isBlank()

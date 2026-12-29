@@ -15,6 +15,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -567,13 +568,15 @@ class SqsCfnProvisionerTest {
         return held;
     }
 
-    /** SetQueueAttributes stores the policy it is given in {@code held}, whatever stub it had before. */
+    /** A write and a restore store the policy they are given in {@code held}, whatever stub they had before. */
     private void storeQueuePolicies(Map<String, String> held) {
-        doAnswer(inv -> {
+        Answer<Void> store = inv -> {
             Map<String, String> attributes = inv.getArgument(1);
             held.put(inv.getArgument(0), attributes.get("Policy"));
             return null;
-        }).when(sqs).setQueueAttributes(anyString(), anyMap(), anyString());
+        };
+        doAnswer(store).when(sqs).setQueueAttributes(anyString(), anyMap(), anyString());
+        doAnswer(store).when(sqs).restoreQueueAttributes(anyString(), anyMap(), anyString());
     }
 
     /** A context whose engine lists {@code peers}, the other policy resources of the stack, as the stack does. */
@@ -786,7 +789,7 @@ class SqsCfnProvisionerTest {
         provisioner.provision(old, queuePolicyProps(List.of(queueA, queueB), "2008-10-17"), ctx());
         provisioner.provision(moved, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctxWithPeers(old));
         doThrow(new AwsException("AccessDenied", "nope", 403))
-                .when(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2008-10-17\"}"), "us-east-1");
+                .when(sqs).restoreQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2008-10-17\"}"), "us-east-1");
 
         AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, old));
         storeQueuePolicies(held);
@@ -903,7 +906,7 @@ class SqsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(sqs, times(2)).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).restoreQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
         assertEquals(priorQueues, r.getAttributes().get("__FlociQueuePolicyQueues"));
         assertFalse(provisioner.rollbackUpdate(r));
@@ -947,7 +950,7 @@ class SqsCfnProvisionerTest {
 
         assertEquals("AWS.SimpleQueueService.NonExistentQueue", failure.getErrorCode());
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", newPolicy), "us-east-1");
-        verify(sqs, times(2)).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).restoreQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
         verify(sqs, never()).setQueueAttributes(eq(queueC), any(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
@@ -966,7 +969,7 @@ class SqsCfnProvisionerTest {
         doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
                 .when(sqs).setQueueAttributes(goneQueue, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         doThrow(new AwsException("InternalFailure", "restore refused", 500))
-                .when(sqs).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+                .when(sqs).restoreQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
                 queuePolicyProps(List.of(queueA, queueB, goneQueue), "2012-10-17"), updateCtx(r.getPhysicalId())));
@@ -975,7 +978,7 @@ class SqsCfnProvisionerTest {
         assertEquals(1, failure.getSuppressed().length);
         String rollbackFailure = r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
         assertTrue(rollbackFailure.contains("restore refused"), rollbackFailure);
-        verify(sqs, times(2)).setQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).restoreQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
         JsonNode owed = mapper.readTree(r.getAttributes().get(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR))
                 .path("policies");
         assertTrue(owed.has(queueA), owed.toString());
@@ -986,11 +989,11 @@ class SqsCfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(previous));
         assertTrue(previous.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
 
-        doNothing().when(sqs).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        doNothing().when(sqs).restoreQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
         assertTrue(provisioner.rollbackUpdate(previous));
 
         assertFalse(previous.getAttributes().containsKey(CfnRollback.SQS_QUEUE_POLICY_UPDATE_SNAPSHOT_ATTR));
-        verify(sqs, times(2)).setQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).restoreQueueAttributes(queueB, Map.of("Policy", oldPolicy), "us-east-1");
     }
 
     @Test

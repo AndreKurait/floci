@@ -519,10 +519,10 @@ class CognitoIntegrationTest {
         JsonNode policy = described.path("UserPool").path("Policies").path("PasswordPolicy");
         assertEquals(7, policy.path("MinimumLength").asInt());
         assertEquals(7, policy.path("TemporaryPasswordValidityDays").asInt());
-        assertFalse(policy.has("RequireUppercase"), "RequireUppercase must not be defaulted on");
-        assertFalse(policy.has("RequireLowercase"), "RequireLowercase must not be defaulted on");
-        assertFalse(policy.has("RequireNumbers"), "RequireNumbers must not be defaulted on");
-        assertFalse(policy.has("RequireSymbols"), "RequireSymbols must not be defaulted on");
+        assertFalse(policy.path("RequireUppercase").asBoolean(true), "RequireUppercase must not be defaulted on");
+        assertFalse(policy.path("RequireLowercase").asBoolean(true), "RequireLowercase must not be defaulted on");
+        assertFalse(policy.path("RequireNumbers").asBoolean(true), "RequireNumbers must not be defaulted on");
+        assertFalse(policy.path("RequireSymbols").asBoolean(true), "RequireSymbols must not be defaulted on");
     }
 
     @Test
@@ -1351,6 +1351,12 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, user))
+                .then()
+                .statusCode(200);
+
         cognitoAction("ForgotPassword", """
                 {
                   "ClientId": "%s",
@@ -1400,6 +1406,12 @@ class CognitoIntegrationTest {
                   ]
                 }
                 """.formatted(pool, email, email, phone))
+                .then()
+                .statusCode(200);
+
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Perm1234!", "Permanent": true}
+                """.formatted(pool, email))
                 .then()
                 .statusCode(200);
 

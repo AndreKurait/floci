@@ -3918,6 +3918,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return routeTableId;
     }
 
+    /** The number of the rule that ends every network ACL and denies what no other entry matches. */
+    private static final int LAST_NETWORK_ACL_RULE = 32767;
+
     private NetworkAclEntry naclEntry(int ruleNumber, String protocol, String action, boolean egress, String cidr) {
         NetworkAclEntry entry = new NetworkAclEntry();
         entry.setRuleNumber(ruleNumber);
@@ -3939,9 +3942,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         acl.setRegion(region);
         acl.setDefault(true);
         acl.getEntries().add(naclEntry(100, "-1", "allow", false, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", false, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", false, "0.0.0.0/0"));
         acl.getEntries().add(naclEntry(100, "-1", "allow", true, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", true, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", true, "0.0.0.0/0"));
         acl.getAssociations().addAll(associations);
         networkAcls.put(key(region, networkAclId), acl);
         return networkAclId;
@@ -3970,8 +3973,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         acl.setOwnerId(callerAccountId());
         acl.setRegion(region);
         acl.setDefault(false);
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", false, "0.0.0.0/0"));
-        acl.getEntries().add(naclEntry(32767, "-1", "deny", true, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", false, "0.0.0.0/0"));
+        acl.getEntries().add(naclEntry(LAST_NETWORK_ACL_RULE, "-1", "deny", true, "0.0.0.0/0"));
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
             networkAcls.put(key(region, networkAclId), acl);
@@ -4028,17 +4031,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                       String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
                                       Integer icmpType, Integer icmpCode, Integer from, Integer to,
                                       boolean replace) {
+        NetworkAclEntryCheck.requireWritable(ruleNumber, protocol, ruleAction, cidrBlock, ipv6CidrBlock, from, to);
         synchronized (lockFor(key(region, networkAclId))) {
-            NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
-            boolean exists = acl.getEntries().stream()
-                    .anyMatch(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            boolean exists = hasNetworkAclEntry(region, networkAclId, ruleNumber, egress);
+            if (replace && !exists) {
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
             if (!replace && exists) {
                 throw new AwsException("NetworkAclEntryAlreadyExists",
                         "The network acl entry identified by " + ruleNumber + " already exists.", 400);
             }
+            writeNetworkAclEntry(region, networkAclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to);
+        }
+    }
+
+    /**
+     * Replaces the entry with this number and direction, as ReplaceNetworkAclEntry does, but does not check the new
+     * values. The rollback of a stack puts back what the stack had with it, also an entry of an earlier version that
+     * AWS would refuse. An entry that is gone is not made again.
+     */
+    public void restoreNetworkAclEntry(String region, String networkAclId, int ruleNumber, String protocol,
+                                       String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
+                                       Integer icmpType, Integer icmpCode, Integer from, Integer to) {
+        synchronized (lockFor(key(region, networkAclId))) {
+            if (!hasNetworkAclEntry(region, networkAclId, ruleNumber, egress)) {
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
+            writeNetworkAclEntry(region, networkAclId, ruleNumber, protocol, ruleAction, egress, cidrBlock,
+                    ipv6CidrBlock, icmpType, icmpCode, from, to);
+        }
+    }
+
+    private boolean hasNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress) {
+        return getRequiredNetworkAcl(region, networkAclId).getEntries().stream()
+                .anyMatch(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+    }
+
+    private void writeNetworkAclEntry(String region, String networkAclId, int ruleNumber, String protocol,
+                                      String ruleAction, boolean egress, String cidrBlock, String ipv6CidrBlock,
+                                      Integer icmpType, Integer icmpCode, Integer from, Integer to) {
+        synchronized (lockFor(key(region, networkAclId))) {
+            NetworkAcl acl = getRequiredNetworkAcl(region, networkAclId);
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
             next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
-            NetworkAclEntry entry = naclEntry(ruleNumber, protocol, ruleAction, egress, canonicalizeIpv4Cidr(cidrBlock));
+            NetworkAclEntry entry = naclEntry(ruleNumber, protocol,
+                    ruleAction == null ? null : ruleAction.toLowerCase(Locale.ROOT), egress,
+                    canonicalizeIpv4Cidr(cidrBlock));
             entry.setIpv6CidrBlock(ipv6CidrBlock);
             // The model documents an ICMP type and code as having no effect on any other protocol,
             // so only ICMP and ICMPv6 entries keep one for DescribeNetworkAcls to return.
@@ -4067,7 +4106,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * As above; with {@code dryRun}, answers {@code DryRunOperation} once the network ACL is found and deletes
-     * nothing, as AWS looks the ACL up before it answers a dry run (measured in us-east-1).
+     * nothing, as AWS looks the ACL up before it answers a dry run (measured in us-east-1). An entry that an earlier
+     * version stored under a number AWS does not take can still be deleted, but not the rule that ends the ACL.
      */
     public void deleteNetworkAclEntry(String region, String networkAclId, int ruleNumber, boolean egress,
                                       boolean dryRun) {
@@ -4077,7 +4117,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             List<NetworkAclEntry> next = new ArrayList<>(acl.getEntries());
-            next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            boolean removed = next.removeIf(e -> e.getRuleNumber() == ruleNumber && e.isEgress() == egress);
+            if (!removed || ruleNumber == LAST_NETWORK_ACL_RULE) {
+                NetworkAclEntryCheck.requireNumber(ruleNumber);
+                throw NetworkAclEntryCheck.notFound(networkAclId, ruleNumber, egress);
+            }
             acl.setEntries(next);
             networkAcls.put(key(region, networkAclId), acl);
         }
@@ -8145,6 +8189,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setIamInstanceProfileArn(iamInstanceProfileArn);
                             if (launchProfile != null) {
                                 inst.setIamInstanceProfileId(launchProfile.getInstanceProfileId());
+                                inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
                                 inst.setIamInstanceProfileAssociationTime(inst.getLaunchTime());
                             }
                             inst.setMetadataOptions(LaunchTemplateData.MetadataOptions.merge(launchMetadataOptions, null));
@@ -12077,10 +12122,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Deterministic association id derived from the instance id so repeated describes are stable.
+     * The id of the association of {@code instance} with its profile. One that was stored without an id has one derived
+     * from the instance's, which is the same in every describe.
      */
-    public static String iamInstanceProfileAssociationId(String instanceId) {
-        return "iip-assoc-" + stableSuffix(instanceId, 17);
+    public static String iamInstanceProfileAssociationId(Instance instance) {
+        String own = instance.getIamInstanceProfileAssociationId();
+        return own != null ? own : "iip-assoc-" + stableSuffix(instance.getInstanceId(), 17);
+    }
+
+    private static String newIamInstanceProfileAssociationId() {
+        return "iip-assoc-" + randomHex(17);
     }
 
     private static String stableSuffix(String seed, int length) {
@@ -12117,12 +12168,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
+        inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
         inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
     }
 
-    /** ReplaceIamInstanceProfileAssociation: swaps the profile behind an existing association. */
+    /**
+     * ReplaceIamInstanceProfileAssociation: gives the instance another profile through an association with an id of its
+     * own, and the one it had is gone with its id, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_replace_iam_instance_profile_association_dead_id_rejected.py">
+     * recorded</a>.
+     */
     public IamInstanceProfileAssociation replaceIamInstanceProfileAssociation(String region, String associationId,
                                                                               String profileArn) {
         return operationAdmission.call(() -> replaceIamInstanceProfileAssociationAdmitted(region, associationId, profileArn));
@@ -12135,6 +12192,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         InstanceProfile profile = resolveIamInstanceProfile(null, profileArn);
         inst.setIamInstanceProfileArn(profileArn);
         inst.setIamInstanceProfileId(profile.getInstanceProfileId());
+        inst.setIamInstanceProfileAssociationId(newIamInstanceProfileAssociationId());
         inst.setIamInstanceProfileAssociationTime(clock.instant());
         storeInstance(region, inst);
         return association(inst, profileArn, "associating");
@@ -12153,6 +12211,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Instant associatedAt = inst.getIamInstanceProfileAssociationTime();
         inst.setIamInstanceProfileArn(null);
         inst.setIamInstanceProfileId(null);
+        inst.setIamInstanceProfileAssociationId(null);
         inst.setIamInstanceProfileAssociationTime(null);
         storeInstance(region, inst);
         return new IamInstanceProfileAssociation(associationId, inst.getInstanceId(), detached,
@@ -12302,11 +12361,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** Whether {@code inst}, of {@code region}, holds a profile through the association {@code associationId}. */
     private static boolean associatedBy(Instance inst, String region, String associationId) {
         return region.equals(inst.getRegion()) && inst.getIamInstanceProfileArn() != null
-                && associationId.equals(iamInstanceProfileAssociationId(inst.getInstanceId()));
+                && associationId.equals(iamInstanceProfileAssociationId(inst));
     }
 
     private IamInstanceProfileAssociation association(Instance inst, String profileArn, String state) {
-        return new IamInstanceProfileAssociation(iamInstanceProfileAssociationId(inst.getInstanceId()),
+        return new IamInstanceProfileAssociation(iamInstanceProfileAssociationId(inst),
                 inst.getInstanceId(), profileArn, inst.getIamInstanceProfileId(), state,
                 inst.getIamInstanceProfileAssociationTime());
     }
@@ -13086,6 +13145,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setEnaSupport(source.isEnaSupport());
         copy.setIamInstanceProfileArn(source.getIamInstanceProfileArn());
         copy.setIamInstanceProfileId(source.getIamInstanceProfileId());
+        copy.setIamInstanceProfileAssociationId(source.getIamInstanceProfileAssociationId());
         copy.setIamInstanceProfileAssociationTime(source.getIamInstanceProfileAssociationTime());
         copy.setStateReasonCode(source.getStateReasonCode());
         copy.setStateReasonMessage(source.getStateReasonMessage());
@@ -14092,17 +14152,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vpc;
     }
 
-    /** The caller's default VPC in {@code region}: the one it holds, else a new one ({@link #putDefaultVpc}). */
+    /**
+     * Makes the caller's default VPC in {@code region} again ({@link #putDefaultVpc}), which is refused while there is
+     * one, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_create_default_vpc_contract.py">
+     * AWS does</a>.
+     */
     public Vpc createDefaultVpc(String region) {
         ensureDefaultResources(region);
         DefaultVpcIds ids = DefaultVpcIds.random();
         Vpc vpc;
         // One step, so that two calls in flight together make one VPC, and none of its parts is deleted meanwhile.
         synchronized (attachmentTopologyLock(region)) {
-            Optional<Vpc> held = vpcs.scan(k -> k.startsWith(region + "::")).stream()
-                    .filter(Vpc::isDefault).findFirst();
-            if (held.isPresent()) {
-                return held.get();
+            if (vpcs.scan(k -> k.startsWith(region + "::")).stream().anyMatch(Vpc::isDefault)) {
+                throw new AwsException("DefaultVpcAlreadyExists",
+                        "A Default VPC already exists for this account in this region.", 400);
             }
             vpc = putDefaultVpc(region, callerAccountId(), ids);
         }
@@ -16776,19 +16840,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId) {
-        return createSecurityGroup(region, groupName, description, vpcId, null);
+        return createSecurityGroup(region, groupName, description, vpcId, null, false);
+    }
+
+    /** As above, under a name a stack made up; {@code egressDescription} as below, or null for the default egress. */
+    public SecurityGroup createSecurityGroupUnderGeneratedName(String region, String groupName, String description,
+                                                               String vpcId, String egressDescription) {
+        return createSecurityGroup(region, groupName, description, vpcId,
+                egressDescription == null ? null : ipv4AllowAllEgress(egressDescription), true);
     }
 
     /** Creates the IPv4-only egress that a CloudFormation template explicitly declared. */
     public SecurityGroup createSecurityGroupWithIpv4AllowAllEgress(String region, String groupName,
             String description, String vpcId, String egressDescription) {
-        IpPermission initialEgress = defaultEgress(null);
-        initialEgress.getIpRanges().getFirst().setDescription(egressDescription);
-        return createSecurityGroup(region, groupName, description, vpcId, initialEgress);
+        return createSecurityGroup(region, groupName, description, vpcId, ipv4AllowAllEgress(egressDescription), false);
+    }
+
+    private static IpPermission ipv4AllowAllEgress(String description) {
+        IpPermission egress = defaultEgress(null);
+        egress.getIpRanges().getFirst().setDescription(description);
+        return egress;
     }
 
     private SecurityGroup createSecurityGroup(String region, String groupName, String description, String vpcId,
-                                              IpPermission initialEgress) {
+                                              IpPermission initialEgress, boolean generatedName) {
+        SecurityGroupNameCheck.require(groupName, description, generatedName);
         Vpc groupVpc = requireSecurityGroupVpc(region, vpcId);
         vpcId = groupVpc.getVpcId();
         String sgId = newResourceId("sg-", 17, region, securityGroups);
@@ -16805,11 +16881,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             sg.getIpPermissionsEgress().add(egressAll);
             boolean exists = securityGroups.scan(k -> true).stream()
                     .anyMatch(existing -> existing.getRegion().equals(region)
-                            && Objects.equals(existing.getGroupName(), groupName)
+                            && groupName.equalsIgnoreCase(existing.getGroupName())
                             && sg.getVpcId().equals(existing.getVpcId()));
             if (exists) {
-                throw new AwsException("InvalidGroup.Duplicate",
-                        "The security group '" + groupName + "' already exists", 400);
+                throw new AwsException("InvalidGroup.Duplicate", "The security group '" + groupName
+                        + "' already exists for VPC '" + sg.getVpcId() + "'", 400);
             }
             List<SecurityGroupRule> defaultRules = rulesForPermission(sgId, egressAll, true);
             try {
@@ -28593,13 +28669,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return addr;
     }
 
+    /** Takes the address of an association off what it is on; one that is not there is gone already. */
     public void disassociateAddress(String region, String associationId) {
-        disassociateAddress(region, associationId, false);
+        disassociateAddress(region, associationId, true, null);
     }
 
-    /** As above; with {@code dryRun} the checks are made and the address stays associated. */
+    /**
+     * DisassociateAddress: as above, but an association that is not there is refused, as
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_op_contract_disassociate_address.py">
+     * recorded</a>. With {@code dryRun} the other checks are made and the address stays associated.
+     */
     public void disassociateAddress(String region, String associationId, boolean dryRun) {
-        disassociateAddress(region, associationId, true, null, dryRun);
+        if (!disassociateAddress(region, associationId, true, null, dryRun)) {
+            throw new AwsException("InvalidAssociationID.NotFound",
+                    "The association ID '" + associationId + "' does not exist", 400);
+        }
     }
 
     private void disassociateAddress(String region, String associationId, boolean replacePublicAddress,
@@ -28607,8 +28691,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         disassociateAddress(region, associationId, replacePublicAddress, reservedPublicAddress, false);
     }
 
-    private void disassociateAddress(String region, String associationId, boolean replacePublicAddress,
-                                    String reservedPublicAddress, boolean dryRun) {
+    /** Whether the association was there. */
+    private boolean disassociateAddress(String region, String associationId, boolean replacePublicAddress,
+                                        String reservedPublicAddress, boolean dryRun) {
         ensureDefaultResources(region);
         // Under the lock NAT create and delete take, so the gateway check and the clear see the
         // same association.
@@ -28660,13 +28745,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     if (onPrimary && replacePublicAddress) {
                         releaseElasticAddress(region, holder, replacement);
                     }
-                    return;
+                    return true;
                 }
             }
-            // An association that is not there is no error, as for the real call.
+            // A dry run of the address calls is answered for an unknown resource too.
             if (dryRun) {
                 throw dryRunOperation();
             }
+            return false;
         }
     }
 
@@ -31920,6 +32006,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     && privateLinkServices.get().owns(region, id);
             default -> !heldResources(region, type, List.of(id)).isEmpty();
         };
+    }
+
+    // What a request with a client token made, as it is now, for Ec2CreationTokens: empty once it is gone.
+
+    Optional<NetworkAcl> networkAclById(String region, String id) {
+        return networkAcls.get(key(region, id));
+    }
+
+    Optional<RouteTable> routeTableById(String region, String id) {
+        return routeTables.get(key(region, id));
+    }
+
+    Optional<ManagedPrefixList> managedPrefixListById(String region, String id) {
+        return managedPrefixLists.get(key(region, id));
+    }
+
+    Optional<NetworkInterface> networkInterfaceById(String region, String id) {
+        return networkInterfaces.get(key(region, id));
+    }
+
+    Optional<LaunchTemplate> launchTemplateById(String region, String id) {
+        return launchTemplates.get(key(region, id));
+    }
+
+    /** The version {@code number} of the template, as the request that added it was answered. */
+    Optional<LaunchTemplate> launchTemplateVersionById(String region, String id, String number) {
+        return launchTemplateById(region, id).flatMap(template -> {
+            synchronized (template) {
+                return template.getVersions().containsKey(number)
+                        ? Optional.of(copyForVersion(template, number)) : Optional.empty();
+            }
+        });
+    }
+
+    Optional<Image> registeredImageById(String region, String id) {
+        return registeredImages.get(key(region, id)).filter(image -> !DEREGISTERED_STATE.equals(image.getState()));
+    }
+
+    Optional<SpotInstanceRequest> spotInstanceRequestById(String region, String id) {
+        return spotInstanceRequests.get(key(region, id));
+    }
+
+    Optional<Host> hostById(String region, String id) {
+        return hosts.get(key(region, id)).filter(host -> !"released".equals(host.getState()));
     }
 
     /**

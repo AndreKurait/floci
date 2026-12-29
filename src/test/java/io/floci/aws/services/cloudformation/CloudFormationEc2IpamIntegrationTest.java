@@ -99,8 +99,7 @@ class CloudFormationEc2IpamIntegrationTest extends CloudFormationEnforcementFixt
     void whatIsInUseOutsideTheStackStays() {
         deploy("CreateStack", root, simple("\"ProvisionedCidrs\": [{\"Cidr\": \"10.0.0.0/16\"}]"), "CREATE_COMPLETE");
         String pool = pool(null).getIpamPoolId();
-        String allocation = inAccount(() -> ipams.allocateIpamPoolCidr(REGION, pool, 24, null, null))
-                .getIpamPoolAllocationId();
+        IpamPoolAllocation allocation = inAccount(() -> ipams.allocateIpamPoolCidr(REGION, pool, 24, null, null));
 
         cfn("DeleteStack", root).when().post("/").then().statusCode(200);
         assertEquals("DELETE_FAILED", terminal());
@@ -108,14 +107,17 @@ class CloudFormationEc2IpamIntegrationTest extends CloudFormationEnforcementFixt
         assertEquals(List.of("10.0.0.0/16"), cidrs(pool));
         assertEquals(1, inAccount(() -> ipams.describeIpams(REGION, List.of())).size());
 
-        inAccount(() -> ipams.releaseIpamPoolAllocation(REGION, pool, allocation, null));
+        inAccount(() -> {
+            ipams.releaseIpamPoolAllocation(REGION, pool, allocation.getIpamPoolAllocationId(), allocation.getCidr());
+            return null;
+        });
         String within = inAccount(() -> ipams.createIpamPool(REGION, pool(null).getIpamScopeId(), REGION, pool, "ipv4",
                 "made outside the stack", account)).getIpamPoolId();
         cfn("DeleteStack", root).when().post("/").then().statusCode(200);
         assertEquals("DELETE_FAILED", terminal());
         assertEquals(List.of("10.0.0.0/16"), cidrs(pool));
 
-        inAccount(() -> ipams.deleteIpamPool(REGION, within));
+        inAccount(() -> ipams.deleteIpamPool(REGION, within, true));
         deleteStack(root);
         assertEquals(List.of(), inAccount(() -> ipams.describeIpams(REGION, List.of())));
     }

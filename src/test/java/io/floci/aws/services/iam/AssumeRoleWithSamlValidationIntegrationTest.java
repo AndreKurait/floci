@@ -75,6 +75,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -469,6 +470,32 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 + " subject=saml-subject action=sts:TagSession role=" + role), logged);
     }
 
+    /**
+     * What the request names is read before the assertion: the role's ARN, then the provider's, then whether there is
+     * such a provider. The last is the answer of the service that reads assertions, passed on with its error code and
+     * request ID.
+     */
+    @Test
+    void theArnsAndTheProviderAreReadBeforeTheAssertion() {
+        String role = createRole(true);
+        String absent = "arn:aws:iam::000000000000:saml-provider/absent-" + UUID.randomUUID();
+        assume("arn:aws:iam::000000000000:user/someone", "not-an-assertion", "arn:aws:iam::000000000000:user/other")
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("Request ARN is invalid"));
+        assume("arn:aws:iam::000000000000:role/not a role", "not-an-assertion", absent).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("Role ARN is invalid"));
+        assume(role, "not-an-assertion", "arn:aws:iam::000000000000:user/other").statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("Principal ARN is invalid"));
+        assume(role, "not-an-assertion", absent).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidIdentityToken"))
+                .body("ErrorResponse.Error.Message", matchesPattern("Specified provider doesn't exist \\(Service:"
+                        + " AWSOpenIdDiscoveryService; Status Code: 400; Error Code: AuthSamlManifestNotFoundException;"
+                        + " Request ID: [0-9a-f-]{36}; Proxy: null\\)"));
+    }
+
     @Test
     void unregisteredProviderIsRejected() {
         String role = "arn:aws:iam::" + ACCOUNT + ":role/unknown-provider-role";
@@ -769,7 +796,8 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     void sourceIdentityMalformedValueIsRejected() {
         try (DurationFixture fixture = new DurationFixture(3600)) {
             fixture.sourceTrust(true, null);
-            for (String source : List.of("", "a", "employee name", "aws:employee", "a".repeat(65))) {
+            assertEquals("a".repeat(256), fixture.assumeSource("a".repeat(256), true).sourceIdentity());
+            for (String source : List.of("", "a", "employee name", "aws:employee", "a".repeat(257))) {
                 StsException denied = assertThrows(StsException.class, () -> fixture.assumeSource(source, true));
                 assertEquals("InvalidIdentityToken", denied.awsErrorDetails().errorCode());
             }
@@ -1071,8 +1099,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         assume(assumeOnly, assertionCarryingAttributes(assumeOnly, Map.of(SOURCE_IDENTITY_ATTRIBUTE,
                 List.of("Diego"))), PROVIDER).statusCode(403)
                 .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
-                .body("ErrorResponse.Error.Message", equalTo("Not authorized to perform sts:SetSourceIdentity on "
-                        + "resource: " + assumeOnly));
+                .body("ErrorResponse.Error.Message", equalTo("Not authorized to perform sts:SetSourceIdentity"));
         assume(assumeOnly, assertionCarryingAttributes(assumeOnly, Map.of()), PROVIDER).statusCode(200);
     }
 

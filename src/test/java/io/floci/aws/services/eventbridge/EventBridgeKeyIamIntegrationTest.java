@@ -11,6 +11,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -195,6 +196,25 @@ class EventBridgeKeyIamIntegrationTest {
         allow(statement("Allow", needed(request), key));
         request.send(caller, name, key);
         assertEquals(key, request.keyOf(root, name));
+    }
+
+    // Catches: a key taken off an event bus by whoever may not use it.
+    @Test
+    void takingTheKeyOffAnEventBusNeedsThePermissionsOnIt() {
+        EventBridgeKeyRequest update = EventBridgeKeyRequest.UPDATE_EVENT_BUS;
+        EventBridgeKeyRequest.CREATE_EVENT_BUS.send(root, name, key);
+        for (String missing : needed(update)) {
+            allow(statement("Allow", without(needed(update), missing), key));
+            EventBridgeException refused = refusal(update, "");
+            assertEquals("AccessDeniedException", refused.awsErrorDetails().errorCode());
+            assertTrue(refused.awsErrorDetails().errorMessage().contains(refused(missing, key)), refused.getMessage());
+            assertEquals(key, update.keyOf(root, name));
+        }
+        allow(statement("Allow", needed(update), key));
+        update.send(caller, name, "");
+        assertNull(update.keyOf(root, name));
+        allow();
+        update.send(caller, name, "");
     }
 
     // Catches: a key that isn't there, can't encrypt, is disabled or is another Region's taken for a caller allowed

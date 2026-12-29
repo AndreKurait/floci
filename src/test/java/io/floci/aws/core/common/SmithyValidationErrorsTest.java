@@ -165,4 +165,26 @@ class SmithyValidationErrorsTest {
         assertEquals("Value at 'filter' failed to satisfy constraint: Map value must satisfy constraint: []",
                 SmithyValidationErrors.Violations.WITHOUT_VALUES.mapValues("filter", null, List.of()));
     }
+
+    @Test
+    void listValuesNameTheRulesOfTheListsValues() {
+        List<String> rules = List.of("Member must have length less than or equal to 3");
+        assertEquals("Value '[long, a]' at 'names' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must have length less than or equal to 3]",
+                SmithyValidationErrors.Violations.QUOTED_WHOLE.listValues("names", "[long, a]", rules));
+        assertEquals("Value at 'names' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must have length less than or equal to 3, Member must not be null]",
+                SmithyValidationErrors.Violations.WITHOUT_VALUES_WHOLE.listValues("names", "[long, a]", rules));
+        assertEquals("Value '[long, a]' at 'names' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must have length less than or equal to 3, Member must not be null]",
+                SmithyValidationErrors.Violations.QUOTED_WHOLE_NOT_NULL.listValues("names", "[long, a]", rules));
+    }
+
+    @Test
+    void withoutTheValueKeepsTheRestOfAForm() {
+        assertEquals("Value at 'names' failed to satisfy constraint: Member must satisfy constraint: "
+                        + "[Member must not be null]",
+                SmithyValidationErrors.Violations.QUOTED_WHOLE_NOT_NULL.withoutValue()
+                        .listValues("names", "[a]", List.of()));
+    }
 }

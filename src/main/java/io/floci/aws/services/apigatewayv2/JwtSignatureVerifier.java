@@ -70,11 +70,14 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
     private static final Duration CACHE_TTL = Duration.ofMinutes(10);
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(10);
+    private static final String WELL_KNOWN = "/.well-known/";
 
     private final ObjectMapper objectMapper;
     private final CloseableHttpClient httpClient;
     private final boolean allowPrivateNetworkTargets;
     private final Map<String, CachedJwks> jwksCache = new ConcurrentHashMap<>();
+    /** The {@code issuer} of each discovery document read, by what named the document. */
+    private final Map<String, String> discoveredIssuers = new ConcurrentHashMap<>();
 
     @Inject
     public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config) {
@@ -200,6 +203,18 @@ public class JwtSignatureVerifier implements AutoCloseable {
         verify(token, issuer, true);
     }
 
+    /**
+     * As {@link #verifyAllowingNoKid}, with the keys of the document at {@code discoveryUrl}, an OpenID Connect
+     * discovery document or OAuth 2.0 authorization server metadata, for a caller configured with the document's URL
+     * rather than with an issuer.
+     *
+     * @return the issuer the document names, which the token's {@code iss} has to be; empty when it names none
+     */
+    public Optional<String> verifyByDiscoveryUrl(String token, String discoveryUrl) throws JwtVerificationException {
+        verify(token, discoveryUrl, true);
+        return Optional.ofNullable(discoveredIssuers.get(discoveryUrl));
+    }
+
     private void verify(String token, String issuer, boolean soleKeyWithoutKid) throws JwtVerificationException {
         if (issuer == null || issuer.isBlank()) {
             throw new JwtVerificationException("JWT authorizer has no configured issuer");
@@ -304,12 +319,19 @@ public class JwtSignatureVerifier implements AutoCloseable {
     }
 
     String fetchJwksUri(String issuer) throws JwtVerificationException {
-        String discoveryUrl = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
+        String discoveryUrl = issuer.contains(WELL_KNOWN) ? issuer
+                : issuer.replaceAll("/+$", "") + WELL_KNOWN + "openid-configuration";
         JsonNode discovery = httpGetJson(discoveryUrl, "OIDC discovery document");
         String jwksUri = JsonNodes.asText(discovery.path("jwks_uri"), null);
         if (jwksUri == null || jwksUri.isBlank()) {
             throw new JwtVerificationException(
                     "OIDC discovery document at " + discoveryUrl + " has no jwks_uri");
+        }
+        String named = JsonNodes.asText(discovery.path("issuer"), "");
+        if (named.isBlank()) {
+            discoveredIssuers.remove(issuer);
+        } else {
+            discoveredIssuers.put(issuer, named);
         }
         return jwksUri;
     }

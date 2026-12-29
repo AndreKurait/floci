@@ -63,6 +63,13 @@ public class EventBridgeKeyAccess {
          */
         void require(String holderArn, String key);
 
+        /**
+         * Refuses taking {@code key} off the event bus that has it.
+         *
+         * @throws AwsException {@code AccessDeniedException}, or {@code ValidationException}
+         */
+        default void requireTakenOff(String busArn, String key) { }
+
         /** As {@link #require}, where {@code key} may name none. */
         default void requireNamed(String holderArn, String key) {
             if (key != null && !key.isBlank()) {
@@ -71,10 +78,26 @@ public class EventBridgeKeyAccess {
         }
     }
 
-    /** The use {@code CreateEventBus} or {@code UpdateEventBus}, the {@code operation}, makes of a key for a bus. */
+    /**
+     * The use {@code CreateEventBus} or {@code UpdateEventBus}, the {@code operation}, makes of a key for a bus.
+     * Taking a bus's key off it is an update of "an event bus encrypted using a customer managed key" too, which the
+     * guide has the same permissions for; with enforcement off nothing is asked, whatever became of the key.
+     */
     public KeyUse ofEventBus(Caller caller, String operation) {
-        return (busArn, key) -> requireOwn(operation, busArn, requireCallers(operation, caller, busArn, key, true),
-                EventBridgeKeyAccess::busKeyDenied);
+        return new KeyUse() {
+            @Override
+            public void require(String busArn, String key) {
+                requireOwn(operation, busArn, requireCallers(operation, caller, busArn, key, true),
+                        EventBridgeKeyAccess::busKeyDenied);
+            }
+
+            @Override
+            public void requireTakenOff(String busArn, String key) {
+                if (forwarded.enforces()) {
+                    requireCallers(operation, caller, busArn, key, true);
+                }
+            }
+        };
     }
 
     /**
@@ -150,10 +173,16 @@ public class EventBridgeKeyAccess {
                 .startsWith(KmsResourceType.ALIAS.prefix());
     }
 
-    /** The ARN of an alias given by its name, as AWS names it; what else was given stays as it is. */
-    private static String arnOf(String key, String holderArn) {
+    /**
+     * The ARN of a key given by its ID or of an alias given by its name, in the account and Region of what it is given
+     * to: what EventBridge names in a refusal and reports of an event bus. An ARN stays as it is.
+     */
+    static String arnOf(String key, String holderArn) {
+        if (AwsArnUtils.isArn(key)) {
+            return key;
+        }
         AwsArnUtils.Arn holder = AwsArnUtils.parse(holderArn);
-        return AwsArnUtils.isArn(key) || !isAlias(key) ? key
-                : AwsArnUtils.Arn.of("kms", holder.region(), holder.accountId(), key).toString();
+        return AwsArnUtils.Arn.of("kms", holder.region(), holder.accountId(),
+                isAlias(key) ? key : KmsResourceType.KEY.resource(key)).toString();
     }
 }

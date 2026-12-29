@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 
 /**
@@ -200,18 +201,23 @@ public class GlueCatalogService {
      */
     public Optional<FederatedBucket> federatedTableBucket(String catalogId, String region) {
         return federated(catalogId, region).map(found -> new FederatedBucket(found.bucket().getArn(),
-                found.bucket().getName(), found.catalogId()));
+                found.bucket().getName(), found.catalogId(), found.vendsCredentials()));
     }
 
-    /** A table bucket a federated catalog names, and the catalog's qualified id. */
-    public record FederatedBucket(String bucketArn, String bucketName, String catalogId) {
+    /**
+     * A table bucket a federated catalog names, the catalog's qualified id, and whether the catalog is under Lake
+     * Formation's access control with credentials vended ({@link GlueCatalogService#vendsCredentials}).
+     */
+    public record FederatedBucket(String bucketArn, String bucketName, String catalogId, boolean vendsCredentials) {
     }
 
-    public GlueService.Page<Database> getDatabases(String catalogId, Integer maxResults, String nextToken,
-                                                   String region) {
+    /** A page of the catalog's databases, of those {@code shown} takes, given each one's name and null. */
+    public GlueService.Page<Database> getDatabases(String catalogId, BiPredicate<String, String> shown,
+                                                   Integer maxResults, String nextToken, String region) {
         Optional<Federated> federated = federated(catalogId, region);
         List<Database> databases = new ArrayList<>();
         federated.ifPresent(found -> s3Tables.listNamespaces(found.bucket().getArn(), null, region).stream()
+                .filter(namespace -> shown.test(namespace.getName(), null))
                 .sorted(Comparator.comparing(Namespace::getName))
                 .forEach(namespace -> databases.add(database(found.catalogId(), namespace))));
         PaginatedResult<Database> page = Pagination.paginate(databases, Database::getName, maxResults, nextToken,
@@ -224,12 +230,14 @@ public class GlueCatalogService {
         return database(federated.catalogId(), requireNamespace(federated, name, region));
     }
 
-    public GlueService.Page<Table> getTables(String catalogId, String databaseName, Integer maxResults,
-                                             String nextToken, String region) {
+    /** A page of the database's tables, of those {@code shown} takes, given the database's and each one's name. */
+    public GlueService.Page<Table> getTables(String catalogId, String databaseName, BiPredicate<String, String> shown,
+                                             Integer maxResults, String nextToken, String region) {
         Federated federated = requireFederated(catalogId, databaseName, region);
         requireNamespace(federated, databaseName, region);
         List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), databaseName, null, region)
-                .stream().sorted(Comparator.comparing(S3Table::getName)).toList();
+                .stream().filter(table -> shown.test(databaseName, table.getName()))
+                .sorted(Comparator.comparing(S3Table::getName)).toList();
         // Paged before any metadata file is read, so a page reads only its own tables'.
         PaginatedResult<S3Table> page = Pagination.paginate(s3TableList, S3Table::getName, maxResults, nextToken,
                 DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, "InvalidInputException", "NextToken");
@@ -237,13 +245,15 @@ public class GlueCatalogService {
                 .map(table -> table(federated.catalogId(), databaseName, table)).toList(), page.nextToken());
     }
 
-    public GlueService.Page<Table> searchTables(String catalogId, String searchText,
+    /** A page of the tables a search finds in the catalog, of those {@code shown} takes, as {@link #getTables}. */
+    public GlueService.Page<Table> searchTables(String catalogId, BiPredicate<String, String> shown, String searchText,
                                                 List<GlueService.SearchFilter> filters,
                                                 List<GlueService.SearchSort> sortCriteria,
                                                 Integer maxResults, String nextToken, String region) {
         Federated federated = federated(catalogId, region)
                 .orElseThrow(() -> GlueErrors.invalidInput("Catalog not found or unsupported: " + catalogId));
-        List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), null, null, region);
+        List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), null, null, region).stream()
+                .filter(table -> shown.test(table.getNamespace(), table.getName())).toList();
         if ((searchText == null || searchText.isBlank()) && (filters == null || filters.isEmpty())
                 && (sortCriteria == null || sortCriteria.isEmpty())) {
             List<S3Table> sorted = s3TableList.stream()
@@ -364,7 +374,7 @@ public class GlueCatalogService {
     }
 
     /** A table bucket a federated catalog id names, and the catalog's id as catalogs answer it. */
-    private record Federated(TableBucket bucket, String catalogId) {
+    private record Federated(TableBucket bucket, String catalogId, boolean vendsCredentials) {
     }
 
     /** The table bucket a federated catalog id names; empty for the default catalog or any other catalog. */
@@ -373,8 +383,23 @@ public class GlueCatalogService {
         if (path.isDefault() || path.child() == null) {
             return Optional.empty();
         }
-        return catalogStore.get(path.name()).flatMap(parent -> bucket(parent, path.child(), region))
-                .map(bucket -> new Federated(bucket, qualified(path.name() + "/" + path.child())));
+        return catalogStore.get(path.name()).flatMap(parent -> bucket(parent, path.child(), region)
+                .map(bucket -> new Federated(bucket, qualified(path.name() + "/" + path.child()),
+                        vendsCredentials(parent))));
+    }
+
+    /**
+     * Whether {@code catalog} is set up for Lake Formation's access control with credentials vended, as its developer
+     * guide sets it up: no default permissions, which "ensures that databases and tables in the catalog are managed
+     * using Lake Formation grants instead of IAM-based default permissions"
+     * (<a href="https://docs.aws.amazon.com/lake-formation/latest/dg/change-access-iam-to-lf.html">guide</a>), and
+     * {@code AllowFullTableExternalDataAccess}, which "allows third-party engines to access data in Amazon S3 locations
+     * that are registered with Lake Formation". One that leaves any of them out is not.
+     */
+    private static boolean vendsCredentials(GlueCatalog catalog) {
+        return "True".equals(catalog.getAllowFullTableExternalDataAccess())
+                && Optional.ofNullable(catalog.getCreateDatabaseDefaultPermissions()).filter(List::isEmpty).isPresent()
+                && Optional.ofNullable(catalog.getCreateTableDefaultPermissions()).filter(List::isEmpty).isPresent();
     }
 
     private Federated requireFederated(String catalogId, String databaseName, String region) {

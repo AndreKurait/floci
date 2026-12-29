@@ -225,8 +225,20 @@ runs as the account and in the Region its ARN names, and is left to it; one invo
 SigV4 is refused, as is an unsigned invocation. A runtime's authorizer is the one of the version the
 invocation's `qualifier` endpoint serves, the newest for `DEFAULT`. A harness's is its current version's,
 served through `DEFAULT`, the only harness endpoint Floci serves, so a bearer token naming another
-`qualifier` is refused. The token is not validated against the
-authorizer's discovery URL (see [IAM](iam.md#unsigned-requests)).
+`qualifier` is refused.
+
+With IAM enforcement on, the authorizer checks the token as [AWS's
+guide](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html) has it: its signature
+against the keys of the discovery document, its `iss` against the issuer the document names, `exp` and `nbf`, and each
+of `allowedClients` (`client_id`), `allowedAudience` (`aud`), `allowedScopes` (`scope`, one of them) and `customClaims`
+that is set, an empty list allowing none. A token that fails one answers `403 AccessDeniedException`. AWS's page gives
+no text for it, so Floci's is its own. A Floci user pool is recognized by the discovery URL Floci serves and by
+`https://cognito-idp.<region>.amazonaws.com/<user pool ID>/.well-known/openid-configuration`, and its tokens are
+verified with the pool's own key. Other issuers are fetched under the [JWT issuer network
+policy](api-gateway.md#jwt-issuer-network-policy), and only RS256 tokens are verified. A target with an
+`allowedWorkloadConfiguration` takes requests that come through a gateway alone, and Floci's gateways send none, so it
+refuses every bearer token. With enforcement off, a request to either kind of target is served whatever credentials it
+carries, or none.
 
 ## Configuration
 

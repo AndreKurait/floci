@@ -5,6 +5,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IpamCleanup;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -61,7 +62,7 @@ class CloudFormationElbV2LoadBalancerSettingsIntegrationTest {
         ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
         Ipam ipam = ec2.createIpam(request -> request.operatingRegions(region -> region.regionName("us-east-1")))
                 .ipam();
-        cleanup.register(() -> ec2.deleteIpam(request -> request.ipamId(ipam.ipamId()).cascade(true)));
+        cleanup.register(() -> IpamCleanup.delete(ec2, ipam));
         first = pool(ipam);
         second = pool(ipam);
         cleanup.register(() -> CfnStackWaits.deleteStack(cfn, stack));

@@ -35,6 +35,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -252,6 +253,26 @@ class Ec2NetworkAclCfnProvisionerTest {
         provisioner.provision(resource("AWS::EC2::NetworkAclEntry", "Added"), props, ctx());
         verify(ec2, times(2)).createNetworkAclEntry("us-east-1", "acl-abc", 150, "-1", null, false,
                 null, null, null, null, null, null, false);
+    }
+
+    // Catches: a stack that an earlier version gave an entry EC2 refuses now, whose update failed, ended in
+    // UPDATE_ROLLBACK_FAILED with the entry of the update that failed.
+    @Test
+    void aRollbackPutsAnEntryBackThatIsRefusedToday() {
+        ObjectNode props = mapper.createObjectNode().put("NetworkAclId", "acl-abc").put("RuleNumber", 150)
+                .put("Protocol", "tcp").put("RuleAction", "deny").put("CidrBlock", "10.0.0.0/8");
+        ProvisionContext update = updateCtx("acl-abc|150|ingress");
+        ProvisionContext rollback = new ProvisionContext(update.engine(), update.region(), update.accountId(),
+                update.stackName(), update.priorPhysicalId(), update.progress(), update.priorProperties(),
+                update.changes(), update.delegatedRoleBoundaryArn(), update.priorEngine(), update.updatePolicy(),
+                update.priorUpdatePolicy(), new CfnPassedRoles(null, true), update.handlerWork(),
+                update.updateReplacePolicy(), update.refusesReplacement());
+
+        provisioner.provision(resource("AWS::EC2::NetworkAclEntry", "Entry"), props, rollback);
+
+        verify(ec2).restoreNetworkAclEntry("us-east-1", "acl-abc", 150, "tcp", "deny", false, "10.0.0.0/8", null,
+                null, null, null, null);
+        verifyNoMoreInteractions(ec2);
     }
 
     @Test

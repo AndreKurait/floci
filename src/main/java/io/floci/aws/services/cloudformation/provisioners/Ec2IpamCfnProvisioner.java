@@ -36,8 +36,7 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String CHANGED_CIDRS = "changedCidrs";
     private static final String PROVISION = "ec2:ProvisionIpamPoolCidr";
     private static final String DEPROVISION = "ec2:DeprovisionIpamPoolCidr";
-    private static final String[] NOT_FOUND = {"InvalidIpamId.NotFound", "InvalidIpamPoolId.NotFound",
-            "InvalidIpamPoolAllocationId.NotFound"};
+    private static final String[] NOT_FOUND = {"InvalidIpamId.NotFound", "InvalidIpamPoolId.NotFound"};
 
     private final Ec2IpamService ipams;
     private final Ec2Service ec2;
@@ -263,7 +262,10 @@ public class Ec2IpamCfnProvisioner extends InPlaceCfnLifecycle {
                 case POOL_CIDR -> ipams.getIpamPoolCidrs(region, id).stream()
                         .filter(cidr -> parts[1].equals(cidr.getIpamPoolCidrId())).findFirst()
                         .ifPresent(cidr -> ipams.deprovisionIpamPoolCidr(region, id, cidr.getCidr()));
-                default -> ipams.releaseIpamPoolAllocation(region, id, parts[1], parts[2]);
+                default -> ipams.getIpamPoolAllocations(region, id).stream()
+                        .filter(allocation -> parts[1].equals(allocation.getIpamPoolAllocationId())).findFirst()
+                        .ifPresent(allocation ->
+                                ipams.releaseIpamPoolAllocation(region, id, parts[1], allocation.getCidr()));
             }
         }, NOT_FOUND);
     }

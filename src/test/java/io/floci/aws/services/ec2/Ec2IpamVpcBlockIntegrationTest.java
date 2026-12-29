@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IpamCleanup;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,6 +19,7 @@ import software.amazon.awssdk.services.ec2.model.IpamPoolAllocation;
 import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.Vpc;
 import software.amazon.awssdk.services.ec2.model.VpcIpv6CidrBlockAssociation;
+import software.amazon.awssdk.services.ec2.model.VpcState;
 import software.amazon.awssdk.services.ram.RamClient;
 
 import java.net.URI;
@@ -49,7 +51,7 @@ class Ec2IpamVpcBlockIntegrationTest {
     void anIpam() {
         ec2 = client(OWNER, Region.US_EAST_1);
         ipam = ec2.createIpam(request -> request.operatingRegions(region -> region.regionName("us-east-1"))).ipam();
-        cleanup.register(() -> ec2.deleteIpam(request -> request.ipamId(ipam.ipamId()).cascade(true)));
+        cleanup.register(() -> IpamCleanup.delete(ec2, ipam));
     }
 
     @Test
@@ -68,9 +70,6 @@ class Ec2IpamVpcBlockIntegrationTest {
         assertEquals(first.vpcId(), allocation.resourceId());
         assertEquals("us-east-1", allocation.resourceRegion());
         assertEquals(OWNER, allocation.resourceOwner());
-        assertAwsError("InvalidParameterValue", 400, () -> ec2.releaseIpamPoolAllocation(request -> request
-                .ipamPoolId(pool).cidr(allocation.cidr()).ipamPoolAllocationId(allocation.ipamPoolAllocationId())));
-
         String added = ec2.associateVpcCidrBlock(request -> request.vpcId(second.vpcId()).ipv4IpamPoolId(pool)
                 .ipv4NetmaskLength(25)).cidrBlockAssociation().associationId();
         assertEquals(List.of("10.40.0.0/20", "10.40.16.0/24", "10.40.128.0/20", "10.40.17.0/25"), cidrs(pool));
@@ -79,6 +78,43 @@ class Ec2IpamVpcBlockIntegrationTest {
         assertEquals(List.of("10.40.16.0/24", "10.40.128.0/20"), cidrs(pool));
         assertEquals("10.40.0.0/22", ec2.allocateIpamPoolCidr(request -> request.ipamPoolId(pool).netmaskLength(22))
                 .ipamPoolAllocation().cidr());
+    }
+
+    /**
+     * What
+     * <a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_ipam_release_of_vpc_owned_allocation_frees_the_cidr_for_reuse.py">
+     * AWS answered</a>.
+     */
+    @Test
+    void aVpcKeepsItsBlockWhenItsAllocationIsReleased() {
+        String pool = pool("10.48.0.0/16", request -> {});
+        Vpc vpc = vpc(request -> request.ipv4IpamPoolId(pool).ipv4NetmaskLength(20));
+        String allocation = allocations(pool).getFirst().ipamPoolAllocationId();
+        assertAwsError("InvalidParameterCombination", 400,
+                "No allocation found with ID " + allocation + " and CIDR 10.48.16.0/20.",
+                () -> release(pool, allocation, "10.48.16.0/20"));
+        assertEquals(List.of("10.48.0.0/20"), cidrs(pool));
+
+        release(pool, allocation, "10.48.0.0/20");
+        assertEquals(List.of(), cidrs(pool));
+        assertAwsError("InvalidParameterCombination", 400,
+                "No allocation found with ID " + allocation + " and CIDR 10.48.0.0/20.",
+                () -> release(pool, allocation, "10.48.0.0/20"));
+        Vpc kept = ec2.describeVpcs(request -> request.vpcIds(vpc.vpcId())).vpcs().getFirst();
+        assertEquals("10.48.0.0/20", kept.cidrBlock());
+        assertEquals(VpcState.AVAILABLE, kept.state());
+
+        String manual = ec2.allocateIpamPoolCidr(request -> request.ipamPoolId(pool).cidr("10.48.0.0/20"))
+                .ipamPoolAllocation().ipamPoolAllocationId();
+        assertAwsError("InvalidParameterCombination", 400, () -> release(pool, manual, "10.48.0.0/24"));
+        assertAwsError("MissingParameter", 400, () -> release(pool, null, "10.48.0.0/20"));
+        assertAwsError("MissingParameter", 400, () -> release(pool, manual, null));
+        ec2.deleteVpc(request -> request.vpcId(vpc.vpcId()));
+        assertEquals(List.of("10.48.0.0/20"), cidrs(pool));
+    }
+
+    private void release(String pool, String allocation, String cidr) {
+        ec2.releaseIpamPoolAllocation(request -> request.ipamPoolId(pool).ipamPoolAllocationId(allocation).cidr(cidr));
     }
 
     @Test
@@ -151,8 +187,8 @@ class Ec2IpamVpcBlockIntegrationTest {
         assertEquals(List.of(block.ipv6CidrBlock()), cidrs(development));
 
         // A VPC keeps its block without the pool, so that a new pool gets another one.
-        ec2.deleteIpamPool(request -> request.ipamPoolId(development).cascade(true));
-        ec2.deleteIpamPool(request -> request.ipamPoolId(regional).cascade(true));
+        IpamCleanup.emptyAndDelete(ec2, development);
+        IpamCleanup.emptyAndDelete(ec2, regional);
         String next = ec2.createIpamPool(request -> request.ipamScopeId(ipam.publicDefaultScopeId())
                 .addressFamily(AddressFamily.IPV6).locale("us-east-1").publicIpSource("amazon")).ipamPool()
                 .ipamPoolId();

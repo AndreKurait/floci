@@ -4782,7 +4782,7 @@ class Ec2IntegrationTest {
     }
 
     @Test
-    @Order(101)
+    @Order(99)
     void disassociateAddress() {
         given()
             .formParam("Action", "DisassociateAddress")
@@ -5697,6 +5697,8 @@ class Ec2IntegrationTest {
             .formParam("NetworkAclId", aclId)
             .formParam("RuleNumber", "100")
             .formParam("Protocol", "6")
+            .formParam("PortRange.From", "443")
+            .formParam("PortRange.To", "443")
             .formParam("RuleAction", "allow")
             .formParam("Egress", "false")
             .formParam("CidrBlock", "0.0.0.0/0")
@@ -5711,6 +5713,8 @@ class Ec2IntegrationTest {
             .formParam("NetworkAclId", aclId)
             .formParam("RuleNumber", "100")
             .formParam("Protocol", "6")
+            .formParam("PortRange.From", "443")
+            .formParam("PortRange.To", "443")
             .formParam("RuleAction", "deny")
             .formParam("Egress", "false")
             .formParam("CidrBlock", "0.0.0.0/0")
@@ -5725,6 +5729,8 @@ class Ec2IntegrationTest {
             .formParam("NetworkAclId", aclId)
             .formParam("RuleNumber", "100")
             .formParam("Protocol", "6")
+            .formParam("PortRange.From", "443")
+            .formParam("PortRange.To", "443")
             .formParam("RuleAction", "deny")
             .formParam("Egress", "false")
             .formParam("CidrBlock", "0.0.0.0/0")
@@ -5925,6 +5931,8 @@ class Ec2IntegrationTest {
                 .formParam("CidrBlock", "0.0.0.0/0")
                 .formParam("Icmp.Type", "8")
                 .formParam("Icmp.Code", "-1")
+                .formParam("PortRange.From", "443")
+                .formParam("PortRange.To", "443")
                 .header("Authorization", AUTH_HEADER)
             .when().post("/")
             .then().statusCode(200);
@@ -6493,6 +6501,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteIpamPool")
             .formParam("IpamPoolId", poolId)
+            .formParam("Cascade", "true")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);
@@ -6568,6 +6577,7 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteIpamPool")
             .formParam("IpamPoolId", poolId)
+            .formParam("Cascade", "true")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);

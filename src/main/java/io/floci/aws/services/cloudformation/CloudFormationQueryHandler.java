@@ -33,6 +33,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -126,7 +127,8 @@ public class CloudFormationQueryHandler {
         return cfnService.servedAsRole(roleArn, region, () -> handle(action, params, region));
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+    public Response handle(String action, MultivaluedMap<String, String> sent, String region) {
+        MultivaluedMap<String, String> params = namingTheStackSet(action, sent);
         if (asksForJson(params)
                 && ("DescribeStackResource".equals(action) || "SignalResource".equals(action))) {
             return jsonAnswer(action, params, region);
@@ -168,11 +170,13 @@ public class CloudFormationQueryHandler {
             case "UpdateStackSet" -> updateStackSet(params, region);
             case "DeleteStackSet" -> deleteStackSet(params);
             case "CreateStackInstances" -> createStackInstances(params);
+            case "UpdateStackInstances" -> updateStackInstances(params);
             case "ListStackInstances" -> listStackInstances(params);
             case "DescribeStackInstance" -> describeStackInstance(params);
             case "DeleteStackInstances" -> deleteStackInstances(params);
             case "ListStackSetOperations" -> listStackSetOperations(params);
             case "DescribeStackSetOperation" -> describeStackSetOperation(params);
+            case "StopStackSetOperation" -> stopStackSetOperation(params);
             case "ListStackSetOperationResults" -> listStackSetOperationResults(params);
             case "ListStackSetAutoDeploymentTargets" -> listStackSetAutoDeploymentTargets(params);
             case "ListTypes" -> listTypes(params, region);
@@ -896,13 +900,34 @@ public class CloudFormationQueryHandler {
         }
     }
 
+    /**
+     * The request with the name of the stack set that it names by its ID: a {@code StackSetName} is "the name or unique
+     * ID of the StackSet" in each of them but {@code CreateStackSet}.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ListStackInstances.html">ListStackInstances</a>
+     */
+    private MultivaluedMap<String, String> namingTheStackSet(String action, MultivaluedMap<String, String> params) {
+        String given = params.getFirst("StackSetName");
+        if (given == null || given.indexOf(':') < 0 || "CreateStackSet".equals(action)) {
+            return params;
+        }
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(params);
+        named.putSingle("StackSetName", stackSetService.nameOf(given));
+        return named;
+    }
+
     // ── GetTemplateSummary ────────────────────────────────────────────────────
 
     private Response getTemplateSummary(MultivaluedMap<String, String> params, String region) {
         String stackName = params.getFirst("StackName");
         String templateBody = params.getFirst("TemplateBody");
         String templateUrl = params.getFirst("TemplateURL");
+        String stackSetName = params.getFirst("StackSetName");
         try {
+            CloudFormationService.requireOneTemplate(stackName, stackSetName, templateBody, templateUrl);
+            if (stackSetName != null && !stackSetName.isBlank()) {
+                templateBody = stackSetService.describeStackSet(stackSetName).getTemplateBody();
+            }
             TemplateSummary summary = cfnService.getTemplateSummary(stackName, templateBody, templateUrl, region);
 
             XmlBuilder xml = new XmlBuilder()
@@ -1551,8 +1576,20 @@ public class CloudFormationQueryHandler {
             StackSetOperation op = stackSetService.createStackInstances(
                     params.getFirst("StackSetName"), instanceTargets(params),
                     IdentifiedRequest.of("CreateStackInstances", params, "OperationId"),
-                    operationPreferences(params), true);
+                    operationPreferences(params), ParameterOverrides.of(params), true);
             return operationResponse("CreateStackInstances", op.getOperationId());
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
+    private Response updateStackInstances(MultivaluedMap<String, String> params) {
+        try {
+            StackSetOperation op = stackSetService.updateStackInstances(
+                    params.getFirst("StackSetName"), instanceTargets(params),
+                    IdentifiedRequest.of("UpdateStackInstances", params, "OperationId"),
+                    operationPreferences(params), ParameterOverrides.of(params));
+            return operationResponse("UpdateStackInstances", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -1604,7 +1641,7 @@ public class CloudFormationQueryHandler {
                     params.getFirst("StackSetName"),
                     params.getFirst("StackInstanceAccount"),
                     params.getFirst("StackInstanceRegion"));
-            String xml = new XmlBuilder()
+            XmlBuilder xml = new XmlBuilder()
                     .start("DescribeStackInstanceResponse", CF_NS)
                     .start("DescribeStackInstanceResult")
                     .start("StackInstance")
@@ -1620,12 +1657,20 @@ public class CloudFormationQueryHandler {
                       .elem("StatusReason", inst.getStatusReason())
                       .elem("DriftStatus", NOT_CHECKED)
                       .elem("LastOperationId", inst.getLastOperationId())
+                      .start("ParameterOverrides");
+            String template = stackSetService.describeStackSet(inst.getStackSetName()).getTemplateBody();
+            NoEchoParameters.masked(ParameterOverrides.declared(inst.getParameterOverrides(), template), template)
+                    .forEach((name, value) -> xml.start("member")
+                            .elem("ParameterKey", name)
+                            .elem("ParameterValue", value)
+                            .elem("UsePreviousValue", "false")
+                            .end("member"));
+            xml.end("ParameterOverrides")
                     .end("StackInstance")
                     .end("DescribeStackInstanceResult")
                     .raw(AwsQueryResponse.responseMetadata())
-                    .end("DescribeStackInstanceResponse")
-                    .build();
-            return Response.ok(xml).type("text/xml").build();
+                    .end("DescribeStackInstanceResponse");
+            return Response.ok(xml.build()).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -1658,7 +1703,7 @@ public class CloudFormationQueryHandler {
                 xml.start("member")
                    .elem("OperationId", op.getOperationId())
                    .elem("Action", op.getAction())
-                   .elem("Status", op.getStatus())
+                   .elem("Status", stackSetService.statusOf(op))
                    .elem("CreationTimestamp", ISO.format(op.getCreationTimestamp()));
                 if (op.getEndTimestamp() != null) {
                     xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
@@ -1676,6 +1721,18 @@ public class CloudFormationQueryHandler {
         }
     }
 
+    private Response stopStackSetOperation(MultivaluedMap<String, String> params) {
+        try {
+            stackSetService.stopStackSetOperation(params.getFirst("StackSetName"), params.getFirst("OperationId"));
+            return Response.ok(new XmlBuilder().start("StopStackSetOperationResponse", CF_NS)
+                    .start("StopStackSetOperationResult").end("StopStackSetOperationResult")
+                    .raw(AwsQueryResponse.responseMetadata())
+                    .end("StopStackSetOperationResponse").build()).type("text/xml").build();
+        } catch (AwsException e) {
+            return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
+        }
+    }
+
     private Response describeStackSetOperation(MultivaluedMap<String, String> params) {
         try {
             StackSetOperation op = stackSetService.describeStackSetOperation(
@@ -1687,7 +1744,7 @@ public class CloudFormationQueryHandler {
                       .elem("OperationId", op.getOperationId())
                       .elem("StackSetId", op.getStackSetId())
                       .elem("Action", op.getAction())
-                      .elem("Status", op.getStatus())
+                      .elem("Status", stackSetService.statusOf(op))
                       .elem("CreationTimestamp", ISO.format(op.getCreationTimestamp()));
             if (op.getEndTimestamp() != null) {
                 xml.elem("EndTimestamp", ISO.format(op.getEndTimestamp()));
@@ -1894,7 +1951,7 @@ public class CloudFormationQueryHandler {
                 .elem("Code", code)
                 .elem("Message", message)
                 .end("Error")
-                .raw(AwsQueryResponse.responseMetadata())
+                .elem("RequestId", AwsRequestIds.current())
                 .end("ErrorResponse")
                 .build();
         return Response.status(status).entity(xml).type("text/xml").build();

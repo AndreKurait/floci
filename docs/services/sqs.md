@@ -112,7 +112,7 @@ aws sqs set-queue-attributes \
 
 ## Queue Attributes
 
-`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue` and `ContentBasedDeduplication`.
+`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue`) and `FifoThroughputLimit` (`perQueue`).
 
 A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
 
@@ -122,13 +122,39 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 
 A name ending in `.fifo` needs `FifoQueue=true`. Without it, or with `FifoQueue=false`, `CreateQueue` answers `InvalidParameterValue` (`Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length`), as AWS does, also when a FIFO queue of that name exists. An `AWS::SQS::Queue` with such a `QueueName` and no `FifoQueue: true` fails its stack the same way. Earlier Floci versions created a FIFO queue from the name alone; those queues keep working.
 
+`CreateQueue`, `SetQueueAttributes` and `GetQueueAttributes` refuse an attribute SQS does not have with
+`InvalidAttributeName` (`Unknown Attribute Colour.`), as AWS does. Names are case-sensitive. A standard queue also has no
+`ContentBasedDeduplication`, `DeduplicationScope` or `FifoThroughputLimit` to set, so an `AWS::SQS::Queue` that sets one
+of them without `FifoQueue: true` fails its stack; leave it out. AWS was not recorded for a write of an attribute that is
+only read, such as `QueueArn`; Floci takes it. A `SetQueueAttributes` without attributes fails with `MissingParameter`.
+
+These values fail with `InvalidAttributeValue`:
+
+- a `DeduplicationScope` other than `queue` and `messageGroup`, and a `FifoThroughputLimit` other than `perQueue` and
+  `perMessageGroupId`
+- `FifoThroughputLimit=perMessageGroupId` while the queue's `DeduplicationScope` is not `messageGroup`
+- a `SqsManagedSseEnabled` other than `true` and `false`, and a `KmsDataKeyReusePeriodSeconds` outside 60 to 86400
+- a `Policy` of `{}`
+
+A `Policy` with more than 20 statements, or a statement with more than 10 conditions, fails with `OverLimit` and status
+403 on `SetQueueAttributes`, and with `InvalidParameterValue` on `CreateQueue`. A value an earlier Floci version stored
+stays in effect, and a stack that rolls an update back puts it back.
+
+`CreateQueue` for a queue that exists returns it when the attributes and tags it names are those of the queue, and fails
+with `QueueAlreadyExists` naming the first that differs. A request without tags is taken whatever tags the queue has.
+Two policies are the same when they differ only in a `Sid` or `Id`, in the order of a list, in a list of one against its
+member, or in an account number against that account's root ARN.
+
+A queue has 50 tags at most, those AWS services add not counted. A key has 1 to 128 characters and a value 256 at
+most.
+
 `MaximumMessageSize` defaults to `1048576` bytes, the AWS default and maximum since August 2025, when AWS raised both from `262144`. `CreateQueue` and `SetQueueAttributes` reject values outside 1024 to 1048576 with `InvalidAttributeValue`; raising `FLOCI_SERVICES_SQS_MAX_MESSAGE_SIZE` above the AWS maximum raises that accepted ceiling with it. Lowering the variable below 1048576 only changes the default a new queue receives: the accepted ceiling stays at the AWS maximum, so a queue can still be set to `1048576` explicitly.
 
-`DelaySeconds` must be 0 to 900, both on a message and as a queue attribute: `SendMessage` rejects other values with `InvalidParameterValue` (in `SendMessageBatch` only that entry fails), and `CreateQueue` and `SetQueueAttributes` reject them with `InvalidAttributeValue`. As queue attributes, `VisibilityTimeout` must be 0 to 43200 and `ReceiveMessageWaitTimeSeconds` 0 to 20, and both calls reject a value outside that range, or one that is not an integer, with `InvalidAttributeValue`.
+`DelaySeconds` must be 0 to 900, both on a message and as a queue attribute: `SendMessage` rejects other values with `InvalidParameterValue` (in `SendMessageBatch` only that entry fails), and `CreateQueue` and `SetQueueAttributes` reject them with `InvalidAttributeValue`. As queue attributes, `VisibilityTimeout` must be 0 to 43200 and `ReceiveMessageWaitTimeSeconds` 0 to 20, and both calls reject a value outside that range, or one that is not an integer, with `InvalidAttributeValue`. `ReceiveMessage` and `ChangeMessageVisibility` reject a `VisibilityTimeout` outside 0 to 43200 with `InvalidParameterValue`.
 
 A message body may hold only the [characters SQS allows](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html#SQS-SendMessage-request-MessageBody). `SendMessage` refuses any other with `InvalidMessageContents`, naming the first one, after the size checks and before `DelaySeconds`. In `SendMessageBatch` only that entry fails. Messages that other services send to a queue go through the same check.
 
-A message attribute with no `DataType`, with a `DataType` whose base type (the part before the first `.`) is not `String`, `Number` or `Binary`, with no value, with an empty `StringValue` or `BinaryValue`, or with a `BinaryValue` that is not base64 is rejected by `SendMessage` with `InvalidParameterValue` on both the JSON and query protocols. The base type match is case-sensitive, so `Number.int` is accepted while `number` is not, and a `DataType` such as `.` that starts with a period is rejected because its base type is empty. In `SendMessageBatch` only the entry carrying that attribute fails; the other entries are sent. The entry still counts toward the batch payload total, so a batch over the batch payload limit fails whole with `BatchRequestTooLong` even when the excess comes from that entry.
+A message attribute with no `DataType`, with a `DataType` whose base type (the part before the first `.`) is not `String`, `Number` or `Binary`, with no value, with an empty `StringValue` or `BinaryValue`, or with a `BinaryValue` that is not base64 is rejected by `SendMessage` with `InvalidParameterValue` on both the JSON and query protocols. So is one whose name begins with `AWS.` or `Amazon.` in any case, one of type `Number` whose value is no number, and one of type `String` with a character XML 1.0 does not allow. The base type match is case-sensitive, so `Number.int` is accepted while `number` is not, and a `DataType` such as `.` that starts with a period is rejected because its base type is empty. In `SendMessageBatch` only the entry carrying that attribute fails; the other entries are sent. The entry still counts toward the batch payload total, so a batch over the batch payload limit fails whole with `BatchRequestTooLong` even when the excess comes from that entry.
 
 A send to a FIFO queue needs a `MessageGroupId`, and a `MessageDeduplicationId` unless the queue has `ContentBasedDeduplication`. Each holds 1 to 128 letters, digits and punctuation characters. An empty `MessageDeduplicationId` is refused too, also with `ContentBasedDeduplication`. `SendMessage` refuses a missing or empty `MessageGroupId` with `MissingParameter` and the rest with `InvalidParameterValue`. In `SendMessageBatch` one such entry fails the whole request with `InvalidParameterValue`: no entry is sent, and none of its deduplication IDs counts as used. AWS was recorded doing so for a missing ID and an empty `MessageDeduplicationId`; that it also does for an ID that is too long or has other characters is inferred. Messages that other services send to a FIFO queue go through the `SendMessage` checks.
 
@@ -139,6 +165,13 @@ You can still use `MessageGroupId` for fair queues. Floci does not yet refuse an
 standard queue as AWS does.
 
 `CreateQueue` and `SetQueueAttributes` refuse a `RedrivePolicy` AWS refuses. One that is not a JSON object fails with `InvalidAttributeValue`. One that lacks `maxReceiveCount` or `deadLetterTargetArn`, whose `maxReceiveCount` is an integer outside 1 to 1000, whose `deadLetterTargetArn` is not an ARN or names something other than an SQS queue, or whose dead-letter queue does not exist, is in another Region, or is not of the same type (standard or FIFO) as the source queue, fails with `InvalidParameterValue`. `maxReceiveCount` may be a number or a string, and an empty `RedrivePolicy` removes the stored one. Floci still accepts a policy with a `maxReceiveCount` that is not an integer, or a `deadLetterTargetArn` that is `null`.
+
+A dead-letter queue's `RedriveAllowPolicy` decides which queues may name it. With `denyAll`, or with `byQueue` and the
+source queue not among its `sourceQueueArns`, `CreateQueue` and `SetQueueAttributes` refuse the source's `RedrivePolicy`
+with `InvalidParameterValue`. A queue that already uses the dead-letter queue keeps doing so, as on AWS, also when a
+stack update that took it off is rolled back. The document needs a `redrivePermission` of `allowAll`, `denyAll` or
+`byQueue`, and 1 to 10 `sourceQueueArns` with `byQueue` alone; an empty value removes it. A document an earlier Floci
+version stored without one of the three permissions lets no further queue in until it is set again.
 
 A `maxReceiveCount` sent as a string, such as `"3"`, reads back from `GetQueueAttributes` as the number `3`, as on AWS. Terraform compares the two and times out on a string, so give it a number. A queue saved with a string by an earlier Floci version keeps returning the string until its `RedrivePolicy` is set again.
 

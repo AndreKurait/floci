@@ -7931,7 +7931,7 @@ class CloudFormationIntegrationTest {
     @Test
     void deleteStack_ec2SecurityGroup_leavesNoOrphans() {
         String stackName = "sg-delete-cleanup-stack";
-        String groupName = "sg-delete-cleanup-group";
+        String groupName = "delete-cleanup-group";
 
         String template = """
                 {

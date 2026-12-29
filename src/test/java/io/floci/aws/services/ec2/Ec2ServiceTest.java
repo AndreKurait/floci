@@ -2009,16 +2009,20 @@ class Ec2ServiceTest {
 
         assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "instance/i-legacy").toString()),
                 arns.findByMembers("instance", byAssociation,
-                        List.of(Ec2Service.iamInstanceProfileAssociationId("i-legacy")), region));
+                        List.of(profileAssociation("i-legacy", region)), region));
         assertEquals(Optional.of(AwsArnUtils.Arn.of("ec2", region, owner, "subnet/subnet-legacy").toString()),
                 arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), region));
         // Another account's instance, another Region and an association EC2 does not hold find nothing.
         assertTrue(arns.findByMembers("instance", byAssociation,
-                List.of(Ec2Service.iamInstanceProfileAssociationId("i-other")), region).isEmpty());
+                List.of(profileAssociation("i-other", region)), region).isEmpty());
         assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-legacy"), "eu-west-1").isEmpty());
         assertTrue(arns.findByMembers("subnet", byAssociation, List.of("aclassoc-missing"), region).isEmpty());
         assertEquals(stored, Set.copyOf(instances.keys()));
         assertEquals(storedAcls, Set.copyOf(acls.keys()));
+    }
+
+    private static String profileAssociation(String instanceId, String region) {
+        return Ec2Service.iamInstanceProfileAssociationId(profiledInstance(instanceId, region));
     }
 
     /** An instance of {@code region} holding an IAM instance profile. */
@@ -9880,7 +9884,7 @@ class Ec2ServiceTest {
                     new LaunchTemplateData.MetadataOptions());
             case "monitoring" -> () -> service.setInstanceMonitoring("us-east-1", List.of(instance.getInstanceId()), true);
             case "profileRemoval" -> () -> service.disassociateIamInstanceProfile("us-east-1",
-                    Ec2Service.iamInstanceProfileAssociationId(instance.getInstanceId()));
+                    Ec2Service.iamInstanceProfileAssociationId(instance));
             default -> throw new IllegalArgumentException(mutation);
         };
         parking.parkNextWrite();

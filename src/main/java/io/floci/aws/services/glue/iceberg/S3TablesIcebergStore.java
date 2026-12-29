@@ -1,6 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.glue.S3TablesCatalogAccess;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -16,7 +17,8 @@ import java.util.Optional;
  * a table lives (its warehouse location) when the table is created, and moves the table's metadata location with
  * {@code UpdateTableMetadataLocation}, refused when the version token is no longer the table's. A table S3 Tables holds
  * but nothing has committed to yet, as a staged create or a {@code CreateTable} without a schema leaves it, has no
- * metadata location: S3 Tables' own endpoint lists such a table, AWS Glue's does not.
+ * metadata location: S3 Tables' own endpoint lists such a table, AWS Glue's does not. A list names what the request may
+ * see ({@link S3TablesCatalogAccess.Allowed}), and what it creates is kept as its caller's.
  */
 final class S3TablesIcebergStore implements IcebergCatalogStore {
 
@@ -27,13 +29,15 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
     private final String bucketArn;
     private final String region;
     private final boolean listsTablesWithoutMetadata;
+    private final S3TablesCatalogAccess.Allowed allowed;
 
     S3TablesIcebergStore(S3TablesService s3Tables, String bucketArn, String region,
-                         boolean listsTablesWithoutMetadata) {
+                         boolean listsTablesWithoutMetadata, S3TablesCatalogAccess.Allowed allowed) {
         this.s3Tables = s3Tables;
         this.bucketArn = bucketArn;
         this.region = region;
         this.listsTablesWithoutMetadata = listsTablesWithoutMetadata;
+        this.allowed = allowed;
     }
 
     @Override
@@ -43,7 +47,8 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
 
     @Override
     public List<String> namespaces() {
-        return s3Tables.listNamespaces(bucketArn, null, region).stream().map(Namespace::getName).toList();
+        return s3Tables.listNamespaces(bucketArn, null, region).stream().map(Namespace::getName)
+                .filter(namespace -> allowed.shown().test(namespace, null)).toList();
     }
 
     @Override
@@ -63,6 +68,7 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
         }
         try {
             s3Tables.createNamespace(bucketArn, List.of(namespace), region);
+            keepCreator(namespace, null);
         } catch (AwsException e) {
             if ("ConflictException".equals(e.getErrorCode())) {
                 throw IcebergRestException.alreadyExists("Namespace already exists: " + namespace);
@@ -103,6 +109,7 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
                 .filter(table -> listsTablesWithoutMetadata
                         || table.getMetadataLocation() != null && !table.getMetadataLocation().isBlank())
                 .map(S3Table::getName)
+                .filter(name -> allowed.shown().test(namespace, name))
                 .toList();
     }
 
@@ -127,8 +134,10 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
         }
         requireNamespace(namespace);
         try {
-            return stored(s3Tables.createTable(bucketArn, namespace, name, ICEBERG, null, null, null, Map.of(),
-                    region)).location();
+            String location = stored(s3Tables.createTable(bucketArn, namespace, name, ICEBERG, null, null, null,
+                    Map.of(), region)).location();
+            keepCreator(namespace, name);
+            return location;
         } catch (AwsException e) {
             if ("ConflictException".equals(e.getErrorCode())) {
                 throw IcebergRestException.alreadyExists("Table already exists: " + namespace + "." + name);
@@ -208,6 +217,12 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
                 throw IcebergRestException.noSuchTable(namespace, name);
             }
             throw IcebergRestException.badRequest(e.getMessage());
+        }
+    }
+
+    private void keepCreator(String namespace, String name) {
+        if (allowed.creator() != null) {
+            s3Tables.recordCatalogCreator(bucketArn, namespace, name, allowed.creator(), region);
         }
     }
 

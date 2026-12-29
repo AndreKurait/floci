@@ -243,7 +243,7 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
             Policy policy = new Policy(document, blockPublic(CfnRollback.snapshotText(snapshot, "blockPublic")));
             Store store = policies.store(resource.getResourceType());
             store.requirePut(id, policy, region);
-            store.put(id, policy, region);
+            store.restore(id, policy, region);
         }
         String claims = CfnRollback.snapshotText(snapshot, "claims");
         if (claims == null) {

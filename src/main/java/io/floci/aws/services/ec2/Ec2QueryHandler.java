@@ -125,6 +125,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -195,6 +196,7 @@ public class Ec2QueryHandler {
     private final Ec2VpcEncryptionControlService encryptionControls;
     private final Ec2VpcEncryptionControlHandler encryptionControlHandler;
     private final Ec2AddressTransferHandler addressTransferHandler;
+    private final Ec2CreationTokens creationTokens;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -207,7 +209,7 @@ public class Ec2QueryHandler {
                            Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
                            Ec2VpnConnectionService vpnConnections, Ec2FleetService fleets,
                            Ec2VpcEncryptionControlService encryptionControls,
-                           Ec2AddressTransferService addressTransfers,
+                           Ec2AddressTransferService addressTransfers, Ec2CreationTokens creationTokens,
                            ForwardedRequestAuthorizer forwardedRequests) {
         this.service = service;
         this.config = config;
@@ -216,7 +218,9 @@ public class Ec2QueryHandler {
         this.blockPublicAccessService = blockPublicAccessService;
         this.ipamService = ipamService;
         this.regionResolver = regionResolver;
-        this.clientVpnHandler = clientVpnService == null ? null : new Ec2ClientVpnHandler(clientVpnService, service);
+        this.creationTokens = creationTokens;
+        this.clientVpnHandler = clientVpnService == null ? null
+                : new Ec2ClientVpnHandler(clientVpnService, service, creationTokens);
         this.placementGroupHandler = new Ec2PlacementGroupHandler(placementGroupService);
         this.privateLinkService = privateLinkService;
         this.privateLinkHandler = privateLinkService == null ? null : new Ec2PrivateLinkHandler(privateLinkService, service);
@@ -254,7 +258,8 @@ public class Ec2QueryHandler {
                         AccountAwareStorageBackend.inMemory("000000000000"), service, regionResolver, null,
                         Clock.systemUTC()),
                 new Ec2AddressTransferService(AccountAwareStorageBackend.inMemory("000000000000"), service,
-                        regionResolver, Clock.systemUTC()), null);
+                        regionResolver, Clock.systemUTC()),
+                new Ec2CreationTokens(AccountAwareStorageBackend.inMemory("000000000000"), regionResolver), null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -2424,15 +2429,26 @@ public class Ec2QueryHandler {
         return xml.end("tagSet").build();
     }
 
+    /** What ModifyVpcAttribute sets, one in a request, in the order AWS names them. */
+    private static final List<String> VPC_ATTRIBUTES =
+            List.of("EnableDnsHostnames", "EnableDnsSupport", "EnableNetworkAddressUsageMetrics");
+
+    /** The attribute as DescribeVpcAttribute names it. */
+    private static String vpcAttribute(String member) {
+        return "e" + member.substring(1);
+    }
+
     private Response handleModifyVpcAttribute(MultivaluedMap<String, String> p, String region) {
-        String vpcId = p.getFirst("VpcId");
-        if (p.containsKey("EnableDnsSupport.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", p.getFirst("EnableDnsSupport.Value"));
-        } else if (p.containsKey("EnableDnsHostnames.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", p.getFirst("EnableDnsHostnames.Value"));
-        } else if (p.containsKey("EnableNetworkAddressUsageMetrics.Value")) {
-            service.modifyVpcAttribute(region, vpcId, "enableNetworkAddressUsageMetrics", p.getFirst("EnableNetworkAddressUsageMetrics.Value"));
+        List<String> given = VPC_ATTRIBUTES.stream().filter(name -> p.containsKey(name + ".Value")).toList();
+        if (given.size() != 1) {
+            // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_modify_vpc_attribute_conflicting_attrs_rejected.py
+            // https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/ec2/check_modify_vpc_attribute_no_attributes_specified_rejected.py
+            throw new AwsException("InvalidParameterCombination", given.isEmpty() ? "No attributes specified."
+                    : "Fields for multiple attribute types specified: "
+                            + String.join(", ", given.stream().map(Ec2QueryHandler::vpcAttribute).toList()), 400);
         }
+        String value = String.valueOf(flag(p, given.getFirst() + ".Value"));
+        service.modifyVpcAttribute(region, p.getFirst("VpcId"), vpcAttribute(given.getFirst()), value);
         return booleanResponse("ModifyVpcAttribute");
     }
 
@@ -2704,6 +2720,11 @@ public class Ec2QueryHandler {
     // ─── Flow Logs ────────────────────────────────────────────────────────────
 
     private Response handleCreateFlowLogs(MultivaluedMap<String, String> p, String region) {
+        String clientToken = p.getFirst("ClientToken");
+        if (clientToken != null && clientToken.length() > 64) {
+            throw new AwsException("InvalidParameterValue", "1 validation error detected: Value '" + clientToken
+                    + "' at 'clientToken' has an invalid format", 400);
+        }
         String resourceType = p.getFirst("ResourceType");
         List<String> resourceIds = getList(p, "ResourceId");
         String trafficType = p.getFirst("TrafficType");
@@ -2729,37 +2750,49 @@ public class Ec2QueryHandler {
         List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
         FlowLogExtras flowLogExtras = new FlowLogExtras(p.getFirst("DeliverCrossAccountRole"),
                 parseFlowLogTagFieldSpecifications(p));
-        flowLogService.requireMayDeliver(logDestinationType, logDestination, logGroupName);
-        // A batch naming a resource that doesn't exist is refused whole, before any flow log is created, dry run or
-        // not, as AWS refuses it.
-        service.requireFlowLogResources(region, resourceType, resourceIds);
-        // Once the request is one Floci would carry out, as AWS answers a valid one (measured in us-east-1).
-        checkDryRun(p);
+        String destination = logDestination;
+        List<FlowLog> created = new ArrayList<>();
+        XmlBuilder unsuccessful = new XmlBuilder();
+        // A token sent again with another request is answered with the first request's flow logs, as AWS answers it.
+        List<FlowLog> flowLogs = creationTokens.all(region, "CreateFlowLogs", p, null, FlowLog::getFlowLogId,
+                id -> flowLogService.flowLogOf(region, id), () -> {
+                    flowLogService.requireMayDeliver(logDestinationType, destination, logGroupName);
+                    // A batch naming a resource that doesn't exist is refused whole, before any flow log is created,
+                    // dry run or not, as AWS refuses it.
+                    service.requireFlowLogResources(region, resourceType, resourceIds);
+                    flowLogService.requireNew(region, resourceIds, trafficType, logDestinationType, destination,
+                            logGroupName, deliverLogsPermissionArn, logFormat, maxAgg, fileFormat, hive, perHour,
+                            flowLogExtras);
+                    // Once the request is one Floci would carry out, as AWS answers a valid one (measured in
+                    // us-east-1).
+                    checkDryRun(p);
+                    for (String resourceId : resourceIds) {
+                        try {
+                            FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
+                                    logDestinationType, destination, logGroupName, deliverLogsPermissionArn, logFormat,
+                                    maxAgg, fileFormat, hive, perHour, flowLogExtras);
+                            applyResourceTags(flowLogTags, region, fl.getFlowLogId());
+                            created.add(fl);
+                        } catch (FlowLogBucketAccess.LogDestinationException e) {
+                            unsuccessful.start("item")
+                                    .start("error")
+                                    .elem("code", e.getErrorCode())
+                                    .elem("message", e.getMessage())
+                                    .end("error")
+                                    .elem("resourceId", resourceId)
+                                    .end("item");
+                        }
+                    }
+                    return created;
+                }, () -> created.size() == resourceIds.size());
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", Objects.requireNonNullElseGet(p.getFirst("ClientToken"),
+                        () -> UUID.randomUUID().toString()))
                 .start("flowLogIdSet");
-        XmlBuilder unsuccessful = new XmlBuilder();
-        for (String resourceId : resourceIds) {
-            FlowLog fl;
-            try {
-                fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
-                        logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
-                        fileFormat, hive, perHour, flowLogExtras);
-            } catch (FlowLogBucketAccess.LogDestinationException e) {
-                unsuccessful.start("item")
-                        .start("error")
-                        .elem("code", e.getErrorCode())
-                        .elem("message", e.getMessage())
-                        .end("error")
-                        .elem("resourceId", resourceId)
-                        .end("item");
-                continue;
-            }
-            if (!flowLogTags.isEmpty()) {
-                service.createTags(region, List.of(fl.getFlowLogId()), flowLogTags);
-            }
-            xml.elem("item", fl.getFlowLogId());
+        for (FlowLog flowLog : flowLogs) {
+            xml.elem("item", flowLog.getFlowLogId());
         }
         xml.end("flowLogIdSet")
                 .start("unsuccessful").raw(unsuccessful.build()).end("unsuccessful")
@@ -2946,7 +2979,7 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteIpam(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
-        Ipam ipam = ipamService.deleteIpam(region, p.getFirst("IpamId"));
+        Ipam ipam = ipamService.deleteIpam(region, p.getFirst("IpamId"), flag(p, "Cascade"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteIpamResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -3141,7 +3174,7 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteIpamPool(MultivaluedMap<String, String> p, String region) {
         checkDryRun(p);
-        IpamPool pool = ipamService.deleteIpamPool(region, p.getFirst("IpamPoolId"));
+        IpamPool pool = ipamService.deleteIpamPool(region, p.getFirst("IpamPoolId"), flag(p, "Cascade"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteIpamPoolResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -3243,11 +3276,11 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseIpamPoolAllocation(MultivaluedMap<String, String> p, String region) {
-        checkDryRun(p, "IpamPoolId", "Cidr", "IpamPoolAllocationId");
-        ipamService.releaseIpamPoolAllocation(region,
-                p.getFirst("IpamPoolId"),
-                p.getFirst("IpamPoolAllocationId"),
-                p.getFirst("Cidr"));
+        String pool = requiredParam(p, "IpamPoolId");
+        String cidr = requiredParam(p, "Cidr");
+        String allocation = requiredParam(p, "IpamPoolAllocationId");
+        checkDryRun(p);
+        ipamService.releaseIpamPoolAllocation(region, pool, allocation, cidr);
         XmlBuilder xml = new XmlBuilder()
                 .start("ReleaseIpamPoolAllocationResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3469,13 +3502,16 @@ public class Ec2QueryHandler {
         // An address family or an entry the real call refuses is answered with DryRunOperation too, as AWS answers
         // it (measured in us-east-1).
         checkDryRun(p, "PrefixListName", "MaxEntries", "AddressFamily");
-        ManagedPrefixList list = service.createManagedPrefixList(
-                region,
-                p.getFirst("PrefixListName"),
-                p.getFirst("AddressFamily"),
-                maxEntries,
-                entries,
-                listTags);
+        ManagedPrefixList list = creationTokens.one(region, "CreateManagedPrefixList", p,
+                "The specified client token was already used in a previous request.",
+                ManagedPrefixList::getPrefixListId, id -> service.managedPrefixListById(region, id),
+                () -> service.createManagedPrefixList(
+                        region,
+                        p.getFirst("PrefixListName"),
+                        p.getFirst("AddressFamily"),
+                        maxEntries,
+                        entries,
+                        listTags));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateManagedPrefixListResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4612,8 +4648,10 @@ public class Ec2QueryHandler {
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateSecurityGroupResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .elem("groupId", sg.getGroupId())
                 .elem("return", "true")
+                .elem("groupId", sg.getGroupId())
+                .raw(tagSetXml(resourceTags))
+                .elem("securityGroupArn", securityGroupArn(sg, region))
                 .end("CreateSecurityGroupResponse");
         return xmlResponse(xml.build());
     }
@@ -4641,7 +4679,7 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("securityGroupInfo");
         for (SecurityGroup sg : shown.items()) {
-            xml.start("item").raw(sgXml(sg)).end("item");
+            xml.start("item").raw(sgXml(sg, region)).end("item");
         }
         nextToken(xml.end("securityGroupInfo"), shown).end("DescribeSecurityGroupsResponse");
         return xmlResponse(xml.build());
@@ -5370,16 +5408,21 @@ public class Ec2QueryHandler {
         // An unknown or malformed source image, or an unknown source Region, is answered with DryRunOperation too, as
         // AWS answers it (measured in us-east-1).
         checkDryRun(p, "Name", "SourceImageId", "SourceRegion");
-        Image image = service.copyImage(
-                region,
-                p.getFirst("SourceRegion"),
-                p.getFirst("SourceImageId"),
-                p.getFirst("Name"),
-                p.getFirst("Description"),
-                Boolean.parseBoolean(p.getFirst("DryRun")),
-                Boolean.parseBoolean(p.getFirst("CopyImageTags")), imageTags);
-        applyResourceTags(imageTags, region, image.getImageId());
-        applyImageSnapshotTags(snapshotTags, region, image);
+        Image image = creationTokens.one(region, "CopyImage", p, "Arguments on this idempotent request are "
+                        + "inconsistent with arguments used in previous request(s).",
+                Image::getImageId, id -> service.registeredImageById(region, id), () -> {
+                    Image copy = service.copyImage(
+                            region,
+                            p.getFirst("SourceRegion"),
+                            p.getFirst("SourceImageId"),
+                            p.getFirst("Name"),
+                            p.getFirst("Description"),
+                            Boolean.parseBoolean(p.getFirst("DryRun")),
+                            Boolean.parseBoolean(p.getFirst("CopyImageTags")), imageTags);
+                    applyResourceTags(imageTags, region, copy.getImageId());
+                    applyImageSnapshotTags(snapshotTags, region, copy);
+                    return copy;
+                });
         XmlBuilder xml = new XmlBuilder()
                 .start("CopyImageResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5660,12 +5703,17 @@ public class Ec2QueryHandler {
     private Response handleCreateRouteTable(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, Ec2ResourceType.ROUTE_TABLE.typeName());
         String vpcId = p.getFirst("VpcId");
-        RouteTable rt = service.createRouteTable(region, vpcId, dryRun(p));
-        applyResourceTags(resourceTags, region, rt.getRouteTableId());
+        RouteTable rt = creationTokens.one(region, "CreateRouteTable", p, wrongArguments(p),
+                RouteTable::getRouteTableId, id -> service.routeTableById(region, id), () -> {
+                    RouteTable created = service.createRouteTable(region, vpcId, dryRun(p));
+                    applyResourceTags(resourceTags, region, created.getRouteTableId());
+                    return created;
+                });
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("routeTable").raw(routeTableXml(rt)).end("routeTable")
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .end("CreateRouteTableResponse");
         return xmlResponse(xml.build());
     }
@@ -5917,14 +5965,24 @@ public class Ec2QueryHandler {
     private Response handleCreateNetworkAcl(MultivaluedMap<String, String> p, String region) {
         List<Tag> tags = parseTagsForResource(p, "network-acl");
         checkDryRun(p, "VpcId");
-        NetworkAcl acl = service.createNetworkAcl(region, p.getFirst("VpcId"));
-        applyResourceTags(tags, region, acl.getNetworkAclId());
+        NetworkAcl acl = creationTokens.one(region, "CreateNetworkAcl", p, wrongArguments(p),
+                NetworkAcl::getNetworkAclId, id -> service.networkAclById(region, id), () -> {
+                    NetworkAcl created = service.createNetworkAcl(region, p.getFirst("VpcId"));
+                    applyResourceTags(tags, region, created.getNetworkAclId());
+                    return created;
+                });
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNetworkAclResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("networkAcl").raw(networkAclXml(acl)).end("networkAcl")
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .end("CreateNetworkAclResponse");
         return xmlResponse(xml.build());
+    }
+
+    /** What AWS says of the client token of a network ACL or a route table sent again with another request. */
+    private static String wrongArguments(MultivaluedMap<String, String> p) {
+        return "Wrong arguments for request with token " + p.getFirst("ClientToken");
     }
 
     private Response handleDescribeNetworkAcls(MultivaluedMap<String, String> p, String region) {
@@ -5963,6 +6021,8 @@ public class Ec2QueryHandler {
         Integer to = intOrNull(p, "PortRange.To");
         checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction");
         requiredParam(p, "RuleNumber");
+        requiredParam(p, "Protocol");
+        requiredParam(p, "RuleAction");
         service.createNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
                 ruleNumber,
@@ -6347,23 +6407,27 @@ public class Ec2QueryHandler {
     private Response handleAllocateHosts(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, "dedicated-host");
         List<String> assetIds = getList(p, "AssetId");
-        List<Host> allocated = service.allocateHosts(
-                region,
-                p.getFirst("AvailabilityZone"),
-                p.getFirst("InstanceType"),
-                p.getFirst("InstanceFamily"),
-                intOrNull(p, "Quantity"),
-                p.getFirst("AutoPlacement"),
-                p.getFirst("HostRecovery"),
-                p.getFirst("HostMaintenance"),
-                p.getFirst("OutpostArn"),
-                assetIds.isEmpty() ? null : assetIds.get(0));
+        List<Host> allocated = creationTokens.all(region, "AllocateHosts", p, Ec2ClientTokens.PARAMETERS_DIFFER,
+                Host::getHostId, id -> service.hostById(region, id), () -> {
+                    List<Host> hosts = service.allocateHosts(
+                            region,
+                            p.getFirst("AvailabilityZone"),
+                            p.getFirst("InstanceType"),
+                            p.getFirst("InstanceFamily"),
+                            intOrNull(p, "Quantity"),
+                            p.getFirst("AutoPlacement"),
+                            p.getFirst("HostRecovery"),
+                            p.getFirst("HostMaintenance"),
+                            p.getFirst("OutpostArn"),
+                            assetIds.isEmpty() ? null : assetIds.get(0));
+                    hosts.forEach(host -> applyResourceTags(resourceTags, region, host.getHostId()));
+                    return hosts;
+                });
         XmlBuilder xml = new XmlBuilder()
                 .start("AllocateHostsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("hostIdSet");
         for (Host host : allocated) {
-            applyResourceTags(resourceTags, region, host.getHostId());
             xml.elem("item", host.getHostId());
         }
         xml.end("hostIdSet").end("AllocateHostsResponse");
@@ -6528,7 +6592,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateAddress(MultivaluedMap<String, String> p, String region) {
-        service.disassociateAddress(region, p.getFirst("AssociationId"), dryRun(p));
+        service.disassociateAddress(region, requiredParam(p, "AssociationId"), dryRun(p));
         return booleanResponse("DisassociateAddress");
     }
 
@@ -6762,29 +6826,38 @@ public class Ec2QueryHandler {
         // refuses, or a name it refuses, is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
         LaunchTemplateData data = parseLaunchTemplateData(p);
         checkDryRun(p, "LaunchTemplateName");
-        LaunchTemplate launchTemplate = service.createLaunchTemplate(
-                region,
-                p.getFirst("LaunchTemplateName"),
-                data,
-                templateTags,
-                p.getFirst("VersionDescription"));
+        LaunchTemplate launchTemplate = creationTokens.one(region, "CreateLaunchTemplate", p,
+                "Client token already used before.",
+                LaunchTemplate::getLaunchTemplateId, id -> service.launchTemplateById(region, id),
+                () -> service.createLaunchTemplate(
+                        region,
+                        p.getFirst("LaunchTemplateName"),
+                        data,
+                        templateTags,
+                        p.getFirst("VersionDescription")));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("launchTemplate").raw(launchTemplateXml(launchTemplate)).end("launchTemplate")
+                .start("launchTemplate")
+                .raw(launchTemplateXml(launchTemplate, launchTemplate.getDefaultVersionNumber()))
+                .end("launchTemplate")
                 .end("CreateLaunchTemplateResponse");
         return xmlResponse(xml.build());
     }
 
     private Response handleCreateLaunchTemplateVersion(MultivaluedMap<String, String> p, String region) {
-        LaunchTemplate launchTemplate = service.createLaunchTemplateVersion(
-                region,
-                p.getFirst("LaunchTemplateId"),
-                p.getFirst("LaunchTemplateName"),
-                p.getFirst("SourceVersion"),
-                parseLaunchTemplateData(p),
-                p.getFirst("VersionDescription"),
-                dryRun(p));
+        LaunchTemplate launchTemplate = creationTokens.one(region, "CreateLaunchTemplateVersion", p,
+                "Client token already used before",
+                version -> version.getLaunchTemplateId() + " " + version.getLatestVersionNumber(),
+                version -> service.launchTemplateVersionById(region, beforeSpace(version), afterSpace(version)),
+                () -> service.createLaunchTemplateVersion(
+                        region,
+                        p.getFirst("LaunchTemplateId"),
+                        p.getFirst("LaunchTemplateName"),
+                        p.getFirst("SourceVersion"),
+                        parseLaunchTemplateData(p),
+                        p.getFirst("VersionDescription"),
+                        dryRun(p)));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateVersionResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -6805,7 +6878,8 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("launchTemplates");
         for (LaunchTemplate launchTemplate : shown.items()) {
-            xml.start("item").raw(launchTemplateXml(launchTemplate)).end("item");
+            xml.start("item").raw(launchTemplateXml(launchTemplate, launchTemplate.getDefaultVersionNumber()))
+                    .end("item");
         }
         nextToken(xml.end("launchTemplates"), shown).end("DescribeLaunchTemplatesResponse");
         return xmlResponse(xml.build());
@@ -6842,19 +6916,40 @@ public class Ec2QueryHandler {
                 Long.MAX_VALUE - Long.parseLong(version.getLatestVersionNumber()));
     }
 
+    /** A template and the default version a ModifyLaunchTemplate gave it, which a later one may have changed. */
+    private record ModifiedTemplate(LaunchTemplate template, String defaultVersion) {
+    }
+
     private Response handleModifyLaunchTemplate(MultivaluedMap<String, String> p, String region) {
-        LaunchTemplate launchTemplate = service.modifyLaunchTemplate(
-                region,
-                p.getFirst("LaunchTemplateId"),
-                p.getFirst("LaunchTemplateName"),
-                firstPresent(p, "SetDefaultVersion", "DefaultVersion"),
-                dryRun(p));
+        ModifiedTemplate modified = creationTokens.one(region, "ModifyLaunchTemplate", p,
+                "The specified client token has already been used before.",
+                change -> change.template().getLaunchTemplateId() + " " + change.defaultVersion(),
+                change -> service.launchTemplateById(region, beforeSpace(change))
+                        .map(template -> new ModifiedTemplate(template, afterSpace(change))), () -> {
+                    LaunchTemplate template = service.modifyLaunchTemplate(
+                            region,
+                            p.getFirst("LaunchTemplateId"),
+                            p.getFirst("LaunchTemplateName"),
+                            firstPresent(p, "SetDefaultVersion", "DefaultVersion"),
+                            dryRun(p));
+                    return new ModifiedTemplate(template, template.getDefaultVersionNumber());
+                });
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyLaunchTemplateResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("launchTemplate").raw(launchTemplateXml(launchTemplate)).end("launchTemplate")
+                .start("launchTemplate")
+                .raw(launchTemplateXml(modified.template(), modified.defaultVersion()))
+                .end("launchTemplate")
                 .end("ModifyLaunchTemplateResponse");
         return xmlResponse(xml.build());
+    }
+
+    private static String beforeSpace(String pair) {
+        return pair.substring(0, pair.indexOf(' '));
+    }
+
+    private static String afterSpace(String pair) {
+        return pair.substring(pair.indexOf(' ') + 1);
     }
 
     private Response handleDeleteLaunchTemplate(MultivaluedMap<String, String> p, String region) {
@@ -6863,7 +6958,9 @@ public class Ec2QueryHandler {
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteLaunchTemplateResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("launchTemplate").raw(launchTemplateXml(launchTemplate)).end("launchTemplate")
+                .start("launchTemplate")
+                .raw(launchTemplateXml(launchTemplate, launchTemplate.getDefaultVersionNumber()))
+                .end("launchTemplate")
                 .end("DeleteLaunchTemplateResponse");
         return xmlResponse(xml.build());
     }
@@ -7101,12 +7198,17 @@ public class Ec2QueryHandler {
         Boolean primaryIpv6 = parseOptionalBoolean(p.getFirst("EnablePrimaryIpv6"), "EnablePrimaryIpv6");
         checkDryRun(p, "SubnetId");
 
-        NetworkInterface ni = service.createNetworkInterface(region, subnetId, description,
-                privateIpAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, securityGroupIds, tagList,
-                secondaryCount, ipv4Prefixes, ipv6Prefixes);
-        if (Boolean.TRUE.equals(primaryIpv6)) {
-            ni = service.enablePrimaryIpv6(region, ni.getNetworkInterfaceId());
-        }
+        String primaryAddress = privateIpAddress;
+        List<String> groups = securityGroupIds;
+        NetworkInterface ni = creationTokens.one(region, "CreateNetworkInterface", p,
+                "Wrong arguments for token: " + p.getFirst("ClientToken"),
+                NetworkInterface::getNetworkInterfaceId, id -> service.networkInterfaceById(region, id), () -> {
+                    NetworkInterface created = service.createNetworkInterface(region, subnetId, description,
+                            primaryAddress, privateIpAddresses, ipv6Addresses, ipv6AddressCount, groups, tagList,
+                            secondaryCount, ipv4Prefixes, ipv6Prefixes);
+                    return Boolean.TRUE.equals(primaryIpv6)
+                            ? service.enablePrimaryIpv6(region, created.getNetworkInterfaceId()) : created;
+                });
 
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNetworkInterfaceResponse", AwsNamespaces.EC2)
@@ -7629,7 +7731,12 @@ public class Ec2QueryHandler {
                 .build();
     }
 
-    private String sgXml(SecurityGroup sg) {
+    private String securityGroupArn(SecurityGroup sg, String region) {
+        return regionResolver.buildArn("ec2", region, sg.getOwnerId(),
+                Ec2ResourceType.SECURITY_GROUP.resource(sg.getGroupId()));
+    }
+
+    private String sgXml(SecurityGroup sg, String region) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("ownerId", sg.getOwnerId())
                 .elem("groupId", sg.getGroupId())
@@ -7641,7 +7748,7 @@ public class Ec2QueryHandler {
         }
         xml.raw(ipPermissionsXml(sg.getIpPermissions(), "ipPermissions"));
         xml.raw(ipPermissionsXml(sg.getIpPermissionsEgress(), "ipPermissionsEgress"));
-        xml.raw(tagSetXml(sg.getTags()));
+        xml.raw(tagSetXml(sg.getTags())).elem("securityGroupArn", securityGroupArn(sg, region));
         return xml.build();
     }
 
@@ -7785,6 +7892,10 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
+    /** Outbound entries first, each direction by its rule numbers, as AWS lists them. */
+    private static final Comparator<NetworkAclEntry> NETWORK_ACL_ENTRY_ORDER = Comparator
+            .comparing(NetworkAclEntry::isEgress).reversed().thenComparingInt(NetworkAclEntry::getRuleNumber);
+
     private String networkAclXml(NetworkAcl acl) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("networkAclId", acl.getNetworkAclId())
@@ -7792,7 +7903,7 @@ public class Ec2QueryHandler {
                 .elem("default", String.valueOf(acl.isDefault()))
                 .elem("ownerId", acl.getOwnerId())
                 .start("entrySet");
-        for (NetworkAclEntry e : acl.getEntries()) {
+        for (NetworkAclEntry e : acl.getEntries().stream().sorted(NETWORK_ACL_ENTRY_ORDER).toList()) {
             xml.start("item")
                     .elem("ruleNumber", String.valueOf(e.getRuleNumber()))
                     .elem("protocol", e.getProtocol())
@@ -7879,7 +7990,7 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    private String launchTemplateXml(LaunchTemplate launchTemplate) {
+    private String launchTemplateXml(LaunchTemplate launchTemplate, String defaultVersion) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("launchTemplateId", launchTemplate.getLaunchTemplateId())
                 .elem("launchTemplateName", launchTemplate.getLaunchTemplateName());
@@ -7887,7 +7998,7 @@ public class Ec2QueryHandler {
             xml.elem("createTime", ISO_FMT.format(launchTemplate.getCreateTime()));
         }
         xml.elem("createdBy", launchTemplate.getCreatedBy())
-                .elem("defaultVersionNumber", launchTemplate.getDefaultVersionNumber())
+                .elem("defaultVersionNumber", defaultVersion)
                 .elem("latestVersionNumber", launchTemplate.getLatestVersionNumber())
                 .raw(tagSetXml(launchTemplate.getTags()));
         return xml.build();
@@ -8981,9 +9092,13 @@ public class Ec2QueryHandler {
         // The profile is named by ARN or by name, as for RunInstances.
         String iamInstanceProfileArn = resolveIamInstanceProfileArn(p, "LaunchSpecification.IamInstanceProfile");
 
-        List<SpotInstanceRequest> requests = service.requestSpotInstances(region, spotPrice, instanceCount,
-                type, productDescription, imageId, instanceType, keyName, subnetId, securityGroupIds, userData, iamInstanceProfileArn,
-                spotRequestTags, instanceTags, userDataEncoded, dryRun(p));
+        String encodedUserData = userDataEncoded;
+        List<SpotInstanceRequest> requests = creationTokens.all(region, "RequestSpotInstances", p,
+                Ec2ClientTokens.PARAMETERS_DIFFER, SpotInstanceRequest::getSpotInstanceRequestId,
+                id -> service.spotInstanceRequestById(region, id),
+                () -> service.requestSpotInstances(region, spotPrice, instanceCount, type, productDescription,
+                        imageId, instanceType, keyName, subnetId, securityGroupIds, userData, iamInstanceProfileArn,
+                        spotRequestTags, instanceTags, encodedUserData, dryRun(p)));
 
         XmlBuilder xml = new XmlBuilder()
                 .start("RequestSpotInstancesResponse", AwsNamespaces.EC2)

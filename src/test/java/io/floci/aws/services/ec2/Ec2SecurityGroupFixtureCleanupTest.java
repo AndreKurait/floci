@@ -5,10 +5,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.mockito.InOrder;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,7 +42,7 @@ class Ec2SecurityGroupFixtureCleanupTest {
     void missingDefaultSetupFailureDeletesCustomVpcBeforeRestoringDefault() {
         Ec2SecurityGroupDeletionIntegrationTest fixture = fixture();
         IllegalStateException failure = new IllegalStateException("group creation failed");
-        when(fixture.service.createDefaultVpc(REGION)).thenReturn(vpc("vpc-default"));
+        when(fixture.service.describeVpcs(eq(REGION), anyList(), anyMap())).thenReturn(List.of(vpc("vpc-default")));
         when(fixture.service.createVpc(REGION, "10.229.0.0/24", false)).thenReturn(vpc("vpc-custom"));
         when(fixture.service.createSecurityGroup(anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(failure);
@@ -46,7 +51,6 @@ class Ec2SecurityGroupFixtureCleanupTest {
         fixture.cleanup.afterEach(mock(ExtensionContext.class));
 
         InOrder order = inOrder(fixture.service);
-        order.verify(fixture.service).createDefaultVpc(REGION);
         order.verify(fixture.service).deleteVpc(REGION, "vpc-default");
         order.verify(fixture.service).deleteVpc(REGION, "vpc-custom");
         order.verify(fixture.service).createDefaultVpc(REGION);

@@ -170,6 +170,15 @@ class SqsSystemAttributesTest {
         SqsSystemAttributes.validate(List.of(new Attribute("AWSTraceHeader", "Number", value, null)));
     }
 
+    // Catches: a check that takes seconds for a number as long as a message may be.
+    @Test
+    void aNumberOfAMillionDigitsIsReadInOnePass() {
+        String digits = "1".repeat(1 << 20);
+        assertTrue(SqsService.isNumber(digits + ".5E-7"));
+        assertFalse(SqsService.isNumber(digits + "x"));
+        assertFalse(SqsService.isNumber("."));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {" 1", "0x1", "NaN", "1,0", "1e"})
     void validate_numberFails(String value) {

@@ -273,13 +273,12 @@ class DelegationRequestServiceTest {
     }
 
     @Test
-    void aTokenNothingMatchesReadsAsOneThatExpired() {
+    void aTokenNothingMatchesIsInvalid() {
         finalized("workflow-1");
 
-        // Only three errors are modeled and none says "no such token": from the caller's side a
-        // token that never existed and one that ran out call for the same retry.
-        assertEquals("ExpiredTradeInTokenException", assertThrows(AwsException.class,
-                () -> service.redeem(PARTNER, "not-a-token")).getErrorCode());
+        AwsException refused = assertThrows(AwsException.class, () -> service.redeem(PARTNER, "not-a-token"));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals("Invalid trade-in token", refused.getMessage());
     }
 
     @Test

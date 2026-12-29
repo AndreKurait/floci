@@ -37,8 +37,16 @@ final class MovedTags {
     private MovedTags() {
     }
 
-    /** How the tags of one resource are read, taken away and given. */
-    record Calls(Supplier<Map<String, String>> held, Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+    /**
+     * How the tags of one resource are read, taken away and given, and how it gets back those it had before a failed
+     * update, some of which its service may no longer take anew.
+     */
+    record Calls(Supplier<Map<String, String>> held, Consumer<List<String>> untag, Consumer<Map<String, String>> tag,
+                 Consumer<Map<String, String>> putBack) {
+
+        Calls(Supplier<Map<String, String>> held, Consumer<List<String>> untag, Consumer<Map<String, String>> tag) {
+            this(held, untag, tag, tag);
+        }
     }
 
     /**
@@ -244,7 +252,7 @@ final class MovedTags {
         Calls calls = tagging.apply(CfnRollback.snapshotText(snapshot, "arn"),
                 CfnRollback.snapshotText(snapshot, "region"));
         CfnRollback.reconcileTags(calls.held().get(), CfnRollback.snapshotTagKeys(snapshot),
-                CfnRollback.snapshotTags(snapshot), calls.untag(), calls.tag());
+                CfnRollback.snapshotTags(snapshot), calls.untag(), calls.putBack());
         String owned = CfnRollback.snapshotText(snapshot, "ownedKeys");
         if (owned == null) {
             resource.getAttributes().remove(KEYS_ATTR);

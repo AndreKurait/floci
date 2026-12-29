@@ -200,7 +200,7 @@ class CognitoAttributeVerificationConcurrencyTest {
             consumeEntered.countDown();
             await(releaseConsume);
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
 
         harness.service().updateUserAttributes(
                 harness.accessToken(), Map.of("email", FIRST_EMAIL));
@@ -251,7 +251,7 @@ class CognitoAttributeVerificationConcurrencyTest {
             consumeEntered.countDown();
             await(releaseConsume);
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
         harness.service().updateUserAttributes(
                 harness.accessToken(), Map.of("email", FIRST_EMAIL));
 
@@ -303,7 +303,7 @@ class CognitoAttributeVerificationConcurrencyTest {
             consumeEntered.countDown();
             await(releaseConsume);
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
         harness.service().updateUserAttributes(
                 harness.accessToken(), Map.of("email", FIRST_EMAIL));
 
@@ -354,7 +354,7 @@ class CognitoAttributeVerificationConcurrencyTest {
             consumeEntered.countDown();
             await(releaseConsume);
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
         harness.service().updateUserAttributes(
                 harness.accessToken(), Map.of("email", FIRST_EMAIL));
 
@@ -409,7 +409,7 @@ class CognitoAttributeVerificationConcurrencyTest {
             consumeEntered.countDown();
             await(releaseConsume);
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
         harness.service().updateUserAttributes(
                 harness.accessToken(), Map.of("email", FIRST_EMAIL));
 
@@ -503,7 +503,7 @@ class CognitoAttributeVerificationConcurrencyTest {
                         "Invalid verification code provided, please try again");
             }
             return null;
-        }).when(codes).consume(anyString(), anyString(), any(), anyString());
+        }).when(codes).consume(anyString(), anyString(), any(), anyString(), any());
     }
 
     private static void await(CountDownLatch latch) {

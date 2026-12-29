@@ -700,7 +700,13 @@ another resource, fails with `AlreadyExists` and the statement stays as it is, s
 ## KMS Keys {#kms-keys}
 
 An event bus, an archive and a connection take a customer managed key as `KmsKeyIdentifier`: the ID, an alias or an ARN
-of the key. Floci stores and returns it as given and encrypts nothing with it.
+of the key. Floci encrypts nothing with it. An archive and a connection return it as given. An event bus returns [the
+key's ARN for an
+ID](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/wire/events/update-event-bus-kms-and-log-config.json)
+and [the alias's ARN for an
+alias](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/events__kms__sqs/check_create_event_bus_by_key_alias_rejects_unknown_alias_and_delivers_with_known_one.py),
+and an `UpdateEventBus` with an empty `KmsKeyIdentifier` [takes its key
+off](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/events__kms__sqs/check_bus_moved_from_customer_key_to_aws_owned_key_keeps_routing_by_rule_pattern.py).
 
 ### Giving a Key
 
@@ -729,6 +735,8 @@ key's policy alone, of `events.amazonaws.com`:
   account"](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-encryption-key-policy.html).
 - The tag `EventBridgeApiDestinations` with the value `true`, which the guide says a connection's key must have, is not
   asked for.
+- Taking the key off an event bus needs the caller's permissions of `UpdateEventBus` on the key it has: the guide lists
+  them for the update of "an event bus encrypted using a customer managed key". What AWS asks then is not recorded.
 - An event bus, an archive or a connection of a stack needs the same of whoever the stack acts as, for a key the update
   changes. A rollback that puts the former key back asks for nothing.
 - A caller without a permission gets `AccessDeniedException` with the message of AWS KMS. When EventBridge itself may not

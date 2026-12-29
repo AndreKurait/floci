@@ -110,7 +110,7 @@ class SqsResourceTagsIntegrationTest {
                 denied(() -> remote.getQueueAttributes(r -> r.queueUrl(regional).attributeNames(QueueAttributeName.QUEUE_ARN)));
                 foreign.tagQueue(r -> r.queueUrl(other).tags(Map.of("Owner", "fixture")));
                 client.sendMessage(r -> r.queueUrl(other).messageBody("tag-boundary"));
-                foreign.setQueueAttributes(r -> r.queueUrl(other).attributes(Map.of(QueueAttributeName.POLICY, "{}")));
+                foreign.setQueueAttributes(r -> r.queueUrl(other).attributes(Map.of(QueueAttributeName.POLICY, "")));
                 denied(() -> client.sendMessage(r -> r.queueUrl(other).messageBody("grant-required")));
                 foreign.setQueueAttributes(r -> r.queueUrl(other).attributes(Map.of(QueueAttributeName.POLICY, grant)));
                 policy(name, """
