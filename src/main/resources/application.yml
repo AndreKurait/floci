@@ -1510,6 +1510,7 @@ floci:
     route53:
       enabled: true
       vpc-association-control-plane-delay-ms: 0
+      aliases-across-zones: false  # Let an alias of a public zone lead to a record of another public zone
     transfer:
       enabled: true
     textract:
