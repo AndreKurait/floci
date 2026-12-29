@@ -41,6 +41,7 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String BROKER = "AWS::AmazonMQ::Broker";
     private static final String CONFIGURATION = "AWS::AmazonMQ::Configuration";
     private static final String LATEST_REVISION = "latestRevision";
+    private static final String ADDED_REVISION = "addedRevision";
     private static final Duration STARTUP = Duration.ofMinutes(30);
 
     private final AmazonMqService brokers;
@@ -179,10 +180,10 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             r.setPhysicalId(configurations.create(text(values, "Name"), text(values, "EngineType"),
                     text(values, "EngineVersion"), text(values, "AuthenticationStrategy"), tags, arn -> { }).id());
-            revise(r.getPhysicalId(), values);
+            revise(r, values);
         } else {
             change(r, configurations.describe(r.getPhysicalId()).arn(), tags, ctx,
-                    () -> revise(r.getPhysicalId(), values));
+                    () -> revise(r, values));
         }
         MqConfiguration configuration = configurations.describe(r.getPhysicalId());
         r.getAttributes().put("Id", configuration.id());
@@ -191,11 +192,13 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /** Appends a revision when the template has other data than the last one, or another description of it. */
-    private void revise(String id, JsonNode values) {
+    private void revise(StackResource r, JsonNode values) {
+        String id = r.getPhysicalId();
         String data = text(values, "Data");
         String description = text(values, "Description");
         if (data != null && !configurations.holds(id, data, description)) {
-            configurations.update(id, data, description);
+            rememberForUndo(r, ADDED_REVISION, MAPPER.valueToTree(
+                    configurations.update(id, data, description).configuration().latest().revision()));
         }
     }
 
@@ -209,10 +212,15 @@ public class AmazonMqCfnProvisioner extends InPlaceCfnLifecycle {
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         if (BROKER.equals(resourceType)) {
             brokers.putBrokerSettings(physicalId, MAPPER.convertValue(held, BrokerSettings.class));
-        } else {
-            // Floci once kept the whole configuration here, whose revisions are counted from 1.
-            configurations.dropRevisionsAfter(physicalId, held.has(LATEST_REVISION)
-                    ? held.get(LATEST_REVISION).asInt() : held.path("revisions").size());
+            return;
+        }
+        // Floci once kept the whole configuration here, whose revisions are counted from 1, and not what the update
+        // added. A snapshot of this form without that is of an update that added none.
+        if (!held.has(LATEST_REVISION)) {
+            configurations.undoUpdate(physicalId, held.path("revisions").size(), null);
+        } else if (held.has(ADDED_REVISION)) {
+            configurations.undoUpdate(physicalId, held.get(LATEST_REVISION).asInt(),
+                    held.get(ADDED_REVISION).asInt());
         }
     }
 

@@ -17,6 +17,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -119,10 +120,41 @@ class AmazonMqConfigurationServiceTest {
         assertFalse(service.holds(id, encoded("heartbeat = 120"), "kept"));
 
         service.update(id, encoded("heartbeat = 120"), null);
-        service.update(id, data, null);
-        service.dropRevisionsAfter(id, 2);
+        service.undoUpdate(id, 2, 3);
+        assertEquals(before, service.describe(id).revisions());
+        service.undoUpdate(id, 2, 3);
         assertEquals(before, service.describe(id).revisions());
         assertEquals(3, service.update(id, data, null).configuration().latest().revision());
+    }
+
+    /** A broker outside the stack may name such a revision, and a number that comes free is given out again. */
+    @Test
+    void aRevisionSomeoneElseAddedStaysAndTheFormerDataComesBackAsANewOne() {
+        for (Integer added : Arrays.asList(3, 4, null)) {
+            String id = create("3.13");
+            service.update(id, encoded("heartbeat = 60"), "kept");
+            service.update(id, encoded("heartbeat = 120"), null);
+            List<Revision> all = service.update(id, encoded("heartbeat = 180"), "theirs").configuration().revisions();
+
+            service.undoUpdate(id, 2, added);
+
+            MqConfiguration undone = service.describe(id);
+            assertEquals(all, undone.revisions().subList(0, 4));
+            assertEquals(new Revision(5, CLOCK.instant(), "kept", encoded("heartbeat = 60")), undone.latest());
+            service.undoUpdate(id, 2, added);
+            assertEquals(undone, service.describe(id));
+        }
+    }
+
+    @Test
+    void theFormerDataComesBackAlsoPastTheRevisionsARequestCanReach() {
+        String id = create("3.13");
+        for (int revision = 2; revision <= 300; revision++) {
+            service.update(id, encoded("heartbeat = " + revision), null);
+        }
+        service.undoUpdate(id, 298, 299);
+        assertEquals(new Revision(301, CLOCK.instant(), null, encoded("heartbeat = 298")),
+                service.describe(id).latest());
     }
 
     @Test

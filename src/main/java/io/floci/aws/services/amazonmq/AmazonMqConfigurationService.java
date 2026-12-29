@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -161,7 +162,7 @@ public class AmazonMqConfigurationService implements ResourceProvider, Resettabl
 
     public PaginatedResult<MqConfiguration> list(int maxResults, String nextToken) {
         String prefix = regionResolver.getRegion() + AmazonMqConfigurationStore.KEY_SEPARATOR;
-        List<MqConfiguration> configurations = storage.scan(key -> key.startsWith(prefix)).stream()
+        List<MqConfiguration> configurations = storage.list(regionResolver.getRegion()).stream()
                 .filter(configuration -> !configuration.deleted())
                 .toList();
         return Pagination.slice(configurations,
@@ -248,14 +249,34 @@ public class AmazonMqConfigurationService implements ResourceProvider, Resettabl
         return new Accepted(encoded(text), List.of());
     }
 
-    /** Takes the revisions after {@code latest} off again, for the rollback of a stack that added them. */
-    public void dropRevisionsAfter(String id, int latest) {
+    /**
+     * Puts the data of revision {@code latest} back, for the rollback of a stack that added revision {@code added}, or
+     * null when that is not known. Its own revision is taken off again when no other came after {@code latest}. One
+     * that someone else added stays, as a broker may name it: the former data then comes back as a new revision, also
+     * past the {@link #MAX_REVISIONS} a request can reach.
+     */
+    public void undoUpdate(String id, int latest, Integer added) {
         String key = key(regionResolver.getRegion(), id);
         stored(() -> {
             synchronized (lock(key)) {
                 MqConfiguration configuration = describe(id);
-                storage.put(key, configuration.withRevisions(configuration.revisions().stream()
-                        .filter(revision -> revision.revision() <= latest).toList()));
+                List<Revision> former = configuration.revisions().stream()
+                        .filter(revision -> revision.revision() <= latest).toList();
+                List<Integer> since = configuration.revisions().stream().map(Revision::revision)
+                        .filter(revision -> revision > latest).toList();
+                if (since.isEmpty()) {
+                    return null;
+                }
+                if (added != null && since.equals(List.of(added))) {
+                    storage.put(key, configuration.withRevisions(former));
+                    return null;
+                }
+                Revision before = former.getLast();
+                Revision now = configuration.latest();
+                if (!before.data().equals(now.data()) || !Objects.equals(before.description(), now.description())) {
+                    storage.put(key, configuration.withRevision(new Revision(now.revision() + 1, clock.instant(),
+                            before.description(), before.data())));
+                }
             }
             return null;
         });
@@ -377,7 +398,7 @@ public class AmazonMqConfigurationService implements ResourceProvider, Resettabl
 
     @Override
     public List<ExplorerResource> getResources() {
-        return storage.scan(key -> true).stream()
+        return storage.readable().stream()
                 .filter(configuration -> !configuration.deleted())
                 .map(configuration -> {
                     AwsArnUtils.Arn arn = AwsArnUtils.parse(configuration.arn());

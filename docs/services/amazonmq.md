@@ -61,8 +61,12 @@ IAM decides a request for a configuration by its ARN and by the tags it has. A `
 needs `mq:CreateTags` on the ARN the configuration gets, before anything is stored. The new configuration has these
 tags as its own where a policy looks at `aws:ResourceTag/<key>`.
 
+The rollback of a stack's update takes the revision the update added off again. When someone else has added one since,
+every revision stays, and the data from before the update comes back as a new revision.
+
 Configurations stored by an earlier Floci keep their revisions and tags. Their first revision had no data and now holds
-the engine's defaults.
+the engine's defaults. If the record of an account and Region can't be read, it stays in `amazonmq-configurations.json`
+as it is, Floci's log names it, and requests for configurations of that account and Region fail with a 500.
 
 ### User management
 
