@@ -10053,6 +10053,83 @@ def test_an_rds_guide_the_generator_cannot_read_fails_rather_than_dropping_a_che
         rds_forwarded(**changed)
 
 
+# The Amazon Neptune user guide on the key of a DB cluster, as tools/aws/fetch_neptune_kms_permissions.py copies it.
+NEPTUNE_VIA = {"Amazon Neptune": "rds.AWS_region.amazonaws.com"}
+NEPTUNE_KEY_REFERENCE = [
+    service("rds", {name: [f"rds:{name}"] for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBCluster")}),
+    {"Name": "kms", "Actions": [
+        {"Name": "CreateGrant", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:GrantOperations", "kms:ViaService"]},
+        {"Name": "Decrypt", "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionAlgorithm",
+                                 "kms:EncryptionContext:${EncryptionContextKey}", "kms:ViaService"]},
+        {"Name": "DescribeKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}]
+NEPTUNE_KEY_MODEL = {
+    "metadata": {"endpointPrefix": "rds"},
+    "operations": {name: {"input": {"shape": f"{name}Message"}, "output": {"shape": f"{name}Result"}}
+                   for name in ("CreateDBCluster", "CreateDBInstance", "ModifyDBCluster", "RestoreUnlisted")},
+    "shapes": {"CreateDBClusterMessage": {"members": {"KmsKeyId": {}}},
+               "CreateDBClusterResult": {"members": {"DBCluster": {}}},
+               "CreateDBInstanceMessage": {"members": {"KmsKeyId": {}}},
+               "CreateDBInstanceResult": {"members": {"DBInstance": {}}},
+               "ModifyDBClusterMessage": {"members": {"DBClusterIdentifier": {}}},
+               "ModifyDBClusterResult": {"members": {"DBCluster": {}}},
+               "RestoreUnlistedMessage": {"members": {"KmsKeyId": {}}},
+               "RestoreUnlistedResult": {"members": {"DBCluster": {}}}}}
+
+
+def neptune_forwarded(documents=NEPTUNE_KEY_REFERENCE, via=None, model=None,
+                      actions=("kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey")):
+    return r.neptune_forwarded(documents, {"creates": {"actions": list(actions)}},
+                               NEPTUNE_VIA if via is None else via, model or NEPTUNE_KEY_MODEL)
+
+
+def test_a_request_making_a_neptune_cluster_needs_what_the_guide_lists_on_its_key():
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "rds"}
+    grant = {"action": "kms:CreateGrant", **use, "request": {
+        "GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+        "RetiringServicePrincipal": None, "Constraints": None, "Operations": None}}
+    found = neptune_forwarded()
+    # Not an instance, whose key is its cluster's, nor an operation the Service Reference does not list. The keys of a
+    # request the guide says nothing of are named, a map's as every key of it.
+    assert found == {"neptune": {"CreateDBCluster": [
+        grant, {"action": "kms:Decrypt", **use, "undocumented": ["kms:EncryptionAlgorithm", "kms:EncryptionContext:*"]},
+        {"action": "kms:DescribeKey", **use}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert neptune_forwarded(NEPTUNE_KEY_REFERENCE[1:]) == {}
+
+
+def test_the_vendored_source_of_neptune_gives_the_vendored_requests():
+    vendored = json.loads(r.OUTPUT.read_text())["forwarded"]["neptune"]
+    keys = {use["action"]: use.get("undocumented", []) for use in vendored["CreateDBCluster"]}
+    kms = {"Name": "kms", "Actions": [
+        {"Name": action.split(":")[1], "Resources": [{"Name": "key"}],
+         "ActionConditionKeys": ["kms:CallerAccount", "kms:ViaService", *(key.replace("*", "${Key}") for key in named)]}
+        for action, named in keys.items()]}
+    reference = [service("rds", {name: [f"rds:{name}"] for name in vendored}), kms]
+    assert r.neptune_forwarded(reference, r.load_neptune_kms_permissions(), r.load_via_services())[
+        "neptune"] == vendored
+
+
+def test_the_vendored_neptune_key_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_neptune_kms_permissions(tmp_path / "neptune-kms-permissions.json")
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"via": {}}, "not the endpoint of its operations"),
+    ({"via": {"Amazon Neptune": "neptune.AWS_region.amazonaws.com"}}, "not the endpoint of its operations"),
+    ({"documents": [NEPTUNE_KEY_REFERENCE[0], {"Name": "kms", "Actions": []}]}, "key alone"),
+    ({"actions": ("kms:DescribeKey", "kms:Unlisted")}, "key alone"),
+    ({"model": {**NEPTUNE_KEY_MODEL, "operations": {}}}, "gives no operation"),
+])
+def test_a_neptune_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        neptune_forwarded(**changed)
+
+
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.
 GLUE_PASSWORD_KEY = (
     "<p>An KMS key that is used to encrypt the connection password. </p> <p>If connection password protection is "

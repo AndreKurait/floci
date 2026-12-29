@@ -15,6 +15,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.VpcResources;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
 import io.floci.aws.services.neptune.model.NeptuneCluster;
@@ -117,11 +118,21 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneCluster createDbCluster(String id, String engineVersion, boolean iamEnabled,
                                           NeptuneClusterSettings settings, Map<String, String> tags) {
-        return whileNoReset(() -> createDbClusterLocked(id, engineVersion, iamEnabled, settings, tags));
+        return createDbCluster(id, engineVersion, iamEnabled, settings, tags, null);
+    }
+
+    /**
+     * @param caller who uses the key the request names, checked for the permissions on it; for null it is looked up
+     *               alone
+     */
+    public NeptuneCluster createDbCluster(String id, String engineVersion, boolean iamEnabled,
+                                          NeptuneClusterSettings settings, Map<String, String> tags, Caller caller) {
+        return whileNoReset(() -> createDbClusterLocked(id, engineVersion, iamEnabled, settings, tags, caller));
     }
 
     private NeptuneCluster createDbClusterLocked(String id, String engineVersion, boolean iamEnabled,
-                                                 NeptuneClusterSettings settings, Map<String, String> tags) {
+                                                 NeptuneClusterSettings settings, Map<String, String> tags,
+                                                 Caller caller) {
         settings.validate();
         String identity = resourceIdentity(currentAccount(), currentRegion(), id);
         if (!provisioningClusterNames.add(identity)) {
@@ -129,11 +140,27 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         }
         try {
             synchronized (clusterMutationLock(id)) {
-                return provisionDbCluster(id, engineVersion, iamEnabled, settings, tags, null);
+                return provisionDbCluster(id, engineVersion, iamEnabled,
+                        underKey("CreateDBCluster", id, settings, caller), tags, null);
             }
         } finally {
             provisioningClusterNames.remove(identity);
         }
+    }
+
+    /**
+     * The settings with the ARN of the key they name for the new cluster {@code id}, which {@code caller} uses.
+     *
+     * @throws AwsException {@code KMSKeyNotAccessibleFault} for a key {@code caller} may not use, or that cannot
+     *         encrypt the cluster
+     */
+    private NeptuneClusterSettings underKey(String operation, String id, NeptuneClusterSettings settings,
+                                            Caller caller) {
+        if (settings.kmsKeyId() == null || settings.kmsKeyId().isBlank()) {
+            return settings;
+        }
+        return settings.encrypted(Boolean.TRUE.equals(settings.storageEncrypted()),
+                rds.newNeptuneClusterKeyArn(operation, id, settings.kmsKeyId(), currentRegion(), caller));
     }
 
     private static AwsException clusterAlreadyExists(String id) {
@@ -1172,14 +1199,26 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     public NeptuneCluster restoreDbClusterFromSnapshot(String targetIdentifier, String snapshotIdentifier,
                                                        String engineVersion, Boolean iamEnabled,
                                                        NeptuneClusterSettings overrides, Map<String, String> tags) {
+        return restoreDbClusterFromSnapshot(targetIdentifier, snapshotIdentifier, engineVersion, iamEnabled, overrides,
+                tags, null);
+    }
+
+    /**
+     * @param caller who uses the new cluster's key, the one the request names or its snapshot's, checked for the
+     *               permissions on it; for null it is looked up alone
+     */
+    public NeptuneCluster restoreDbClusterFromSnapshot(String targetIdentifier, String snapshotIdentifier,
+                                                       String engineVersion, Boolean iamEnabled,
+                                                       NeptuneClusterSettings overrides, Map<String, String> tags,
+                                                       Caller caller) {
         return whileNoReset(() -> restoreFromSnapshot(targetIdentifier, snapshotIdentifier, engineVersion, iamEnabled,
-                overrides, tags));
+                overrides, tags, caller));
     }
 
     private synchronized NeptuneCluster restoreFromSnapshot(String targetIdentifier, String snapshotIdentifier,
                                                             String engineVersion, Boolean iamEnabled,
-                                                            NeptuneClusterSettings overrides,
-                                                            Map<String, String> tags) {
+                                                            NeptuneClusterSettings requested,
+                                                            Map<String, String> tags, Caller caller) {
         String id = snapshotIdentifier(targetIdentifier);
         NeptuneClusterSnapshot snapshot = getDbClusterSnapshot(snapshotIdentifier);
         boolean mock = config.services().neptune().mock();
@@ -1195,6 +1234,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         NeptuneCluster settingsCarrier = new NeptuneCluster();
         snapshot.settings().applyTo(settingsCarrier);
         settingsCarrier.setPort(snapshot.settings().port());
+        NeptuneClusterSettings overrides = restoredFrom(snapshot.settings(), requested);
         overrides.validate();
         overrides.applyTo(settingsCarrier);
         if (overrides.port() != null) {
@@ -1210,11 +1250,25 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             synchronized (clusterMutationLock(id)) {
                 return provisionDbCluster(id, engineVersion != null ? engineVersion : snapshot.engineVersion(),
                         iamEnabled != null ? iamEnabled : snapshot.iamDatabaseAuthenticationEnabled(),
-                        settings, tags, snapshot);
+                        underKey("RestoreDBClusterFromSnapshot", id, settings, caller), tags, snapshot);
             }
         } finally {
             provisioningClusterNames.remove(identity);
         }
+    }
+
+    /**
+     * What the request asks for, with the encryption the new cluster has: a restore has no {@code StorageEncrypted} of
+     * its own and takes its snapshot's, and with it the key where it names none. "You can restore an unencrypted
+     * Neptune DB Cluster snapshot to an encrypted Neptune DB Cluster. To do this, specify a KMS encryption key when
+     * you restore" (https://docs.aws.amazon.com/neptune/latest/userguide/encrypt.html#encrypt-limitations).
+     */
+    private static NeptuneClusterSettings restoredFrom(NeptuneClusterSettings snapshot,
+                                                       NeptuneClusterSettings requested) {
+        boolean named = requested.kmsKeyId() != null && !requested.kmsKeyId().isBlank();
+        boolean encrypted = Boolean.TRUE.equals(snapshot.storageEncrypted());
+        return requested.encrypted(named || encrypted,
+                named ? requested.kmsKeyId() : encrypted ? snapshot.kmsKeyId() : null);
     }
 
     private static NeptuneClusterSettings snapshotSettings(NeptuneCluster source, boolean deletionProtection) {
