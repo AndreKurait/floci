@@ -769,7 +769,18 @@ Inline policies share an aggregate size limit per principal, the one the charact
 give each entity: 2,048 characters for a user, 5,120 for a group, and 10,240 for a role, white space
 not counted, as the same page notes. A replacement counts instead of the previous document with the
 same policy name; exceeding the limit returns `LimitExceeded` (HTTP 409) and preserves the stored
-policies. `tools/aws/fetch_iam_quotas.py` vendors the sizes and the note on white space into
+policies.
+
+One managed policy can have 6,144 characters, counted the same way: `CreatePolicy` and
+`CreatePolicyVersion` answer a longer document with `LimitExceeded` 409 `Cannot exceed quota for
+PolicySize: 6144`. A role's trust policy can have 2,048, the default the General Reference gives:
+`CreateRole` and `UpdateAssumeRolePolicy` answer a longer one with `Cannot exceed quota for
+ACLSizePerRole: 2048`, and the role keeps the trust policy it had. AWS raises that quota on request, up
+to 8,192 characters: set `FLOCI_SERVICES_IAM_ROLE_TRUST_POLICY_LENGTH` to what an account's is raised
+to. The guide does not say whether white space counts in a trust policy, so Floci leaves it out there
+too. A stack is held to both sizes, except when it puts back a document a role or policy already had.
+
+`tools/aws/fetch_iam_quotas.py` vendors the sizes and the notes on white space into
 `src/main/resources/aws/iam-quotas.json`, which is what Floci reads them from, with every row of the
 page's tables and of the General Reference's table of
 [IAM quotas](https://docs.aws.amazon.com/general/latest/gr/iam-service.html).
@@ -8070,6 +8081,7 @@ of the role it was issued for, whatever region later calls are signed for. See [
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_ACCESS_KEY_ID` | `floci` | Access key ID of the seeded deployer's key: `floci`, or 16 to 128 word characters, which make it deletable |
 | `FLOCI_SERVICES_IAM_ACCOUNT_ALIAS` | _(unset)_ | Seed an account alias at startup; unset means the account has no alias |
 | `FLOCI_SERVICES_IAM_OUTBOUND_FEDERATION_ISSUER_ID` | _(unset)_ | UUID to fix the default account's outbound web identity federation issuer on, so a relying party can be configured with it before any token exists; unset mints one |
+| `FLOCI_SERVICES_IAM_ROLE_TRUST_POLICY_LENGTH` | _(unset)_ | Characters a role's trust policy can have, white space not counted, for an account whose quota AWS raised, from 2048 to 8192; unset means the default, 2048 |
 | `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH` | _(unset)_ | A JSON file of partner account id to boundary ARN to policy document, standing in for the permissions boundaries AWS registers for a delegation partner by email; unset means none is registered |
 
 ## Examples

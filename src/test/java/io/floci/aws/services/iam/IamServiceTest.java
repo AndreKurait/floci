@@ -52,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -2754,6 +2755,31 @@ class IamServiceTest {
                 () -> iamService.createPolicyVersion(policy.getArn(), noActions, false));
         PolicyVersion restored = iamService.restorePolicyVersion(policy.getArn(), noActions, false);
         assertEquals(noActions, restored.getDocument());
+    }
+
+    /** A document longer than the sizes the writes are held to is put back too, for the same reason. */
+    @Test
+    void aRestoreIsNotHeldToTheSizesAWriteIsHeldTo() {
+        String trust = sizedDocument("\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"",
+                IamQuotas.trustPolicySize(OptionalInt.empty()));
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException longTrust = assertThrows(AwsException.class,
+                () -> iamService.updateAssumeRolePolicy("R", trust, null));
+        assertEquals("Cannot exceed quota for ACLSizePerRole: 2048", longTrust.getMessage());
+        iamService.restoreAssumeRolePolicy("R", trust, null);
+        assertEquals(trust, iamService.getRole("R").getAssumeRolePolicyDocument());
+
+        String managed = sizedDocument("\"Action\":\"s3:GetObject\",\"Resource\":\"*\"", IamQuotas.managedPolicySize());
+        String policyArn = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null).getArn();
+        AwsException longPolicy = assertThrows(AwsException.class,
+                () -> iamService.createPolicyVersion(policyArn, managed, true));
+        assertEquals("Cannot exceed quota for PolicySize: 6144", longPolicy.getMessage());
+        assertEquals(managed, iamService.restorePolicyVersion(policyArn, managed, true).getDocument());
+    }
+
+    private static String sizedDocument(String members, int filling) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + members
+                + ",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"" + "1".repeat(filling) + "\"}}}]}";
     }
 
     @Test

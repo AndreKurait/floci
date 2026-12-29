@@ -2384,6 +2384,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<String> outboundFederationIssuerId();
 
         /**
+         * Characters a role's trust policy can have, white space not counted, for an account whose quota AWS raised:
+         * from the default, 2,048, to the 8,192 AWS raises it to at most. Unset means the default.
+         */
+        OptionalInt roleTrustPolicyLength();
+
+        /**
          * A file holding the permissions boundaries AWS registers for a delegation partner out of
          * band, as a JSON object of partner account id to an object of boundary ARN to policy
          * document. AWS registers those by email with no API at all, and reports them on a
