@@ -916,11 +916,6 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return tar;
     }
 
-    ContainerCommands.Result runPhase(String containerId, String workDir, List<String> env,
-                                      List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
-        return runPhase(containerId, workDir, env, commands, timeoutMinutes, stopFlag, null);
-    }
-
     /**
      * Runs a phase's commands as one exec. Its output goes to {@code phaseLog}, which is completed once whatever way
      * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null

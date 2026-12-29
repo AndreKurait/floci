@@ -59,10 +59,6 @@ public class LambdaIssuedIdentityVerifier {
                                IssuedSessionVerifier.Snapshot current, IssuedSessionVerifier.Snapshot original,
                                LambdaExecutionBinding binding) {}
 
-    Identity observe(Map<String, String> request, boolean verify) {
-        return observe(request, verify, null);
-    }
-
     Identity observe(Map<String, String> request, boolean verify, String accountId) {
         String selector = verify ? "accessKeyId" : request.keySet().stream()
                 .filter(key -> !key.equals("correlationId")).findFirst().orElseThrow();

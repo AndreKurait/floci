@@ -948,17 +948,10 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V>
     }
 
     /**
-     * Applies the batch of each account, all of them in one commit. A key that is deleted goes together with its copy
-     * from before accounts ({@link #getLegacyForAccount}), which would be back after the next start.
-     */
-    public synchronized void applyAtomicallyForAccounts(Map<String, StorageBatch<String, V>> batches) {
-        delegate().apply(batchOfAccounts(batches));
-        batches.keySet().forEach(this::scopeWritten);
-    }
-
-    /**
-     * As {@link #applyAtomicallyForAccounts}, for a caller that lets nobody read these entries meanwhile. In memory it
-     * changes them one by one: a commit there copies the whole store, and every write to it waits for the copy.
+     * Applies the batch of each account, all of them in one commit, for a caller that lets nobody read these entries
+     * meanwhile. In memory it changes them one by one: a commit there copies the whole store, and every write to it
+     * waits for the copy. A key that is deleted goes together with its copy from before accounts
+     * ({@link #getLegacyForAccount}), which would be back after the next start.
      */
     public synchronized void applyBetweenReadsForAccounts(Map<String, StorageBatch<String, V>> batches) {
         StorageBatch<String, V> batch = batchOfAccounts(batches);

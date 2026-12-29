@@ -42,9 +42,6 @@ public class CloudFormationDriftService {
             "CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE");
     private static final Set<String> FILTERS = Set.of(
             "IN_SYNC", "MODIFIED", "DELETED", "NOT_CHECKED", "UNKNOWN", "UNSUPPORTED");
-    private static final Set<String> ACTIONS = Set.of(
-            "cloudformation:DetectStackDrift", "cloudformation:DetectStackResourceDrift",
-            "cloudformation:DescribeStackDriftDetectionStatus", "cloudformation:DescribeStackResourceDrifts");
     private final CloudFormationService stacks;
     private final CloudFormationResourceRegistry providers;
     private final ObjectMapper json;
@@ -69,10 +66,6 @@ public class CloudFormationDriftService {
         this.json = json;
         this.clock = clock;
         this.records = records;
-    }
-
-    public static boolean handles(String action) {
-        return action != null && ACTIONS.contains(action);
     }
 
     public CloudFormationDriftSnapshot authorizationTarget(String name, String region, String account) {

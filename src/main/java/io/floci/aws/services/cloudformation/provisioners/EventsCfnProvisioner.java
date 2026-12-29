@@ -47,7 +47,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -529,17 +528,6 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             LOG.errorv("Could not restore the targets of rule {0} after a failed update: {1}",
                     r.getPhysicalId(), reason);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
-    }
-
-    private boolean ruleExists(String name, String bus, String region) {
-        try {
-            return eventBridgeService.describeRule(name, bus, region) != null;
-        } catch (AwsException failure) {
-            if (!"ResourceNotFoundException".equals(failure.getErrorCode())) {
-                throw failure;
-            }
-            return false;
         }
     }
 

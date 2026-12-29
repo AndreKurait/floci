@@ -6,7 +6,6 @@ import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.Instance;
-import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 
 import java.io.IOException;
@@ -92,14 +91,6 @@ final class ElbV2TargetResolver {
         return routed != null ? routed : UNREACHABLE;
     }
 
-    static String resolveHost(Ec2Service ec2Service,
-                              jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewall,
-                              TargetGroup targetGroup, TargetDescription target, String origin,
-                              int port, Set<String> originGroups) {
-        return resolveHost(ec2Service, firewall, targetGroup, target != null ? target.getId() : null, origin,
-                port, originGroups);
-    }
-
     /** Whether a load balancer or listener ARN is an application load balancer's. */
     static boolean applicationLoadBalancer(String arn) {
         return arn != null && (arn.contains(":" + ElbResourceType.APPLICATION_LOAD_BALANCER.prefix())
@@ -115,10 +106,6 @@ final class ElbV2TargetResolver {
 
     private static boolean enforcing(jakarta.enterprise.inject.Instance<SecurityGroupFirewallManager> firewall) {
         return firewall != null && firewall.isResolvable() && firewall.get().enabled();
-    }
-
-    static String resolveHost(Ec2Service ec2Service, TargetGroup targetGroup, TargetDescription target) {
-        return resolveHost(ec2Service, targetGroup, target != null ? target.getId() : null);
     }
 
     /** Authorizes the instance's published port before resolving its ECS task's transport port. */

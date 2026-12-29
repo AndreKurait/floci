@@ -4477,19 +4477,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return accountAliases.get(ACCOUNT_ALIAS_KEY);
     }
 
-    /** Resolves an alias using stored account ownership, independent of the requesting account. */
-    public Optional<String> findAccountIdByAlias(String alias) {
-        validateAccountAlias(alias);
-        synchronized (accountAliasLock) {
-            Set<String> owners = accountAliasOwners(alias);
-            if (owners.size() > 1) {
-                throw new AwsException("InternalFailure",
-                        "The account alias " + alias + " has conflicting stored owners.", 500);
-            }
-            return owners.stream().findFirst();
-        }
-    }
-
     private Set<String> accountAliasOwners(String alias) {
         if (accountAliases instanceof AccountAwareStorageBackend<String> aliases) {
             return aliases.findAllAccountEntries(ACCOUNT_ALIAS_KEY).stream()
@@ -7124,13 +7111,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .map(SessionCredential::getSourceIdentity).orElse(null);
     }
 
-    /** Inherited tags come only from a live session whose issued token matches this request. */
-    public Map<String, String> findTransitiveSessionTags(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
-                .filter(session -> hasMatchingSessionToken(session, sessionToken))
-                .map(SessionCredential::getTransitiveSessionTags).orElse(Map.of());
-    }
-
     /**
      * When the session a temporary access key belongs to expires, for callers that must not hand
      * out something outliving it. Empty for a long-term key, which names no session, and for a
@@ -7711,22 +7691,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         putNewSession(sessionAccessKeyId, session);
     }
 
-    /** Records explicit authentication provenance only for the GetSessionToken issuance path. */
-    public void registerSessionToken(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
-                                     Instant expiration, String originAccountId, String issuingAccessKeyId,
-                                     String serialNumber, String tokenCode, Instant authenticationTime) {
-        SessionCredential session = issuedSession(sessionAccessKeyId, secretAccessKey, sessionToken, null,
-                expiration, null, originAccountId, issuingAccessKeyId);
-        boolean authenticated = serialNumber != null || tokenCode != null;
-        if (authenticated) {
-            verifyMfa(session.getIssuerArn(), session.getIssuerUserId(), serialNumber, tokenCode, authenticationTime);
-        }
-        session.setSessionTokenCredential(true);
-        session.setMultiFactorAuthPresent(authenticated);
-        session.setMultiFactorAuthenticatedAt(authenticated ? authenticationTime : null);
-        putNewSession(sessionAccessKeyId, session);
-    }
-
     /**
      * Records GetSessionToken provenance after the request's MFA claim has already been checked.
      * Checking its one-time code again here would consume the same claim twice.
@@ -7739,54 +7703,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setSessionTokenCredential(true);
         session.setMfaAuthenticatedAt(authenticatedAt);
         putNewSession(sessionAccessKeyId, session);
-    }
-
-    private void verifyMfa(String issuerArn, String issuerUserId, String serialNumber, String tokenCode,
-                           Instant authenticationTime) {
-        if (serialNumber != null) {
-            if (serialNumber.length() < 9 || serialNumber.length() > SERIAL_NUMBER_MAX_LENGTH
-                    || !serialNumber.matches("[\\w+=/:,.@-]+")) {
-                throw new AwsException("ValidationError", "SerialNumber must be 9-256 characters matching [\\w+=/:,.@-].", 400);
-            }
-        }
-        if (tokenCode != null && !Totp.isSixDigits(tokenCode)) {
-            throw new AwsException("ValidationError", "TokenCode must contain six digits.", 400);
-        }
-        if (serialNumber == null || tokenCode == null) {
-            throw mfaRefused(RequestMfaClaim.Failure.INCOMPLETE);
-        }
-        synchronized (mfaDeviceLock) {
-            VirtualMfaDevice device = virtualMfaDevices.get(serialNumber).orElse(null);
-            IamUser user = device == null || device.getUserName() == null ? null
-                    : users.get(device.getUserName()).orElse(null);
-            if (user == null || !user.getArn().equals(issuerArn)
-                    || !user.getUserId().equals(issuerUserId)) {
-                throw mfaRefused(RequestMfaClaim.Failure.SERIAL);
-            }
-            if (!Totp.matchesCode(device.getBase32Seed(), tokenCode, 1, authenticationTime)) {
-                throw mfaRefused(RequestMfaClaim.Failure.CODE);
-            }
-        }
-    }
-
-    private static AwsException mfaRefused(RequestMfaClaim.Failure failure) {
-        return new AwsException("AccessDenied", failure.message(), 403);
-    }
-
-    /** GetSessionToken credentials have API restrictions in addition to the issuer's policies. */
-    public boolean sessionTokenDeniesOperation(String accessKeyId, String service, String operation) {
-        if (!"iam".equals(service) && !"sts".equals(service)) {
-            return false;
-        }
-        SessionCredential session = currentSession(accessKeyId).orElse(null);
-        if (session == null || !session.isSessionTokenCredential()) {
-            return false;
-        }
-        return switch (service) {
-            case "iam" -> !Boolean.TRUE.equals(session.getMultiFactorAuthPresent());
-            case "sts" -> !"sts:AssumeRole".equals(operation) && !"sts:GetCallerIdentity".equals(operation);
-            default -> false;
-        };
     }
 
     private SessionCredential issuedSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
@@ -7961,18 +7877,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setSessionTags(tags);
         session.setTransitiveTagKeys(transitiveTagKeys);
         putSessionForAccount(ownerAccountId, accessKeyId, session);
-    }
-
-    public Map<String, List<String>> cognitoIdentityContext(String accessKeyId) {
-        if (accessKeyId == null) {
-            return Map.of();
-        }
-        return currentSession(accessKeyId).map(session -> {
-            Map<String, List<String>> context = new LinkedHashMap<>();
-            session.getCognitoIdentityClaims().forEach((key, value) ->
-                    context.put(ServicePrincipals.of("cognito-identity") + ":" + key, value));
-            return Map.copyOf(context);
-        }).orElse(Map.of());
     }
 
     private void putSessionForAccount(String accountId, String sessionAccessKeyId, SessionCredential session) {

@@ -538,10 +538,6 @@ public class Ec2PrivateLinkService {
         return ids;
     }
 
-    public List<String> deleteUnsuccessfulIds(String region, List<String> serviceIds) {
-        return delete(region, serviceIds).stream().map(Unsuccessful::resourceId).toList();
-    }
-
     /** Makes {@code principals} the whole set: CloudFormation's {@code AllowedPrincipals}. */
     public void replacePermissions(String region, String serviceId, List<String> principals) {
         synchronized (lock) {

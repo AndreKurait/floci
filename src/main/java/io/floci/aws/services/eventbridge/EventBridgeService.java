@@ -32,7 +32,6 @@ import io.floci.aws.services.eventbridge.model.ArchiveState;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.ConnectionState;
-import io.floci.aws.services.eventbridge.model.EcsParameters;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.RedshiftDataParameters;
 import io.floci.aws.services.eventbridge.model.Replay;
@@ -165,7 +164,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final ReplayDispatcher replayDispatcher;
     private final Object replayLock = new Object();
     private final AppSyncTargetValidator appSyncTargetValidator;
-    private final EventBridgeTargetLookup targetLookup;
     private final Clock clock;
     private final Instance<EventBridgeV2Service> v2Service;
     private final Instance<KmsService> kmsService;
@@ -352,7 +350,6 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         this.replayDispatcher = replayDispatcher;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
         this.appSyncTargetValidator = appSyncTargetValidator;
-        this.targetLookup = new EventBridgeTargetLookup(busStore, ruleStore, targetStore, regionResolver);
         this.v2Service = v2Service;
         this.kmsService = kmsService;
         this.connectionSecrets = connectionSecrets;

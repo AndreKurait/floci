@@ -223,10 +223,6 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
-    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
-        return listNamespaces(region, List.of(), maxResults, nextToken);
-    }
-
     public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
                                                      Integer maxResults, String nextToken) {
         for (NamespaceFilter filter : filters) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -11,7 +10,6 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
@@ -62,23 +60,6 @@ public class LambdaRuntimeManagementService {
             String version = resolveVersion(account, region, target);
             functions.putRuntimeManagementConfig(account, region, latest, version, configuration);
             return new Result(responseArn(target, version), configuration);
-        }
-    }
-
-    /** IAM reads only the owner's live tags, without migrating or initializing legacy state. */
-    public Map<String, String> authorizationTags(
-            String region, String account, String reference, String qualifier) {
-        try {
-            LambdaRuntimeManagementReference target = LambdaRuntimeManagementReference.resolve(
-                    reference, qualifier, region, account);
-            synchronized (functions.lockForConcurrencyOp(target.functionArn())) {
-                LambdaFunction latest = requireFunction(account, region, target.name(), "$LATEST");
-                resolveVersion(account, region, target);
-                return latest.getTags() == null ? Map.of() : Map.copyOf(latest.getTags());
-            }
-        } catch (AwsException expected) {
-            // Invalid and missing resources contribute no stored condition values.
-            return Map.of();
         }
     }
 

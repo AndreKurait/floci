@@ -5,7 +5,6 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageBackend;
@@ -14,8 +13,9 @@ import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.Stage;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
+import io.floci.aws.testing.StoredResourceKeys;
 import io.floci.core.storage.ScopedStorageBackend;
-import jakarta.ws.rs.container.ContainerRequestContext;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -28,7 +28,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,9 +86,9 @@ class ApiGatewayDocumentationVersionPersistenceTest {
             assertTrue(service.getDocumentationVersions(REGION, API, null, null).items().isEmpty());
             assertEquals(404, assertThrows(AwsException.class,
                     () -> service.getDocumentationVersion(REGION, API, "missing")).getHttpStatus());
-            assertEquals(Map.of("aws:ResourceTag/team", List.of("owned")), conditions(service, config, ACCOUNT, REGION));
-            assertTrue(conditions(service, config, "271828182845", REGION).isEmpty());
-            assertTrue(conditions(service, config, ACCOUNT, "us-west-2").isEmpty());
+            assertEquals(Map.of("aws:ResourceTag/team", List.of("owned")), conditions(service, REGION));
+            assertNull(conditions(service(second, config, "271828182845"), REGION));
+            assertNull(conditions(service, "us-west-2"));
             assertEquals(keys, raw(rows).keys());
             assertEquals(bytes, files());
             captured = service.createDocumentationVersion(REGION, API,
@@ -241,17 +240,11 @@ class ApiGatewayDocumentationVersionPersistenceTest {
         return backend;
     }
 
-    private static Map<String, List<String>> conditions(ApiGatewayService service, EmulatorConfig config,
-                                                        String account, String region) {
-        RequestContext request = new RequestContext();
-        request.setAccountId(account);
-        request.setRegion(region);
-        ContainerRequestContext context = mock(ContainerRequestContext.class, RETURNS_DEEP_STUBS);
-        when(context.getMethod()).thenReturn("GET");
-        when(context.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
-        when(context.getUriInfo().getRequestUri()).thenReturn(URI.create(
-                "http://localhost/restapis/old-api/documentation/versions"));
-        return new ApiGatewayDocumentationIamConditions(service, request, config).resolve("apigateway:GET", context);
+    private static Map<String, List<String>> conditions(ApiGatewayService service, String region) {
+        return StoredResourceKeys.resolver(ACCOUNT, REGION,
+                new ApiGatewayStoredResourceArns(service, mock(ApiGatewayV2Service.class)))
+                .resourceTags("apigateway:GET", "arn:aws:apigateway:" + region
+                        + "::/restapis/old-api/documentation/versions");
     }
 
     private String oldStageJson() throws IOException {
@@ -313,6 +306,11 @@ class ApiGatewayDocumentationVersionPersistenceTest {
     }
 
     private ApiGatewayService service(StorageFactory factory, EmulatorConfig config) {
-        return new ApiGatewayService(factory, config, mock(TlsCertificateManager.class), new RegionResolver(REGION, ACCOUNT));
+        return service(factory, config, ACCOUNT);
+    }
+
+    private ApiGatewayService service(StorageFactory factory, EmulatorConfig config, String caller) {
+        return new ApiGatewayService(factory, config, mock(TlsCertificateManager.class),
+                new RegionResolver(REGION, caller));
     }
 }

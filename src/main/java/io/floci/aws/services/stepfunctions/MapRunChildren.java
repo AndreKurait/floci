@@ -277,12 +277,6 @@ final class MapRunChildren {
             return region;
         }
 
-        boolean running() {
-            synchronized (execution) {
-                return "RUNNING".equals(execution.getStatus());
-            }
-        }
-
         /** The thread that runs the child, which StopExecution interrupts. */
         synchronized void runsOn(Thread thread) {
             worker = thread;

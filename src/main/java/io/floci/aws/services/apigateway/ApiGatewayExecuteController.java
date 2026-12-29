@@ -1270,11 +1270,6 @@ public class ApiGatewayExecuteController {
                 : lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse, tenantId);
     }
 
-    private String resolvedLambdaIntegrationTarget(GatewayResponseScope scope, String reference) {
-        return LambdaArnUtils.functionArn(reference, regionResolver.getPartition(),
-                scope.region(), regionResolver.getAccountId());
-    }
-
     private Response lambdaIntegrationPermission(GatewayResponseScope scope, LambdaIntegrationAuthorization authorization,
                                                   String functionArn, String httpMethod, String path,
                                                   HttpHeaders headers, UriInfo uriInfo, byte[] body) {

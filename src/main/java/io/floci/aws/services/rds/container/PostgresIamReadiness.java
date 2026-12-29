@@ -81,10 +81,6 @@ final class PostgresIamReadiness {
         }
     }
 
-    static void await(DockerClient docker, String containerName, String containerId, String[] command) {
-        await(docker, containerName, containerId, command, List.of());
-    }
-
     static void await(DockerClient docker, String containerName, String containerId, String[] command,
                       List<String> environment) {
         Sleeper sleeper = TimeUnit.NANOSECONDS::sleep;

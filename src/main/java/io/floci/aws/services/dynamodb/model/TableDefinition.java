@@ -235,15 +235,6 @@ public class TableDefinition {
     public long rawWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
     public long rawWarmWriteUnitsPerSecond() { return warmWriteUnitsPerSecond; }
 
-    /** Initialize a new resource from its final requested capacity, without constructor defaults. */
-    public void initializeWarmThroughput() {
-        warmReadUnitsPerSecond = defaultWarmReadUnits(billingMode, provisionedThroughput);
-        warmWriteUnitsPerSecond = defaultWarmWriteUnits(billingMode, provisionedThroughput);
-        for (GlobalSecondaryIndex index : getGlobalSecondaryIndexes()) {
-            index.initializeWarmThroughput(billingMode);
-        }
-    }
-
     /** Retain the current effective peaks before and after a successful capacity or billing change. */
     public void retainWarmThroughput() {
         warmReadUnitsPerSecond = getWarmReadUnitsPerSecond();

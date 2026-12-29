@@ -132,11 +132,6 @@ public class GlobalSecondaryIndex {
     public void setWarmReadUnitsPerSecond(long value) { warmReadUnitsPerSecond = value; }
     public void setWarmWriteUnitsPerSecond(long value) { warmWriteUnitsPerSecond = value; }
 
-    public void initializeWarmThroughput(String billingMode) {
-        warmReadUnitsPerSecond = warmReadFloor(billingMode);
-        warmWriteUnitsPerSecond = warmWriteFloor(billingMode);
-    }
-
     public void retainWarmThroughput(String billingMode) {
         warmReadUnitsPerSecond = getWarmReadUnitsPerSecond(billingMode);
         warmWriteUnitsPerSecond = getWarmWriteUnitsPerSecond(billingMode);

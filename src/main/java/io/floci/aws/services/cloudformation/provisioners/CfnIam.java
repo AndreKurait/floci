@@ -845,10 +845,6 @@ public class CfnIam {
         return iam.withUser(userName, operation);
     }
 
-    List<IamUser> listUsers(String pathPrefix) {
-        return iam.listUsers(pathPrefix);
-    }
-
     List<AccessKey> listAccessKeys(String userName) {
         return iam.listAccessKeys(userName);
     }
@@ -867,10 +863,6 @@ public class CfnIam {
 
     List<IamGroup> listGroupsForUser(String userName) {
         return iam.listGroupsForUser(userName);
-    }
-
-    List<IamGroup> listGroups(String pathPrefix) {
-        return iam.listGroups(pathPrefix);
     }
 
     IamPolicy getPolicy(String policyArn) {

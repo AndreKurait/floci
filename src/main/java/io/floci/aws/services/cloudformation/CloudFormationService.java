@@ -711,65 +711,6 @@ public class CloudFormationService implements ResourceProvider {
         }
     }
 
-    /**
-     * Creates an UPDATE change set from the template the stack currently holds, as submitted
-     * rather than SAM- or Include-expanded, so executing it keeps {@code GetTemplate}'s Original
-     * stage intact. The template is read outside the stack's lock, so the change set is only
-     * recorded if no other update replaced it in the meantime; otherwise it is read again.
-     */
-    public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
-                                                         Map<String, String> parameters,
-                                                         List<String> capabilities,
-                                                         Map<String, String> tags, String region) {
-        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities, tags,
-                region, null);
-    }
-
-    public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
-                                                         Map<String, String> parameters,
-                                                         List<String> capabilities,
-                                                         Map<String, String> tags, String region, String roleArn) {
-        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities, tags,
-                region, roleArn, "UPDATE", List.of());
-    }
-
-    public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
-                                                         Map<String, String> parameters,
-                                                         List<String> capabilities,
-                                                         Map<String, String> tags, String region, String roleArn,
-                                                         String changeSetType, List<ResourceToImport> resourcesToImport) {
-        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities, tags,
-                region, roleArn, changeSetType, resourcesToImport, null);
-    }
-
-    public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
-                                                         Map<String, String> parameters,
-                                                         List<String> capabilities,
-                                                         Map<String, String> tags, String region, String roleArn,
-                                                         String stackPolicy) {
-        return createChangeSetFromPreviousTemplate(stackName, changeSetName, parameters, capabilities, tags,
-                region, roleArn, "UPDATE", List.of(), stackPolicy);
-    }
-
-    public ChangeSet createChangeSetFromPreviousTemplate(String stackName, String changeSetName,
-                                                         Map<String, String> parameters,
-                                                         List<String> capabilities,
-                                                         Map<String, String> tags, String region, String roleArn,
-                                                         String changeSetType, List<ResourceToImport> resourcesToImport,
-                                                         String stackPolicy) {
-        String accountId = currentAccount();
-        return createChangeSetAgainstCurrentStack(stackName, () -> {
-            Stack stack = resolveStack(stackName, region, accountId);
-            if (stack == null) {
-                throw new AwsException("ValidationError",
-                        "Stack with id " + stackName + " does not exist", 400);
-            }
-            return createChangeSet(stackName, changeSetName, changeSetType, previousTemplateOf(stack), null,
-                    parameters, capabilities, List.of(), tags, region, accountId, false, true,
-                    roleArn, resourcesToImport, false, false, stackPolicy, ChangeSetOptions.NONE);
-        });
-    }
-
     private static String previousTemplateOf(Stack stack) {
         return stack.getOriginalTemplateBody() != null
                 ? stack.getOriginalTemplateBody()
@@ -789,89 +730,11 @@ public class CloudFormationService implements ResourceProvider {
     public ChangeSet createChangeSetForCreateStack(String stackName, String changeSetName,
                                                    String templateBody, String templateUrl,
                                                    Map<String, String> parameters, List<String> capabilities,
-                                                   Map<String, String> tags, String region,
-                                                   boolean enableTerminationProtection, String stackPolicy) {
-        return createChangeSetForCreateStack(stackName, changeSetName, templateBody, templateUrl,
-                parameters, capabilities, tags, region, null, enableTerminationProtection, stackPolicy);
-    }
-
-    public ChangeSet createChangeSetForCreateStack(String stackName, String changeSetName,
-                                                   String templateBody, String templateUrl,
-                                                   Map<String, String> parameters, List<String> capabilities,
                                                    Map<String, String> tags, String region, String roleArn,
                                                    boolean enableTerminationProtection, String stackPolicy) {
         return createChangeSet(stackName, changeSetName, "CREATE", templateBody, templateUrl,
                 parameters, capabilities, tags, region, currentAccount(), false, false,
                 roleArn, List.of(), enableTerminationProtection, stackPolicy);
-    }
-
-    public ChangeSet createChangeSetForUpdateStack(String stackName, String changeSetName,
-                                                   String templateBody, String templateUrl,
-                                                   Map<String, String> parameters, List<String> capabilities,
-                                                   Map<String, String> tags, String region, String stackPolicy) {
-        return createChangeSetForUpdateStack(stackName, changeSetName, templateBody, templateUrl,
-                parameters, capabilities, tags, region, null, stackPolicy);
-    }
-
-    public ChangeSet createChangeSetForUpdateStack(String stackName, String changeSetName,
-                                                   String templateBody, String templateUrl,
-                                                   Map<String, String> parameters, List<String> capabilities,
-                                                   Map<String, String> tags, String region, String roleArn,
-                                                   String stackPolicy) {
-        return createChangeSet(stackName, changeSetName, "UPDATE", templateBody, templateUrl,
-                parameters, capabilities, tags, region, currentAccount(), false, false,
-                roleArn, List.of(), false, stackPolicy);
-    }
-
-    /** The implicit change set used by CreateStack and UpdateStack, with their RoleARN selection. */
-    public ChangeSet createChangeSetForStackOperation(String stackName, String changeSetName, String changeSetType,
-                                                      String templateBody, String templateUrl,
-                                                      Map<String, String> parameters, List<String> capabilities,
-                                                      Map<String, String> tags, String region, String roleArn) {
-        return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, currentAccount(), false, false, roleArn);
-    }
-
-    /**
-     * Entry point for the {@code CreateChangeSet} operation itself, as opposed to the change sets
-     * {@code CreateStack}/{@code UpdateStack}/StackSet deployment create internally and execute
-     * immediately.
-     *
-     * <p>The difference matters for exactly one case: a CREATE change set is allowed to attach to a
-     * stack already sitting in {@code REVIEW_IN_PROGRESS}, because that status means "a CREATE
-     * change set was created here and nobody has executed it yet" - the stack is a placeholder, not
-     * a deployment. {@code aws cloudformation deploy} and SAM rely on this: {@code has_stack} in the
-     * AWS CLI's deployer treats a {@code REVIEW_IN_PROGRESS} stack as nonexistent and sends a second
-     * CREATE change set against it, which real CloudFormation accepts. Routing that exemption
-     * through a separate entry point rather than the shared one keeps it off the implicit callers,
-     * where a stack is only ever momentarily {@code REVIEW_IN_PROGRESS} - between {@link #newStack}
-     * and the execute that immediately follows - and treating that window as reusable would let two
-     * racing {@code CreateStack} requests both provision the same template.
-     */
-    public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
-                                               String templateBody, String templateUrl,
-                                               Map<String, String> parameters, List<String> capabilities,
-                                               Map<String, String> tags, String region) {
-        return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, null);
-    }
-
-    public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
-                                               String templateBody, String templateUrl,
-                                               Map<String, String> parameters, List<String> capabilities,
-                                               Map<String, String> tags, String region, String roleArn) {
-        return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, List.of(), false, ChangeSetOptions.NONE);
-    }
-
-    public ChangeSet createChangeSetForRequest(String stackName, String changeSetName, String changeSetType,
-                                               String templateBody, String templateUrl,
-                                               Map<String, String> parameters, List<String> capabilities,
-                                               Map<String, String> tags, String region, String roleArn,
-                                               List<ResourceToImport> resourcesToImport) {
-        return createChangeSetForRequest(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, List.of(), tags, region, roleArn, resourcesToImport, false,
-                ChangeSetOptions.NONE);
     }
 
     /**
@@ -931,17 +794,6 @@ public class CloudFormationService implements ResourceProvider {
         String partition = AwsRegions.partitionFor(region);
         return CloudFormationExecutionScope.checked()
                 .orElseGet(() -> stackOutputRoles.captureCaller(accountId, partition));
-    }
-
-    private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
-                                      String templateBody, String templateUrl,
-                                      Map<String, String> parameters, List<String> capabilities,
-                                      Map<String, String> tags, String region, String accountId,
-                                      boolean attachToReviewInProgressStack, boolean fromPreviousTemplate,
-                                      boolean enableTerminationProtection, String stackPolicy) {
-        return createChangeSet(stackName, changeSetName, changeSetType, templateBody, templateUrl,
-                parameters, capabilities, tags, region, accountId, attachToReviewInProgressStack,
-                fromPreviousTemplate, null, List.of(), enableTerminationProtection, stackPolicy);
     }
 
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
@@ -1065,6 +917,12 @@ public class CloudFormationService implements ResourceProvider {
                         resourcesToImport, true, disableValidation, null, options);
     }
 
+    /**
+     * Creates a change set from the template the stack currently holds, as submitted
+     * rather than SAM- or Include-expanded, so executing it keeps {@code GetTemplate}'s Original
+     * stage intact. The template is read outside the stack's lock, so the change set is only
+     * recorded if no other update replaced it in the meantime; otherwise it is read again.
+     */
     private ChangeSet createChangeSetFromPreviousTemplate(
             String stackName,
             String changeSetName,
@@ -1171,6 +1029,22 @@ public class CloudFormationService implements ResourceProvider {
                         false, false, stackPolicy, options);
     }
 
+    /**
+     * Entry point for the {@code CreateChangeSet} operation itself, as opposed to the change sets
+     * {@code CreateStack}/{@code UpdateStack}/StackSet deployment create internally and execute
+     * immediately.
+     *
+     * <p>The difference matters for exactly one case: a CREATE change set is allowed to attach to a
+     * stack already sitting in {@code REVIEW_IN_PROGRESS}, because that status means "a CREATE
+     * change set was created here and nobody has executed it yet" - the stack is a placeholder, not
+     * a deployment. {@code aws cloudformation deploy} and SAM rely on this: {@code has_stack} in the
+     * AWS CLI's deployer treats a {@code REVIEW_IN_PROGRESS} stack as nonexistent and sends a second
+     * CREATE change set against it, which real CloudFormation accepts. Routing that exemption
+     * through a separate entry point rather than the shared one keeps it off the implicit callers,
+     * where a stack is only ever momentarily {@code REVIEW_IN_PROGRESS} - between {@link #newStack}
+     * and the execute that immediately follows - and treating that window as reusable would let two
+     * racing {@code CreateStack} requests both provision the same template.
+     */
     public ChangeSet createChangeSetForRequest(
             String stackName,
             String changeSetName,
@@ -3528,10 +3402,6 @@ public class CloudFormationService implements ResourceProvider {
         deleteStack(stackName, retainResources, region, regionResolver.getAccountId());
     }
 
-    public Future<?> deleteStackWithRole(String stackName, List<String> retainResources, String region, String roleArn) {
-        return deleteStackWithRole(stackName, retainResources, region, roleArn, null);
-    }
-
     public Future<?> deleteStackWithRole(String stackName, List<String> retainResources, String region,
                                          String roleArn, String clientRequestToken) {
         return deleteStack(stackName, retainResources, region, currentAccount(), roleArn, clientRequestToken);
@@ -3923,11 +3793,6 @@ public class CloudFormationService implements ResourceProvider {
         return continueUpdateRollback(stackNameOrArn, resourcesToSkip, forceRollback, region, null, clientRequestToken);
     }
 
-    public Future<?> continueUpdateRollbackWithRole(
-            String stackNameOrArn, List<String> resourcesToSkip, boolean forceRollback, String region, String roleArn) {
-        return continueUpdateRollback(stackNameOrArn, resourcesToSkip, forceRollback, region, roleArn, null);
-    }
-
     public Future<?> continueUpdateRollback(
             String stackNameOrArn, List<String> resourcesToSkip, boolean forceRollback, String region, String roleArn,
             String clientRequestToken) {
@@ -4198,10 +4063,6 @@ public class CloudFormationService implements ResourceProvider {
     // AWS's own StagesAvailable order (Original first), which every GetTemplate call reports.
     private static final List<String> TEMPLATE_STAGES_AVAILABLE = List.of(STAGE_ORIGINAL, STAGE_PROCESSED);
 
-    public String getTemplate(String stackName, String templateStage, String region) {
-        return getTemplate(stackName, null, templateStage, region).body();
-    }
-
     public record TemplateResponse(String body, List<String> stagesAvailable) {}
 
     public TemplateResponse getTemplate(String stackName, String changeSetName, String templateStage, String region) {
@@ -4254,10 +4115,6 @@ public class CloudFormationService implements ResourceProvider {
         // GetTemplate does not reconstruct a historical preview from today's mutable S3 objects.
         String processed = changeSet.getProcessedTemplateBody();
         return processed != null ? processed : changeSet.templateForExecution();
-    }
-
-    public List<String> templateStagesAvailable() {
-        return TEMPLATE_STAGES_AVAILABLE;
     }
 
     // ── GetTemplateSummary ────────────────────────────────────────────────────

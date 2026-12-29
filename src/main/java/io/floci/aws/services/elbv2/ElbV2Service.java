@@ -1471,11 +1471,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return describeCapacityReservation(region, arn);
     }
 
-    /** The reservation as it is stored, or null without one. */
-    public ReservedCapacity reservedCapacity(String region, String arn) {
-        return requireLoadBalancer(region, arn).getReservedCapacity();
-    }
-
     /** Puts back the reservation a failed CloudFormation update changed, which is no request that lowers one. */
     public void restoreReservedCapacity(String region, String arn, ReservedCapacity previous) {
         LoadBalancer lb = requireLoadBalancer(region, arn);

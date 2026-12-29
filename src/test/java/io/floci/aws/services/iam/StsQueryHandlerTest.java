@@ -1591,8 +1591,6 @@ class StsQueryHandlerTest {
         assertEquals(200, response.getStatus(), response.getEntity().toString());
         verify(service).registerVerifiedSessionToken(anyString(), anyString(), anyString(),
                 eq(authenticatedAt.plusSeconds(3600)), eq("000000000000"), eq("AKIAlongterm"), eq(authenticatedAt));
-        verify(service, never()).registerSessionToken(anyString(), anyString(), anyString(), any(),
-                anyString(), anyString(), anyString(), anyString(), any());
     }
 
     private static String extract(Pattern pattern, String body) {

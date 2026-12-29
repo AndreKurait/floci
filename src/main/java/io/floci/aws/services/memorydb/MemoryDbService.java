@@ -235,10 +235,6 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
         return clusters.scan(k -> k.startsWith(region + ":"));
     }
 
-    public Cluster updateCluster(String name, String description) {
-        return updateCluster(name, description, currentRegion());
-    }
-
     public Cluster updateCluster(String name, String description, String region) {
         Cluster changes = new Cluster();
         changes.setDescription(description);

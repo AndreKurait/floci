@@ -210,10 +210,6 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
         return node.isPresent() ? node : awsFormAnswer(name, type, address);
     }
 
-    private DnsAnswer frontendAnswer(LoadBalancer target, int type, ClientVpc origin) {
-        return frontendAnswer(target, type, origin, this::serverAddress);
-    }
-
     private DnsAnswer frontendAnswer(LoadBalancer target, int type, ClientVpc origin,
                                      Supplier<Optional<String>> listenerAddress) {
         if (type == 1 && networks.usesSharedFrontend(target.getLoadBalancerArn())) {
@@ -354,10 +350,6 @@ public class ElbV2DnsRecordSource implements DnsRecordSource {
 
     private Optional<String> serverAddress() {
         return dns == null ? Optional.empty() : dns.getServerIp();
-    }
-
-    private DnsAnswer sharedAnswer(LoadBalancer target, ClientVpc origin) {
-        return sharedAnswer(target, origin, this::serverAddress);
     }
 
     private DnsAnswer sharedAnswer(LoadBalancer target, ClientVpc origin,

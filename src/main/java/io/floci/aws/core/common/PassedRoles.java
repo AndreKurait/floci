@@ -24,7 +24,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1393,127 +1392,6 @@ final class PassedRoles {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
-    }
-
-    /**
-     * The roles an XML body names in the members the table gives, read as a REST-XML request's condition keys are
-     * ({@link XmlParser#valuesAt}): each member at the elements its path names below the document element, by the
-     * names they are serialized under, a list's elements under the name its shape gives them or as {@code member}.
-     * An element's text is read without the whitespace around it, which S3 keeps in a {@code Role} it accepts. None
-     * when the body does not parse, which its operation refuses.
-     */
-    private static List<PassedRole> fromXml(List<PassedRoleMembers.Member> members, String xml, UnaryOperator<String> named, Function<String, List<String>> profiles) {
-        Map<PassedRoleMembers.Member, String> paths = new LinkedHashMap<>();
-        for (PassedRoleMembers.Member member : members) {
-            xmlPath(member.steps()).ifPresent(path -> paths.put(member, path));
-        }
-        Map<String, List<String>> read = paths.isEmpty() ? null : XmlParser.valuesAt(xml, paths.values());
-        if (read == null) {
-            return List.of();
-        }
-        List<PassedRole> passed = new ArrayList<>();
-        paths.forEach((member, path) -> {
-            List<String> values = read.getOrDefault(path, List.of()).stream().map(String::strip).toList();
-            passed.addAll(memberRoles(member, values, named, profiles));
-        });
-        return passed;
-    }
-
-    /**
-     * The roles the members the table gives name in a form, a JSON body or, for a member holding an OpenAPI
-     * definition, each definition its service says the request's body carries ({@code served}), read once for all
-     * such members, or else the definition the member holds, the whole body ({@code raw}) where it is the payload.
-     */
-    private static List<PassedRole> fromTable(List<PassedRoleMembers.Member> members, Map<String, String> form, JsonNode body, String raw, List<String> served, UnaryOperator<String> named, Function<String, List<String>> profiles) {
-        List<PassedRole> passed = new ArrayList<>();
-        boolean servedRead = false;
-        for (PassedRoleMembers.Member member : members) {
-            if (member.openApi() != null) {
-                List<String> texts = new ArrayList<>();
-                if (!served.isEmpty()) {
-                    if (servedRead) {
-                        continue;
-                    }
-                    servedRead = true;
-                    texts.addAll(served);
-                } else if (member.payload()) {
-                    texts.add(raw);
-                } else {
-                    collect(form.isEmpty() ? body : null, member.steps(), 0, texts);
-                }
-                passed.addAll(openApiRoles(member, texts.stream().map(PassedRoles::openApiDocument).toList()));
-                continue;
-            }
-            List<String> roles = new ArrayList<>();
-            if (!form.isEmpty()) {
-                if (member.queryKeys() != null) {
-                    form.forEach((key, value) -> {
-                        if (member.queryKeys().matcher(key).matches()) {
-                            roles.add(value);
-                        }
-                    });
-                }
-            } else {
-                collect(body, member.steps(), 0, roles);
-            }
-            passed.addAll(memberRoles(member, roles, named, profiles));
-        }
-        return passed;
-    }
-
-    /**
-     * The roles a member's values pass, to the service the table gives it: a member naming an instance profile passes
-     * the roles of the profile each value names, by its name or its ARN, as {@code profiles} finds them; one taking a
-     * role by name the role {@code named} gives for a name; any other the role ARNs it holds.
-     */
-    private static List<PassedRole> memberRoles(PassedRoleMembers.Member member, List<String> values, UnaryOperator<String> named, Function<String, List<String>> profiles) {
-        List<String> roles;
-        if (member.instanceProfile()) {
-            roles = new ArrayList<>();
-            for (String profile : values) {
-                roles.addAll(profiles.apply(profile));
-            }
-        } else {
-            roles = member.byName() ? heldOrNamedRoles(values, named) : values;
-        }
-        return passed(roles, member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
-    }
-
-    /**
-     * An OpenAPI definition, JSON or YAML, as API Gateway takes one ("Currently, only OpenAPI definition JSON/YAML
-     * files are supported"); null for one that does not parse, which the import refuses.
-     */
-    private static JsonNode openApiDocument(String text) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        try {
-            return MAPPER.readTree(text);
-        } catch (JacksonException expected) {
-            // Not JSON, which YAML would also take but for JSON indented with tabs: read as YAML.
-            try {
-                return YamlHolder.MAPPER.readTree(text);
-            } catch (JacksonException e) {
-                LOG.debugv(e, "OpenAPI definition does not parse, so it passes no role");
-                return null;
-            }
-        }
-    }
-
-    /**
-     * The JSON document a string member holds; null when the member holds no JSON.
-     */
-    private static JsonNode embeddedJson(JsonNode member) {
-        if (member == null || !member.isString()) {
-            return null;
-        }
-        try {
-            return MAPPER.readTree(JsonNodes.asText(member));
-        } catch (JacksonException e) {
-            // A document that is not JSON has no member to name a role in.
-            LOG.debugv(e, "Embedded document is not JSON, so it passes no role");
-            return null;
-        }
     }
 
     private static List<PassedRole> fromJson(ContainerRequestContext ctx, String service, String... path) {
