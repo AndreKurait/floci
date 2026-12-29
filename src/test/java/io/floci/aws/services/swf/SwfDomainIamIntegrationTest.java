@@ -1,14 +1,13 @@
 package io.floci.aws.services.swf;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.swf.SwfClient;
 import software.amazon.awssdk.services.swf.model.Decision;
 import software.amazon.awssdk.services.swf.model.HistoryEvent;
@@ -28,179 +27,153 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class SwfDomainIamIntegrationTest {
 
+    @RegisterExtension
+    final TestAccount account = new TestAccount();
+    private final SwfClient admin = account.client(SwfClient.builder());
+
     @TestHTTPResource
     URI endpoint;
 
     @Test
-    void aDomainGrantLetsASignedClientStartAndSignalOnlyInThatDomain() throws Exception {
+    void aDomainGrantLetsASignedClientStartAndSignalOnlyInThatDomain() {
         String domain = "scoped-" + UUID.randomUUID();
-        try (SwfClient admin = client("test", "test")) {
-            register(admin, domain);
-            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "swf-domain-", "workflow",
-                    policy("Allow", domainArn(domain)));
-                 SwfClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-                String run = actor.startWorkflowExecution(request -> request.domain(domain).workflowId("orders")
-                        .workflowType(type -> type.name("orders").version("1"))).runId();
-                assertFalse(run.isBlank());
-                try {
-                    actor.signalWorkflowExecution(request -> request.domain(domain).workflowId("orders")
-                            .runId(run).signalName("ready"));
-                    assertTrue(admin.getWorkflowExecutionHistory(request -> request.domain(domain)
-                                    .execution(execution -> execution.workflowId("orders").runId(run)))
-                            .events().stream().anyMatch(event -> "WorkflowExecutionSignaled".equals(event.eventTypeAsString())));
-                    SwfException denied = assertThrows(SwfException.class, () ->
-                            actor.startWorkflowExecution(request -> request.domain(domain + "-other").workflowId("orders")
-                                    .workflowType(type -> type.name("orders").version("1"))));
-                    assertTrue(denied.getMessage().contains("not authorized"));
-                    assertThrows(SwfException.class, () -> actor.listDomains(request -> request.registrationStatus("REGISTERED")));
-                } finally {
-                    admin.terminateWorkflowExecution(request -> request.domain(domain).workflowId("orders").runId(run));
-                }
-            } finally {
-                admin.deprecateDomain(request -> request.name(domain));
-            }
-        }
+        register(domain);
+        SwfClient actor = account.userClient(SwfClient.builder(), policy("Allow", domainArn(domain)));
+        String run = actor.startWorkflowExecution(request -> request.domain(domain).workflowId("orders")
+                .workflowType(type -> type.name("orders").version("1"))).runId();
+        assertFalse(run.isBlank());
+        actor.signalWorkflowExecution(request -> request.domain(domain).workflowId("orders")
+                .runId(run).signalName("ready"));
+        assertTrue(admin.getWorkflowExecutionHistory(request -> request.domain(domain)
+                        .execution(execution -> execution.workflowId("orders").runId(run)))
+                .events().stream().anyMatch(event -> "WorkflowExecutionSignaled".equals(event.eventTypeAsString())));
+        SwfException denied = assertThrows(SwfException.class, () ->
+                actor.startWorkflowExecution(request -> request.domain(domain + "-other").workflowId("orders")
+                        .workflowType(type -> type.name("orders").version("1"))));
+        assertTrue(denied.getMessage().contains("not authorized"));
+        assertThrows(SwfException.class, () -> actor.listDomains(request -> request.registrationStatus("REGISTERED")));
     }
 
     @Test
-    void aDomainDenyOverridesAWildcardGrantBeforeTheWorkflowStarts() throws Exception {
+    void aDomainDenyOverridesAWildcardGrantBeforeTheWorkflowStarts() {
         String domain = "denied-" + UUID.randomUUID();
-        try (SwfClient admin = client("test", "test")) {
-            register(admin, domain);
-            String policy = """
-                    {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"swf:*","Resource":"*"},
-                      {"Effect":"Deny","Action":"swf:*","Resource":"%s"}]}""".formatted(domainArn(domain));
-            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "swf-denied-", "workflow", policy);
-                 SwfClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-                SwfException denied = assertThrows(SwfException.class, () ->
-                        actor.startWorkflowExecution(request -> request.domain(domain).workflowId("must-not-start")
-                                .workflowType(type -> type.name("orders").version("1"))));
-                assertTrue(denied.getMessage().contains("not authorized"));
-                assertEquals(0, admin.countOpenWorkflowExecutions(request -> request.domain(domain)
-                        .startTimeFilter(filter -> filter.oldestDate(Instant.EPOCH))).count());
-            } finally {
-                admin.deprecateDomain(request -> request.name(domain));
-            }
-        }
+        register(domain);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"swf:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"swf:*","Resource":"%s"}]}""".formatted(domainArn(domain));
+        SwfClient actor = account.userClient(SwfClient.builder(), policy);
+        SwfException denied = assertThrows(SwfException.class, () ->
+                actor.startWorkflowExecution(request -> request.domain(domain).workflowId("must-not-start")
+                        .workflowType(type -> type.name("orders").version("1"))));
+        assertTrue(denied.getMessage().contains("not authorized"));
+        assertEquals(0, admin.countOpenWorkflowExecutions(request -> request.domain(domain)
+                .startTimeFilter(filter -> filter.oldestDate(Instant.EPOCH))).count());
     }
 
     @Test
-    void aTaskIsAnsweredOnlyWithAGrantOnTheDomainItIsIn() throws Exception {
+    void aTaskIsAnsweredOnlyWithAGrantOnTheDomainItIsIn() {
         String domain = "tasks-" + UUID.randomUUID();
-        try (SwfClient admin = client("test", "test")) {
-            register(admin, domain);
-            admin.registerActivityType(request -> request.domain(domain).name("charge").version("1")
-                    .defaultTaskList(list -> list.name("charge")).defaultTaskHeartbeatTimeout("NONE")
-                    .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
-                    .defaultTaskScheduleToCloseTimeout("NONE"));
-            String run = admin.startWorkflowExecution(request -> request.domain(domain).workflowId("orders")
-                    .workflowType(type -> type.name("orders").version("1"))).runId();
-            try (SignedIamUsers.User worker = SignedIamUsers.createUser(endpoint, "swf-worker-", "workflow",
-                         policy("Allow", domainArn(domain)));
-                 SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "swf-other-", "workflow",
-                         policy("Allow", domainArn(domain + "-other")));
-                 SwfClient own = client(worker.accessKeyId(), worker.secretAccessKey());
-                 SwfClient elsewhere = client(other.accessKeyId(), other.secretAccessKey())) {
-                String decision = own.pollForDecisionTask(request -> request.domain(domain)
-                        .taskList(list -> list.name("orders"))).taskToken();
-                Decision charge = Decision.builder().decisionType("ScheduleActivityTask")
-                        .scheduleActivityTaskDecisionAttributes(task -> task.activityId("charge-1")
-                                .activityType(type -> type.name("charge").version("1"))).build();
-                assertNotAuthorized(domain, () -> elsewhere.respondDecisionTaskCompleted(request ->
-                        request.taskToken(decision).decisions(charge)));
-                own.respondDecisionTaskCompleted(request -> request.taskToken(decision).decisions(charge));
+        register(domain);
+        admin.registerActivityType(request -> request.domain(domain).name("charge").version("1")
+                .defaultTaskList(list -> list.name("charge")).defaultTaskHeartbeatTimeout("NONE")
+                .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
+                .defaultTaskScheduleToCloseTimeout("NONE"));
+        String run = admin.startWorkflowExecution(request -> request.domain(domain).workflowId("orders")
+                .workflowType(type -> type.name("orders").version("1"))).runId();
+        SwfClient own = account.userClient(SwfClient.builder(), policy("Allow", domainArn(domain)));
+        SwfClient elsewhere = account.userClient(SwfClient.builder(), policy("Allow", domainArn(domain + "-other")));
+        String decision = own.pollForDecisionTask(request -> request.domain(domain)
+                .taskList(list -> list.name("orders"))).taskToken();
+        Decision charge = Decision.builder().decisionType("ScheduleActivityTask")
+                .scheduleActivityTaskDecisionAttributes(task -> task.activityId("charge-1")
+                        .activityType(type -> type.name("charge").version("1"))).build();
+        assertNotAuthorized(domain, () -> elsewhere.respondDecisionTaskCompleted(request ->
+                request.taskToken(decision).decisions(charge)));
+        own.respondDecisionTaskCompleted(request -> request.taskToken(decision).decisions(charge));
 
-                String activity = own.pollForActivityTask(request -> request.domain(domain)
-                        .taskList(list -> list.name("charge"))).taskToken();
-                assertNotAuthorized(domain, () -> elsewhere.recordActivityTaskHeartbeat(request ->
-                        request.taskToken(activity)));
-                assertNotAuthorized(domain, () -> elsewhere.respondActivityTaskCompleted(request ->
-                        request.taskToken(activity)));
-                assertFalse(own.recordActivityTaskHeartbeat(request -> request.taskToken(activity)).cancelRequested());
-                own.respondActivityTaskCompleted(request -> request.taskToken(activity).result("done"));
-            } finally {
-                admin.terminateWorkflowExecution(request -> request.domain(domain).workflowId("orders").runId(run));
-                admin.deprecateDomain(request -> request.name(domain));
-            }
-        }
+        String activity = own.pollForActivityTask(request -> request.domain(domain)
+                .taskList(list -> list.name("charge"))).taskToken();
+        assertNotAuthorized(domain, () -> elsewhere.recordActivityTaskHeartbeat(request ->
+                request.taskToken(activity)));
+        assertNotAuthorized(domain, () -> elsewhere.respondActivityTaskCompleted(request ->
+                request.taskToken(activity)));
+        assertFalse(own.recordActivityTaskHeartbeat(request -> request.taskToken(activity)).cancelRequested());
+        own.respondActivityTaskCompleted(request -> request.taskToken(activity).result("done"));
     }
 
     /** "Your policy can express permissions for the members of this API in the same way as the regular API." */
     @Test
-    void aDecisionIsCheckedAsAnActionOfItsOwn() throws Exception {
-        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
-            Decision timer = Decision.builder().decisionType("StartTimer").startTimerDecisionAttributes(started ->
-                    started.timerId("t").startToFireTimeout("60")).build();
-            Decision marker = Decision.builder().decisionType("RecordMarker")
-                    .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
-            Decision complete = Decision.builder().decisionType("CompleteWorkflowExecution").build();
+    void aDecisionIsCheckedAsAnActionOfItsOwn() {
+        Domain domain = new Domain();
+        Decision timer = Decision.builder().decisionType("StartTimer").startTimerDecisionAttributes(started ->
+                started.timerId("t").startToFireTimeout("60")).build();
+        Decision marker = Decision.builder().decisionType("RecordMarker")
+                .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
+        Decision complete = Decision.builder().decisionType("CompleteWorkflowExecution").build();
 
-            assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded",
-                            "CompleteWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
-                    domain.answered(allow("swf:RecordMarker", domain.arn(), "{}"), timer, marker, complete));
-            assertEquals(List.of("StartTimerFailed refused", "DecisionTaskScheduled"),
-                    domain.answered(allow("swf:StartTimer", domain.arn() + "-other", "{}"), timer));
-            String allButTimers = allow("swf:*", "*", "{}") + ", " + statement("Deny", "swf:StartTimer",
-                    domain.arn(), "{}");
-            assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded", "CompleteWorkflowExecutionFailed",
-                    "DecisionTaskScheduled"), domain.answered(allButTimers, timer, marker, complete));
-            assertEquals(List.of("MarkerRecorded", "WorkflowExecutionCompleted"),
-                    domain.answered(allButTimers, marker, complete));
-        }
+        assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded",
+                        "CompleteWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
+                domain.answered(allow("swf:RecordMarker", domain.arn(), "{}"), timer, marker, complete));
+        assertEquals(List.of("StartTimerFailed refused", "DecisionTaskScheduled"),
+                domain.answered(allow("swf:StartTimer", domain.arn() + "-other", "{}"), timer));
+        String allButTimers = allow("swf:*", "*", "{}") + ", " + statement("Deny", "swf:StartTimer",
+                domain.arn(), "{}");
+        assertEquals(List.of("StartTimerFailed refused", "MarkerRecorded", "CompleteWorkflowExecutionFailed",
+                "DecisionTaskScheduled"), domain.answered(allButTimers, timer, marker, complete));
+        assertEquals(List.of("MarkerRecorded", "WorkflowExecutionCompleted"),
+                domain.answered(allButTimers, marker, complete));
     }
 
     /** "The aws:SourceIP, aws:UserAgent, and aws:SecureTransport keys are not available for the pseudo API." */
     @Test
-    void aDecisionIsCheckedWithoutTheKeysOfItsConnection() throws Exception {
-        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
-            Decision marker = Decision.builder().decisionType("RecordMarker")
-                    .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
-            for (String condition : List.of("{\"Bool\": {\"aws:SecureTransport\": \"false\"}}",
-                    "{\"IpAddress\": {\"aws:SourceIp\": \"0.0.0.0/0\"}}",
-                    "{\"StringLike\": {\"aws:UserAgent\": \"*\"}}")) {
-                assertEquals(List.of("RecordMarkerFailed refused", "DecisionTaskScheduled"),
-                        domain.answered(allow("swf:RecordMarker", "*", condition), marker), condition);
-            }
+    void aDecisionIsCheckedWithoutTheKeysOfItsConnection() {
+        Domain domain = new Domain();
+        Decision marker = Decision.builder().decisionType("RecordMarker")
+                .recordMarkerDecisionAttributes(recorded -> recorded.markerName("m")).build();
+        for (String condition : List.of("{\"Bool\": {\"aws:SecureTransport\": \"false\"}}",
+                "{\"IpAddress\": {\"aws:SourceIp\": \"0.0.0.0/0\"}}",
+                "{\"StringLike\": {\"aws:UserAgent\": \"*\"}}")) {
+            assertEquals(List.of("RecordMarkerFailed refused", "DecisionTaskScheduled"),
+                    domain.answered(allow("swf:RecordMarker", "*", condition), marker), condition);
         }
     }
 
     @Test
-    void aDecisionIsConstrainedByItsParameters() throws Exception {
-        try (SwfClient admin = client("test", "test"); Domain domain = new Domain(admin)) {
-            for (String activity : List.of("charge", "refund")) {
-                admin.registerActivityType(request -> request.domain(domain.name()).name(activity).version("1")
-                        .defaultTaskList(list -> list.name("own")).defaultTaskHeartbeatTimeout("NONE")
-                        .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
-                        .defaultTaskScheduleToCloseTimeout("NONE"));
-            }
-            String scheduler = allow("swf:ScheduleActivityTask", domain.arn(), """
-                    {"StringEquals": {"swf:activityType.name": "charge"},
-                     "StringEqualsIfExists": {"swf:taskList.name": "own"}}""");
-            assertEquals(List.of("ActivityTaskScheduled", "ActivityTaskScheduled", "ScheduleActivityTaskFailed refused",
-                            "ScheduleActivityTaskFailed refused", "DecisionTaskScheduled"),
-                    domain.answered(scheduler, schedule("a", "charge", null), schedule("b", "charge", "own"),
-                            schedule("c", "charge", "other"), schedule("d", "refund", null)));
+    void aDecisionIsConstrainedByItsParameters() {
+        Domain domain = new Domain();
+        for (String activity : List.of("charge", "refund")) {
+            admin.registerActivityType(request -> request.domain(domain.name()).name(activity).version("1")
+                    .defaultTaskList(list -> list.name("own")).defaultTaskHeartbeatTimeout("NONE")
+                    .defaultTaskScheduleToStartTimeout("NONE").defaultTaskStartToCloseTimeout("NONE")
+                    .defaultTaskScheduleToCloseTimeout("NONE"));
+        }
+        String scheduler = allow("swf:ScheduleActivityTask", domain.arn(), """
+                {"StringEquals": {"swf:activityType.name": "charge"},
+                 "StringEqualsIfExists": {"swf:taskList.name": "own"}}""");
+        assertEquals(List.of("ActivityTaskScheduled", "ActivityTaskScheduled", "ScheduleActivityTaskFailed refused",
+                        "ScheduleActivityTaskFailed refused", "DecisionTaskScheduled"),
+                domain.answered(scheduler, schedule("a", "charge", null), schedule("b", "charge", "own"),
+                        schedule("c", "charge", "other"), schedule("d", "refund", null)));
 
-            String starter = allow("swf:StartChildWorkflowExecution", domain.arn(), """
-                    {"StringEquals": {"swf:workflowType.name": "orders", "swf:workflowType.version": "1",
-                                      "swf:tagList.member.0": "some_ok_tag"},
-                     "Null": {"swf:tagList.member.1": "true"}}""");
-            assertEquals(List.of("StartChildWorkflowExecutionInitiated", "ChildWorkflowExecutionStarted",
-                            "StartChildWorkflowExecutionFailed refused", "StartChildWorkflowExecutionFailed refused",
-                            "DecisionTaskScheduled"),
-                    domain.answered(starter, child("some_ok_tag"), child("any"), child("some_ok_tag", "any")));
-            SwfException sixTags = assertThrows(SwfException.class, () ->
-                    domain.answered(starter, child("some_ok_tag", "b", "c", "d", "e", "f")));
-            assertTrue(sixTags.getMessage().contains("less than or equal to 5"), sixTags.getMessage());
+        String starter = allow("swf:StartChildWorkflowExecution", domain.arn(), """
+                {"StringEquals": {"swf:workflowType.name": "orders", "swf:workflowType.version": "1",
+                                  "swf:tagList.member.0": "some_ok_tag"},
+                 "Null": {"swf:tagList.member.1": "true"}}""");
+        assertEquals(List.of("StartChildWorkflowExecutionInitiated", "ChildWorkflowExecutionStarted",
+                        "StartChildWorkflowExecutionFailed refused", "StartChildWorkflowExecutionFailed refused",
+                        "DecisionTaskScheduled"),
+                domain.answered(starter, child("some_ok_tag"), child("any"), child("some_ok_tag", "any")));
+        SwfException sixTags = assertThrows(SwfException.class, () ->
+                domain.answered(starter, child("some_ok_tag", "b", "c", "d", "e", "f")));
+        assertTrue(sixTags.getMessage().contains("less than or equal to 5"), sixTags.getMessage());
 
-            for (String key : List.of("swf:workflowType.version", "swf:workflowTypeVersion")) {
-                String renewer = allow("swf:ContinueAsNewWorkflowExecution", domain.arn(),
-                        "{\"StringEqualsIfExists\": {\"" + key + "\": \"1\"}}");
-                assertEquals(List.of("ContinueAsNewWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
-                        domain.answered(renewer, renew("2")), key);
-                assertEquals(List.of("WorkflowExecutionContinuedAsNew"), domain.answered(renewer, renew("1")), key);
-            }
+        for (String key : List.of("swf:workflowType.version", "swf:workflowTypeVersion")) {
+            String renewer = allow("swf:ContinueAsNewWorkflowExecution", domain.arn(),
+                    "{\"StringEqualsIfExists\": {\"" + key + "\": \"1\"}}");
+            assertEquals(List.of("ContinueAsNewWorkflowExecutionFailed refused", "DecisionTaskScheduled"),
+                    domain.answered(renewer, renew("2")), key);
+            assertEquals(List.of("WorkflowExecutionContinuedAsNew"), domain.answered(renewer, renew("1")), key);
         }
     }
 
@@ -225,15 +198,13 @@ class SwfDomainIamIntegrationTest {
                 .continueAsNewWorkflowExecutionDecisionAttributes(next -> next.workflowTypeVersion(version)).build();
     }
 
-    /** A new domain with a workflow type, retired when closed. */
-    private final class Domain implements AutoCloseable {
+    /** A new domain with a workflow type. */
+    private final class Domain {
 
-        private final SwfClient admin;
         private final String name = "decisions-" + UUID.randomUUID();
 
-        private Domain(SwfClient admin) {
-            this.admin = admin;
-            register(admin, name);
+        private Domain() {
+            register(name);
         }
 
         private String name() {
@@ -248,34 +219,22 @@ class SwfDomainIamIntegrationTest {
          * The events that follow when a decider with {@code statements}, beside a grant to answer, answers the task of
          * a new execution with {@code decisions}: each by its type, and whether the policies refused the decision.
          */
-        private List<String> answered(String statements, Decision... decisions) throws Exception {
+        private List<String> answered(String statements, Decision... decisions) {
             String workflow = "w-" + UUID.randomUUID();
             String run = admin.startWorkflowExecution(request -> request.domain(name).workflowId(workflow)
-                    .workflowType(type -> type.name("orders").version("1"))).runId();
+                    .workflowType(type -> type.name("orders").version("1"))
+                    .taskList(list -> list.name(workflow))).runId();
             String policy = """
                     {"Version":"2012-10-17","Statement":[%s, %s]}""".formatted(
                     allow("swf:RespondDecisionTaskCompleted", arn(), "{}"), statements);
-            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "swf-decider-", "workflow", policy);
-                 SwfClient decider = client(user.accessKeyId(), user.secretAccessKey())) {
-                String task = admin.pollForDecisionTask(request -> request.domain(name)
-                        .taskList(list -> list.name("orders"))).taskToken();
-                decider.respondDecisionTaskCompleted(request -> request.taskToken(task).decisions(decisions));
-                List<HistoryEvent> events = admin.getWorkflowExecutionHistory(request -> request.domain(name)
-                        .execution(execution -> execution.workflowId(workflow).runId(run))).events();
-                return events.stream().skip(4).map(event -> event.eventTypeAsString()
-                        + (event.toString().contains("OPERATION_NOT_PERMITTED") ? " refused" : "")).toList();
-            } finally {
-                admin.listOpenWorkflowExecutions(request -> request.domain(name)
-                                .startTimeFilter(filter -> filter.oldestDate(Instant.EPOCH))).executionInfos()
-                        .forEach(open -> admin.terminateWorkflowExecution(request -> request.domain(name)
-                                .workflowId(open.execution().workflowId()).runId(open.execution().runId())
-                                .childPolicy("ABANDON")));
-            }
-        }
-
-        @Override
-        public void close() {
-            admin.deprecateDomain(request -> request.name(name));
+            SwfClient decider = account.userClient(SwfClient.builder(), policy);
+            String task = admin.pollForDecisionTask(request -> request.domain(name)
+                    .taskList(list -> list.name(workflow))).taskToken();
+            decider.respondDecisionTaskCompleted(request -> request.taskToken(task).decisions(decisions));
+            List<HistoryEvent> events = admin.getWorkflowExecutionHistory(request -> request.domain(name)
+                    .execution(execution -> execution.workflowId(workflow).runId(run))).events();
+            return events.stream().skip(4).map(event -> event.eventTypeAsString()
+                    + (event.toString().contains("OPERATION_NOT_PERMITTED") ? " refused" : "")).toList();
         }
     }
 
@@ -289,24 +248,20 @@ class SwfDomainIamIntegrationTest {
                 condition);
     }
 
-    private static void assertNotAuthorized(String domain, Executable call) {
+    private void assertNotAuthorized(String domain, Executable call) {
         SwfException refused = assertThrows(SwfException.class, call);
         assertTrue(refused.getMessage().contains("on resource: " + domainArn(domain)), refused.getMessage());
     }
 
-    private SwfClient client(String accessKey, String secret) {
-        return AwsTestClients.create(SwfClient.builder(), accessKey, secret, Region.US_EAST_1);
-    }
-
-    private static void register(SwfClient admin, String domain) {
+    private void register(String domain) {
         admin.registerDomain(request -> request.name(domain).workflowExecutionRetentionPeriodInDays("1"));
         admin.registerWorkflowType(request -> request.domain(domain).name("orders").version("1")
                 .defaultTaskList(list -> list.name("orders")).defaultTaskStartToCloseTimeout("30")
                 .defaultExecutionStartToCloseTimeout("300").defaultChildPolicy("TERMINATE"));
     }
 
-    private static String domainArn(String domain) {
-        return "arn:aws:swf:us-east-1:000000000000:/domain/" + domain;
+    private String domainArn(String domain) {
+        return "arn:aws:swf:us-east-1:" + account.id() + ":/domain/" + domain;
     }
 
     private static String policy(String effect, String resource) {

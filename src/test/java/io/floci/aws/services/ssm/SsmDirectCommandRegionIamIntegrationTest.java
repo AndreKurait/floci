@@ -4,11 +4,9 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,11 +17,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
 import tools.jackson.databind.JsonNode;
@@ -34,6 +33,9 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.IamTestPolicies.both;
+import static io.floci.aws.testing.IamTestPolicies.deny;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,11 +54,10 @@ import static org.mockito.Mockito.when;
 @TestProfile(SsmDirectCommandRegionIamIntegrationTest.Profile.class)
 class SsmDirectCommandRegionIamIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
     private static final String CONTAINER = "container-1";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     @TestHTTPResource
     URI endpoint;
@@ -76,54 +77,45 @@ class SsmDirectCommandRegionIamIntegrationTest {
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion(boolean deniedThere) throws Exception {
+    void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion(boolean deniedThere) {
         String instance = instanceInContainer(Region.US_EAST_1);
-        SsmClient admin = client("test", "test", Region.US_WEST_2);
-        cleanup.register(admin::close);
-        String policy = deniedThere ? """
-                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
-                 {"Effect": "Deny", "Action": "ssm:SendCommand",
-                  "Resource": "arn:aws:ec2:us-east-1:%s:instance/%s"}]}""".formatted(ACCOUNT, instance)
-                : grant("us-west-2", instance);
-        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "command-region-", "command", policy);
-             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey(), Region.US_WEST_2);
-             SsmClient local = client(user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
-            assertAwsError("AccessDeniedException", 400, () -> send(local, instance));
-            String command = send(actor, instance);
-            cleanup.register(() -> admin.cancelCommand(request -> request.commandId(command)));
+        SsmClient admin = account.client(SsmClient.builder(), Region.US_WEST_2);
+        String policy = deniedThere ? both(allow("\"*\"", "*"), deny(allow("\"ssm:SendCommand\"",
+                "arn:aws:ec2:us-east-1:" + account.id() + ":instance/" + instance))) : grant("us-west-2", instance);
+        AccessKey user = account.user(policy);
+        SsmClient actor = account.client(SsmClient.builder(), Region.US_WEST_2,
+                AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()));
+        SsmClient local = account.client(SsmClient.builder(), user);
+        assertAwsError("AccessDeniedException", 400, () -> send(local, instance));
+        String command = send(actor, instance);
 
-            // It waits for an agent in the Region of the request, and the instance's agent asks in its own.
-            assertEquals("Pending", invocation(admin, command, instance).statusAsString());
-            assertEquals(0, messages("us-east-1", instance));
-            assertEquals(1, messages("us-west-2", instance));
-            verify(docker, never()).execCreateCmd(any());
-        }
+        // It waits for an agent in the Region of the request, and the instance's agent asks in its own.
+        assertEquals("Pending", invocation(admin, command, instance).statusAsString());
+        assertEquals(0, messages("us-east-1", instance));
+        assertEquals(1, messages("us-west-2", instance));
+        verify(docker, never()).execCreateCmd(any());
     }
 
     @Test
-    void aCommandRunsInTheContainerOfAnInstanceOfItsRegion() throws Exception {
+    void aCommandRunsInTheContainerOfAnInstanceOfItsRegion() {
         String instance = instanceInContainer(Region.US_EAST_1);
-        SsmClient admin = client("test", "test", Region.US_EAST_1);
-        cleanup.register(admin::close);
-        try (SignedIamUsers.User user = user("us-east-1", instance);
-             SsmClient actor = client(user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
-            String command = send(actor, instance);
-            await().untilAsserted(() -> assertEquals("reached " + CONTAINER,
-                    invocation(admin, command, instance).standardErrorContent()));
-        }
+        SsmClient admin = account.client(SsmClient.builder(), Region.US_EAST_1);
+        SsmClient actor = account.userClient(SsmClient.builder(), grant("us-east-1", instance));
+        String command = send(actor, instance);
+        await().untilAsserted(() -> assertEquals("reached " + CONTAINER,
+                invocation(admin, command, instance).standardErrorContent()));
     }
 
     /** As a REST API of us-east-1 sends a command whose integration names us-west-2. */
     @Test
     void aCommandRunsInItsOwnRegionWhateverTheRegionOfTheRequestServed() {
         String instance = instanceInContainer(Region.US_WEST_2);
-        SsmClient admin = client("test", "test", Region.US_WEST_2);
-        cleanup.register(admin::close);
+        SsmClient admin = account.client(SsmClient.builder(), Region.US_WEST_2);
         JsonNode request = JacksonConfig.jsonMapper().valueToTree(Map.of("DocumentName", "AWS-RunShellScript",
                 "InstanceIds", List.of(instance), "Parameters", Map.of("commands", List.of("true"))));
 
-        String command = RequestScopes.callAs(ACCOUNT, "us-east-1", () -> commands.sendCommand(request, "us-west-2"))
-                .getCommandId();
+        String command = RequestScopes.callAs(account.id(), "us-east-1",
+                () -> commands.sendCommand(request, "us-west-2")).getCommandId();
 
         await().untilAsserted(() -> assertEquals("reached " + CONTAINER,
                 invocation(admin, command, instance).standardErrorContent()));
@@ -133,8 +125,7 @@ class SsmDirectCommandRegionIamIntegrationTest {
     @Test
     void anIntegrationsRoleSendsACommandOnlyWhereItsPolicyAllowsIt() {
         String instance = instanceInContainer(Region.US_WEST_2);
-        SsmClient admin = client("test", "test", Region.US_WEST_2);
-        cleanup.register(admin::close);
+        SsmClient admin = account.client(SsmClient.builder(), Region.US_WEST_2);
 
         String refused = sendThroughAnApi("us-west-2", role(grant("us-east-1", instance)), instance).asString();
         assertTrue(refused.contains("is not authorized to perform: ssm:SendCommand on resource: "
@@ -150,11 +141,8 @@ class SsmDirectCommandRegionIamIntegrationTest {
 
     /** The answer of a REST API of us-east-1 whose integration sends a command in {@code region} as {@code role}. */
     private Response sendThroughAnApi(String region, String role, String instance) {
-        ApiGatewayClient apis = AwsTestClients.create(ApiGatewayClient.builder(), "test", "test", Region.US_EAST_1,
-                endpoint);
-        cleanup.register(apis::close);
+        ApiGatewayClient apis = account.client(ApiGatewayClient.builder());
         String api = apis.createRestApi(request -> request.name("command-region")).id();
-        cleanup.register(() -> apis.deleteRestApi(request -> request.restApiId(api)));
         String root = apis.getResources(request -> request.restApiId(api)).items().getFirst().id();
         apis.putMethod(request -> request.restApiId(api).resourceId(root).httpMethod("POST")
                 .authorizationType("NONE"));
@@ -173,40 +161,24 @@ class SsmDirectCommandRegionIamIntegrationTest {
 
     /** A role of API Gateway with {@code policy}. */
     private String role(String policy) {
-        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", "test", Region.US_EAST_1, endpoint);
-        cleanup.register(iam::close);
-        String name = EnforcementFixtures.uniqueName("command-region");
-        String role = iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument(
-                EnforcementFixtures.serviceTrust("apigateway.amazonaws.com"))).role().arn();
-        cleanup.register(() -> iam.deleteRole(request -> request.roleName(name)));
-        iam.putRolePolicy(request -> request.roleName(name).policyName("command").policyDocument(policy));
-        cleanup.register(() -> iam.deleteRolePolicy(request -> request.roleName(name).policyName("command")));
-        return role;
+        return account.role(IamTestPolicies.trustService("apigateway.amazonaws.com"), policy).arn();
     }
 
     /** An instance of {@code region} with a running container, in which every command fails. */
     private String instanceInContainer(Region region) {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", "test", region, endpoint);
-        cleanup.register(ec2::close);
+        Ec2Client ec2 = account.client(Ec2Client.builder(), region);
         String instance = ec2.runInstances(request -> request.imageId("ami-0abcdef1234567890")
                 .instanceType("t3.micro").minCount(1).maxCount(1)).instances().getFirst().instanceId();
-        cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(instance)));
-        ec2Service.findInstanceForAccount(ACCOUNT, region.id(), instance).orElseThrow()
+        ec2Service.findInstanceForAccount(account.id(), region.id(), instance).orElseThrow()
                 .setDockerContainerId(CONTAINER);
         when(docker.execCreateCmd(CONTAINER)).thenThrow(new IllegalStateException("reached " + CONTAINER));
         return instance;
     }
 
-    /** One who may run shell commands on {@code instance} in {@code region} alone. */
-    private SignedIamUsers.User user(String region, String instance) throws Exception {
-        return SignedIamUsers.createUser(endpoint, "command-region-", "command", grant(region, instance));
-    }
-
-    private static String grant(String region, String instance) {
-        return JacksonConfig.jsonMapper().writeValueAsString(Map.of("Version", "2012-10-17", "Statement",
-                Map.of("Effect", "Allow", "Action", "ssm:SendCommand", "Resource", List.of(
-                        "arn:aws:ssm:" + region + "::document/AWS-RunShellScript",
-                        "arn:aws:ec2:" + region + ":" + ACCOUNT + ":instance/" + instance))));
+    /** What lets a user run shell commands on {@code instance} in {@code region} alone. */
+    private String grant(String region, String instance) {
+        return allow("\"ssm:SendCommand\"", "arn:aws:ssm:" + region + "::document/AWS-RunShellScript",
+                "arn:aws:ec2:" + region + ":" + account.id() + ":instance/" + instance);
     }
 
     private static String send(SsmClient actor, String instance) {
@@ -220,11 +192,7 @@ class SsmDirectCommandRegionIamIntegrationTest {
 
     /** How many commands the agent of {@code instance} is given when it asks in {@code region}. */
     private int messages(String region, String instance) {
-        return RequestScopes.callAs(ACCOUNT, region, () -> commands.getMessages(instance, "", 30).size());
-    }
-
-    private SsmClient client(String access, String secret, Region region) {
-        return AwsTestClients.create(SsmClient.builder(), access, secret, region, endpoint);
+        return RequestScopes.callAs(account.id(), region, () -> commands.getMessages(instance, "", 30).size());
     }
 
     public static class Profile extends SignedIamEnforcementProfile {

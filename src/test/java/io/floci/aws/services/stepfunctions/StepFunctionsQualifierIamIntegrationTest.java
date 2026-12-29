@@ -1,97 +1,76 @@
 package io.floci.aws.services.stepfunctions;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
-import io.floci.aws.testing.SignedIamUsers;
-import io.quarkus.test.common.http.TestHTTPResource;
+import io.floci.aws.testing.TestAccount;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
-import software.amazon.awssdk.services.sfn.model.SfnException;
-import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
 class StepFunctionsQualifierIamIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> ACTIONS = List.of("states:DescribeStateMachine", "states:StartExecution");
     private static final String DEFINITION = """
             {"StartAt":"Done","States":{"Done":{"Type":"Succeed"}}}""";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
-
-    @TestHTTPResource
-    URI endpoint;
+    final TestAccount account = new TestAccount();
 
     @Test
-    void qualifierGrantAdmitsOnlySelectedVersion() throws Exception {
+    void qualifierGrantAdmitsOnlySelectedVersion() {
         Fixture fixture = fixture();
-        try (SignedIamUsers.User user = user(List.of(qualified("Allow", fixture.machine(), "1")));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            allowed(actor, fixture.first());
-            denied(actor, fixture.second());
-            denied(actor, fixture.alias());
-            denied(actor, fixture.machine());
-        }
+        SfnClient actor = user(qualified("Allow", fixture.machine(), "1"));
+        allowed(actor, fixture.first());
+        denied(actor, fixture.second());
+        denied(actor, fixture.alias());
+        denied(actor, fixture.machine());
     }
 
     @Test
-    void qualifierDenyBlocksOnlySelectedVersion() throws Exception {
+    void qualifierDenyBlocksOnlySelectedVersion() {
         Fixture fixture = fixture();
-        try (SignedIamUsers.User user = user(List.of(
-                Map.of("Effect", "Allow", "Action", ACTIONS, "Resource", fixture.machine()),
-                qualified("Deny", fixture.machine(), "1")));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            allowed(actor, fixture.second());
-            denied(actor, fixture.first());
-            allowed(actor, fixture.alias());
-            allowed(actor, fixture.machine());
-        }
+        SfnClient actor = user(statement("Allow", ACTIONS, fixture.machine()),
+                qualified("Deny", fixture.machine(), "1"));
+        allowed(actor, fixture.second());
+        denied(actor, fixture.first());
+        allowed(actor, fixture.alias());
+        allowed(actor, fixture.machine());
     }
 
     @Test
-    void aliasQualifierIsTheRequestedAliasRatherThanItsSelectedVersion() throws Exception {
+    void aliasQualifierIsTheRequestedAliasRatherThanItsSelectedVersion() {
         Fixture fixture = fixture();
-        try (SignedIamUsers.User user = user(List.of(qualified("Allow", fixture.machine(), "PROD")));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            allowed(actor, fixture.alias());
-            denied(actor, fixture.first());
-            denied(actor, fixture.machine());
-        }
+        SfnClient actor = user(qualified("Allow", fixture.machine(), "PROD"));
+        allowed(actor, fixture.alias());
+        denied(actor, fixture.first());
+        denied(actor, fixture.machine());
     }
 
     @Test
-    void aVersionArnInResourceDoesNotReplaceTheBaseArnAndQualifier() throws Exception {
+    void aVersionArnInResourceDoesNotReplaceTheBaseArnAndQualifier() {
         Fixture fixture = fixture();
-        try (SignedIamUsers.User user = user(List.of(
-                Map.of("Effect", "Allow", "Action", ACTIONS, "Resource", fixture.first())));
-             SfnClient actor = client(user.accessKeyId(), user.secretAccessKey())) {
-            denied(actor, fixture.first());
-            denied(actor, fixture.machine());
-        }
+        SfnClient actor = user(statement("Allow", ACTIONS, fixture.first()));
+        denied(actor, fixture.first());
+        denied(actor, fixture.machine());
     }
 
-    private static Map<String, Object> qualified(String effect, String machine, String qualifier) {
-        return Map.of("Effect", effect, "Action", ACTIONS, "Resource", machine,
-                "Condition", Map.of("ForAnyValue:StringEquals",
-                        Map.of("states:StateMachineQualifier", List.of(qualifier))));
+    private static String qualified(String effect, String machine, String qualifier) {
+        return """
+                {"Effect":"%s","Action":["states:DescribeStateMachine","states:StartExecution"],"Resource":"%s",
+                  "Condition":{"ForAnyValue:StringEquals":{"states:StateMachineQualifier":["%s"]}}}"""
+                .formatted(effect, machine, qualifier);
     }
 
     private static void allowed(SfnClient actor, String machine) {
@@ -100,32 +79,23 @@ class StepFunctionsQualifierIamIntegrationTest {
     }
 
     private static void denied(SfnClient actor, String machine) {
-        SfnException describe = assertThrows(SfnException.class,
+        assertAwsError("AccessDeniedException", 400,
                 () -> actor.describeStateMachine(request -> request.stateMachineArn(machine)));
-        assertEquals("AccessDeniedException", describe.awsErrorDetails().errorCode());
-        SfnException start = assertThrows(SfnException.class,
+        assertAwsError("AccessDeniedException", 400,
                 () -> actor.startExecution(request -> request.stateMachineArn(machine)));
-        assertEquals("AccessDeniedException", start.awsErrorDetails().errorCode());
     }
 
-    private SignedIamUsers.User user(List<Map<String, Object>> statements) throws Exception {
-        return SignedIamUsers.createUser(endpoint, "qualifier-", "qualifier",
-                MAPPER.writeValueAsString(Map.of("Version", "2012-10-17", "Statement", statements)));
+    /** A client of a user with the statements alone. */
+    private SfnClient user(String... statements) {
+        return account.userClient(SfnClient.builder(), policyOf(String.join(",", statements)));
     }
 
     private Fixture fixture() {
-        String name = "qualifier-" + UUID.randomUUID();
-        IamClient iam = AwsTestClients.create(IamClient.builder(), "test", Region.US_EAST_1);
-        cleanup.register(iam::close);
-        String role = iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument("""
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
-                  "Principal":{"Service":"states.amazonaws.com"}}]}""")).role().arn();
-        cleanup.register(() -> iam.deleteRole(request -> request.roleName(name)));
-        SfnClient admin = client("test", "test");
-        cleanup.register(admin::close);
-        String machine = admin.createStateMachine(request -> request.name(name).roleArn(role)
+        String role = account.role(IamTestPolicies.trustService("states.amazonaws.com"),
+                IamTestPolicies.EMPTY_POLICY_DOCUMENT).arn();
+        SfnClient admin = account.client(SfnClient.builder());
+        String machine = admin.createStateMachine(request -> request.name("qualifier").roleArn(role)
                 .definition(DEFINITION).publish(true)).stateMachineArn();
-        cleanup.register(() -> admin.deleteStateMachine(request -> request.stateMachineArn(machine)));
         String first = machine + ":1";
         String second = admin.updateStateMachine(request -> request.stateMachineArn(machine)
                 .definition(DEFINITION.replace("\"StartAt\"", "\"Comment\":\"second\",\"StartAt\""))
@@ -134,12 +104,7 @@ class StepFunctionsQualifierIamIntegrationTest {
         String alias = admin.createStateMachineAlias(request -> request.name("PROD")
                 .routingConfiguration(route -> route.stateMachineVersionArn(first).weight(100)))
                 .stateMachineAliasArn();
-        cleanup.register(() -> admin.deleteStateMachineAlias(request -> request.stateMachineAliasArn(alias)));
         return new Fixture(machine, first, second, alias);
-    }
-
-    private SfnClient client(String access, String secret) {
-        return AwsTestClients.create(SfnClient.builder(), access, secret, Region.US_EAST_1);
     }
 
     private record Fixture(String machine, String first, String second, String alias) {

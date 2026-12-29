@@ -3,9 +3,8 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.ElbV2VpcOriginRelay;
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -23,10 +22,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.SdkBytes;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.acm.AcmClient;
 import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
-import software.amazon.awssdk.services.cloudfront.model.Distribution;
 import software.amazon.awssdk.services.cloudfront.model.Origin;
 import software.amazon.awssdk.services.cloudfront.model.OriginCustomHeader;
 import software.amazon.awssdk.services.cloudfront.model.OriginProtocolPolicy;
@@ -44,7 +41,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 
 import static io.floci.aws.testing.AlbFixtures.HEALTH_CHECK_PATH;
 import static io.floci.aws.testing.AlbFixtures.exchange;
@@ -60,7 +56,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(RdsMockProfile.class)
 class CloudFrontVpcOriginServingIntegrationTest {
 
-    private static final String ACCOUNT = "555566668141";
     private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
     private static final String ALL_VIEWER = "216adef6-5c7f-47e4-b989-5492eafa07d3";
     /** The first address of the ranges CloudFront reaches origins from. */
@@ -73,9 +68,10 @@ class CloudFrontVpcOriginServingIntegrationTest {
     Vertx vertx;
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final TestAccount account = new TestAccount();
 
     private final AtomicReference<MultiMap> seen = new AtomicReference<>();
+    private final CloudFrontClient client = account.client(CloudFrontClient.builder());
     private HttpServer backend;
     private VpcOriginFixture vpc;
 
@@ -93,11 +89,17 @@ class CloudFrontVpcOriginServingIntegrationTest {
                             .end(request.method() + " " + request.uri() + " " + body));
                 }))
                 .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
-        vpc = new VpcOriginFixture(ACCOUNT, endpoint, cleanup).withInternetGateway();
+        vpc = new VpcOriginFixture(account).withInternetGateway();
     }
 
+    /** The listeners and health checks run until their load balancer and target group are gone. */
     @AfterEach
     void stopBackend() throws Exception {
+        ElasticLoadBalancingV2Client balancers = vpc.loadBalancers();
+        balancers.describeLoadBalancers().loadBalancers().forEach(balancer -> balancers.deleteLoadBalancer(
+                request -> request.loadBalancerArn(balancer.loadBalancerArn())));
+        balancers.describeTargetGroups().targetGroups().forEach(group -> balancers.deleteTargetGroup(
+                request -> request.targetGroupArn(group.targetGroupArn())));
         backend.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
@@ -135,11 +137,8 @@ class CloudFrontVpcOriginServingIntegrationTest {
     void onlyCloudFrontChoosesAListenerByItsMark() throws Exception {
         LoadBalancer balancer = vpc.loadBalancer("vpco-forged");
         listen(balancer, ProtocolEnum.HTTP, ProtocolEnum.HTTP, null);
-        String listener;
-        try (ElasticLoadBalancingV2Client balancers = vpc.loadBalancers()) {
-            listener = balancers.describeListeners(request -> request.loadBalancerArn(balancer.loadBalancerArn()))
-                    .listeners().getFirst().listenerArn();
-        }
+        String listener = vpc.loadBalancers().describeListeners(request -> request
+                .loadBalancerArn(balancer.loadBalancerArn())).listeners().getFirst().listenerArn();
         for (String mark : List.of(listener, "0 " + listener, new ElbV2VpcOriginRelay().mark(listener, CLOUDFRONT))) {
             given().baseUri(endpoint.toString()).header(ElbV2VpcOriginRelay.HEADER, mark).get("/forged");
         }
@@ -204,106 +203,55 @@ class CloudFrontVpcOriginServingIntegrationTest {
     private String certificate(String domainName) {
         CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
                 domainName, List.of(), KeyAlgorithm.RSA_2048);
-        String arn;
-        try (AcmClient acm = acm()) {
-            arn = acm.importCertificate(request -> request
-                    .certificate(SdkBytes.fromUtf8String(pair.certificatePem()))
-                    .privateKey(SdkBytes.fromUtf8String(pair.privateKeyPem()))).certificateArn();
-        }
-        cleanup.register(() -> {
-            try (AcmClient acm = acm()) {
-                acm.deleteCertificate(request -> request.certificateArn(arn));
-            }
-        });
-        return arn;
+        return account.client(AcmClient.builder(), VpcOriginFixture.REGION).importCertificate(request -> request
+                .certificate(SdkBytes.fromUtf8String(pair.certificatePem()))
+                .privateKey(SdkBytes.fromUtf8String(pair.privateKeyPem()))).certificateArn();
     }
 
     /** A listener on a free port that forwards to the backend, once it answers there. */
     private int listen(LoadBalancer balancer, ProtocolEnum protocol, ProtocolEnum targets, String certificate)
             throws Exception {
         int port = FreePorts.anyInterfacePort();
-        try (ElasticLoadBalancingV2Client balancers = vpc.loadBalancers()) {
-            String group = balancers.createTargetGroup(request -> request.name(balancer.loadBalancerName())
-                    .protocol(targets).port(backend.actualPort()).vpcId(vpc.vpcId).targetType(TargetTypeEnum.IP)
-                    .healthCheckProtocol(ProtocolEnum.HTTP).healthCheckPath(HEALTH_CHECK_PATH))
-                    .targetGroups().getFirst().targetGroupArn();
-            cleanup.register(() -> withBalancers(each -> each.deleteTargetGroup(request -> request
-                    .targetGroupArn(group))));
-            balancers.registerTargets(request -> request.targetGroupArn(group)
-                    .targets(target -> target.id("127.0.0.1").port(backend.actualPort())));
-            String listener = balancers.createListener(request -> {
-                request.loadBalancerArn(balancer.loadBalancerArn()).protocol(protocol).port(port)
-                        .defaultActions(Action.builder().type(ActionTypeEnum.FORWARD).targetGroupArn(group).build());
-                if (certificate != null) {
-                    request.certificates(Certificate.builder().certificateArn(certificate).build());
-                }
-            }).listeners().getFirst().listenerArn();
-            cleanup.register(() -> withBalancers(each -> each.deleteListener(request -> request
-                    .listenerArn(listener))));
-        }
+        String group = vpc.loadBalancers().createTargetGroup(request -> request.name(balancer.loadBalancerName())
+                .protocol(targets).port(backend.actualPort()).vpcId(vpc.vpcId).targetType(TargetTypeEnum.IP)
+                .healthCheckProtocol(ProtocolEnum.HTTP).healthCheckPath(HEALTH_CHECK_PATH))
+                .targetGroups().getFirst().targetGroupArn();
+        vpc.loadBalancers().registerTargets(request -> request.targetGroupArn(group)
+                .targets(target -> target.id("127.0.0.1").port(backend.actualPort())));
+        vpc.loadBalancers().createListener(request -> {
+            request.loadBalancerArn(balancer.loadBalancerArn()).protocol(protocol).port(port)
+                    .defaultActions(Action.builder().type(ActionTypeEnum.FORWARD).targetGroupArn(group).build());
+            if (certificate != null) {
+                request.certificates(Certificate.builder().certificateArn(certificate).build());
+            }
+        });
         return port;
     }
 
-    private void withBalancers(Consumer<ElasticLoadBalancingV2Client> action) {
-        try (ElasticLoadBalancingV2Client balancers = vpc.loadBalancers()) {
-            action.accept(balancers);
-        }
-    }
-
     private String vpcOrigin(LoadBalancer balancer, int httpPort, int httpsPort, String policy) {
-        try (CloudFrontClient client = cloudFront()) {
-            String id = client.createVpcOrigin(request -> request.vpcOriginEndpointConfig(
-                    VpcOriginFixture.endpointConfig("serving-" + System.nanoTime(), balancer.loadBalancerArn())
-                            .toBuilder().httpPort(httpPort).httpsPort(httpsPort)
-                            .originProtocolPolicy(OriginProtocolPolicy.fromValue(policy)).build())).vpcOrigin().id();
-            cleanup.register(() -> {
-                try (CloudFrontClient each = cloudFront()) {
-                    String etag = each.getVpcOrigin(request -> request.id(id)).eTag();
-                    each.deleteVpcOrigin(request -> request.id(id).ifMatch(etag));
-                }
-            });
-            return id;
-        }
+        return client.createVpcOrigin(request -> request.vpcOriginEndpointConfig(
+                VpcOriginFixture.endpointConfig("serving-" + System.nanoTime(), balancer.loadBalancerArn())
+                        .toBuilder().httpPort(httpPort).httpsPort(httpsPort)
+                        .originProtocolPolicy(OriginProtocolPolicy.fromValue(policy)).build())).vpcOrigin().id();
     }
 
     /** The domain name of a distribution with the VPC origin, once it is served. */
     private String distribution(String vpcOriginId, String domainName, String originRequestPolicy) {
-        try (CloudFrontClient client = cloudFront()) {
-            Distribution created = client.createDistribution(request -> request.distributionConfig(config -> config
-                    .callerReference("serving-" + System.nanoTime()).comment("").enabled(true)
-                    .origins(origins -> origins.quantity(1).items(Origin.builder().id("balancer")
-                            .domainName(domainName).vpcOriginConfig(vpc -> vpc.vpcOriginId(vpcOriginId))
-                            .customHeaders(headers -> headers.quantity(2).items(
-                                    OriginCustomHeader.builder().headerName("X-Origin-Verify")
-                                            .headerValue("secret").build(),
-                                    OriginCustomHeader.builder().headerName(ElbV2VpcOriginRelay.HEADER.toLowerCase(Locale.ROOT))
-                                            .headerValue("own").build()))
-                            .build()))
-                    .defaultCacheBehavior(behavior -> behavior.targetOriginId("balancer")
-                            .viewerProtocolPolicy("allow-all").cachePolicyId(CACHING_DISABLED)
-                            .originRequestPolicyId(originRequestPolicy)
-                            .allowedMethods(methods -> methods.quantity(7).itemsWithStrings("GET", "HEAD", "OPTIONS",
-                                    "PUT", "PATCH", "POST", "DELETE"))))).distribution();
-            cleanup.register(() -> delete(created.id()));
-            return created.domainName();
-        }
-    }
-
-    private void delete(String distribution) {
-        try (CloudFrontClient client = cloudFront()) {
-            String etag = client.updateDistribution(request -> request.id(distribution)
-                    .ifMatch(client.getDistribution(read -> read.id(distribution)).eTag())
-                    .distributionConfig(client.getDistributionConfig(read -> read.id(distribution))
-                            .distributionConfig().toBuilder().enabled(false).build())).eTag();
-            client.deleteDistribution(request -> request.id(distribution).ifMatch(etag));
-        }
-    }
-
-    private CloudFrontClient cloudFront() {
-        return AwsTestClients.create(CloudFrontClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
-    }
-
-    private AcmClient acm() {
-        return AwsTestClients.create(AcmClient.builder(), ACCOUNT, VpcOriginFixture.REGION, endpoint);
+        return client.createDistribution(request -> request.distributionConfig(config -> config
+                .callerReference("serving-" + System.nanoTime()).comment("").enabled(true)
+                .origins(origins -> origins.quantity(1).items(Origin.builder().id("balancer")
+                        .domainName(domainName).vpcOriginConfig(vpc -> vpc.vpcOriginId(vpcOriginId))
+                        .customHeaders(headers -> headers.quantity(2).items(
+                                OriginCustomHeader.builder().headerName("X-Origin-Verify")
+                                        .headerValue("secret").build(),
+                                OriginCustomHeader.builder()
+                                        .headerName(ElbV2VpcOriginRelay.HEADER.toLowerCase(Locale.ROOT))
+                                        .headerValue("own").build()))
+                        .build()))
+                .defaultCacheBehavior(behavior -> behavior.targetOriginId("balancer")
+                        .viewerProtocolPolicy("allow-all").cachePolicyId(CACHING_DISABLED)
+                        .originRequestPolicyId(originRequestPolicy)
+                        .allowedMethods(methods -> methods.quantity(7).itemsWithStrings("GET", "HEAD", "OPTIONS",
+                                "PUT", "PATCH", "POST", "DELETE"))))).distribution().domainName();
     }
 }

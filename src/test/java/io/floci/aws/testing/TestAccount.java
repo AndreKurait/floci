@@ -1,5 +1,6 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.testutil.AwsRequestSigner;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -89,6 +90,16 @@ public final class TestAccount implements AfterEachCallback {
         return client(builder, AwsBasicCredentials.create(key.accessKeyId(), key.secretAccessKey()));
     }
 
+    /** Signs requests to {@code service} in us-east-1 as the administrator. */
+    public AwsRequestSigner signer(String service) {
+        return AwsRequestSigner.signedAs(administrator.accessKeyId(), administrator.secretAccessKey(), service);
+    }
+
+    /** Signs requests to {@code service} in us-east-1 with the {@code key} of a {@link #user}. */
+    public static AwsRequestSigner signer(AccessKey key, String service) {
+        return AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), service);
+    }
+
     /**
      * A new role of the account that {@code trust} lets be assumed. {@code policy} is the only policy the role has. It
      * has a path, which the ARN of a session of the role leaves out.
@@ -125,6 +136,11 @@ public final class TestAccount implements AfterEachCallback {
         AccessKey key = iam.createAccessKey(request -> request.userName(name)).accessKey();
         setPolicy(key, policy);
         return key;
+    }
+
+    /** Signs requests to {@code service} in us-east-1 as a new {@link #user} with {@code policy}. */
+    public AwsRequestSigner userSigner(String service, String policy) {
+        return signer(user(policy), service);
     }
 
     /** A client in us-east-1 that calls as a new {@link #user} with {@code policy}. */
