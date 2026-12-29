@@ -3180,7 +3180,7 @@ class Ec2ContainerManagerTest {
                     when(mocks.dns().getServerIp()).thenReturn(Optional.ofNullable(dnsServerIp));
                     when(mocks.firewall().createNamespace(eq("ec2"), eq("i-spec-limits"), eq("000000000000"),
                             eq("us-west-2"), eq(Optional.empty()), any(), eq(Map.of()), eq("127.0.0.1"), isNull(),
-                            eq(false), eq(List.of()), eq(List.of()), isNull()))
+                            eq(false), eq(List.of()), eq(List.of()), isNull(), isNull()))
                             .thenReturn(new SecurityGroupFirewallManager.Namespace("firewall-helper", "172.18.0.12",
                                     null, namespaceResolver));
                 }, instance -> { }, (docker, instance) -> { });
@@ -4342,6 +4342,38 @@ class Ec2ContainerManagerTest {
         } finally {
             finishUserData.countDown();
         }
+    }
+
+    @Test
+    void launchGivesTheInstanceTheDomainNameOfItsVpc() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        harness.manager.setVpcDomainName(instance -> "corp.example " + instance.getVpcId());
+
+        harness.manager.launch(leasedInstance("i-search-domain"), "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        String[] search = harness.executedCommands().stream().filter(Ec2ContainerManagerTest::isSearchDomain)
+                .findFirst().orElseThrow();
+        assertEquals(List.of("corp.example vpc-lease", "/etc/resolv.conf"), List.of(search[4], search[5]));
+    }
+
+    @Test
+    void anInstanceWhoseVpcGivesNoDomainNameKeepsItsResolverFile() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        harness.manager.setVpcDomainName(instance -> null);
+
+        harness.manager.launch(leasedInstance("i-no-domain"), "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        assertTrue(harness.executedCommands().stream().noneMatch(Ec2ContainerManagerTest::isSearchDomain));
+    }
+
+    private static boolean isSearchDomain(String[] command) {
+        return command.length == 6 && "search-domain".equals(command[3]);
     }
 
     @Test
@@ -6411,6 +6443,19 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    /** As on EC2, {@code hostname} is the private DNS name, which leads to the private address on that network. */
+    @Test
+    void anInstanceOnItsOwnVpcNetworkHasItsPrivateDnsNameAsHostName() throws Exception {
+        LaunchHarness harness = ownNetworkHarness(false);
+        Instance instance = ownNetworkInstance();
+        instance.setPrivateDnsName("ip-10-0-1-12.us-west-2.compute.internal");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.builder).withDnsName("ip-10-0-1-12.us-west-2.compute.internal");
+    }
+
     /**
      * An internal VPC network has no route off it, so an instance on it alone reaches Floci only when Floci is on it,
      * which it is only when it runs in a container. Natively the instance keeps its attachment to the network Floci's
@@ -6447,10 +6492,13 @@ class Ec2ContainerManagerTest {
         when(network.vpcRouting().enabled()).thenReturn(true);
         when(harness.config.network()).thenReturn(network);
         Instance instance = ownNetworkInstance();
+        instance.setPrivateDnsName("ip-10-0-1-12.us-west-2.compute.internal");
 
         harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        // Docker would answer the name on the network all instances share, where another VPC's can have the same.
+        verify(harness.builder, never()).withDnsName(anyString());
         verify(harness.vpcNetworkManager, never()).prepare(anyString(), anyString(), anyString(), anyString(),
                 anyString());
         verify(harness.builder, never()).withDockerNetwork(Optional.of("floci-vpc-a"));
@@ -6470,11 +6518,14 @@ class Ec2ContainerManagerTest {
         LaunchHarness harness = controlNetworkHarness();
         Ec2ControlNetwork control = controlNetwork(harness);
         Instance instance = ownNetworkInstance();
+        instance.setPrivateDnsName("ip-10-0-1-12.us-west-2.compute.internal");
 
         harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
 
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
         verify(control).require();
+        // As its alias there the name would lead to the control address, not to the private one it stands for.
+        verify(harness.builder, never()).withDnsName(anyString());
         verify(harness.builder).withDockerNetwork(Optional.of(CONTROL_NETWORK));
         verify(harness.builder).withDnsServer(CONTROL_GATEWAY);
         verify(harness.builder, never()).withEndpointIpv4Address(anyString());
@@ -8188,7 +8239,7 @@ class Ec2ContainerManagerTest {
         when(firewall.enabled()).thenReturn(protectedNamespace);
         when(firewall.createNamespace(eq("ec2"), eq("i-spec-limits"), eq("000000000000"),
                 eq("us-west-2"), eq(Optional.empty()), eq(sshPorts), eq(Map.of()), eq(sshHostAddress),
-                isNull(), eq(false), eq(List.of()), eq(List.of()), isNull()))
+                isNull(), eq(false), eq(List.of()), eq(List.of()), isNull(), isNull()))
                 .thenReturn(new SecurityGroupFirewallManager.Namespace("firewall-helper", "172.18.0.12"));
 
         Ec2ContainerManager manager = new Ec2ContainerManager(
@@ -8236,7 +8287,7 @@ class Ec2ContainerManagerTest {
             if (refused) {
                 verify(portAllocator, never()).allocate(anyInt(), anyInt());
                 verify(firewall, never()).createNamespace(anyString(), anyString(), anyString(), anyString(),
-                        any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any());
+                        any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), any());
                 verify(lifecycleManager, never()).create(any());
                 verify(lifecycleManager, never()).create(any(), anyString());
                 return null;
@@ -8244,7 +8295,7 @@ class Ec2ContainerManagerTest {
             if (protectedNamespace) {
                 verify(firewall).createNamespace("ec2", "i-spec-limits", "000000000000",
                         "us-west-2", Optional.empty(), sshPorts, Map.of(), sshHostAddress, null, false, List.of(),
-                        List.of(), null);
+                        List.of(), null, null);
                 if (image.dockerPlatform() == null) {
                     verify(lifecycleManager, times(1)).create(any());
                 } else {
