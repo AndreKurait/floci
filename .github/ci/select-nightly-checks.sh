@@ -13,8 +13,8 @@
 # miss. On a pull request ($BASE names the commit it is compared with), these run:
 #   - the nightly checks it adds or changes;
 #   - for each service whose src/main package (services/<svc>/) it changes, the docker-e2e checks under
-#     services/<svc>/ in src/test, the docker-e2e checks that import io.floci.aws.services.<svc>, and the ones
-#     CONSUMERS names for that service;
+#     services/<svc>/ in src/test, the docker-e2e checks that import io.floci.aws.services.<svc>, less the ones
+#     SETUP_ONLY names for that service, and the ones CONSUMERS names for it;
 #   - the DNS docker-e2e checks when it changes core/common/dns;
 #   - for each src/test/java class it changes (including a nightly base class), the docker-e2e checks that name
 #     that class;
@@ -62,6 +62,19 @@ CONSUMERS=(
     'elasticache:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
     # A stack's EKS cluster and node group are made by CloudFormation, which this check drives through its API.
     'cloudformation:/services/eks/EksStackDockerNightlyIntegrationTest$'
+    # A pod assumes its service account's role with IAM enforced, all through the STS and IAM APIs.
+    'iam:/services/eks/EksIrsaDockerNightlyIntegrationTest$'
+)
+# <service>:<regex over a docker-e2e check's class path>, for checks that import a service only to set themselves up: a
+# change to that service does not select them. A check that asserts what the service decides or issues does not belong
+# here.
+SETUP_ONLY=(
+    # These create the role their cluster, job or endpoint has to name.
+    'iam:/services/dms/Dms(MySql|Postgres)(Cdc)?ToRedshiftDockerNightlyIntegrationTest$'
+    'iam:/services/eks/EksAutoMode(BlockStorage|Nodes)DockerNightlyIntegrationTest$'
+    'iam:/services/glue/GlueRedshiftEtlDockerNightlyIntegrationTest$'
+    'iam:/services/redshift/RedshiftFederated(Mysql|Postgres)DockerNightlyIntegrationTest$'
+    'iam:/services/redshift/Redshift(Interceptor|S3AutoCopy)DockerNightlyIntegrationTest$'
 )
 
 work="$(mktemp -d)"
@@ -108,8 +121,9 @@ if [ -n "${BASE:-}" ]; then
             sed -nE 's/^(service|images) //p' "$work/scope.txt"
         } | LC_ALL=C sort -u | while read -r svc; do
             grep -E "^$TESTS/services/$svc/" "$work/e2e.txt" || true
+            printf '%s\n' "${SETUP_ONLY[@]}" | sed -n "s/^$svc://p" > "$work/setup-only.txt"
             xargs grep -lE "^import (static )?io\.floci\.aws\.services\.$svc\." < "$work/e2e-sources.txt" \
-                | sed 's|^src/test/java/||; s|\.java$||' || true
+                | sed 's|^src/test/java/||; s|\.java$||' | grep -vEf "$work/setup-only.txt" || true
             for consumer in "${CONSUMERS[@]}"; do
                 if [ "${consumer%%:*}" = "$svc" ]; then
                     grep -E "${consumer#*:}" "$work/e2e.txt" || true
